@@ -1,0 +1,259 @@
+import 'dart:async';
+
+import 'package:socket_io_client/socket_io_client.dart' as io;
+
+import '../config/server_config.dart';
+import 'clock_sync.dart';
+
+enum SocketStatus { disconnected, connecting, connected, reconnecting, error }
+
+/// Real-time channel to the backend (`/rt` Socket.IO namespace).
+///
+/// Responsibilities:
+///  * auth handshake with the current access token;
+///  * exponential-ish auto-reconnect with a fast first retry;
+///  * a typed, broadcast event bus that any feature can subscribe to;
+///  * exposing [status] changes so the live room can re-join and jump back to
+///    the audio live-edge after a network flap (no replay, no stale buffer).
+class SocketClient {
+  SocketClient({required this.clock});
+
+  final ClockSync clock;
+
+  io.Socket? _socket;
+  String? _token;
+
+  final Map<String, StreamController<dynamic>> _controllers = {};
+  StreamController<SocketStatus>? _statusCtrl;
+  StreamController<void>? _authenticatedCtrl;
+  StreamController<void>? _reconnectedCtrl;
+
+  SocketStatus _status = SocketStatus.disconnected;
+  SocketStatus get status => _status;
+
+  String? _userId;
+  String? get userId => _userId;
+
+  bool _ghostMode = false;
+  bool get ghostMode => _ghostMode;
+
+  /// Server time from `session:ready` (used to seed the clock before REST /time).
+  int? lastServerTimeMs;
+
+  Stream<SocketStatus> get statusStream => (_statusCtrl ??= StreamController<SocketStatus>.broadcast()).stream;
+
+  /// Fires on every successful (re)authentication — the live room uses this to
+  /// re-join and snap the RTC layer to the live edge.
+  Stream<void> get authenticated => (_authenticatedCtrl ??= StreamController<void>.broadcast()).stream;
+
+  /// Fires only when a previously connected socket comes back (network flap).
+  Stream<void> get reconnected => (_reconnectedCtrl ??= StreamController<void>.broadcast()).stream;
+
+  bool get isConnected => _status == SocketStatus.connected;
+
+  // ------------------------------------------------------------------ lifecycle
+  Future<void> connect(String token) async {
+    _token = token;
+    if (_socket != null) {
+      // Re-authenticate an existing socket instead of recreating it.
+      _socket!.auth = {'token': token};
+      if (!_socket!.connected) _socket!.connect();
+      return;
+    }
+    _emitStatus(SocketStatus.connecting);
+
+    final options = io.OptionBuilder()
+        .setTransports(['websocket'])
+        .setPath(ServerConfig.socketPath)
+        .disableAutoConnect()
+        .enableReconnection()
+        .setReconnectionAttempts(100000)
+        .setReconnectionDelay(600)
+        .setReconnectionDelayMax(6000)
+        .setAuth({'token': token})
+        .build();
+
+    final socket = io.io(ServerConfig.socketOrigin, options);
+    _socket = socket;
+
+    socket.onConnect((_) {
+      _emitStatus(SocketStatus.connected);
+    });
+
+    socket.onConnectError((_) {
+      _emitStatus(SocketStatus.error);
+    });
+
+    socket.onError((_) {
+      _emitStatus(SocketStatus.error);
+    });
+
+    socket.onDisconnect((_) {
+      if (_status != SocketStatus.disconnected) _emitStatus(SocketStatus.reconnecting);
+    });
+
+    // socket.io manager-level reconnect
+    socket.io.on('reconnect', (_) {
+      _emitStatus(SocketStatus.connecting);
+    });
+    socket.io.on('reconnect_attempt', (_) {
+      if (_status == SocketStatus.connected) return;
+      _emitStatus(SocketStatus.reconnecting);
+    });
+    socket.io.on('reconnect_error', (_) {
+      _emitStatus(SocketStatus.error);
+    });
+
+    socket.on('session:ready', (data) {
+      final map = data is Map ? data.map((k, v) => MapEntry('$k', v)) : <String, dynamic>{};
+      final user = map['user'];
+      if (user is Map) _userId = '${user['id']}';
+      final ghost = map['ghostMode'];
+      _ghostMode = ghost == true;
+      final serverMs = (map['serverTimeMs'] as num?)?.toInt();
+      if (serverMs != null) {
+        lastServerTimeMs = serverMs;
+        clock.applyServerTime(serverMs);
+      }
+      _emitStatus(SocketStatus.connected);
+      _authenticatedCtrl?.add(null);
+      _dispatch('session:ready', data);
+    });
+
+    // Keep the local clock honest with cheap pings while in a room.
+    socket.on('pong:app', (data) {
+      final map = data is Map ? data.map((k, v) => MapEntry('$k', v)) : <String, dynamic>{};
+      final serverMs = (map['serverTimeMs'] as num?)?.toInt();
+      if (serverMs != null) clock.applyServerTime(serverMs);
+    });
+
+    socket.on('error', (data) {
+      _dispatch('error', data);
+      if (data is Map && '${data['code']}' == 'UNAUTHORIZED') {
+        _emitStatus(SocketStatus.error);
+      }
+    });
+
+    // Catch-all so every contract event is observable without pre-registration.
+    socket.onAny((event, data) {
+      if (event == 'session:ready' || event == 'pong:app' || event == 'error') return;
+      _dispatch(event, data);
+    });
+
+    socket.connect();
+  }
+
+  /// Manual reconnect after the app returns from the background.
+  void ensureConnected() {
+    final socket = _socket;
+    if (socket == null || _token == null) return;
+    if (!socket.connected) {
+      _emitStatus(SocketStatus.reconnecting);
+      socket.connect();
+    }
+  }
+
+  int _pingSeq = 0;
+
+  /// Round-trip ping used to refine the clock offset (gift sync quality).
+  void ping() {
+    _pingSeq++;
+    emit('ping:app', {'t': DateTime.now().millisecondsSinceEpoch, 'seq': _pingSeq});
+  }
+
+  void disconnect() {
+    final socket = _socket;
+    _socket = null;
+    _token = null;
+    try {
+      socket?.dispose();
+    } catch (_) {
+      // ignore
+    }
+    _emitStatus(SocketStatus.disconnected);
+  }
+
+  // ------------------------------------------------------------------ events
+  StreamController<dynamic> _ctrl(String event) =>
+      _controllers.putIfAbsent(event, () => StreamController<dynamic>.broadcast());
+
+  /// Broadcast stream of raw payloads for [event].
+  Stream<dynamic> on(String event) => _ctrl(event).stream;
+
+  /// Broadcast stream decoded as a JSON map.
+  Stream<Map<String, dynamic>> onMap(String event) =>
+      on(event).map(_asMap).where((m) => m.isNotEmpty);
+
+  Stream<T> onMapped<T>(String event, T Function(Map<String, dynamic>) parse) =>
+      onMap(event).map(parse);
+
+  void emit(String event, [dynamic data]) {
+    final socket = _socket;
+    if (socket == null || !socket.connected) return;
+    try {
+      socket.emit(event, data);
+    } catch (_) {
+      // ignore — reconnection resync will repair state
+    }
+  }
+
+  /// Like [emit] but queues the payload until the socket reconnects.
+  void emitReliable(String event, [dynamic data]) {
+    final socket = _socket;
+    if (socket != null && socket.connected) {
+      try {
+        socket.emit(event, data);
+        return;
+      } catch (_) {}
+    }
+    _pending.add(MapEntry(event, data));
+    if (_pending.length > 64) _pending.removeAt(0);
+    ensureConnected();
+  }
+
+  final List<MapEntry<String, dynamic>> _pending = [];
+
+  void _flushPending() {
+    if (_pending.isEmpty) return;
+    final items = List<MapEntry<String, dynamic>>.from(_pending);
+    _pending.clear();
+    for (final item in items) {
+      emit(item.key, item.value);
+    }
+  }
+
+  void _dispatch(String event, dynamic data) {
+    final ctrl = _controllers[event];
+    if (ctrl != null && !ctrl.isClosed) ctrl.add(data);
+    if (event == 'session:ready') _flushPending();
+  }
+
+  void _emitStatus(SocketStatus s) {
+    final wasConnected = _status == SocketStatus.connected;
+    _status = s;
+    _statusCtrl?.add(s);
+    if (s == SocketStatus.connected && wasConnected == false) {
+      // ignore the very first connect — `authenticated` covers that
+    }
+  }
+
+  static Map<String, dynamic> _asMap(dynamic v) {
+    if (v is Map<String, dynamic>) return v;
+    if (v is Map) return v.map((k, val) => MapEntry('$k', val));
+    return <String, dynamic>{};
+  }
+
+  void dispose() {
+    for (final c in _controllers.values) {
+      c.close();
+    }
+    _controllers.clear();
+    _statusCtrl?.close();
+    _authenticatedCtrl?.close();
+    _reconnectedCtrl?.close();
+    try {
+      _socket?.dispose();
+    } catch (_) {}
+    _socket = null;
+  }
+}

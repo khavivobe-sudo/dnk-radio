@@ -1,0 +1,1448 @@
+import 'dart:async';
+import 'dart:math' as math;
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:provider/provider.dart';
+
+import '../../core/api/api_exception.dart';
+import '../../core/app_services.dart';
+import '../../core/audio/ambient_sound.dart';
+import '../../core/router/routes.dart';
+import '../../core/state/auth_state.dart';
+import '../../core/theme/app_colors.dart';
+import '../../core/theme/app_theme.dart';
+import '../../core/theme/day_phase.dart';
+import '../../core/widgets/brand.dart';
+import '../../core/widgets/common.dart';
+import '../../core/widgets/delight.dart';
+import '../../core/widgets/server_settings_sheet.dart';
+import '../common/google_glyph.dart';
+import '../common/motion.dart';
+import '../common/ui.dart' show GoldHairline;
+
+/// Exact copy required when the build has no Google Client ID configured.
+const String _kGoogleUnavailable =
+    'Đăng nhập Google chưa được bật trên máy chủ này. '
+    'Bạn có thể dùng email & mật khẩu bên dưới.';
+
+const String _kGoogleUnavailableTitle = 'Google chưa được bật';
+
+final RegExp _kEmailPattern = RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$');
+
+/// Full circle in radians (2 * pi), readable inside the portal math.
+const double _kTau = math.pi * 2;
+
+enum _AuthMode { login, register }
+
+/// Brand entry screen — the arched window of DNK Radio.
+///
+/// Exactly two ways in: Google, or email/username + password. Super-admins are
+/// not special-cased in the UI; they sign in through the same form with their
+/// username. The server address and all admin/test shortcuts are gone — the
+/// server sheet is still reachable by holding the version string for 2.5s.
+class LoginPage extends StatefulWidget {
+  const LoginPage({super.key});
+
+  @override
+  State<LoginPage> createState() => _LoginPageState();
+}
+
+class _LoginPageState extends State<LoginPage> with SingleTickerProviderStateMixin {
+  final TextEditingController _identifier = TextEditingController();
+  final TextEditingController _displayName = TextEditingController();
+  final TextEditingController _password = TextEditingController();
+  final TextEditingController _confirm = TextEditingController();
+
+  final FocusNode _identifierFocus = FocusNode();
+  final FocusNode _displayNameFocus = FocusNode();
+  final FocusNode _passwordFocus = FocusNode();
+  final FocusNode _confirmFocus = FocusNode();
+
+  late final AnimationController _portal = AnimationController(
+    vsync: this,
+    duration: const Duration(seconds: 22),
+  );
+
+  _AuthMode _mode = _AuthMode.login;
+  bool _obscurePassword = true;
+  bool _obscureConfirm = true;
+  bool _googleLoading = false;
+  bool _submitting = false;
+  String? _formError;
+  Map<String, String> _fieldErrors = const <String, String>{};
+  Timer? _versionHold;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      if (context.read<AuthState>().isLoggedIn) AppNav.root(Routes.shell);
+    });
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (reduceMotion(context)) {
+      if (_portal.isAnimating) _portal.stop();
+    } else if (!_portal.isAnimating) {
+      _portal.repeat();
+    }
+  }
+
+  @override
+  void dispose() {
+    _versionHold?.cancel();
+    _portal.dispose();
+    _identifier.dispose();
+    _displayName.dispose();
+    _password.dispose();
+    _confirm.dispose();
+    _identifierFocus.dispose();
+    _displayNameFocus.dispose();
+    _passwordFocus.dispose();
+    _confirmFocus.dispose();
+    super.dispose();
+  }
+
+  // ---------------------------------------------------------------- google
+  Future<void> _googleSignIn() async {
+    if (_googleLoading || _submitting) return;
+    FocusScope.of(context).unfocus();
+    Haptics.impact();
+    setState(() {
+      _googleLoading = true;
+      _formError = null;
+    });
+    try {
+      await context.read<AuthState>().loginWithGoogle();
+      if (!mounted) return;
+      Haptics.heavy();
+      AmbientSound.instance.wake();
+      SuccessBurst.show(context, message: 'Chào mừng trở lại!');
+      AppNav.root(Routes.shell);
+    } on ApiException catch (e) {
+      if (!mounted) return;
+      if (e.code == 'GOOGLE_CANCELED') {
+        // User intentionally backed out of the Google account picker.
+        return;
+      }
+      if (e.code == 'NOT_CONFIGURED' || e.code == 'GOOGLE_NOT_CONFIGURED') {
+        _showGoogleUnavailable();
+      } else {
+        final message = _friendlyAuthError(e);
+        setState(() => _formError = message);
+        showSnack(context, message, isError: true);
+      }
+    } catch (e) {
+      if (!mounted) return;
+      debugPrint('google sign-in failed: $e');
+      const message = 'Không thể kết nối Google lúc này. Vui lòng thử lại hoặc dùng Email & mật khẩu.';
+      setState(() => _formError = message);
+      showSnack(context, message, isError: true);
+    } finally {
+      if (mounted) setState(() => _googleLoading = false);
+    }
+  }
+
+  void _showGoogleUnavailable() {
+    Haptics.impact();
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: Colors.transparent,
+      barrierColor: Colors.black.withValues(alpha: 0.66),
+      isScrollControlled: true,
+      useSafeArea: true,
+      builder: (sheetContext) => _GoogleUnavailableSheet(
+        onUsePassword: () {
+          Navigator.of(sheetContext).pop();
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted) _identifierFocus.requestFocus();
+          });
+        },
+      ),
+    );
+  }
+
+  // ---------------------------------------------------------------- email / password
+  void _setMode(_AuthMode mode) {
+    if (_mode == mode) return;
+    Haptics.tap();
+    FocusScope.of(context).unfocus();
+    setState(() {
+      _mode = mode;
+      _formError = null;
+      _fieldErrors = const <String, String>{};
+    });
+  }
+
+  Future<void> _submit() async {
+    if (_submitting) return;
+    FocusScope.of(context).unfocus();
+
+    final identifier = _identifier.text.trim();
+    final password = _password.text;
+    final register = _mode == _AuthMode.register;
+    final errors = <String, String>{};
+
+    if (register) {
+      if (!_kEmailPattern.hasMatch(identifier)) {
+        errors['identifier'] = 'Email chưa đúng định dạng.';
+      }
+      if (password.length < 8) {
+        errors['password'] = 'Mật khẩu phải có ít nhất 8 ký tự.';
+      }
+      if (_confirm.text != password) {
+        errors['confirmPassword'] = 'Mật khẩu xác nhận không khớp.';
+      }
+      if (_displayName.text.trim().length > 32) {
+        errors['displayName'] = 'Tên hiển thị tối đa 32 ký tự.';
+      }
+    } else {
+      if (identifier.isEmpty) {
+        errors['identifier'] = 'Vui lòng nhập email hoặc tên đăng nhập.';
+      }
+      if (password.isEmpty) {
+        errors['password'] = 'Vui lòng nhập mật khẩu.';
+      }
+    }
+
+    if (errors.isNotEmpty) {
+      Haptics.impact();
+      setState(() {
+        _fieldErrors = errors;
+        _formError = null;
+      });
+      return;
+    }
+
+    Haptics.impact();
+    setState(() {
+      _submitting = true;
+      _formError = null;
+      _fieldErrors = const <String, String>{};
+    });
+
+    final auth = context.read<AuthState>();
+    try {
+      if (register) {
+        final name = _displayName.text.trim();
+        await auth.register(
+          email: identifier,
+          password: password,
+          displayName: name.isEmpty ? null : name,
+        );
+      } else {
+        await auth.loginWithPassword(identifier: identifier, password: password);
+      }
+      if (!mounted) return;
+      TextInput.finishAutofillContext();
+      Haptics.heavy();
+      AmbientSound.instance.wake();
+      SuccessBurst.show(
+        context,
+        message: register ? 'Tài khoản đã sẵn sàng!' : 'Chào mừng trở lại!',
+      );
+      AppNav.root(Routes.shell);
+    } on ApiException catch (e) {
+      if (!mounted) return;
+      final mapped = <String, String>{};
+      final raw = e.details?['fields'];
+      if (raw is Map) {
+        for (final entry in raw.entries) {
+          final value = entry.value;
+          if (value == null) continue;
+          mapped[_fieldKey('${entry.key}')] = '$value';
+        }
+      }
+      setState(() {
+        _submitting = false;
+        _fieldErrors = mapped;
+        _formError = _friendlyAuthError(e);
+      });
+      showSnack(context, _friendlyAuthError(e), isError: true);
+    } catch (e) {
+      if (!mounted) return;
+      const message = 'Không thể đăng nhập lúc này. Vui lòng thử lại.';
+      setState(() {
+        _submitting = false;
+        _formError = message;
+      });
+      showSnack(context, message, isError: true);
+      debugPrint('email/password auth failed: $e');
+    } finally {
+      if (mounted && _submitting) setState(() => _submitting = false);
+    }
+  }
+
+  /// Vietnamese, inline-friendly message for auth failures.
+  ///
+  /// The hosted build can briefly answer 502 while a tunnel reconnects, so
+  /// server/network problems get a specific, calm sentence instead of a
+  /// generic "please try again".
+  static String _friendlyAuthError(ApiException e) {
+    if (e.isNetwork) {
+      return 'Không kết nối được máy chủ. Kiểm tra Wi-Fi / dữ liệu di động rồi thử lại.';
+    }
+    if (e.statusCode >= 500) {
+      return 'Máy chủ đang khởi động lại. Vui lòng thử lại sau vài giây.';
+    }
+    return e.friendly;
+  }
+
+  static String _fieldKey(String raw) {
+    switch (raw) {
+      case 'email':
+      case 'username':
+      case 'identifier':
+        return 'identifier';
+      case 'display_name':
+      case 'displayName':
+        return 'displayName';
+      case 'confirm_password':
+      case 'confirmPassword':
+        return 'confirmPassword';
+      case 'password':
+      case 'newPassword':
+        return 'password';
+      default:
+        return raw;
+    }
+  }
+
+  // ---------------------------------------------------------------- footer
+  void _openDisclaimer() {
+    Haptics.tap();
+    Navigator.of(context).pushNamed(Routes.disclaimer);
+  }
+
+  void _startVersionHold() {
+    _versionHold?.cancel();
+    _versionHold = Timer(const Duration(milliseconds: 2500), _openServerSettings);
+  }
+
+  void _cancelVersionHold() {
+    _versionHold?.cancel();
+    _versionHold = null;
+  }
+
+  void _openServerSettings() {
+    _versionHold = null;
+    if (!mounted) return;
+    Haptics.heavy();
+    ServerSettingsSheet.show(context);
+  }
+
+  // ---------------------------------------------------------------- build
+  @override
+  Widget build(BuildContext context) {
+    final auth = context.watch<AuthState>();
+    final palette = DayPhaseScope.paletteOf(context);
+    final size = MediaQuery.sizeOf(context);
+    final compact = size.height < 730;
+    final reduced = reduceMotion(context);
+    final portalWidth = _portalWidth(size, compact);
+
+    return AnnotatedRegion<SystemUiOverlayStyle>(
+      value: SystemUiOverlayStyle.light,
+      child: Scaffold(
+        backgroundColor: palette.ink,
+        body: NightBackdrop(
+          intensity: 0.95,
+          child: SafeArea(
+            child: LayoutBuilder(
+              builder: (context, constraints) => SingleChildScrollView(
+                keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+                padding: EdgeInsets.fromLTRB(compact ? 18 : 22, 4, compact ? 18 : 22, 22),
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(minHeight: math.max(0, constraints.maxHeight - 10)),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      FadeSlideIn(
+                        index: 0,
+                        child: _PortalScene(
+                          width: portalWidth,
+                          anim: _portal,
+                          reduced: reduced,
+                          palette: palette,
+                        ),
+                      ),
+                      SizedBox(height: compact ? 2 : 4),
+                      FadeSlideIn(index: 1, child: _wordmark(compact)),
+                      SizedBox(height: compact ? 12 : 16),
+                      FadeSlideIn(index: 2, child: _googleButton(auth)),
+                      SizedBox(height: compact ? 10 : 13),
+                      FadeSlideIn(index: 3, child: _orDivider()),
+                      SizedBox(height: compact ? 10 : 13),
+                      FadeSlideIn(
+                        index: 4,
+                        child: _AuthModeToggle(
+                          register: _mode == _AuthMode.register,
+                          onChanged: (value) =>
+                              _setMode(value ? _AuthMode.register : _AuthMode.login),
+                        ),
+                      ),
+                      SizedBox(height: compact ? 8 : 10),
+                      FadeSlideIn(index: 5, child: _formCard(auth)),
+                      SizedBox(height: compact ? 12 : 16),
+                      FadeSlideIn(index: 6, child: _footer()),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  double _portalWidth(Size size, bool compact) {
+    var width = math.min(size.width - 56, compact ? 228.0 : 272.0);
+    final maxHeight = size.height * (compact ? 0.25 : 0.29);
+    if (maxHeight < width * 0.80) width = maxHeight / 0.80;
+    return width.clamp(180.0, 272.0);
+  }
+
+  Widget _wordmark(bool compact) {
+    return Column(
+      children: [
+        GoldText(
+          'DNK RADIO',
+          style: AppTheme.brandDisplay(compact ? 21 : 24, color: DnkColors.goldBright),
+        ),
+        const SizedBox(height: 7),
+        Text(
+          'NGÔI NHÀ ÂM NHẠC CỦA BẠN',
+          textAlign: TextAlign.center,
+          style: TextStyle(
+            fontFamily: 'BeVietnamPro',
+            fontSize: compact ? 8.6 : 9.4,
+            fontWeight: FontWeight.w600,
+            letterSpacing: 2.6,
+            color: DnkColors.gold.withValues(alpha: 0.90),
+          ),
+        ),
+        const SizedBox(height: 9),
+        const AnimatedGoldHairline(width: 96, thickness: 1.1),
+        const SizedBox(height: 10),
+        Text(
+          'Bước qua cánh cổng vòm để gặp những giọng ca đang thức cùng bạn.',
+          textAlign: TextAlign.center,
+          style: TextStyle(
+            fontFamily: 'BeVietnamPro',
+            fontSize: compact ? 11.5 : 12.5,
+            height: 1.55,
+            color: DnkColors.textTertiary,
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _googleButton(AuthState auth) {
+    final enabled = !auth.busy && !_googleLoading;
+    return Semantics(
+      button: true,
+      enabled: enabled,
+      label: 'Tiếp tục với Google',
+      child: PressableScale(
+        onTap: enabled ? _googleSignIn : null,
+        scale: 0.985,
+        child: AnimatedOpacity(
+          duration: DnkDurations.fast,
+          opacity: enabled || _googleLoading ? 1 : 0.6,
+          child: Container(
+            height: 54,
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(DnkRadius.md + 3),
+              boxShadow: [
+                BoxShadow(
+                  color: Colors.black.withValues(alpha: 0.32),
+                  blurRadius: 20,
+                  offset: const Offset(0, 8),
+                ),
+              ],
+            ),
+            child: Center(
+              child: _googleLoading
+                  ? const SizedBox(
+                      width: 22,
+                      height: 22,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2.2,
+                        valueColor: AlwaysStoppedAnimation<Color>(DnkColors.ink),
+                      ),
+                    )
+                  : const Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        GoogleMark(size: 20),
+                        SizedBox(width: 12),
+                        Text(
+                          'Tiếp tục với Google',
+                          style: TextStyle(
+                            fontFamily: 'BeVietnamPro',
+                            fontSize: 15.5,
+                            fontWeight: FontWeight.w700,
+                            letterSpacing: 0.1,
+                            color: Color(0xFF1F1F1F),
+                          ),
+                        ),
+                      ],
+                    ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _orDivider() {
+    return Row(
+      children: [
+        const Expanded(child: GoldHairline(opacity: 0.30)),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12),
+          child: Text(
+            'hoặc',
+            style: TextStyle(
+              fontFamily: 'BeVietnamPro',
+              fontSize: 11.5,
+              letterSpacing: 2.4,
+              color: DnkColors.textTertiary.withValues(alpha: 0.9),
+            ),
+          ),
+        ),
+        const Expanded(child: GoldHairline(opacity: 0.30)),
+      ],
+    );
+  }
+
+  Widget _formCard(AuthState auth) {
+    final busy = _submitting || auth.busy || _googleLoading;
+    final register = _mode == _AuthMode.register;
+    return AnimatedGradientBorder(
+      borderRadius: BorderRadius.circular(DnkRadius.lg),
+      strokeWidth: 1.2,
+      child: Container(
+        decoration: BoxDecoration(
+          color: DnkColors.surface2.withValues(alpha: 0.72),
+          borderRadius: BorderRadius.circular(DnkRadius.lg),
+        ),
+        padding: const EdgeInsets.fromLTRB(16, 16, 16, 16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            AutofillGroup(
+              child: AnimatedSize(
+                duration: const Duration(milliseconds: 320),
+                curve: Curves.easeOutCubic,
+                alignment: Alignment.topCenter,
+                child: AnimatedSwitcher(
+                  duration: const Duration(milliseconds: 240),
+                  switchInCurve: Curves.easeOut,
+                  switchOutCurve: Curves.easeIn,
+                  layoutBuilder: (current, previous) => Stack(
+                    alignment: Alignment.topCenter,
+                    children: [...previous, ?current],
+                  ),
+                  transitionBuilder: (child, animation) => FadeTransition(
+                    opacity: animation,
+                    child: SizeTransition(
+                      sizeFactor: animation,
+                      alignment: Alignment.topCenter,
+                      child: child,
+                    ),
+                  ),
+                  child: register ? _registerFields(busy) : _loginFields(busy),
+                ),
+              ),
+            ),
+            AnimatedSize(
+              duration: const Duration(milliseconds: 220),
+              curve: Curves.easeOutCubic,
+              alignment: Alignment.topCenter,
+              child: _formError == null
+                  ? const SizedBox(width: double.infinity)
+                  : Padding(
+                      padding: const EdgeInsets.only(top: 14),
+                      child: _ErrorBanner(message: _formError!),
+                    ),
+            ),
+            const SizedBox(height: 16),
+            BreathingCta(
+              enabled: !busy,
+              child: _SubmitButton(
+                label: register ? 'Tạo tài khoản' : 'Đăng nhập',
+                icon: register ? Icons.person_add_alt_1_rounded : Icons.login_rounded,
+                loading: _submitting,
+                onPressed: busy ? null : _submit,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _loginFields(bool busy) {
+    return Column(
+      key: const ValueKey<String>('login-fields'),
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _AuthField(
+          controller: _identifier,
+          focusNode: _identifierFocus,
+          label: 'Email hoặc tên đăng nhập',
+          hint: 'ban@dnkradio.app',
+          icon: Icons.alternate_email_rounded,
+          keyboardType: TextInputType.emailAddress,
+          textInputAction: TextInputAction.next,
+          autofillHints: const [AutofillHints.username, AutofillHints.email],
+          errorText: _fieldErrors['identifier'],
+          enabled: !busy,
+          onSubmitted: (_) => _passwordFocus.requestFocus(),
+        ),
+        const SizedBox(height: 13),
+        _AuthField(
+          controller: _password,
+          focusNode: _passwordFocus,
+          label: 'Mật khẩu',
+          hint: 'Nhập mật khẩu',
+          icon: Icons.lock_outline_rounded,
+          obscure: _obscurePassword,
+          onToggleObscure: () {
+            Haptics.tap();
+            setState(() => _obscurePassword = !_obscurePassword);
+          },
+          textInputAction: TextInputAction.done,
+          autofillHints: const [AutofillHints.password],
+          errorText: _fieldErrors['password'],
+          enabled: !busy,
+          onSubmitted: (_) => _submit(),
+        ),
+      ],
+    );
+  }
+
+  Widget _registerFields(bool busy) {
+    return Column(
+      key: const ValueKey<String>('register-fields'),
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _AuthField(
+          controller: _displayName,
+          focusNode: _displayNameFocus,
+          label: 'Tên hiển thị',
+          hint: 'Không bắt buộc',
+          icon: Icons.badge_outlined,
+          textInputAction: TextInputAction.next,
+          textCapitalization: TextCapitalization.words,
+          autofillHints: const [AutofillHints.name],
+          errorText: _fieldErrors['displayName'],
+          enabled: !busy,
+          onSubmitted: (_) => _identifierFocus.requestFocus(),
+        ),
+        const SizedBox(height: 13),
+        _AuthField(
+          controller: _identifier,
+          focusNode: _identifierFocus,
+          label: 'Email',
+          hint: 'ban@dnkradio.app',
+          icon: Icons.alternate_email_rounded,
+          keyboardType: TextInputType.emailAddress,
+          textInputAction: TextInputAction.next,
+          autofillHints: const [AutofillHints.email, AutofillHints.newUsername],
+          errorText: _fieldErrors['identifier'],
+          enabled: !busy,
+          onSubmitted: (_) => _passwordFocus.requestFocus(),
+        ),
+        const SizedBox(height: 13),
+        _AuthField(
+          controller: _password,
+          focusNode: _passwordFocus,
+          label: 'Mật khẩu',
+          hint: 'Tối thiểu 8 ký tự',
+          icon: Icons.lock_outline_rounded,
+          obscure: _obscurePassword,
+          onToggleObscure: () {
+            Haptics.tap();
+            setState(() => _obscurePassword = !_obscurePassword);
+          },
+          textInputAction: TextInputAction.next,
+          autofillHints: const [AutofillHints.newPassword],
+          errorText: _fieldErrors['password'],
+          enabled: !busy,
+          onSubmitted: (_) => _confirmFocus.requestFocus(),
+        ),
+        const SizedBox(height: 13),
+        _AuthField(
+          controller: _confirm,
+          focusNode: _confirmFocus,
+          label: 'Nhập lại mật khẩu',
+          hint: 'Nhập lại mật khẩu',
+          icon: Icons.lock_reset_rounded,
+          obscure: _obscureConfirm,
+          onToggleObscure: () {
+            Haptics.tap();
+            setState(() => _obscureConfirm = !_obscureConfirm);
+          },
+          textInputAction: TextInputAction.done,
+          autofillHints: const [AutofillHints.newPassword],
+          errorText: _fieldErrors['confirmPassword'],
+          enabled: !busy,
+          onSubmitted: (_) => _submit(),
+        ),
+      ],
+    );
+  }
+
+  Widget _footer() {
+    final palette = DayPhaseScope.paletteOf(context);
+    return Column(
+      children: [
+        const OrnamentDivider(width: 108, opacity: 0.30),
+        const SizedBox(height: 2),
+        TextButton(
+          onPressed: _openDisclaimer,
+          style: TextButton.styleFrom(
+            foregroundColor: DnkColors.textTertiary,
+            visualDensity: VisualDensity.compact,
+          ),
+          child: Text(
+            'Tuyên bố miễn trừ trách nhiệm',
+            style: TextStyle(
+              fontFamily: 'BeVietnamPro',
+              fontSize: 11.5,
+              color: DnkColors.textTertiary.withValues(alpha: 0.92),
+            ),
+          ),
+        ),
+        const SizedBox(height: 2),
+        Listener(
+          behavior: HitTestBehavior.opaque,
+          onPointerDown: (_) => _startVersionHold(),
+          onPointerUp: (_) => _cancelVersionHold(),
+          onPointerCancel: (_) => _cancelVersionHold(),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 4),
+            child: Text(
+              'DNK RADIO $appVersionLabel · ${palette.phase.label.toUpperCase()}',
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                fontFamily: 'BeVietnamPro',
+                fontSize: 9.5,
+                letterSpacing: 1.5,
+                color: DnkColors.textTertiary.withValues(alpha: 0.62),
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+// ============================================================================ form bits
+class _AuthModeToggle extends StatelessWidget {
+  const _AuthModeToggle({required this.register, required this.onChanged});
+
+  final bool register;
+  final ValueChanged<bool> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      height: 44,
+      padding: const EdgeInsets.all(4),
+      decoration: BoxDecoration(
+        color: DnkColors.surface2.withValues(alpha: 0.9),
+        borderRadius: BorderRadius.circular(DnkRadius.pill),
+        border: Border.all(color: DnkColors.borderSoft),
+      ),
+      child: Stack(
+        children: [
+          AnimatedAlign(
+            alignment: register ? Alignment.centerRight : Alignment.centerLeft,
+            duration: const Duration(milliseconds: 280),
+            curve: Curves.easeOutCubic,
+            child: FractionallySizedBox(
+              widthFactor: 0.5,
+              heightFactor: 1,
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  gradient: DnkColors.goldGradient,
+                  borderRadius: BorderRadius.circular(DnkRadius.pill),
+                  boxShadow: [
+                    BoxShadow(
+                      color: DnkColors.gold.withValues(alpha: 0.26),
+                      blurRadius: 12,
+                      offset: const Offset(0, 2),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+          Row(
+            children: [
+              _tab('Đăng nhập', !register, () => onChanged(false)),
+              _tab('Đăng ký', register, () => onChanged(true)),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _tab(String label, bool selected, VoidCallback onTap) {
+    return Expanded(
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: onTap,
+        child: Center(
+          child: AnimatedDefaultTextStyle(
+            duration: const Duration(milliseconds: 220),
+            style: TextStyle(
+              fontFamily: 'BeVietnamPro',
+              fontSize: 13.5,
+              fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+              color: selected ? DnkColors.textOnGold : DnkColors.textTertiary,
+            ),
+            child: Text(label),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _AuthField extends StatelessWidget {
+  const _AuthField({
+    required this.controller,
+    required this.label,
+    this.hint,
+    this.icon,
+    this.obscure = false,
+    this.onToggleObscure,
+    this.keyboardType,
+    this.textInputAction,
+    this.autofillHints,
+    this.errorText,
+    this.enabled = true,
+    this.focusNode,
+    this.onSubmitted,
+    this.textCapitalization = TextCapitalization.none,
+  });
+
+  final TextEditingController controller;
+  final String label;
+  final String? hint;
+  final IconData? icon;
+  final bool obscure;
+  final VoidCallback? onToggleObscure;
+  final TextInputType? keyboardType;
+  final TextInputAction? textInputAction;
+  final Iterable<String>? autofillHints;
+  final String? errorText;
+  final bool enabled;
+  final FocusNode? focusNode;
+  final ValueChanged<String>? onSubmitted;
+  final TextCapitalization textCapitalization;
+
+  @override
+  Widget build(BuildContext context) {
+    return TextField(
+      controller: controller,
+      focusNode: focusNode,
+      enabled: enabled,
+      obscureText: obscure,
+      keyboardType: keyboardType,
+      textInputAction: textInputAction,
+      autofillHints: autofillHints,
+      onSubmitted: onSubmitted,
+      textCapitalization: textCapitalization,
+      autocorrect: false,
+      enableSuggestions: false,
+      cursorColor: DnkColors.gold,
+      style: const TextStyle(fontFamily: 'BeVietnamPro', fontSize: 14.5, color: DnkColors.textPrimary),
+      decoration: InputDecoration(
+        labelText: label,
+        hintText: hint,
+        errorText: errorText,
+        errorMaxLines: 2,
+        errorStyle: const TextStyle(fontSize: 11, height: 1.35, color: DnkColors.danger),
+        prefixIcon: icon == null ? null : Icon(icon, size: 19),
+        suffixIcon: onToggleObscure == null
+            ? null
+            : IconButton(
+                onPressed: onToggleObscure,
+                tooltip: obscure ? 'Hiện mật khẩu' : 'Ẩn mật khẩu',
+                color: DnkColors.textTertiary,
+                iconSize: 19,
+                icon: Icon(obscure ? Icons.visibility_outlined : Icons.visibility_off_outlined),
+              ),
+      ),
+    );
+  }
+}
+
+class _SubmitButton extends StatelessWidget {
+  const _SubmitButton({
+    required this.label,
+    required this.icon,
+    required this.loading,
+    required this.onPressed,
+  });
+
+  final String label;
+  final IconData icon;
+  final bool loading;
+  final VoidCallback? onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    final enabled = onPressed != null && !loading;
+    return Semantics(
+      button: true,
+      enabled: enabled,
+      label: label,
+      child: PressableScale(
+        onTap: enabled ? onPressed : null,
+        scale: 0.985,
+        child: AnimatedOpacity(
+          duration: DnkDurations.fast,
+          opacity: enabled || loading ? 1 : 0.62,
+          child: SizedBox(
+            height: 54,
+            child: GoldShimmer(
+              borderRadius: BorderRadius.circular(DnkRadius.md + 3),
+              opacity: 0.28,
+              animate: enabled,
+              child: Container(
+                decoration: BoxDecoration(
+                  gradient: enabled ? DnkColors.goldSheen : null,
+                  color: enabled ? null : DnkColors.surface3,
+                  borderRadius: BorderRadius.circular(DnkRadius.md + 3),
+                  boxShadow: enabled
+                      ? [
+                          BoxShadow(
+                            color: DnkColors.gold.withValues(alpha: 0.30),
+                            blurRadius: 20,
+                            offset: const Offset(0, 7),
+                          ),
+                        ]
+                      : null,
+                ),
+                child: Center(
+                  child: AnimatedSwitcher(
+                    duration: const Duration(milliseconds: 180),
+                    child: loading
+                        ? const SizedBox(
+                            key: ValueKey<String>('loading'),
+                            width: 22,
+                            height: 22,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2.2,
+                              valueColor: AlwaysStoppedAnimation<Color>(DnkColors.textOnGold),
+                            ),
+                          )
+                        : Row(
+                            key: const ValueKey<String>('label'),
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(icon, size: 18, color: DnkColors.textOnGold),
+                              const SizedBox(width: 9),
+                              Text(
+                                label,
+                                style: const TextStyle(
+                                  fontFamily: 'BeVietnamPro',
+                                  fontSize: 15.5,
+                                  fontWeight: FontWeight.w700,
+                                  letterSpacing: 0.2,
+                                  color: DnkColors.textOnGold,
+                                ),
+                              ),
+                            ],
+                          ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _ErrorBanner extends StatelessWidget {
+  const _ErrorBanner({required this.message});
+
+  final String message;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      decoration: BoxDecoration(
+        color: DnkColors.danger.withValues(alpha: 0.09),
+        borderRadius: BorderRadius.circular(DnkRadius.sm),
+        border: Border.all(color: DnkColors.danger.withValues(alpha: 0.34)),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Icon(Icons.info_outline_rounded, size: 16, color: DnkColors.danger),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              message,
+              style: const TextStyle(
+                fontFamily: 'BeVietnamPro',
+                fontSize: 12,
+                height: 1.45,
+                color: DnkColors.danger,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _GoogleUnavailableSheet extends StatelessWidget {
+  const _GoogleUnavailableSheet({required this.onUsePassword});
+
+  final VoidCallback onUsePassword;
+
+  @override
+  Widget build(BuildContext context) {
+    final bottomInset = MediaQuery.viewInsetsOf(context).bottom;
+    return Container(
+      padding: EdgeInsets.fromLTRB(22, 12, 22, 18 + bottomInset),
+      decoration: const BoxDecoration(
+        color: DnkColors.surface,
+        borderRadius: BorderRadius.vertical(top: Radius.circular(DnkRadius.xl)),
+        border: Border(top: BorderSide(color: DnkColors.border)),
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Center(
+            child: Container(
+              width: 38,
+              height: 4,
+              margin: const EdgeInsets.only(bottom: 18),
+              decoration: BoxDecoration(
+                color: DnkColors.border,
+                borderRadius: BorderRadius.circular(2),
+              ),
+            ),
+          ),
+          Row(
+            children: [
+              Container(
+                width: 44,
+                height: 44,
+                decoration: const BoxDecoration(color: Colors.white, shape: BoxShape.circle),
+                child: const Center(child: GoogleMark(size: 22)),
+              ),
+              const SizedBox(width: 12),
+              const Expanded(
+                child: Text(
+                  _kGoogleUnavailableTitle,
+                  style: TextStyle(
+                    fontFamily: 'BeVietnamPro',
+                    fontSize: 16.5,
+                    fontWeight: FontWeight.w700,
+                    color: DnkColors.textPrimary,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 14),
+          const Text(
+            _kGoogleUnavailable,
+            style: TextStyle(
+              fontFamily: 'BeVietnamPro',
+              fontSize: 13.5,
+              height: 1.6,
+              color: DnkColors.textSecondary,
+            ),
+          ),
+          const SizedBox(height: 20),
+          PrimaryButton(
+            label: 'Dùng email & mật khẩu',
+            icon: Icons.alternate_email_rounded,
+            onPressed: onUsePassword,
+          ),
+          const SizedBox(height: 4),
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(),
+            child: const Text(
+              'Để sau',
+              style: TextStyle(fontSize: 13, color: DnkColors.textTertiary),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+// ============================================================================ portal scene
+/// The animated arched window behind the logo: breathing light, slow rotating
+/// god-rays and drifting dust motes.
+///
+/// Frame and light are painted by two separate `CustomPainter`s inside nested
+/// [RepaintBoundary]s — only the light layer repaints at 60 fps, the gilded
+/// frame and the logo are painted once.
+class _PortalScene extends StatelessWidget {
+  const _PortalScene({
+    required this.width,
+    required this.anim,
+    required this.reduced,
+    required this.palette,
+  });
+
+  final double width;
+  final Animation<double> anim;
+  final bool reduced;
+  final DayPalette palette;
+
+  @override
+  Widget build(BuildContext context) {
+    final height = width * 0.82;
+    return RepaintBoundary(
+      child: SizedBox(
+        width: width,
+        height: height,
+        child: Stack(
+          alignment: Alignment.center,
+          children: [
+            Positioned.fill(child: CustomPaint(painter: const _PortalFramePainter())),
+            Positioned.fill(
+              child: RepaintBoundary(
+                child: CustomPaint(
+                  painter: _PortalLightPainter(
+                    anim: anim,
+                    reduced: reduced,
+                    glow: Color.lerp(DnkColors.goldGlow, palette.haze, 0.35)!,
+                  ),
+                ),
+              ),
+            ),
+            Align(
+              alignment: const Alignment(0, 0.14),
+              child: ArchLogo(size: width * 0.30, glow: false),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+Path _archPath(Size size, double radius, double inset, double topY, double bottomY, double cx) {
+  final springY = topY + inset + radius;
+  return Path()
+    ..moveTo(cx - radius, bottomY - inset)
+    ..lineTo(cx - radius, springY)
+    ..arcToPoint(
+      Offset(cx + radius, springY),
+      radius: Radius.circular(radius),
+      clockwise: true,
+    )
+    ..lineTo(cx + radius, bottomY - inset);
+}
+
+class _PortalFramePainter extends CustomPainter {
+  const _PortalFramePainter();
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final w = size.width;
+    final h = size.height;
+    final cx = w / 2;
+    final radius = w / 2 - 9;
+    const topY = 9.0;
+    final bottomY = h - 5;
+    final outer = _archPath(size, radius, 0, topY, bottomY, cx);
+    final inner = _archPath(size, radius - 8, 8, topY, bottomY, cx);
+    final rect = Offset.zero & size;
+
+    // warm halo around the frame
+    canvas.drawPath(
+      outer,
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 10
+        ..color = DnkColors.gold.withValues(alpha: 0.10)
+        ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 12),
+    );
+    canvas.drawPath(
+      outer,
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 3.4
+        ..color = DnkColors.goldBright.withValues(alpha: 0.14)
+        ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 5),
+    );
+
+    // gilded frame
+    canvas.drawPath(
+      outer,
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.6
+        ..strokeCap = StrokeCap.round
+        ..shader = const LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [Color(0xFFF6E3B8), DnkColors.gold, DnkColors.copper, Color(0xFF7A5222)],
+          stops: [0.0, 0.34, 0.7, 1.0],
+        ).createShader(rect),
+    );
+    canvas.drawPath(
+      inner,
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 0.9
+        ..color = const Color(0x55FFE9BE),
+    );
+
+    final springY = topY + radius;
+    canvas.drawLine(
+      Offset(cx - radius + 6, springY),
+      Offset(cx + radius - 6, springY),
+      Paint()
+        ..strokeWidth = 0.7
+        ..color = const Color(0x33FFE9BE),
+    );
+
+    // spring-line diamonds
+    for (final x in [cx - radius, cx + radius]) {
+      final diamond = Path()
+        ..moveTo(x, springY - 3.4)
+        ..lineTo(x + 3.4, springY)
+        ..lineTo(x, springY + 3.4)
+        ..lineTo(x - 3.4, springY)
+        ..close();
+      canvas.drawPath(diamond, Paint()..color = DnkColors.gold.withValues(alpha: 0.55));
+    }
+
+    // keystone
+    final keyTop = topY - 6;
+    final keyPath = Path()
+      ..moveTo(cx - 7, keyTop)
+      ..lineTo(cx + 7, keyTop)
+      ..lineTo(cx + 4.4, keyTop + 13)
+      ..lineTo(cx - 4.4, keyTop + 13)
+      ..close();
+    canvas.drawPath(
+      keyPath,
+      Paint()
+        ..shader = const LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [Color(0xFFFFF3D2), DnkColors.gold],
+        ).createShader(Rect.fromLTWH(cx - 7, keyTop, 14, 13)),
+    );
+
+    // floor threshold
+    canvas.drawLine(
+      Offset(cx - radius - 5, h - 1.5),
+      Offset(cx + radius + 5, h - 1.5),
+      Paint()
+        ..strokeWidth = 1
+        ..shader = const LinearGradient(
+          colors: [
+            Color(0x00D4A24C),
+            Color(0x88D4A24C),
+            Color(0x00D4A24C),
+          ],
+        ).createShader(Rect.fromLTWH(cx - radius - 5, 0, radius * 2 + 10, 3)),
+    );
+  }
+
+  @override
+  bool shouldRepaint(covariant _PortalFramePainter oldDelegate) => false;
+}
+
+class _Mote {
+  const _Mote({
+    required this.x,
+    required this.y,
+    required this.speed,
+    required this.radius,
+    required this.phase,
+    required this.alpha,
+  });
+
+  final double x;
+  final double y;
+  final double speed;
+  final double radius;
+  final double phase;
+  final double alpha;
+}
+
+final List<_Mote> _portalMotes = () {
+  final random = math.Random(20261026);
+  return List<_Mote>.generate(
+    20,
+    (_) => _Mote(
+      x: random.nextDouble(),
+      y: random.nextDouble(),
+      speed: 0.04 + random.nextDouble() * 0.10,
+      radius: 0.6 + random.nextDouble() * 1.5,
+      phase: random.nextDouble() * math.pi * 2,
+      alpha: 0.35 + random.nextDouble() * 0.65,
+    ),
+    growable: false,
+  );
+}();
+
+class _PortalLightPainter extends CustomPainter {
+  _PortalLightPainter({required this.anim, required this.reduced, required this.glow})
+      : super(repaint: reduced ? null : anim);
+
+  final Animation<double> anim;
+  final bool reduced;
+
+  /// Time-of-day tint for rays, motes and the floor bloom.
+  final Color glow;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final t = reduced ? 0.0 : anim.value;
+    final w = size.width;
+    final h = size.height;
+    final cx = w / 2;
+    final radius = w / 2 - 9;
+    const topY = 9.0;
+    final bottomY = h - 5;
+    final innerRadius = radius - 8;
+    final inner = _archPath(size, innerRadius, 8, topY, bottomY, cx)..close();
+    final rect = Rect.fromLTWH(cx - innerRadius, topY, innerRadius * 2, bottomY - topY);
+
+    // Breathing is ~5.5s; rays drift a full turn every 44s.
+    final breath = 0.5 + 0.5 * math.sin(t * _kTau * 4.0);
+
+    canvas.save();
+    canvas.clipPath(inner);
+
+    // deep plum interior
+    canvas.drawRect(
+      rect,
+      Paint()
+        ..shader = const LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [Color(0xFF120E1B), Color(0xFF1D1428), Color(0xFF0B0810)],
+        ).createShader(rect),
+    );
+
+    // the light pouring in
+    canvas.drawRect(
+      rect,
+      Paint()
+        ..shader = RadialGradient(
+          center: const Alignment(0, 0.42),
+          radius: 0.95,
+          colors: [
+            const Color(0xFFFFF3D0).withValues(alpha: 0.42 + 0.20 * breath),
+            DnkColors.gold.withValues(alpha: 0.16 + 0.08 * breath),
+            DnkColors.goldDeep.withValues(alpha: 0.05),
+            const Color(0x00000000),
+          ],
+          stops: const [0.0, 0.34, 0.62, 1.0],
+        ).createShader(rect),
+    );
+
+    // slowly rotating god-rays
+    canvas.save();
+    canvas.translate(cx, bottomY - 6);
+    canvas.rotate(t * _kTau * 0.5);
+    final rayRect = Rect.fromLTWH(-w * 0.6, -h * 1.25, w * 1.2, h * 1.3);
+    final rayPaint = Paint()
+      ..shader = LinearGradient(
+        begin: Alignment.bottomCenter,
+        end: Alignment.topCenter,
+        colors: [
+          glow.withValues(alpha: 0.15 + 0.05 * breath),
+          glow.withValues(alpha: 0.035),
+          const Color(0x00FFE7B0),
+        ],
+        stops: const [0.0, 0.38, 1.0],
+      ).createShader(rayRect);
+    const rayCount = 10;
+    for (var i = 0; i < rayCount; i++) {
+      canvas.save();
+      canvas.rotate(i * _kTau / rayCount);
+      final ray = Path()
+        ..moveTo(-1.5, 0)
+        ..lineTo(1.5, 0)
+        ..lineTo(w * 0.30, -h * 1.35)
+        ..lineTo(-w * 0.30, -h * 1.35)
+        ..close();
+      canvas.drawPath(ray, rayPaint);
+      canvas.restore();
+    }
+    canvas.restore();
+
+    // drifting dust motes
+    final moteLight = Paint();
+    for (final mote in _portalMotes) {
+      final normalizedY = ((mote.y - t * mote.speed) % 1.0 + 1.0) % 1.0;
+      final normalizedX =
+          ((mote.x + 0.045 * math.sin(t * _kTau * 2 + mote.phase)) % 1.0 + 1.0) % 1.0;
+      final x = cx - innerRadius + 8 + normalizedX * (innerRadius * 2 - 16);
+      final y = topY + 8 + normalizedY * (bottomY - topY - 20);
+      final twinkle = 0.5 + 0.5 * math.sin(t * _kTau * 3 + mote.phase);
+      moteLight.color = glow.withValues(alpha: 0.10 + 0.26 * twinkle * mote.alpha);
+      canvas.drawCircle(Offset(x, y), mote.radius, moteLight);
+    }
+
+    // soft floor bloom
+    canvas.drawOval(
+      Rect.fromCenter(center: Offset(cx, bottomY - 4), width: innerRadius * 1.7, height: 22),
+      Paint()
+        ..shader = RadialGradient(
+          colors: [
+            glow.withValues(alpha: 0.16 + 0.10 * breath),
+            const Color(0x00000000),
+          ],
+        ).createShader(
+          Rect.fromCenter(center: Offset(cx, bottomY - 4), width: innerRadius * 1.7, height: 22),
+        ),
+    );
+
+    // interior vignette keeps the glow centred
+    canvas.drawRect(
+      rect,
+      Paint()
+        ..shader = const RadialGradient(
+          center: Alignment(0, 0.15),
+          radius: 1.05,
+          colors: [Color(0x00000000), Color(0x8C000000)],
+          stops: [0.52, 1.0],
+        ).createShader(rect),
+    );
+    canvas.restore();
+  }
+
+  @override
+  bool shouldRepaint(covariant _PortalLightPainter oldDelegate) =>
+      oldDelegate.reduced != reduced || oldDelegate.glow != glow;
+}
+

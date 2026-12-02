@@ -1,0 +1,1083 @@
+/**
+ * Rooms & live sessions: CRUD, join/leave presence, hearts, viewers, chat
+ * history access, DJ controls and the admin force-stop path.
+ */
+import type { Db } from '../db/types.ts';
+import type { Config } from '../config.ts';
+import { DAY_MS, iso, nowMs } from '../lib/clock.ts';
+import {
+  badRequest,
+  forbidden,
+  notFound,
+  roomEnded,
+  roomFull,
+} from '../lib/errors.ts';
+import { uuid } from '../lib/ids.ts';
+import { isGhostUser } from '../lib/roles.ts';
+import {
+  flag,
+  findRoom,
+  loadRoomDto,
+  loadRoomDtos,
+  loadSeatDtos,
+  loadUserPublic,
+  type ChatMessageDto,
+  type RoomDto,
+  type RoomRow,
+  type SeatRow,
+  type SeatDto,
+  type UserPublicDto,
+  type UserRow,
+} from '../lib/shapes.ts';
+import { decodeCursor, parsePageQuery } from '../lib/validate.ts';
+import { paginateScore } from '../lib/paging.ts';
+import { presence } from '../realtime/presence.ts';
+import { forgetRoomMember, noteRoomMember } from './giftPipeline/validation.ts';
+import { emitBroadcast, emitRoom, emitRoomExcept, emitUser } from '../realtime/broadcast.ts';
+import {
+  emitLiveEnded,
+  emitLiveStarted,
+  emitLiveStale,
+  forgetRoomEnded,
+  markRoomEnded,
+  rememberRoomEnded,
+} from '../realtime/liveLifecycle.ts';
+import { createJoinMessage, createSystemMessage, listRoomMessages, recentMessages } from './chat.ts';
+import { createEphemeralMessage, ephemeralDto, pushEphemeral } from './liveChat.ts';
+import { actorOf, createNotification, followerIds } from './notifications.ts';
+import { DJ_OFFLINE_AFTER_MS, ROOM_MAX_DURATION_MS } from '../jobs/roomReaper.ts';
+
+export const ROOM_SEAT_COUNT = 3;
+
+export interface LeaderboardItem {
+  rank: number;
+  room: RoomDto;
+  score: number;
+  likeTotal: number;
+  giftDiamondTotal: number;
+}
+const LEADERBOARD_EMIT_INTERVAL_MS = 1000;
+
+export interface CreateRoomInput {
+  title: string;
+  topic?: string;
+  coverUrl?: string | null;
+  maxListeners?: number;
+  guestSeatCount?: number;
+  audioMode?: 'speech_mono' | 'dj_music_stereo';
+  tags?: string[];
+}
+
+export function getRoomRowOrThrow(db: Db, roomId: string): Promise<RoomRow> {
+  return findRoom(db, roomId).then((row) => {
+    if (!row) throw notFound('Không tìm thấy phòng');
+    return row;
+  });
+}
+
+export function assertRoomLive(row: RoomRow): void {
+  if (row.status !== 'live') throw roomEnded();
+}
+
+/**
+ * True when a room is genuinely on air right now.
+ *
+ * `status = 'live'` alone is not enough: a DJ whose app was killed leaves the row
+ * `live` with a stale heartbeat, and that "ghost" must be invisible and
+ * unenterable everywhere — the complaint was that another device could still see
+ * and enter the room after the host had ended it. The public list already applied
+ * the heartbeat cutoff; this is the same rule for the single-room paths
+ * (`GET /rooms/:id`, join, and the socket layer), so the whole API agrees.
+ *
+ * A row loaded by a query that does not select `dj_heartbeat_at` passes: absent
+ * means "not checked", and only the *callers that loaded the full row* can decide.
+ */
+export function isRoomOnAir(row: RoomRow, viewerId?: string | null): boolean {
+  if (row.status !== 'live') return false;
+  // The DJ arriving *is* the proof of liveness — their join re-stamps the
+  // heartbeat. Refusing them would strand a room they were never able to end.
+  if (viewerId && row.dj_id === viewerId) return true;
+  if (row.dj_heartbeat_at === undefined) return true;
+  if (row.dj_heartbeat_at === null) return false;
+  return Number(row.dj_heartbeat_at) >= nowMs() - DJ_OFFLINE_AFTER_MS;
+}
+
+/** Rejects an ended *or abandoned* room with the same 410 the client already maps. */
+export function assertRoomOnAir(row: RoomRow, viewerId?: string | null): void {
+  if (!isRoomOnAir(row, viewerId)) throw roomEnded();
+}
+
+export function isRoomDJ(row: RoomRow, user: { id: string } | null | undefined): boolean {
+  return Boolean(user && row.dj_id === user.id);
+}
+
+export async function assertRoomDJ(db: Db, roomId: string, user: { id: string }): Promise<RoomRow> {
+  const row = await getRoomRowOrThrow(db, roomId);
+  if (row.dj_id !== user.id) throw forbidden('Chỉ DJ của phòng mới có thể thực hiện thao tác này');
+  return row;
+}
+
+// ---------------------------------------------------------------------------
+// Broadcast helpers
+// ---------------------------------------------------------------------------
+
+let leaderboardTimer: NodeJS.Timeout | null = null;
+
+function scheduleLeaderboardBroadcast(db: Db): void {
+  if (leaderboardTimer) return;
+  const timer = setTimeout(() => {
+    leaderboardTimer = null;
+    void leaderboard(db, { period: 'live', limit: 10 })
+      .then(({ items }) => emitBroadcast('leaderboard:update', { items }))
+      .catch(() => undefined);
+  }, LEADERBOARD_EMIT_INTERVAL_MS);
+  timer.unref?.();
+  leaderboardTimer = timer;
+}
+
+export async function emitSeatUpdate(
+  db: Db,
+  roomId: string,
+  reason: string,
+  actorId: string | null,
+  viewerId?: string | null,
+): Promise<SeatDto[]> {
+  const seats = await loadSeatDtos(db, roomId, viewerId);
+  emitRoom(roomId, 'seat:update', { roomId, seats, reason, actorId });
+  // v3.4.0 — a compact `room:toast` alongside the full seat payload so the client
+  // can show "X đã lên ghế" without diffing two seat arrays. The reason strings
+  // are the seat-service vocabulary (`request`/`accept`/`invite`/`leave`/`remove`).
+  if (actorId) {
+    void announceSeatToast(db, roomId, reason, actorId);
+  }
+  return seats;
+}
+
+/** Maps a seat-update reason to the matching toast kind, if any. */
+async function announceSeatToast(db: Db, roomId: string, reason: string, actorId: string): Promise<void> {
+  // The seat service emits: `request` (asked for a seat), `accept` (DJ accepted,
+  // so the user is now on the seat), `leave`, `remove`, `mic` (mute toggle).
+  // `request` must NOT announce "lên ghế" — the user is still waiting.
+  let kind: 'seat_join' | 'seat_leave' | 'mic_on' | 'mic_off' | null = null;
+  if (reason === 'accept') kind = 'seat_join';
+  else if (reason === 'leave' || reason === 'remove') kind = 'seat_leave';
+  if (!kind && reason === 'mic') {
+    // Which way the mic went is only knowable from the seat row, so read it.
+    const seat = await db.one<{ mic_muted: number | null }>(
+      "SELECT mic_muted FROM seats WHERE room_id = ? AND user_id = ? AND state = 'occupied'",
+      [roomId, actorId],
+    );
+    if (seat) kind = flag(seat.mic_muted) ? 'mic_off' : 'mic_on';
+  }
+  if (!kind) return;
+  try {
+    const row = await db.one<{ display_name: string | null; username: string }>(
+      'SELECT display_name, username FROM users WHERE id = ?',
+      [actorId],
+    );
+    if (!row) return;
+    emitRoom(roomId, 'room:toast', {
+      roomId,
+      kind,
+      userId: actorId,
+      displayName: row.display_name ?? row.username,
+      serverTimeMs: nowMs(),
+    });
+  } catch {
+    // A toast must never fail a seat operation.
+  }
+}
+
+/** Authoritative RTC mesh membership: every visible viewer + speaker role + live mic state. */
+export async function emitRtcPeers(db: Db, roomId: string): Promise<void> {
+  const entries = presence.entries(roomId);
+  const [seatRows, room] = await Promise.all([
+    db.all<SeatRow>("SELECT * FROM seats WHERE room_id = ? AND state = 'occupied'", [roomId]),
+    db.one<{ dj_id: string | null }>('SELECT dj_id FROM rooms WHERE id = ?', [roomId]),
+  ]);
+  const djId = room?.dj_id ?? null;
+  const seatByUser = new Map<string, SeatRow>();
+  for (const seat of seatRows) {
+    if (seat.user_id) seatByUser.set(seat.user_id, seat);
+  }
+
+  const resolvePeer = (userId: string) => {
+    const isDj = djId !== null && userId === djId;
+    const seat = seatByUser.get(userId);
+    const role: 'dj' | 'speaker' | 'listener' = isDj ? 'dj' : seat ? 'speaker' : 'listener';
+    const isSpeaker = role === 'dj' || role === 'speaker';
+    const live = presence.getLiveMic(roomId, userId);
+
+    let micOn = false;
+    if (role === 'dj') {
+      // DJ defaults to live mic unless they explicitly announced muted.
+      micOn = live.micOn === null ? true : live.micOn;
+    } else if (seat) {
+      const dbBlocked = flag(seat.mic_muted) || flag(seat.host_muted);
+      if (dbBlocked) {
+        micOn = false;
+      } else {
+        // Authoritative live hardware mic state if announced; fall back to DB seat state
+        // for REST-only callers or before the first `rtc:announce` lands.
+        micOn = live.micOn === null ? true : live.micOn;
+      }
+    }
+
+    return {
+      userId,
+      micOn,
+      role,
+      isSpeaker,
+      micSeq: live.micSeq,
+    };
+  };
+
+  const peers = entries.map((entry) => resolvePeer(entry.userId));
+
+  // The DJ is the audio source of the room, so they must always belong to the
+  // RTC mesh even when the presence projection hides them (ghost mode, or the
+  // `hidden` flag that keeps the DJ out of the listener count). Ghost mode is
+  // about not appearing in viewer lists - not about disappearing from the
+  // broadcast: without this the other side never negotiates with the DJ and
+  // every listener stays silent on a `new` peer connection.
+  if (djId && presence.isPresent(roomId, djId) && !peers.some((peer) => peer.userId === djId)) {
+    peers.push(resolvePeer(djId));
+  }
+
+  if (peers.length === 0) return;
+  emitRoom(roomId, 'rtc:peers', { roomId, peers });
+}
+
+// ---------------------------------------------------------------------------
+// Presence join/leave (shared by REST join and WS room:join)
+// ---------------------------------------------------------------------------
+
+export interface AnnounceResult {
+  ghost: boolean;
+  hidden: boolean;
+  added: boolean;
+  count: number;
+  message: ChatMessageDto | null;
+}
+
+export async function announcePresenceJoin(
+  db: Db,
+  room: RoomRow,
+  user: UserRow,
+  opts: { socketId?: string } = {},
+): Promise<AnnounceResult> {
+  const ghost = isGhostUser(user);
+  const hidden = room.dj_id === user.id;
+  const delta = presence.add(room.id, user.id, { ghost, hidden });
+  // The gift pipeline reads this mirror before it charges anything: a gift to
+  // somebody who is not in the room is rejected in BƯỚC 0, before a lock is
+  // taken. Kept in step here rather than in the socket handler so the REST join
+  // path fills it too.
+  noteRoomMember(room.id, user.id);
+  // A DJ appearing in their own room is the strongest possible proof of life:
+  // stamp the heartbeat so the reaper and the room list both see them as online.
+  if (hidden) await touchDjHeartbeat(db, room.id, user.id);
+  // Keep the real peak listener count for the room history (additive column).
+  if (delta.count > 0) {
+    await db.run('UPDATE rooms SET peak_listeners = ? WHERE id = ? AND peak_listeners < ?', [
+      delta.count,
+      room.id,
+      delta.count,
+    ]);
+  }
+  let message: ChatMessageDto | null = null;
+  // Only DJ/superadmin can turn this off (PATCH /rooms/:id/notice). When off,
+  // the room stays quiet: no "X joined" chat line and no viewer_join toast.
+  const announceJoin = (room as RoomRow & { announce_join?: number | boolean }).announce_join;
+  const quiet = announceJoin === 0 || announceJoin === false;
+  if (delta.added && !ghost && !hidden && room.status === 'live' && !quiet) {
+    const publicUser = await loadUserPublic(db, user.id);
+    // v3.4.0 — the join line is live chat, so it is ephemeral too. It used to be
+    // persisted, which had two bad consequences: a joiner reopening the room saw
+    // "X joined" lines from people who had left hours ago, and those rows were
+    // the only thing keeping the (now removed) history endpoint alive. It is
+    // built in memory and broadcast once.
+    const joinRow = createEphemeralMessage({ roomId: room.id, userId: user.id, type: 'join' });
+    pushEphemeral(room.id, joinRow);
+    message = ephemeralDto(joinRow, {
+      id: publicUser.id,
+      username: publicUser.username,
+      displayName: publicUser.displayName,
+      avatarUrl: publicUser.avatarUrl,
+    }, new Map(), null);
+    const except = opts.socketId ? [opts.socketId] : [];
+    emitRoomExcept(room.id, except, 'room:viewer_join', {
+      roomId: room.id,
+      user: publicUser,
+      count: delta.count,
+      ghost: false,
+    });
+    if (message) emitRoomExcept(room.id, except, 'chat:message', { message });
+  }
+  // Any new presence can change the mesh (the DJ may be the one joining), so
+  // refresh even for ghost/hidden entries; the projection itself stays hidden.
+  if (delta.added) await emitRtcPeers(db, room.id);
+  return { ghost, hidden, added: delta.added, count: delta.count, message };
+}
+
+// ---------------------------------------------------------------------------
+// DJ heartbeat (v3.4.0 — abandoned-room detection)
+// ---------------------------------------------------------------------------
+
+/** How often the heartbeat may be written for one room. */
+export const DJ_HEARTBEAT_THROTTLE_MS = 30_000;
+
+/**
+ * Records that [userId] is really present in [roomId] **if** they are the DJ.
+ *
+ * Called from every path that proves liveness (presence join, `rtc:announce`,
+ * mic toggles). Throttled to one write per 30 s so a chatty client cannot turn a
+ * heartbeat into a write storm: the room is considered alive for 2 minutes, so a
+ * 30 s granularity has four chances to land before the reaper would act.
+ *
+ * A non-DJ caller is a no-op — listeners joining must not keep an abandoned room
+ * alive.
+ */
+export async function touchDjHeartbeat(db: Db, roomId: string, userId: string): Promise<void> {
+  const now = nowMs();
+  try {
+    await db.run(
+      `UPDATE rooms SET dj_heartbeat_at = ?
+        WHERE id = ? AND dj_id = ? AND status = 'live'
+          AND (dj_heartbeat_at IS NULL OR dj_heartbeat_at < ?)`,
+      [now, roomId, userId, now - DJ_HEARTBEAT_THROTTLE_MS],
+    );
+  } catch {
+    // Liveness bookkeeping must never break joining a room.
+  }
+}
+
+/**
+ * Re-stamps the heartbeat of every live room whose DJ is still connected.
+ *
+ * The heartbeat used to be written only on join and on `rtc:announce`, which
+ * happens when the mesh is (re)built — not when a DJ simply sits in a quiet room
+ * between tracks. A calm show could therefore cross the two-minute window and be
+ * hidden from lists, then reaped, while its host was still on air. Presence is
+ * the ground truth that the DJ's socket is up, so anything present gets stamped;
+ * a DJ whose app is gone is not present and is left to expire.
+ *
+ * Writes stay cheap: `touchDjHeartbeat` drops anything inside its 30 s throttle,
+ * and with the ticker at 10 s that is at most two writes per room per minute.
+ */
+export async function refreshPresentDjHeartbeats(db: Db): Promise<void> {
+  try {
+    const live = await db.all<{ id: string; dj_id: string }>(
+      "SELECT id, dj_id FROM rooms WHERE status = 'live'",
+    );
+    for (const room of live) {
+      if (!presence.isPresent(room.id, room.dj_id)) continue;
+      // Presence entries have their own 15-minute TTL, so a DJ who is simply
+      // listening gets swept even though their socket is still joined — and then
+      // the room dies out from under them. Keeping the entry fresh here is the
+      // same act as the heartbeat: the socket proves they are still there.
+      presence.touch(room.id, room.dj_id);
+      await touchDjHeartbeat(db, room.id, room.dj_id);
+    }
+  } catch {
+    // Liveness bookkeeping must never break the presence ticker.
+  }
+}
+
+/**
+ * Grace period granted to a DJ whose last socket just died before the room row
+ * is ended for good.
+ *
+ * A phone switching Wi-Fi → 4G, a laptop sleeping for a moment, or the OS
+ * suspending a backgrounded app kills the socket and opens a new one a few
+ * seconds later. Ending the room on the spot would punish that; waiting the full
+ * 2 minutes leaves a dead room in the lobby long after the app is gone, which is
+ * the complaint this exists to fix.
+ *
+ * The two halves are deliberately separate:
+ *
+ *  * **visibility** — the room leaves every list the instant the stamp is
+ *    backdated below [DJ_OFFLINE_AFTER_MS], so nobody sees a room whose host is
+ *    gone;
+ *  * **existence** — the row survives [DJ_SOCKET_GRACE_MS] longer so the DJ can
+ *    come back and keep the same room.
+ *
+ * That split is what makes a handover survivable *and* the lobby honest. Ending
+ * the row immediately would kill a show on a 3-second dead spot; leaving it in
+ * the list would repeat the bug.
+ */
+export const DJ_SOCKET_GRACE_MS = 45_000;
+
+/** How long a dead-DJ room may stay `live` before the reaper ends the row. */
+export const DJ_ROW_EXPIRY_MS = DJ_OFFLINE_AFTER_MS + DJ_SOCKET_GRACE_MS;
+
+/**
+ * Called when the DJ's **last** socket disconnects.
+ *
+ * Backdates `dj_heartbeat_at` *below the list cutoff* so the room leaves every
+ * lobby, Discover rail and leaderboard in the same breath, while the row itself
+ * stays `live` for [DJ_SOCKET_GRACE_MS]. If the DJ comes back before that, their
+ * next join / rtc announce re-stamps the heartbeat (the backdated value is far
+ * past the 30 s throttle) and the room reappears exactly where it was.
+ *
+ * The stamp is written to the cutoff rather than to "cutoff minus grace" on
+ * purpose: `listRooms` hides a room on `dj_heartbeat_at < now - DJ_OFFLINE_AFTER_MS`
+ * with a strict comparison, so the value has to be *at or below* the cutoff to be
+ * excluded on the very next read.
+ *
+ * No timer and no extra state: the timestamp alone encodes the deadline, so a
+ * server restart cannot strand a pending job.
+ */
+export async function backdateDjHeartbeatOnGone(db: Db, roomId: string, djId: string): Promise<void> {
+  const now = nowMs();
+  const hiddenAt = now - DJ_OFFLINE_AFTER_MS;
+  let rowsChanged = 0;
+  try {
+    const result = await db.run(
+      `UPDATE rooms SET dj_heartbeat_at = ?
+        WHERE id = ? AND dj_id = ? AND status = 'live'
+          AND (dj_heartbeat_at IS NULL OR dj_heartbeat_at > ?)`,
+      [hiddenAt, roomId, djId, hiddenAt],
+    );
+    rowsChanged = result.changes;
+  } catch {
+    // Best effort — the reaper's own sweep still cleans this up.
+  }
+  // Tell every client the room just left the lobby **now**, not 60 s from now when
+  // the reaper happens to sweep. Without this the room stayed on Home until the
+  // next reaper tick — which is the "tắt live nó vẫn hiện" symptom. Only emitted
+  // when the backdate actually applied, so a second dead socket for the same DJ
+  // cannot spam the bus.
+  if (rowsChanged > 0) {
+    emitLiveStale({ roomId, djId });
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Room lifecycle
+// ---------------------------------------------------------------------------
+
+async function endRoomInternal(
+  db: Db,
+  row: RoomRow,
+  reason: 'dj_ended' | 'admin_stop' | 'timeout',
+  stoppedByAdmin: boolean,
+  message?: string,
+): Promise<number> {
+  const now = nowMs();
+  const result = await db.run(
+    "UPDATE rooms SET status = 'ended', ended_at = ?, end_reason = ? WHERE id = ? AND status = 'live'",
+    [now, reason, row.id],
+  );
+  if (result.changes === 0) {
+    const fresh = await findRoom(db, row.id);
+    // Even the no-op path must make sure the in-memory mirror agrees, otherwise a
+    // room ended by another process (or by the reaper) would stay "live" here and
+    // a later DTO read would lie for as long as this process lives.
+    markRoomEnded(row.id);
+    return fresh?.ended_at ?? now;
+  }
+  presence.clear(row.id);
+  const endMessage =
+    message ??
+    (reason === 'admin_stop'
+      ? 'Phòng đã bị dừng bởi ban quản trị'
+      : reason === 'timeout'
+        ? 'Phòng đã tự động kết thúc'
+        : 'DJ đã kết thúc phòng');
+
+  // The single fan-out that reaches every surface. `emitLiveEnded` broadcasts
+  // `live:state` + `user:live` + `rooms:changed` to EVERY socket (so the lobby,
+  // profile badges, Discover and the mini-player all learn at once) and keeps the
+  // two targeted `room:ended` events the room screen and host screen already use.
+  emitLiveEnded({
+    roomId: row.id,
+    djId: row.dj_id,
+    reason,
+    endedAtMs: now,
+    message: endMessage,
+    stoppedByAdmin,
+  });
+  // Remember it locally for a short window so a `userStats` read that races the
+  // UPDATE cannot re-publish `isLive: true` for this room (see shapes.ts).
+  rememberRoomEnded(row.id);
+
+  // Followers' *notification rails* (not just their sockets) still want the
+  // richer event on their personal channel; `emitLiveEnded` already sent the
+  // bare `room:ended` there, so this covers the historical per-follower fan-out
+  // that older clients may still key off.
+  for (const followerId of await followerIds(db, row.dj_id)) {
+    emitUser(followerId, 'room:ended', { roomId: row.id, reason, stoppedByAdmin, message: endMessage });
+  }
+  const fresh = await findRoom(db, row.id);
+  if (fresh) emitRoom(row.id, 'room:update', { room: await loadRoomDto(db, fresh) });
+  scheduleLeaderboardBroadcast(db);
+  return now;
+}
+
+/** Notify every follower that the DJ just went live (`room_live` + `room:started`). */
+async function fanOutRoomStarted(db: Db, user: UserRow, room: RoomDto): Promise<void> {
+  // Global "the lobby changed" + the authoritative `live:state true` + the DJ's
+  // identity flip. `emitLiveStarted` replaces the bare `rooms:changed` this used
+  // to send, so a device that is not a follower and not in the room still learns
+  // the room exists (Discover, ranking, another device on the same account).
+  emitLiveStarted({ roomId: room.id, djId: user.id, dj: actorOf(user), title: room.title });
+  const followers = await followerIds(db, user.id);
+  if (followers.length === 0) return;
+  const actor = actorOf(user);
+
+  // 0-delay Socket.IO fan-out FIRST (pure in-memory emit before DB persistence)
+  // so 50..1,000+ followers receive the live alert instantaneously with <10ms jitter.
+  for (const followerId of followers) {
+    emitUser(followerId, 'room:started', { roomId: room.id, room, dj: actor });
+  }
+
+  // Persist notification rows in bounded parallel batches so inbox history stays
+  // complete without blocking realtime broadcast.
+  const CHUNK = 25;
+  for (let i = 0; i < followers.length; i += CHUNK) {
+    const slice = followers.slice(i, i + CHUNK);
+    await Promise.all(
+      slice.map((followerId) =>
+        createNotification(db, {
+          userId: followerId,
+          type: 'room_live',
+          title: `${actor.displayName} đang phát sóng`,
+          body: room.title,
+          data: { roomId: room.id, roomTitle: room.title, djId: user.id },
+          actor,
+        }),
+      ),
+    );
+  }
+}
+
+export async function createRoom(db: Db, user: UserRow, input: CreateRoomInput): Promise<RoomDto> {  const title = (input.title ?? '').trim();
+  if (title.length < 1 || title.length > 80) throw badRequest('Tiêu đề phòng phải từ 1-80 ký tự');
+  const topic = (input.topic ?? '').trim().slice(0, 60);
+  const coverUrl = input.coverUrl ? String(input.coverUrl).slice(0, 500) : null;
+  let maxListeners = Number.isFinite(input.maxListeners) ? Math.floor(input.maxListeners as number) : 100;
+  maxListeners = Math.min(10_000, Math.max(2, maxListeners));
+  const tags = (input.tags ?? [])
+    .filter((tag): tag is string => typeof tag === 'string')
+    .map((tag) => tag.trim().toLowerCase())
+    .filter((tag) => tag.length > 0 && tag.length <= 24)
+    .slice(0, 5);
+  const now = nowMs();
+  const roomId = uuid();
+
+  // One live room per DJ: creating a new room ends the previous one.
+  const previous = await db.all<RoomRow>("SELECT * FROM rooms WHERE dj_id = ? AND status = 'live'", [user.id]);
+  for (const old of previous) {
+    await endRoomInternal(db, old, 'dj_ended', false, 'DJ đã mở phòng mới');
+  }
+
+  const seatCount = Number.isFinite(input.guestSeatCount)
+    ? Math.min(8, Math.max(3, Math.floor(input.guestSeatCount as number)))
+    : ROOM_SEAT_COUNT;
+  const audioMode = input.audioMode === 'dj_music_stereo' ? 'dj_music_stereo' : 'speech_mono';
+
+  await db.tx(async (tx) => {
+    await tx.run(
+      `INSERT INTO rooms (id, dj_id, title, topic, cover_url, status, max_listeners, like_total, gift_diamond_total,
+        score, tags, guest_seat_count, audio_mode, started_at, ended_at, end_reason, created_at, dj_heartbeat_at)
+       VALUES (?, ?, ?, ?, ?, 'live', ?, 0, 0, 0, ?, ?, ?, ?, NULL, NULL, ?, ?)`,
+      [roomId, user.id, title, topic, coverUrl, maxListeners, JSON.stringify(tags), seatCount, audioMode, now, now, now],
+    );
+    for (let index = 0; index < seatCount; index += 1) {
+      await tx.run(
+        "INSERT INTO seats (room_id, seat_index, state, user_id, mic_muted, updated_at) VALUES (?, ?, 'empty', NULL, 0, ?)",
+        [roomId, index, now],
+      );
+    }
+  });
+
+  const row = await getRoomRowOrThrow(db, roomId);
+  const room = await loadRoomDto(db, row, user.id);
+  // A DJ reopening after a prior room was ended on this same id (rare, but a
+  // retried create can reuse an id in a test) must not stay blacklisted.
+  forgetRoomEnded(roomId);
+  scheduleLeaderboardBroadcast(db);
+  await fanOutRoomStarted(db, user, room);
+  return room;
+}
+
+/**
+ * Unix-ms deadline at which a live room is force-ended by the reaper.
+ *
+ * Exposed so the room DTO/UI can show a countdown ("còn 4:12") instead of the
+ * room silently disappearing at the 5-hour mark. `started_at` is the anchor, and
+ * `ROOM_MAX_DURATION_MS` is the single source of truth for the cap.
+ */
+export function roomExpiresAtMs(startedAtMs: number | null | undefined): number | null {
+  if (!startedAtMs) return null;
+  return Number(startedAtMs) + ROOM_MAX_DURATION_MS;
+}
+
+/**
+ * Room detail.
+ *
+ * An ended room is still readable — the recap sheet and the "phòng đã kết thúc"
+ * screen need its final numbers — but an *abandoned* one (status live, heartbeat
+ * stale) is answered with the same 410 as joining it. Otherwise a stale card on
+ * another device could still be opened and would look like a running show.
+ *
+ * The DJ is exempt: their own app may legitimately read the detail while the
+ * heartbeat is being re-established after a network flap.
+ */
+export async function getRoom(db: Db, roomId: string, viewer: UserRow | null): Promise<RoomDto & { viewerCount: number; isGhostViewer: boolean }> {
+  const row = await getRoomRowOrThrow(db, roomId);
+  // An *ended* room stays readable (the recap needs its final numbers). An
+  // abandoned one — row still `live`, heartbeat stale — is treated exactly like
+  // ended, otherwise a stale card on another device could still be opened and
+  // would look like a running show.
+  if (row.status === 'live' && !isRoomOnAir(row, viewer?.id)) throw roomEnded();
+  const dto = await loadRoomDto(db, row, viewer?.id);
+  return {
+    ...dto,
+    viewerCount: dto.listenerCount,
+    isGhostViewer: Boolean(viewer && isGhostUser(viewer)),
+  };
+}
+
+async function assertJoinable(db: Db, row: RoomRow, user: UserRow): Promise<void> {
+  // Live *and* heartbeating: a room whose DJ's app is gone must not be enterable,
+  // even though its row still says `live` until the reaper gets to it. The DJ
+  // themselves is exempt — coming back is what re-stamps the heartbeat.
+  assertRoomOnAir(row, user.id);
+  const banned = await db.one('SELECT 1 AS x FROM role_bans WHERE room_id = ? AND user_id = ?', [row.id, user.id]);
+  if (banned) throw forbidden('Bạn đã bị chặn khỏi phòng này');
+  if (isGhostUser(user) || row.dj_id === user.id) return;
+  if (presence.isPresent(row.id, user.id)) return;
+  if (presence.count(row.id) >= Number(row.max_listeners)) {
+    const seated = await db.one(
+      "SELECT 1 AS x FROM seats WHERE room_id = ? AND user_id = ? AND state = 'occupied'",
+      [row.id, user.id],
+    );
+    if (!seated) throw roomFull();
+  }
+}
+
+export interface JoinRoomResult {
+  room: RoomDto;
+  messages: ChatMessageDto[];
+  serverTimeMs: number;
+  liveEdge: { startedAtMs: number };
+}
+
+export async function joinRoom(db: Db, config: Config, user: UserRow, roomId: string): Promise<JoinRoomResult> {
+  const row = await getRoomRowOrThrow(db, roomId);
+  await assertJoinable(db, row, user);
+  const announced = await announcePresenceJoin(db, row, user);
+  const room = await loadRoomDto(db, row, user.id);
+  // v3.4.0 — the join response carries only the joiner's own join line, never
+  // history. That keeps the REST join path consistent with the socket snapshot
+  // (`emitSnapshot` sends `messages: []`): someone who walks in starts with an
+  // empty chat, and someone who leaves and returns sees nothing from before.
+  const messages: ChatMessageDto[] = announced.message ? [announced.message] : [];
+  void config;
+  return {
+    room,
+    messages,
+    serverTimeMs: nowMs(),
+    liveEdge: { startedAtMs: Number(row.started_at) },
+  };
+}
+
+/**
+ * A user leaving a room.
+ *
+ * For a listener this is presence bookkeeping only: seats are freed and the
+ * viewer count drops.
+ *
+ * For the **DJ** it also ends the show. That is the fix for "ấn dấu X thì mất
+ * trạng thái đang live nhưng danh sách phòng chờ vẫn hiện": `leaveRoom` used to
+ * clear presence and the socket's room set while never touching the `rooms` row,
+ * so the room kept its freshly stamped heartbeat and stayed in every lobby for
+ * the full two-minute window. Leaving *is* stopping for a host — they cannot
+ * broadcast from outside the room — so the row is ended here, in the same call,
+ * and nowhere else.
+ *
+ * Collapsing the host screen is a different path (`LiveRoomPage` always goes
+ * through `miniPlayer.leaveRoom()`, which keeps the session attached and does
+ * not leave the room), so a host who minimises to the floating bar is untouched
+ * and stays on air.
+ */
+export async function leaveRoom(db: Db, user: UserRow, roomId: string): Promise<{ ok: true }> {
+  const row = await findRoom(db, roomId);
+  if (!row) return { ok: true };
+  const ghost = isGhostUser(user);
+  const isDj = row.dj_id === user.id;
+  // Free any occupied or requested seat held by this user.
+  const seat = await db.one<SeatRow>(
+    "SELECT * FROM seats WHERE room_id = ? AND user_id = ? AND state IN ('occupied', 'requested')",
+    [roomId, user.id],
+  );
+  if (seat) {
+    await db.run(
+      "UPDATE seats SET state = 'empty', user_id = NULL, mic_muted = 0, host_muted = 0, updated_at = ? WHERE room_id = ? AND seat_index = ?",
+      [nowMs(), roomId, seat.seat_index],
+    );
+    await emitSeatUpdate(db, roomId, seat.state === 'occupied' ? 'leave' : 'cancel', user.id);
+  }
+  const delta = presence.remove(roomId, user.id);
+  forgetRoomMember(roomId, user.id);
+  if (delta.removed && !ghost) {
+    emitRoom(roomId, 'room:viewer_leave', { roomId, userId: user.id, count: delta.count });
+  }
+  if (delta.removed || seat) {
+    await emitRtcPeers(db, roomId);
+  }
+  // The host walking out ends the show. `endRoomInternal` owns the guard against
+  // a double end (its UPDATE is conditional on `status = 'live'`) and the single
+  // global fan-out that every lobby, profile badge and mini-player listens to.
+  if (isDj && row.status === 'live') {
+    await endRoomInternal(db, row, 'dj_ended', false, 'DJ đã rời phòng');
+  }
+  return { ok: true };
+}
+
+export async function endRoom(db: Db, user: UserRow, roomId: string, reason?: string): Promise<{ ok: true }> {
+  const row = await getRoomRowOrThrow(db, roomId);
+  if (row.dj_id !== user.id) throw forbidden('Chỉ DJ của phòng mới có thể kết thúc phòng');
+  if (row.status !== 'live') return { ok: true };
+  await endRoomInternal(db, row, 'dj_ended', false, reason);
+  return { ok: true };
+}
+
+/** Admin "Force stop stream" — immediate, idempotent, warns the DJ. */
+export async function adminStopRoom(
+  db: Db,
+  admin: UserRow,
+  roomId: string,
+  reason: string,
+): Promise<{ ok: true; stoppedAt: string }> {
+  const row = await getRoomRowOrThrow(db, roomId);
+  if (row.status !== 'live') {
+    return { ok: true, stoppedAt: iso(row.ended_at ?? nowMs()) as string };
+  }
+  const stopReason = reason.trim() || 'Vi phạm quy định cộng đồng';
+  const systemMessage = await createSystemMessage(
+    db,
+    roomId,
+    'Phòng đang được ban quản trị kiểm duyệt và sẽ dừng lại.',
+  );
+  emitRoom(roomId, 'chat:message', { message: systemMessage });
+
+  const stoppedAt = await endRoomInternal(db, row, 'admin_stop', true, stopReason);
+
+  emitRoom(roomId, 'admin:force_stop', {
+    roomId,
+    reason: stopReason,
+    by: { id: admin.id, username: admin.username, displayName: admin.display_name },
+  });
+  const djPublic = await loadUserPublic(db, row.dj_id);
+  emitUser(row.dj_id, 'admin:warning', { message: stopReason, roomId, at: iso(stoppedAt) });
+  await createNotification(db, {
+    userId: row.dj_id,
+    type: 'warning',
+    title: 'Phòng của bạn đã bị dừng bởi ban quản trị',
+    body: stopReason,
+    data: { roomId, reason: stopReason, by: admin.username },
+    actor: actorOf(admin),
+  });
+  void djPublic;
+  return { ok: true, stoppedAt: iso(stoppedAt) as string };
+}
+
+// ---------------------------------------------------------------------------
+// Moderation (DJ)
+// ---------------------------------------------------------------------------
+
+export async function kickFromRoom(
+  db: Db,
+  dj: UserRow,
+  roomId: string,
+  input: { userId: string; ban?: boolean; reason?: string },
+): Promise<{ ok: true }> {
+  const row = await getRoomRowOrThrow(db, roomId);
+  if (row.dj_id !== dj.id) throw forbidden('Chỉ DJ của phòng mới có thể mời người khác ra khỏi phòng');
+  if (input.userId === row.dj_id) throw badRequest('Không thể mời DJ ra khỏi phòng');
+  const target = await db.one<UserRow>('SELECT * FROM users WHERE id = ?', [input.userId]);
+  if (!target) throw notFound('Không tìm thấy người dùng');
+  if (input.ban) {
+    await db.run(
+      'INSERT INTO role_bans (room_id, user_id, reason, created_at) VALUES (?, ?, ?, ?) ON CONFLICT (room_id, user_id) DO NOTHING',
+      [roomId, input.userId, input.reason ?? null, nowMs()],
+    );
+  }
+  const seat = await db.one<SeatRow>('SELECT * FROM seats WHERE room_id = ? AND user_id = ?', [roomId, input.userId]);
+  if (seat && (seat.state === 'occupied' || seat.state === 'requested')) {
+    await db.run(
+      "UPDATE seats SET state = 'empty', user_id = NULL, mic_muted = 0, host_muted = 0, updated_at = ? WHERE room_id = ? AND seat_index = ?",
+      [nowMs(), roomId, seat.seat_index],
+    );
+    await emitSeatUpdate(db, roomId, seat.state === 'occupied' ? 'remove' : 'cancel', input.userId);
+  }
+  const delta = presence.remove(roomId, input.userId);
+  if (delta.removed) {
+    emitRoom(roomId, 'room:viewer_leave', { roomId, userId: input.userId, count: delta.count });
+    await emitRtcPeers(db, roomId);
+  }
+  emitUser(input.userId, 'room:kicked', { roomId, reason: input.reason ?? null, by: { id: dj.id, username: dj.username } });
+  return { ok: true };
+}
+
+export async function muteUserInRoom(
+  db: Db,
+  dj: UserRow,
+  roomId: string,
+  input: { userId: string; muted: boolean },
+): Promise<{ ok: true }> {
+  const row = await getRoomRowOrThrow(db, roomId);
+  if (row.dj_id !== dj.id) throw forbidden('Chỉ DJ của phòng mới có thể tắt tiếng');
+  const target = await db.one('SELECT id FROM users WHERE id = ?', [input.userId]);
+  if (!target) throw notFound('Không tìm thấy người dùng');
+  if (input.muted) {
+    await db.run(
+      'INSERT INTO room_mutes (room_id, user_id, muted_by, created_at) VALUES (?, ?, ?, ?) ON CONFLICT (room_id, user_id) DO NOTHING',
+      [roomId, input.userId, dj.id, nowMs()],
+    );
+  } else {
+    await db.run('DELETE FROM room_mutes WHERE room_id = ? AND user_id = ?', [roomId, input.userId]);
+  }
+  const seat = await db.one<SeatRow>("SELECT * FROM seats WHERE room_id = ? AND user_id = ? AND state = 'occupied'", [
+    roomId,
+    input.userId,
+  ]);
+  if (seat) {
+    await db.run('UPDATE seats SET mic_muted = ?, updated_at = ? WHERE room_id = ? AND seat_index = ?', [
+      input.muted ? 1 : 0,
+      nowMs(),
+      roomId,
+      seat.seat_index,
+    ]);
+    presence.setLiveMic(roomId, input.userId, !input.muted);
+    await emitSeatUpdate(db, roomId, 'mic', input.userId);
+    await emitRtcPeers(db, roomId);
+  }
+  emitUser(input.userId, 'admin:warning', {
+    message: input.muted ? 'Bạn đã bị tắt tiếng bởi DJ' : 'Bạn đã được bật tiếng trở lại',
+    roomId,
+    at: iso(nowMs()),
+  });
+  return { ok: true };
+}
+
+/// Admin/DJ-only: turn the "X joined" announcements on or off for one room.
+/// Ordinary viewers cannot change it; the socket layer simply stops emitting
+/// `room:viewer_join` and the join chat line when it is off.
+export async function setRoomJoinNotice(
+  db: Db,
+  user: UserRow,
+  roomId: string,
+  enabled: boolean,
+): Promise<{ ok: true; announceJoin: boolean }> {
+  const row = await getRoomRowOrThrow(db, roomId);
+  const isAdmin = user.role === 'superadmin' || user.role === 'admin';
+  if (row.dj_id !== user.id && !isAdmin) {
+    throw forbidden('Chỉ DJ hoặc quản trị viên mới đổi được thông báo tham gia');
+  }
+  await db.run('UPDATE rooms SET announce_join = ? WHERE id = ?', [enabled ? 1 : 0, roomId]);
+  emitRoom(roomId, 'room:notice_setting', { roomId, announceJoin: enabled });
+  return { ok: true, announceJoin: enabled };
+}
+
+// ---------------------------------------------------------------------------
+// Hearts, viewers, chat history
+// ---------------------------------------------------------------------------
+
+export async function sendHearts(
+  db: Db,
+  user: UserRow,
+  roomId: string,
+  count: number,
+): Promise<{ likeTotal: number; score: number }> {
+  if (!Number.isInteger(count) || count < 1 || count > 50) throw badRequest('count phải là số nguyên từ 1 đến 50');
+  const row = await getRoomRowOrThrow(db, roomId);
+  // Hearts are free but they move the room's score and, through it, the
+  // leaderboard. A room whose DJ is gone is off the air, so a heart from a ghost
+  // viewer must not rank it.
+  assertRoomOnAir(row, user.id);
+  const result = await db.tx(async (tx) => {
+    await tx.run('UPDATE rooms SET like_total = like_total + ?, score = like_total + gift_diamond_total + ? WHERE id = ?', [
+      count,
+      count,
+      roomId,
+    ]);
+    const fresh = await tx.one<{ like_total: number; score: number }>(
+      'SELECT like_total, score FROM rooms WHERE id = ?',
+      [roomId],
+    );
+    return { likeTotal: Number(fresh?.like_total ?? 0), score: Number(fresh?.score ?? 0) };
+  });
+  emitRoom(roomId, 'heart:update', { roomId, likeTotal: result.likeTotal, score: result.score, byUserId: user.id });
+  emitRoom(roomId, 'room:update', { room: await loadRoomDto(db, await getRoomRowOrThrow(db, roomId)) });
+  scheduleLeaderboardBroadcast(db);
+  return result;
+}
+
+/**
+ * Room chat history endpoint.
+ *
+ * v3.4.0 — live-room chat is ephemeral, so this returns an **empty page** on
+ * purpose. The route is kept (rather than removed) because:
+ *  * old app builds still call it when opening a room, and a 404 would surface as
+ *    an error toast on a screen that is working correctly;
+ *  * the shape (`items` + `nextCursor`) is a stable contract.
+ *
+ * There is no by-design way to read a live room's chat after the fact. The only
+ * gap-filling path is the `room:resync` socket event, which serves messages a
+ * *currently present* client missed while its socket was down.
+ */
+export async function getMessages(
+  db: Db,
+  roomId: string,
+  query: Record<string, unknown>,
+): Promise<{ items: ChatMessageDto[]; nextCursor: string | null }> {
+  const room = await getRoomRowOrThrow(db, roomId);
+  if (room.status === 'live') {
+    return { items: [], nextCursor: null };
+  }
+  // A room that already ended may still expose its persisted history from before
+  // v3.4.0 — those rows are a record of a finished session, not live chat.
+  return listRoomMessages(db, roomId, query);
+}
+
+export async function getViewers(
+  db: Db,
+  roomId: string,
+  viewerId: string,
+): Promise<{ items: UserPublicDto[]; count: number }> {
+  await getRoomRowOrThrow(db, roomId);
+  const ids = presence.userIds(roomId);
+  const out: UserPublicDto[] = [];
+  for (const id of ids) {
+    const user = await loadUserPublic(db, id, viewerId);
+    if (user) out.push(user);
+  }
+  return { items: out, count: ids.length };
+}
+
+// ---------------------------------------------------------------------------
+// Lists & leaderboard
+// ---------------------------------------------------------------------------
+
+export async function listRooms(
+  db: Db,
+  query: Record<string, unknown>,
+  viewerId?: string | null,
+): Promise<{ items: RoomDto[]; nextCursor: string | null }> {
+  const { limit, cursor: rawCursor } = parsePageQuery(query);
+  const cursor = decodeCursor(rawCursor);
+  // Hide orphan rooms: a live row whose DJ account no longer exists (deleted
+  // seed/test account) has no name or avatar and used to crash old clients.
+  //
+  // v3.4.0 — also hide "ghost" rooms: a room whose DJ stopped proving presence
+  // more than 2 minutes ago. This is the read-side half of the fix for the
+  // abandoned-room problem (the write-side half is `jobs/roomReaper.ts`, which
+  // ends them for good). A NULL heartbeat means the row predates the column,
+  // i.e. it is one of the abandoned rooms this filter exists to hide.
+  const heartbeatCutoff = nowMs() - DJ_OFFLINE_AFTER_MS;
+  const conditions: string[] = [
+    "status = 'live'",
+    'dj_id IN (SELECT id FROM users WHERE deleted_at IS NULL)',
+    'dj_heartbeat_at IS NOT NULL',
+    'dj_heartbeat_at >= ?',
+  ];
+  const params: Array<string | number> = [heartbeatCutoff];
+  const q = typeof query.q === 'string' ? query.q.trim() : '';
+  if (q) {
+    conditions.push('(LOWER(title) LIKE ? OR LOWER(topic) LIKE ?)');
+    params.push(`%${q.toLowerCase()}%`, `%${q.toLowerCase()}%`);
+  }
+  const topic = typeof query.topic === 'string' ? query.topic.trim() : '';
+  if (topic) {
+    conditions.push('LOWER(topic) = ?');
+    params.push(topic.toLowerCase());
+  }
+  if (cursor) {
+    conditions.push('(score < ? OR (score = ? AND id < ?))');
+    params.push(cursor.k, cursor.k, cursor.id);
+  }
+  const rows = await db.all<RoomRow>(
+    `SELECT * FROM rooms WHERE ${conditions.join(' AND ')} ORDER BY score DESC, id DESC LIMIT ?`,
+    [...params, limit + 1],
+  );
+  const { items: pageRows, nextCursor } = paginateScore(rows, limit);
+  return { items: await loadRoomDtos(db, pageRows, viewerId), nextCursor };
+}
+
+export async function leaderboard(
+  db: Db,
+  query: Record<string, unknown>,
+): Promise<{ items: LeaderboardItem[] }> {
+  const periodRaw = typeof query.period === 'string' ? query.period : 'live';
+  const period = ['live', 'daily', 'weekly'].includes(periodRaw) ? periodRaw : 'live';
+  const limitRaw = Number(typeof query.limit === 'string' ? query.limit : 20);
+  const limit = Number.isFinite(limitRaw) ? Math.min(50, Math.max(1, Math.floor(limitRaw))) : 20;
+  const now = nowMs();
+  const where: string[] = [];
+  const params: Array<number | string> = [];
+  if (period === 'daily') {
+    where.push('started_at >= ?');
+    params.push(now - DAY_MS);
+  } else if (period === 'weekly') {
+    where.push('started_at >= ?');
+    params.push(now - 7 * DAY_MS);
+  } else {
+    // Same ghost filter as `listRooms` — the "live" board must not rank a room
+    // whose DJ stopped proving presence, or the board and the lobby disagree
+    // about what is on air. Daily/weekly are historical lists and stay unfiltered.
+    where.push("status = 'live'");
+    where.push('dj_heartbeat_at IS NOT NULL');
+    where.push('dj_heartbeat_at >= ?');
+    params.push(now - DJ_OFFLINE_AFTER_MS);
+  }
+  const rows = await db.all<RoomRow>(
+    `SELECT * FROM rooms WHERE ${where.join(' AND ')} ORDER BY score DESC, started_at DESC LIMIT ?`,
+    [...params, limit],
+  );
+  const rooms = await loadRoomDtos(db, rows);
+  return {
+    items: rooms.map((room, index) => ({
+      rank: index + 1,
+      room,
+      score: room.score,
+      likeTotal: room.likeTotal,
+      giftDiamondTotal: room.giftDiamondTotal,
+    })),
+  };
+}
+
+/** Admin live-room rail (ghost viewers never counted, same projection). */
+export async function adminLiveRooms(db: Db): Promise<{ items: RoomDto[] }> {
+  const rows = await db.all<RoomRow>(
+    `SELECT * FROM rooms
+      WHERE status = 'live'
+        AND dj_heartbeat_at IS NOT NULL
+        AND dj_heartbeat_at >= ?
+      ORDER BY started_at DESC`,
+    [nowMs() - DJ_OFFLINE_AFTER_MS],
+  );
+  return { items: await loadRoomDtos(db, rows) };
+}
+
+export async function adminRoomStats(db: Db): Promise<{ liveRooms: number; listeners: number }> {
+  const cutoff = nowMs() - DJ_OFFLINE_AFTER_MS;
+  const row = await db.one<{ c: number }>(
+    `SELECT COUNT(*) AS c FROM rooms
+      WHERE status = 'live' AND dj_heartbeat_at IS NOT NULL AND dj_heartbeat_at >= ?`,
+    [cutoff],
+  );
+  const liveRooms = Number(row?.c ?? 0);
+  // Listeners = visible presence in live rooms only.
+  const liveRoomIds = await db.all<{ id: string }>(
+    `SELECT id FROM rooms
+      WHERE status = 'live' AND dj_heartbeat_at IS NOT NULL AND dj_heartbeat_at >= ?`,
+    [cutoff],
+  );
+  let listeners = 0;
+  for (const room of liveRoomIds) listeners += presence.count(room.id);
+  return { liveRooms, listeners };
+}

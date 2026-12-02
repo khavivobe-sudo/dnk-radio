@@ -1,0 +1,89 @@
+/** Socket.IO server factory + process-wide handle. */
+import type { Server as HttpServer } from 'node:http';
+import { Server } from 'socket.io';
+import type { Config } from '../config.ts';
+import { logger } from '../lib/logger.ts';
+
+let instance: Server | null = null;
+
+/**
+ * Socket payload compression (v3.6 perf) — **default OFF, on measured grounds**.
+ *
+ * Chat fans out to every viewer in a room, so at 120 concurrent users one
+ * message is 120 writes in the same tick. Compressing each one competes for the
+ * *same* single event-loop thread that has to perform those writes, and it
+ * loses. A/B on this machine (`scripts/loadtest.mjs`, 120 users, same room,
+ * identical load):
+ *
+ *   perMessageDeflate ON   → 57 req/s, socket p95 5 854 ms, http p95    82 ms
+ *   perMessageDeflate OFF  → 84 req/s, socket p95   604 ms, http p95 1 160 ms
+ *
+ * Turning it **off** is ~10x better on socket latency and +47 % throughput.
+ * The HTTP p95 in the OFF row is worse only because that run completed far more
+ * work in the same wall time (41 714 vs 7 157 delivered messages), i.e. it
+ * pushed more traffic through, not less.
+ *
+ * The reasoning generalises: on a fan-out server the scarce resource is the
+ * event loop, not the wire. zlib on the hot path is negative-sum here. It
+ * remains available via `SOCKET_DEFLATE=true` for a deployment where bandwidth
+ * really is the constraint (e.g. a metered mobile audience), with a large
+ * threshold so small presence pings are never touched.
+ */
+function socketDeflateOption(): false | Record<string, unknown> {
+  const raw = process.env.SOCKET_DEFLATE;
+  if (raw !== 'true' && raw !== '1') return false;
+  return {
+    threshold: 4096,
+    zlibDeflateOptions: { level: 1, memLevel: 8 },
+    zlibInflateOptions: { chunkSize: 10 * 1024 },
+    serverNoContextTakeover: true,
+    clientNoContextTakeover: true,
+  };
+}
+
+export function createIo(httpServer: HttpServer, config: Config): Server {
+  const origin = config.corsOrigin === '*' ? '*' : config.corsOrigin.split(',').map((s) => s.trim());
+  const io = new Server(httpServer, {
+    path: '/rt',
+    serveClient: false,
+    cors: {
+      origin,
+      methods: ['GET', 'POST'],
+      allowedHeaders: ['Authorization', 'Content-Type', 'Idempotency-Key', 'X-Request-Id'],
+      credentials: false,
+    },
+    pingInterval: 25_000,
+    pingTimeout: 20_000,
+    maxHttpBufferSize: 1_000_000,
+    connectTimeout: 15_000,
+    perMessageDeflate: socketDeflateOption(),
+  });
+  instance = io;
+  io.engine.on('connection_error', (err: { message?: string; code?: string }) => {
+    logger.warn('socket_connection_error', { message: err.message, code: err.code });
+  });
+  return io;
+}
+
+export function getIo(): Server | null {
+  return instance;
+}
+
+export function requireIo(): Server {
+  if (!instance) throw new Error('Realtime server is not initialised');
+  return instance;
+}
+
+export async function closeIo(): Promise<void> {
+  if (!instance) return;
+  const io = instance;
+  instance = null;
+  await new Promise<void>((resolve) => {
+    io.close(() => resolve());
+  });
+}
+
+/** Test seam. */
+export function resetIo(): void {
+  instance = null;
+}

@@ -1,0 +1,733 @@
+package app.dnkradio.dnk_radio
+
+import android.Manifest
+import android.app.ActivityManager
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.PictureInPictureParams
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.res.Configuration
+import android.graphics.Color
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
+import android.net.Uri
+import android.os.Build
+import android.os.PowerManager
+import android.provider.Settings
+import android.util.Rational
+import android.view.View
+import com.ryanheise.audioservice.AudioServiceActivity
+import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.MethodChannel
+
+/**
+ * DNK Radio v6.0 — Single Android Activity (`AudioServiceActivity`)
+ *
+ * Native Bridges:
+ *  1. `app.dnkradio/live_pip`: Floating Picture-in-Picture window on home swipe.
+ *  2. `app.dnkradio/deep_link`: 1-tap `dnkradio://live/<roomId>` & `app://live/<roomId>`.
+ *  3. `app.dnkradio/audio_device_router`: Explicit Wired / USB / Bluetooth HFP Mic
+ *     enumeration & `setCommunicationDevice` routing (fixes OEM bottom-mic bug).
+ *  4. `app.dnkradio/foreground_guard`: Android 14+ foreground permission verification
+ *     (`RECORD_AUDIO` + `POST_NOTIFICATIONS`) & OEM Doze battery-optimization helper.
+ */
+class MainActivity : AudioServiceActivity() {
+    private var channel: MethodChannel? = null
+    private var deepLinkChannel: MethodChannel? = null
+    private var audioRouterChannel: MethodChannel? = null
+    private var foregroundGuardChannel: MethodChannel? = null
+    private var systemNotifChannel: MethodChannel? = null
+    private var pendingNotifPermResult: MethodChannel.Result? = null
+
+    private var initialLink: String? = null
+    private var pipArmed = false
+    private var pipWidth = 9
+    private var pipHeight = 16
+
+    override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
+        super.configureFlutterEngine(flutterEngine)
+        val messenger = flutterEngine.dartExecutor.binaryMessenger
+
+        val ch = MethodChannel(messenger, CHANNEL)
+        channel = ch
+        ch.setMethodCallHandler { call, result ->
+            when (call.method) {
+                "isSupported" -> result.success(pipSupported())
+                "enter" -> {
+                    pipWidth = (call.argument<Int>("width") ?: 9).coerceAtLeast(1)
+                    pipHeight = (call.argument<Int>("height") ?: 16).coerceAtLeast(1)
+                    result.success(enterPip())
+                }
+                "arm" -> {
+                    pipArmed = call.argument<Boolean>("enabled") ?: false
+                    pipWidth = (call.argument<Int>("width") ?: pipWidth).coerceAtLeast(1)
+                    pipHeight = (call.argument<Int>("height") ?: pipHeight).coerceAtLeast(1)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        applyPipParams()
+                    }
+                    result.success(true)
+                }
+                else -> result.notImplemented()
+            }
+        }
+
+        setupDeepLinks(flutterEngine)
+        setupAudioDeviceRouter(flutterEngine)
+        setupForegroundGuard(flutterEngine)
+        setupSystemNotifications(flutterEngine)
+    }
+
+    override fun onCreate(savedInstanceState: android.os.Bundle?) {
+        initialLink = intent?.dataString
+        super.onCreate(savedInstanceState)
+    }
+
+    private fun setupDeepLinks(flutterEngine: FlutterEngine) {
+        val ch = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, DEEP_LINK_CHANNEL)
+        deepLinkChannel = ch
+        ch.setMethodCallHandler { call, result ->
+            when (call.method) {
+                "getInitialLink" -> {
+                    result.success(initialLink)
+                    initialLink = null
+                }
+                else -> result.notImplemented()
+            }
+        }
+    }
+
+    private fun setupAudioDeviceRouter(flutterEngine: FlutterEngine) {
+        val ch = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, AUDIO_ROUTER_CHANNEL)
+        audioRouterChannel = ch
+        ch.setMethodCallHandler { call, result ->
+            when (call.method) {
+                "listAudioInputs" -> result.success(listAudioInputs())
+                "selectAudioInput" -> {
+                    val id = call.argument<String>("id") ?: ""
+                    result.success(selectAudioInput(id))
+                }
+                "autoPreferHeadsetMic" -> {
+                    val speakerOn = call.argument<Boolean>("speakerOn") ?: true
+                    result.success(autoPreferHeadsetMic(speakerOn))
+                }
+                "setSpeakerRoute" -> {
+                    val speakerOn = call.argument<Boolean>("speakerOn") ?: true
+                    result.success(applySpeakerRoute(speakerOn))
+                }
+                else -> result.notImplemented()
+            }
+        }
+    }
+
+    private fun setupForegroundGuard(flutterEngine: FlutterEngine) {
+        val ch = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, FOREGROUND_GUARD_CHANNEL)
+        foregroundGuardChannel = ch
+        ch.setMethodCallHandler { call, result ->
+            when (call.method) {
+                "checkForegroundAudioReadiness" -> {
+                    val micGranted = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+                    val notifGranted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+                    } else {
+                        true
+                    }
+                    val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+                    val ignoringDoze = pm?.isIgnoringBatteryOptimizations(packageName) ?: true
+                    // Low-RAM devices are the ones we must be gentle with. Android
+                    // exposes this honestly since API 19, and it is the single most
+                    // useful number for deciding whether to decode 1080p gift video.
+                    val activityManager = getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+                    val memoryInfo = ActivityManager.MemoryInfo()
+                    activityManager?.getMemoryInfo(memoryInfo)
+                    val totalMemMb = if (memoryInfo.totalMem > 0) (memoryInfo.totalMem / (1024 * 1024)).toInt() else 0
+                    val lowRamDevice = activityManager?.isLowRamDevice ?: false
+                    result.success(
+                        mapOf(
+                            "sdkInt" to Build.VERSION.SDK_INT,
+                            "micGranted" to micGranted,
+                            "notificationGranted" to notifGranted,
+                            "ignoringBatteryOptimizations" to ignoringDoze,
+                            "totalMemoryMb" to totalMemMb,
+                            "isLowRamDevice" to lowRamDevice,
+                            "hardwareRenderer" to !isSoftwareRenderer(),
+                        )
+                    )
+                }
+                "openIgnoreBatteryOptimizationSettings" -> {
+                    try {
+                        val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+                            data = Uri.parse("package:$packageName")
+                        }
+                        startActivity(intent)
+                        result.success(true)
+                    } catch (_: Exception) {
+                        result.success(false)
+                    }
+                }
+                else -> result.notImplemented()
+            }
+        }
+    }
+
+    private fun classifyInputDevice(type: Int): String = when (type) {
+        AudioDeviceInfo.TYPE_WIRED_HEADSET,
+        AudioDeviceInfo.TYPE_USB_HEADSET,
+        AudioDeviceInfo.TYPE_USB_DEVICE -> "wired_headset"
+        AudioDeviceInfo.TYPE_BLUETOOTH_SCO,
+        AudioDeviceInfo.TYPE_BLE_HEADSET -> "bluetooth_headset"
+        else -> "builtin_mic"
+    }
+
+    private fun isExternalHeadsetType(type: Int): Boolean = when (type) {
+        AudioDeviceInfo.TYPE_WIRED_HEADSET,
+        AudioDeviceInfo.TYPE_USB_HEADSET,
+        AudioDeviceInfo.TYPE_USB_DEVICE,
+        AudioDeviceInfo.TYPE_BLUETOOTH_SCO,
+        AudioDeviceInfo.TYPE_BLE_HEADSET -> true
+        else -> false
+    }
+
+    private fun listAudioInputs(): List<Map<String, Any>> {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return emptyList()
+        val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return emptyList()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val activeId = am.communicationDevice?.id?.toString()
+            val commDevices = am.availableCommunicationDevices
+            val mapped = commDevices
+                .filter {
+                    isExternalHeadsetType(it.type) ||
+                        it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER ||
+                        it.type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE
+                }
+                .map { dev ->
+                    val kind = classifyInputDevice(dev.type)
+                    val fallbackLabel = when (dev.type) {
+                        AudioDeviceInfo.TYPE_BUILTIN_SPEAKER -> "Loa ngoài + Mic máy"
+                        AudioDeviceInfo.TYPE_BUILTIN_EARPIECE -> "Loa thoại + Mic máy"
+                        AudioDeviceInfo.TYPE_WIRED_HEADSET,
+                        AudioDeviceInfo.TYPE_USB_HEADSET,
+                        AudioDeviceInfo.TYPE_USB_DEVICE -> "Tai nghe có dây / USB"
+                        AudioDeviceInfo.TYPE_BLUETOOTH_SCO,
+                        AudioDeviceInfo.TYPE_BLE_HEADSET -> "Tai nghe Bluetooth"
+                        else -> "Micro hệ thống"
+                    }
+                    val label = dev.productName?.toString()?.takeIf { it.isNotBlank() && isExternalHeadsetType(dev.type) }
+                        ?: fallbackLabel
+                    mapOf(
+                        "id" to dev.id.toString(),
+                        "label" to label,
+                        "kind" to kind,
+                        "selected" to (dev.id.toString() == activeId),
+                    )
+                }
+            if (mapped.isNotEmpty()) return mapped
+        }
+        return am.getDevices(AudioManager.GET_DEVICES_INPUTS)
+            .filter { it.isSource }
+            .map { dev ->
+                val kind = classifyInputDevice(dev.type)
+                val label = dev.productName?.toString()?.takeIf { it.isNotBlank() } ?: kind
+                mapOf(
+                    "id" to dev.id.toString(),
+                    "label" to label,
+                    "kind" to kind,
+                    "selected" to false,
+                )
+            }
+    }
+
+    private fun selectAudioInput(id: String): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return false
+        val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return false
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            // Android 12+ strictly requires an AudioDeviceInfo from availableCommunicationDevices.
+            // Passing a GET_DEVICES_INPUTS entry fails or routes audio to a muffled pinhole mic.
+            val commTarget = am.availableCommunicationDevices.firstOrNull { it.id.toString() == id }
+            if (commTarget != null) {
+                return try {
+                    am.setCommunicationDevice(commTarget)
+                } catch (_: Exception) {
+                    false
+                }
+            }
+            val inputDev = am.getDevices(AudioManager.GET_DEVICES_INPUTS).firstOrNull { it.id.toString() == id }
+            if (inputDev != null) {
+                val desiredKind = classifyInputDevice(inputDev.type)
+                val matchedComm = am.availableCommunicationDevices.firstOrNull {
+                    classifyInputDevice(it.type) == desiredKind
+                }
+                if (matchedComm != null) {
+                    return try {
+                        am.setCommunicationDevice(matchedComm)
+                    } catch (_: Exception) {
+                        false
+                    }
+                }
+            }
+            return false
+        }
+
+        val target = am.getDevices(AudioManager.GET_DEVICES_INPUTS).firstOrNull { it.id.toString() == id }
+            ?: return false
+        if (classifyInputDevice(target.type) == "bluetooth_headset") {
+            @Suppress("DEPRECATION")
+            am.startBluetoothSco()
+            @Suppress("DEPRECATION")
+            am.isBluetoothScoOn = true
+        } else {
+            @Suppress("DEPRECATION")
+            am.stopBluetoothSco()
+            @Suppress("DEPRECATION")
+            am.isBluetoothScoOn = false
+        }
+        return true
+    }
+
+    private fun applySpeakerRoute(speakerOn: Boolean): Boolean {
+        val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return false
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val commDevices = am.availableCommunicationDevices
+            val desiredType = if (speakerOn) {
+                AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
+            } else {
+                AudioDeviceInfo.TYPE_BUILTIN_EARPIECE
+            }
+            val target = commDevices.firstOrNull { it.type == desiredType }
+            if (target != null) {
+                return try {
+                    am.setCommunicationDevice(target)
+                } catch (_: Exception) {
+                    false
+                }
+            }
+            return false
+        }
+        @Suppress("DEPRECATION")
+        am.isSpeakerphoneOn = speakerOn
+        return true
+    }
+
+    private fun autoPreferHeadsetMic(speakerOn: Boolean = true): String? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return null
+        val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return null
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val commDevices = am.availableCommunicationDevices
+            // Only auto-switch to a real external headset (Wired/USB > Bluetooth).
+            // Never pick an arbitrary built-in input device; preserve clean loudspeaker/earpiece routing.
+            val wired = commDevices.firstOrNull { classifyInputDevice(it.type) == "wired_headset" }
+            val bt = commDevices.firstOrNull { classifyInputDevice(it.type) == "bluetooth_headset" }
+            val preferred = wired ?: bt
+            if (preferred != null) {
+                return try {
+                    if (am.setCommunicationDevice(preferred)) preferred.id.toString() else null
+                } catch (_: Exception) {
+                    null
+                }
+            }
+            applySpeakerRoute(speakerOn)
+            return null
+        }
+
+        val inputs = am.getDevices(AudioManager.GET_DEVICES_INPUTS).filter { it.isSource }
+        val wired = inputs.firstOrNull { classifyInputDevice(it.type) == "wired_headset" }
+        val bt = inputs.firstOrNull { classifyInputDevice(it.type) == "bluetooth_headset" }
+        val preferred = wired ?: bt
+        if (preferred != null) {
+            selectAudioInput(preferred.id.toString())
+            return preferred.id.toString()
+        }
+        applySpeakerRoute(speakerOn)
+        return null
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        val raw = intent.dataString ?: return
+        deepLinkChannel?.invokeMethod("link", raw)
+    }
+
+    private fun pipSupported(): Boolean =
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
+
+    private fun pipParams(): PictureInPictureParams {
+        val builder = PictureInPictureParams.Builder()
+            .setAspectRatio(Rational(pipWidth, pipHeight))
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            builder.setAutoEnterEnabled(pipArmed)
+        }
+        return builder.build()
+    }
+
+    private fun applyPipParams() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        try {
+            setPictureInPictureParams(pipParams())
+        } catch (_: IllegalStateException) {
+        }
+    }
+
+    private fun enterPip(): Boolean {
+        if (!pipSupported()) return false
+        return try {
+            enterPictureInPictureMode(pipParams())
+        } catch (_: IllegalStateException) {
+            false
+        }
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        if (pipArmed && Build.VERSION.SDK_INT < Build.VERSION_CODES.S) enterPip()
+    }
+
+    override fun onPictureInPictureModeChanged(
+        isInPictureInPictureMode: Boolean,
+        newConfig: Configuration,
+    ) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        channel?.invokeMethod("pipChanged", isInPictureInPictureMode)
+    }
+
+    private fun setupSystemNotifications(flutterEngine: FlutterEngine) {
+        ensureNotificationChannels()
+        val ch = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, SYSTEM_NOTIF_CHANNEL)
+        systemNotifChannel = ch
+        ch.setMethodCallHandler { call, result ->
+            when (call.method) {
+                "checkPermission" -> {
+                    val granted = hasNotificationPermission()
+                    val canAsk = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !granted
+                    result.success(
+                        mapOf(
+                            "granted" to granted,
+                            "canAsk" to canAsk,
+                            "sdkInt" to Build.VERSION.SDK_INT,
+                        )
+                    )
+                }
+                "requestPermission" -> {
+                    if (hasNotificationPermission()) {
+                        result.success(true)
+                    } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        pendingNotifPermResult?.success(false)
+                        pendingNotifPermResult = result
+                        requestPermissions(
+                            arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+                            REQ_POST_NOTIFICATIONS,
+                        )
+                    } else {
+                        result.success(true)
+                    }
+                }
+                "openSettings" -> {
+                    try {
+                        val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                            putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+                        }
+                        startActivity(intent)
+                        result.success(true)
+                    } catch (_: Exception) {
+                        result.success(false)
+                    }
+                }
+                "showAlert" -> {
+                    val channelId = call.argument<String>("channel") ?: CH_SOCIAL
+                    val title = call.argument<String>("title") ?: "DNK Radio"
+                    val body = call.argument<String>("body") ?: ""
+                    val deepLink = call.argument<String>("deepLink")
+                    val notifId = call.argument<Int>("id") ?: ((System.currentTimeMillis() and 0xFFFFFF).toInt())
+                    result.success(postHeadsUpAlert(channelId, notifId, title, body, deepLink))
+                }
+                "updateQuickBar" -> {
+                    val title = call.argument<String>("title") ?: "DNK Radio · Trực tuyến"
+                    val subtitle = call.argument<String>("subtitle") ?: "Chạm để mở phòng Live & Tin nhắn"
+                    val liveCount = call.argument<Int>("liveCount") ?: 0
+                    val unreadCount = call.argument<Int>("unreadCount") ?: 0
+                    result.success(postZaloStyleQuickBar(title, subtitle, liveCount, unreadCount))
+                }
+                "clearQuickBar" -> {
+                    val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                    nm?.cancel(QUICK_BAR_NOTIF_ID)
+                    result.success(true)
+                }
+                else -> result.notImplemented()
+            }
+        }
+    }
+
+    private fun hasNotificationPermission(): Boolean {
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+        val enabledByUser = nm?.areNotificationsEnabled() ?: true
+        if (!enabledByUser) return false
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+        } else {
+            true
+        }
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray,
+    ) {
+        if (requestCode == REQ_POST_NOTIFICATIONS) {
+            val granted = grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED
+            pendingNotifPermResult?.success(granted)
+            pendingNotifPermResult = null
+            return
+        }
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+    }
+
+    private fun ensureNotificationChannels() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+
+        val dmChannel = NotificationChannel(
+            CH_DM,
+            "Tin nhắn mới",
+            NotificationManager.IMPORTANCE_HIGH,
+        ).apply {
+            description = "Thông báo ngay khi có tin nhắn mới từ bạn bè"
+            enableLights(true)
+            lightColor = Color.rgb(212, 162, 76)
+            enableVibration(true)
+        }
+
+        val liveChannel = NotificationChannel(
+            CH_LIVE,
+            "Phòng Live đang phát",
+            NotificationManager.IMPORTANCE_HIGH,
+        ).apply {
+            description = "Thông báo ngay khi DJ hoặc bạn bè bắt đầu phát sóng Live"
+            enableLights(true)
+            lightColor = Color.rgb(235, 64, 52)
+            enableVibration(true)
+        }
+
+        val socialChannel = NotificationChannel(
+            CH_SOCIAL,
+            "Tương tác cộng đồng",
+            NotificationManager.IMPORTANCE_DEFAULT,
+        ).apply {
+            description = "Thông báo lượt thích, bình luận, theo dõi và quà tặng"
+        }
+
+        val quickBarChannel = NotificationChannel(
+            CH_QUICK_BAR,
+            "Thanh truy cập nhanh DNK Radio",
+            NotificationManager.IMPORTANCE_LOW,
+        ).apply {
+            description = "Thanh ngang gọn trên thanh thông báo (giống Zalo) hiển thị số phòng Live và tin nhắn mới"
+            setShowBadge(false)
+            setSound(null, null)
+            enableVibration(false)
+        }
+
+        nm.createNotificationChannels(listOf(dmChannel, liveChannel, socialChannel, quickBarChannel))
+    }
+
+    private fun buildDeepLinkPendingIntent(deepLink: String?, reqCode: Int): PendingIntent {
+        val intent = if (!deepLink.isNullOrBlank()) {
+            Intent(Intent.ACTION_VIEW, Uri.parse(deepLink), this, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            }
+        } else {
+            Intent(this, MainActivity::class.java).apply {
+                action = Intent.ACTION_MAIN
+                addCategory(Intent.CATEGORY_LAUNCHER)
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            }
+        }
+        val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        } else {
+            PendingIntent.FLAG_UPDATE_CURRENT
+        }
+        return PendingIntent.getActivity(this, reqCode, intent, flags)
+    }
+
+    private fun postHeadsUpAlert(
+        channelId: String,
+        notifId: Int,
+        title: String,
+        body: String,
+        deepLink: String?,
+    ): Boolean {
+        if (!hasNotificationPermission()) return false
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return false
+        ensureNotificationChannels()
+        return try {
+            val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                Notification.Builder(this, channelId)
+            } else {
+                @Suppress("DEPRECATION")
+                Notification.Builder(this)
+            }
+            val category = when (channelId) {
+                CH_DM -> Notification.CATEGORY_MESSAGE
+                CH_LIVE -> Notification.CATEGORY_SOCIAL
+                else -> Notification.CATEGORY_SOCIAL
+            }
+            @Suppress("DEPRECATION")
+            val notification = builder
+                .setSmallIcon(applicationInfo.icon)
+                .setColor(Color.rgb(212, 162, 76))
+                .setCategory(category)
+                .setPriority(Notification.PRIORITY_HIGH)
+                .setContentTitle(title)
+                .setContentText(body)
+                .setStyle(Notification.BigTextStyle().bigText(body))
+                .setAutoCancel(true)
+                .setContentIntent(buildDeepLinkPendingIntent(deepLink, notifId))
+                .setWhen(System.currentTimeMillis())
+                .setShowWhen(true)
+                .build()
+            nm.notify(notifId, notification)
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    /**
+     * Compact Zalo-style horizontal bar in the pull-down notification shade:
+     * silent, ongoing, single compact bar showing live rooms & unread DM counts
+     * with instant jump actions to Tin nhắn and Phòng Live.
+     */
+    private fun postZaloStyleQuickBar(
+        title: String,
+        subtitle: String,
+        liveCount: Int,
+        unreadCount: Int,
+    ): Boolean {
+        if (!hasNotificationPermission()) return false
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return false
+        ensureNotificationChannels()
+        return try {
+            val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                Notification.Builder(this, CH_QUICK_BAR)
+            } else {
+                @Suppress("DEPRECATION")
+                Notification.Builder(this)
+            }
+            val openInbox = buildDeepLinkPendingIntent("dnkradio://inbox", QUICK_BAR_NOTIF_ID + 1)
+            val openHome = buildDeepLinkPendingIntent(null, QUICK_BAR_NOTIF_ID)
+            val badgeLine = if (subtitle.isNotBlank()) {
+                subtitle
+            } else {
+                "🔴 $liveCount phòng Live · 💬 $unreadCount tin chưa đọc"
+            }
+            builder
+                .setSmallIcon(applicationInfo.icon)
+                .setColor(Color.rgb(212, 162, 76))
+                .setContentTitle(title)
+                .setContentText(badgeLine)
+                .setOngoing(true)
+                .setOnlyAlertOnce(true)
+                .setContentIntent(openHome)
+                .setShowWhen(false)
+
+            @Suppress("DEPRECATION")
+            builder.addAction(
+                Notification.Action.Builder(
+                    0,
+                    if (unreadCount > 0) "Tin nhắn ($unreadCount)" else "Tin nhắn",
+                    openInbox,
+                ).build()
+            )
+            @Suppress("DEPRECATION")
+            builder.addAction(
+                Notification.Action.Builder(
+                    0,
+                    if (liveCount > 0) "Live ($liveCount)" else "Phòng Live",
+                    openHome,
+                ).build()
+            )
+
+            nm.notify(QUICK_BAR_NOTIF_ID, builder.build())
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    override fun onDestroy() {
+        channel?.setMethodCallHandler(null)
+        channel = null
+        deepLinkChannel?.setMethodCallHandler(null)
+        deepLinkChannel = null
+        audioRouterChannel?.setMethodCallHandler(null)
+        audioRouterChannel = null
+        foregroundGuardChannel?.setMethodCallHandler(null)
+        foregroundGuardChannel = null
+        systemNotifChannel?.setMethodCallHandler(null)
+        systemNotifChannel = null
+        pendingNotifPermResult = null
+        super.onDestroy()
+    }
+
+    companion object {
+    /**
+     * True when Flutter is drawing through a software rasterizer (SwiftShader /
+     * llvmpipe) rather than a real GPU.
+     *
+     * History: Android exposed `View.isHardwareAccelerated` for the *view*, but
+     * that only says the window asked for acceleration — not whether the Skia
+     * backend actually got a GL context. `Build.HARDWARE` is the most honest
+     * signal available without pulling in a graphics library: every mainstream
+     * SoC reports a real hardware name, while the emulator and a handful of
+     * ultra-cheap boxes report `goldfish` / `ranchu` / `vbox`.
+     */
+    /**
+     * True when this device almost certainly has no usable GPU for Flutter's
+     * rasterizer.
+     *
+     * Deliberately conservative, because a false positive costs the user the
+     * whole gift animation:
+     *
+     *  * `Build.HARDWARE` names the board. Every mainstream SoC reports a real
+     *    hardware name; the Android emulator and a handful of ultra-cheap boxes
+     *    report `goldfish`, `ranchu` or `vbox`.
+     *  * A real device is never treated as software-rendered just because it is
+     *    old — an Android 6 phone with a Mali-400 still has a GPU, and it is the
+     *    gift *video decode* that gets downgraded for such devices, via the
+     *    SDK-level check in Dart instead.
+     *
+     * This lives in the companion object, so it must not touch the Activity's
+     * `window`; it only reads static build facts.
+     */
+    private fun isSoftwareRenderer(): Boolean {
+        val hw = (Build.HARDWARE ?: "").lowercase()
+        val fingerprint = (Build.FINGERPRINT ?: "").lowercase()
+        val emulator =
+            hw.contains("goldfish") ||
+                hw.contains("ranchu") ||
+                hw.contains("vbox") ||
+                fingerprint.contains("generic") ||
+                fingerprint.contains("emulator")
+        return emulator
+    }
+        private const val CHANNEL = "app.dnkradio/live_pip"
+        private const val DEEP_LINK_CHANNEL = "app.dnkradio/deep_link"
+        private const val AUDIO_ROUTER_CHANNEL = "app.dnkradio/audio_device_router"
+        private const val FOREGROUND_GUARD_CHANNEL = "app.dnkradio/foreground_guard"
+        private const val SYSTEM_NOTIF_CHANNEL = "app.dnkradio/system_notifications"
+
+        private const val CH_DM = "dnk_dm_messages"
+        private const val CH_LIVE = "dnk_live_alerts"
+        private const val CH_SOCIAL = "dnk_social_alerts"
+        private const val CH_QUICK_BAR = "dnk_zalo_status_bar"
+        private const val QUICK_BAR_NOTIF_ID = 77001
+        private const val REQ_POST_NOTIFICATIONS = 7713
+    }
+}

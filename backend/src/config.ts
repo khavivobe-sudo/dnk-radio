@@ -1,0 +1,412 @@
+/**
+ * Configuration loading + validation.
+ *
+ * Reads `.env` (if present) from the process working directory, then the
+ * process environment. All contract §5 variables are supported; a handful of
+ * additive operational knobs are documented in README.md.
+ *
+ * Returns a frozen typed object; throws a single aggregated Error listing every
+ * invalid value when the environment is unusable.
+ */
+import { existsSync, readFileSync } from 'node:fs';
+import path from 'node:path';
+
+export type LogLevel = 'debug' | 'info' | 'warn' | 'error' | 'silent';
+export type DbDriver = 'sqlite' | 'postgres';
+
+export interface Config {
+  env: string;
+  isProd: boolean;
+  port: number;
+  host: string;
+  publicBaseUrl: string;
+  dbDriver: DbDriver;
+  sqlitePath: string;
+  databaseUrl: string;
+  jwtAccessSecret: string;
+  jwtRefreshSecret: string;
+  accessTtlSec: number;
+  refreshTtlDays: number;
+  googleClientIds: string[];
+  /**
+   * The Google *server* (web) client id handed to the app through `/config`.
+   *
+   * This is a public OAuth client identifier, not a secret — it ships inside
+   * every APK built with it. Serving it at runtime means an already-installed
+   * build can offer Google sign-in without a rebuild, which is the difference
+   * between "Google login works" and "every test device has a stale APK".
+   *
+   * Empty means the server does not publish one; the app then falls back to its
+   * compile-time `--dart-define` value, or hides Google and offers passwords.
+   */
+  googleServerClientId: string;
+  enableDevLogin: boolean;
+  adminPasswordThuyDuy: string;
+  adminPasswordChuBoSua: string;
+  adminPortalJwtSecret: string;
+  adminPortalTotpSecret: string;
+  uploadDir: string;
+  maxUploadMb: number;
+  /**
+   * Ceiling for one room-background-music upload (`purpose:'music'`), in MB.
+   *
+   * Separate from [maxUploadMb] on purpose: an avatar has no business being
+   * 15 MB, while a 5-minute mp3 legitimately is. `services/media.ts` picks the
+   * limit from the upload purpose (falling back to the mime family when the
+   * caller does not send one), so images keep the tight cap while audio for the
+   * live room gets room to breathe.
+   */
+  maxMusicUploadMb: number;
+  rateLimitRpm: number;
+  rateLimitAuthRpm: number;
+  /**
+   * Per-user (per-account) limit for **write** endpoints, requests/minute.
+   *
+   * Keyed on the authenticated user id with an IP fallback, so a busy household
+   * behind one NAT does not throttle itself, and a client rotating IPs cannot
+   * escape its own bucket. See `middleware/rateLimit.ts`.
+   */
+  rateLimitWriteRpm: number;
+  /** Rate limit for the public email/password form (/auth/login, /auth/register). */
+  rateLimitLoginRpm: number;
+  /** Emit gzip/brotli responses (default true). */
+  compressionEnabled: boolean;
+  /** HTTP `keepAliveTimeout` for the Node server, ms. */
+  keepAliveTimeoutMs: number;
+  /** HTTP `headersTimeout` for the Node server, ms. */
+  headersTimeoutMs: number;
+  /** How often `presence:update` is broadcast to connected clients (ms). */
+  presenceUpdateIntervalMs: number;
+  /** Return `devCode` in OTP responses (dev/test only; false in production). */
+  otpDevMode: boolean;
+  /** Per-IP limit for POST /auth/2fa/request (codes/minute). */
+  otpRateLimitRpm: number;
+  /**
+   * Sustained `chat:send` budget per account, messages/minute.
+   *
+   * Complements the burst limiter in `realtime/handlers.ts` (20 messages per
+   * 10 s). A flood is caught by whichever bucket fills first.
+   */
+  rateLimitChatRpm: number;
+  /** How often upcoming-schedule reminders are scanned (ms). */
+  scheduleTickerIntervalMs: number;
+  logLevel: LogLevel;
+  trustProxy: boolean | number;
+  minAppVersion: string;
+  corsOrigin: string;
+  /** Directory of the Flutter web build to serve at / (null = API only). */
+  serveWebDir: string | null;
+  /**
+   * v5.1.0 — weights of the community-grid ranking score.
+   *
+   * `score = likes*w1 + comments*w2 + shares*w3`, then decayed by age. Kept in
+   * config (not baked into the SQL) so tuning is an env change, not a deploy.
+   */
+  communityRankLikes: number;
+  communityRankComments: number;
+  communityRankShares: number;
+  /** Decay gravity: `score / (hours + 2)^gravity`. Higher = recency-biased. */
+  communityRankGravity: number;
+  /** Per-IP budget for the community grid, requests/minute. */
+  rateLimitCommunityFeedRpm: number;
+}
+
+const LOG_LEVELS: LogLevel[] = ['debug', 'info', 'warn', 'error', 'silent'];
+const APP_VERSION = '1.0.0';
+
+/** Minimal dotenv reader (no dependency). Existing process.env values always win. */
+export function loadDotEnv(): void {
+  const candidates = [process.env.ENV_FILE, path.resolve(process.cwd(), '.env')].filter(
+    (p): p is string => typeof p === 'string' && p.length > 0,
+  );
+  for (const file of candidates) {
+    try {
+      if (!existsSync(file)) continue;
+      const text = readFileSync(file, 'utf8');
+      for (const rawLine of text.split(/\r?\n/)) {
+        const line = rawLine.trim();
+        if (!line || line.startsWith('#')) continue;
+        const eq = line.indexOf('=');
+        if (eq <= 0) continue;
+        const key = line.slice(0, eq).trim();
+        let value = line.slice(eq + 1).trim();
+        if (
+          (value.startsWith('"') && value.endsWith('"') && value.length >= 2) ||
+          (value.startsWith("'") && value.endsWith("'") && value.length >= 2)
+        ) {
+          value = value.slice(1, -1);
+        }
+        if (process.env[key] === undefined) process.env[key] = value;
+      }
+      return;
+    } catch {
+      // Ignore unreadable .env — real env may still be complete.
+    }
+  }
+}
+
+class EnvReader {
+  readonly problems: string[] = [];
+  private readonly source: NodeJS.ProcessEnv;
+
+  constructor(source: NodeJS.ProcessEnv) {
+    this.source = source;
+  }
+
+  str(name: string, fallback: string | undefined, opts: { min?: number } = {}): string {
+    const raw = this.source[name];
+    const value = raw === undefined || raw === '' ? fallback : raw;
+    if (value === undefined) {
+      this.problems.push(`${name} is required`);
+      return '';
+    }
+    if (opts.min !== undefined && value.length < opts.min) {
+      this.problems.push(`${name} must be at least ${opts.min} characters long`);
+    }
+    return value.trim();
+  }
+
+  int(name: string, fallback: number | undefined, min: number, max: number): number {
+    const raw = this.source[name];
+    if (raw === undefined || raw.trim() === '') {
+      if (fallback === undefined) {
+        this.problems.push(`${name} is required`);
+        return min;
+      }
+      return fallback;
+    }
+    const n = Number(raw);
+    if (!Number.isInteger(n) || n < min || n > max) {
+      this.problems.push(`${name} must be an integer between ${min} and ${max} (got "${raw}")`);
+      return min;
+    }
+    return n;
+  }
+
+  bool(name: string, fallback: boolean): boolean {
+    const raw = this.source[name];
+    if (raw === undefined || raw.trim() === '') return fallback;
+    const v = raw.trim().toLowerCase();
+    if (['1', 'true', 'yes', 'on'].includes(v)) return true;
+    if (['0', 'false', 'no', 'off'].includes(v)) return false;
+    this.problems.push(`${name} must be a boolean (true/false, got "${raw}")`);
+    return fallback;
+  }
+}
+
+export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
+  loadDotEnv();
+  const e = new EnvReader(env);
+
+  const nodeEnv = e.str('NODE_ENV', 'development');
+  const isProd = nodeEnv === 'production';
+  const dbDriverRaw = e.str('DB_DRIVER', 'sqlite').toLowerCase();
+  if (dbDriverRaw !== 'sqlite' && dbDriverRaw !== 'postgres') {
+    e.problems.push(`DB_DRIVER must be "sqlite" or "postgres" (got "${dbDriverRaw}")`);
+  }
+
+  const logLevelRaw = e.str('LOG_LEVEL', 'info').toLowerCase();
+  if (!LOG_LEVELS.includes(logLevelRaw as LogLevel)) {
+    e.problems.push(`LOG_LEVEL must be one of ${LOG_LEVELS.join('|')}`);
+  }
+
+  const publicBaseUrl = e.str('PUBLIC_BASE_URL', 'http://localhost:8080').replace(/\/+$/, '');
+  if (!/^https?:\/\//.test(publicBaseUrl)) {
+    e.problems.push('PUBLIC_BASE_URL must start with http:// or https://');
+  }
+
+  const jwtAccessSecret = e.str(
+    'JWT_ACCESS_SECRET',
+    isProd ? undefined : 'dev-only-access-secret-0123456789abcdef0123456789abcdef',
+    { min: 32 },
+  );
+  const jwtRefreshSecret = e.str(
+    'JWT_REFRESH_SECRET',
+    isProd ? undefined : 'dev-only-refresh-secret-0123456789abcdef0123456789abcdef',
+    { min: 32 },
+  );
+  if (isProd) {
+    if (jwtAccessSecret.startsWith('dev-only-')) e.problems.push('JWT_ACCESS_SECRET must be set in production');
+    if (jwtRefreshSecret.startsWith('dev-only-')) e.problems.push('JWT_REFRESH_SECRET must be set in production');
+  }
+
+  const enableDevLogin = e.bool('ENABLE_DEV_LOGIN', !isProd);
+  if (isProd && enableDevLogin) {
+    e.problems.push('ENABLE_DEV_LOGIN must be false in production');
+  }
+
+  const adminPasswordThuyDuy = e.str(
+    'ADMIN_THUYDUY_PASSWORD',
+    isProd ? undefined : 'dev-only-admin-pw-not-for-prod-1',
+    { min: 12 },
+  );
+  const adminPasswordChuBoSua = e.str(
+    'ADMIN_CHUBOSUA_PASSWORD',
+    isProd ? undefined : 'dev-only-admin-pw-not-for-prod-2',
+    { min: 12 },
+  );
+  const adminPortalJwtSecret = e.str(
+    'JWT_ADMIN_PORTAL_SECRET',
+    isProd ? undefined : 'dev-only-admin-portal-jwt-secret-0123456789abcdef',
+    { min: 32 },
+  );
+  const adminPortalTotpSecret = e.str(
+    'ADMIN_PORTAL_TOTP_SECRET',
+    isProd ? undefined : 'JBSWY3DPEHPK3PXP',
+    { min: 16 },
+  );
+  if (isProd) {
+    if (adminPasswordThuyDuy.startsWith('dev-only-')) {
+      e.problems.push('ADMIN_THUYDUY_PASSWORD must be explicitly set in production');
+    }
+    if (adminPasswordChuBoSua.startsWith('dev-only-')) {
+      e.problems.push('ADMIN_CHUBOSUA_PASSWORD must be explicitly set in production');
+    }
+    if (adminPortalJwtSecret.startsWith('dev-only-')) {
+      e.problems.push('JWT_ADMIN_PORTAL_SECRET must be explicitly set in production');
+    }
+  }
+
+  const trustProxyRaw = e.str('TRUST_PROXY', isProd ? 'true' : 'false').toLowerCase();
+  let trustProxy: boolean | number = false;
+  if (['1', 'true', 'yes'].includes(trustProxyRaw)) trustProxy = true;
+  else if (/^\d+$/.test(trustProxyRaw)) trustProxy = Number(trustProxyRaw);
+  else if (['0', 'false', 'no'].includes(trustProxyRaw)) trustProxy = false;
+  else {
+    // comma separated subnet list, e.g. "loopback, linklocal"
+    trustProxy = trustProxyRaw as unknown as boolean;
+  }
+
+  const config: Config = {
+    env: nodeEnv,
+    isProd,
+    port: e.int('PORT', 8080, 0, 65535),
+    host: e.str('HOST', '0.0.0.0'),
+    publicBaseUrl,
+    dbDriver: (dbDriverRaw === 'postgres' ? 'postgres' : 'sqlite') as DbDriver,
+    sqlitePath: path.resolve(process.cwd(), e.str('SQLITE_PATH', './data/dnk.db')),
+    databaseUrl: e.str('DATABASE_URL', 'postgres://dnk:dnk@localhost:5432/dnk'),
+    jwtAccessSecret,
+    jwtRefreshSecret,
+    accessTtlSec: e.int('ACCESS_TTL_SEC', 900, 30, 86400),
+    refreshTtlDays: e.int('REFRESH_TTL_DAYS', 30, 1, 365),
+    googleClientIds: e
+      .str('GOOGLE_CLIENT_ID', '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean),
+    googleServerClientId: e.str('GOOGLE_SERVER_CLIENT_ID', '').trim(),
+    enableDevLogin,
+    adminPasswordThuyDuy,
+    adminPasswordChuBoSua,
+    adminPortalJwtSecret,
+    adminPortalTotpSecret,
+    uploadDir: path.resolve(process.cwd(), e.str('UPLOAD_DIR', './data/uploads')),
+    maxUploadMb: e.int('MAX_UPLOAD_MB', 6, 1, 50),
+    // v3.5.0 — room background music. 15 MB is roughly a 320 kbps track of
+    // ~6 minutes, which is what a DJ actually picks from their phone.
+    maxMusicUploadMb: e.int('MAX_MUSIC_UPLOAD_MB', 15, 1, 100),
+    rateLimitRpm: e.int('RATE_LIMIT_RPM', 120, 1, 1_000_000),
+    rateLimitAuthRpm: e.int('RATE_LIMIT_AUTH_RPM', 10, 1, 1_000_000),
+    rateLimitLoginRpm: e.int('RATE_LIMIT_LOGIN_RPM', 30, 1, 1_000_000),
+    // v3.6 perf: per-account write budget. 60/min is 1 write/second sustained —
+    // far above human interaction, far below what a loop needs to cause damage.
+    rateLimitWriteRpm: e.int('RATE_LIMIT_WRITE_RPM', 60, 1, 100_000),
+    rateLimitChatRpm: e.int('RATE_LIMIT_CHAT_RPM', 120, 5, 100_000),
+    compressionEnabled: e.bool('COMPRESSION_ENABLED', true),
+    // Node's defaults are 5 s keep-alive and 60 s headers timeout. A slightly
+    // longer keep-alive lets a mobile client reuse one TCP+TLS connection for a
+    // burst of API calls; headers must stay above keep-alive or Node warns.
+    keepAliveTimeoutMs: e.int('KEEP_ALIVE_TIMEOUT_MS', 65_000, 1_000, 300_000),
+    headersTimeoutMs: e.int('HEADERS_TIMEOUT_MS', 70_000, 1_000, 300_000),
+    presenceUpdateIntervalMs: e.int('PRESENCE_UPDATE_INTERVAL_MS', 10_000, 250, 600_000),
+    otpDevMode: e.bool('OTP_DEV_MODE', !isProd),
+    otpRateLimitRpm: e.int('RATE_LIMIT_OTP_RPM', 5, 1, 100_000),
+    scheduleTickerIntervalMs: e.int('SCHEDULE_TICKER_INTERVAL_MS', 60_000, 250, 600_000),
+    logLevel: (LOG_LEVELS.includes(logLevelRaw as LogLevel) ? logLevelRaw : 'info') as LogLevel,
+    trustProxy,
+    minAppVersion: e.str('MIN_APP_VERSION', APP_VERSION),
+    corsOrigin: e.str('CORS_ORIGIN', '*'),
+    // v5.1.0 — community grid ranking. Defaults mirror the "for you" feed's
+    // intent (engagement first, recency second) with a extra weight on shares,
+    // which is the strongest signal a discovery grid has.
+    communityRankLikes: e.int('COMMUNITY_RANK_LIKES', 3, 0, 100),
+    communityRankComments: e.int('COMMUNITY_RANK_COMMENTS', 2, 0, 100),
+    communityRankShares: e.int('COMMUNITY_RANK_SHARES', 4, 0, 100),
+    communityRankGravity: e.int('COMMUNITY_RANK_GRAVITY', 150, 100, 400) / 100,
+    rateLimitCommunityFeedRpm: e.int('RATE_LIMIT_COMMUNITY_FEED_RPM', 60, 1, 100_000),
+    serveWebDir: (() => {
+      // Explicit override wins; otherwise auto-detect the Flutter web build in apps/mobile/build/web.
+      const explicit = e.str('SERVE_WEB_DIR', '');
+      if (explicit) return path.resolve(process.cwd(), explicit);
+      const v6Web = path.resolve(process.cwd(), '..', 'apps', 'mobile', 'build', 'web');
+      if (existsSync(path.join(v6Web, 'index.html'))) return v6Web;
+      const legacyWeb = path.resolve(process.cwd(), '..', 'app', 'build', 'web');
+      return existsSync(path.join(legacyWeb, 'index.html')) ? legacyWeb : null;
+    })(),
+  };
+
+  if (e.problems.length > 0) {
+    throw new Error(`Invalid configuration:\n${e.problems.map((p) => `  - ${p}`).join('\n')}`);
+  }
+  return Object.freeze(config);
+}
+
+export const APP_VERSION_CONST = APP_VERSION;
+
+/**
+ * Lazily-resolved configuration singleton.
+ *
+ * **Why lazy, and why this matters.** The line used to be
+ * `export const config: Config = loadConfig();`, which evaluates the whole
+ * environment the moment this module is first imported. That is fine for a
+ * long-running server, but it broke the test suite in a way that was hard to see:
+ *
+ *  * A test file with a *static* import of any module that reads `config`
+ *    (`jwt.ts`, `logger.ts`, `legal.ts`, `twoFactor.ts`, `googleIdToken.ts`…)
+ *    causes `config.ts` to be evaluated during the import phase — before
+ *    `before()` has had a chance to set `SQLITE_PATH`, `NODE_ENV=test` and the
+ *    rest of the hermetic test environment.
+ *  * If a developer followed the README ("copy .env.example to .env"), that early
+ *    evaluation read the `.env` file, saw `NODE_ENV=production`, and threw
+ *    `Invalid configuration` — so the suite failed for reasons unrelated to the
+ *    code being tested.
+ *
+ * Resolving on the first *property access* fixes both: by the time any code
+ * actually asks for a config value, the process environment is whatever the
+ * caller (server bootstrap or test harness) has settled on.
+ *
+ * The `Proxy` keeps the existing `import { config } from './config.ts';`
+ * call-sites working unchanged — no call-site needs to know about this.
+ */
+let _resolvedConfig: Config | null = null;
+
+/** Force a fresh read from `process.env` (tests / `--env-file` reloads). */
+export function reloadConfig(): Config {
+  _resolvedConfig = loadConfig();
+  return _resolvedConfig;
+}
+
+/** The resolved config, loading it on first use. */
+export function getConfig(): Config {
+  if (_resolvedConfig === null) _resolvedConfig = loadConfig();
+  return _resolvedConfig;
+}
+
+export const config: Config = new Proxy({} as Config, {
+  get(_target, property) {
+    return (getConfig() as unknown as Record<PropertyKey, unknown>)[property as string];
+  },
+  has(_target, property) {
+    return property in (getConfig() as unknown as Record<PropertyKey, unknown>);
+  },
+  ownKeys() {
+    return Reflect.ownKeys(getConfig() as unknown as object);
+  },
+  getOwnPropertyDescriptor(_target, property) {
+    const descriptor = Reflect.getOwnPropertyDescriptor(getConfig() as unknown as object, property);
+    // A Proxy invariant requires configurable: true for keys reported by a
+    // different target. loadConfig() returns a frozen object, so re-report it.
+    return descriptor ? { ...descriptor, configurable: true } : undefined;
+  },
+});

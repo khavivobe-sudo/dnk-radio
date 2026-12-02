@@ -1,0 +1,2131 @@
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show Clipboard, ClipboardData;
+import 'package:image_picker/image_picker.dart' show ImageSource;
+import 'package:permission_handler/permission_handler.dart';
+import 'package:provider/provider.dart';
+
+import '../../core/api/api_exception.dart';
+import '../../core/app_services.dart';
+import '../../core/router/routes.dart';
+import '../../core/state/auth_state.dart';
+import '../../core/state/mini_player.dart';
+import '../../core/theme/app_colors.dart';
+import '../../core/theme/day_phase.dart';
+import '../../core/widgets/common.dart';
+import '../../core/widgets/delight.dart';
+import '../../core/widgets/premium_list.dart';
+import '../../core/widgets/skeletons.dart';
+import '../common/dnk_ui.dart';
+import '../live/live_room_controller.dart';
+import '../profile/user_profile_page.dart';
+import '../vip/vip_badge.dart';
+import 'dm_actions_sheet.dart';
+import 'dm_api.dart';
+import 'dm_inbox_state.dart';
+import 'dm_models.dart';
+import 'dm_recorder.dart';
+import 'dm_search_sheet.dart';
+import 'dm_stickers.dart';
+import 'dm_widgets.dart';
+
+/// Instagram-class 1:1 chat, extended with the DM v2 message operations
+/// (contract `03-docs/API_DM_V2.md` §2).
+///
+/// Bubbles right/gold & left/paper, newest-first pagination, optimistic sends
+/// with retry, image + voice messages, typing indicator, read ticks from
+/// `dm:read`, `dm:open`/`dm:close` lifecycle emits and a hold-to-record
+/// composer. Everything is driven by the real DM REST + socket contract.
+///
+/// v2 additions: long-press action sheet (reactions / reply / pin / copy /
+/// forward / edit / unsend), reaction chips, pinned banner + sheet, reply and
+/// edit composer modes, recalled-message rendering and `dm:update` patching.
+class DmChatPage extends StatefulWidget {
+  const DmChatPage({
+    super.key,
+    required this.conversation,
+    this.myId,
+    this.highlightMessageId,
+  });
+
+  final DmConversation conversation;
+  final String? myId;
+
+  /// Jump to (and briefly highlight) this message once the page loads.
+  final String? highlightMessageId;
+
+  @override
+  State<DmChatPage> createState() => _DmChatPageState();
+}
+
+class _DmChatPageState extends State<DmChatPage> with WidgetsBindingObserver {
+  late final String _myId =
+      widget.myId ?? context.read<AuthState>().user?.id ?? '';
+
+  final TextEditingController _input = TextEditingController();
+  final FocusNode _focus = FocusNode();
+  final ScrollController _scroll = ScrollController();
+  late final VoiceRecorder _recorder = createVoiceRecorder();
+  late final _api = context.api;
+  late final _socket = context.sock;
+
+  final List<DmMessage> _messages = [];
+  final List<StreamSubscription<Map<String, dynamic>>> _subs = [];
+  DmInboxState? _inbox;
+
+  /// Pinned messages, newest-pinned first (contract §2.6).
+  List<DmMessage> _pins = const [];
+
+  /// Message currently being replied to (quote strip above the composer).
+  DmMessage? _replyingTo;
+
+  /// Message currently being edited (composer switches to edit mode).
+  DmMessage? _editing;
+
+  String? _highlightedMessageId;
+  Timer? _highlightTimer;
+  bool _revealing = false;
+
+  String? _cursor;
+  bool _hasMore = false;
+  bool _loading = true;
+  bool _loadingOlder = false;
+  bool _uploading = false;
+  bool _sending = false;
+  Object? _error;
+
+  bool _peerTyping = false;
+  bool _peerOnline = false;
+  DateTime? _peerLastSeen;
+  bool _showJumpToBottom = false;
+  int _unreadWhileScrolled = 0;
+  Timer? _presenceTimer;
+  int _arrivalTick = 0;
+  Timer? _peerTypingTimer;
+  Timer? _typingStopTimer;
+  Timer? _markReadTimer;
+  bool _typingSignalled = false;
+
+  bool _recording = false;
+  bool _recordLocked = false;
+  bool _recordCancelled = false;
+  int _recordSeconds = 0;
+  Timer? _recordClock;
+  DateTime? _recordStartedAt;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _inbox = DmInboxState.ensure(api: _api, socket: _socket, myId: _myId);
+    _inbox?.setActiveConversation(widget.conversation.id);
+    _emitOpen();
+    _subs.add(_socket.onMap('dm:new').listen(_onDmNew));
+    _subs.add(_socket.onMap('dm:update').listen(_onDmUpdate));
+    _subs.add(_socket.onMap('dm:read').listen(_onDmRead));
+    _subs.add(_socket.onMap('dm:typing').listen(_onDmTyping));
+    _subs.add(_socket.onMap('presence:state').listen(_onPresenceState));
+    _subs.add(_socket.onMap('user:presence').listen(_onPresenceUpdate));
+    _watchPresence();
+    _presenceTimer = Timer.periodic(const Duration(seconds: 25), (_) => _watchPresence());
+    _scroll.addListener(_onScroll);
+    WidgetsBinding.instance.addPostFrameCallback((_) => _load());
+  }
+
+  @override
+  void dispose() {
+    _emitClose();
+    _inbox?.setActiveConversation(null);
+    WidgetsBinding.instance.removeObserver(this);
+    for (final subscription in _subs) {
+      unawaited(subscription.cancel());
+    }
+    _subs.clear();
+    _peerTypingTimer?.cancel();
+    _presenceTimer?.cancel();
+    _typingStopTimer?.cancel();
+    _markReadTimer?.cancel();
+    _recordClock?.cancel();
+    _highlightTimer?.cancel();
+    unawaited(_recorder.cancel());
+    _scroll
+      ..removeListener(_onScroll)
+      ..dispose();
+    _input.dispose();
+    _focus.dispose();
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _emitOpen();
+      _markReadSoon();
+    } else if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.inactive) {
+      _emitClose();
+    }
+  }
+
+  void _emitOpen() =>
+      _socket.emit('dm:open', {'conversationId': widget.conversation.id});
+
+  void _emitClose() =>
+      _socket.emit('dm:close', {'conversationId': widget.conversation.id});
+
+  void _onScroll() {
+    if (!_scroll.hasClients) return;
+    final pixels = _scroll.position.pixels;
+    final shouldShow = pixels > 220;
+    if (shouldShow != _showJumpToBottom || (!shouldShow && _unreadWhileScrolled > 0)) {
+      setState(() {
+        _showJumpToBottom = shouldShow;
+        if (!shouldShow) _unreadWhileScrolled = 0;
+      });
+    }
+    if (pixels > _scroll.position.maxScrollExtent - 260) {
+      _loadOlder();
+    }
+  }
+
+  Future<void> _load() async {
+    try {
+      final page = await DmApi(_api)
+          .messages(widget.conversation.id, limit: 30);
+      if (!mounted) return;
+      setState(() {
+        _messages
+          ..clear()
+          ..addAll(page.items.reversed);
+        _cursor = page.nextCursor;
+        _hasMore = page.nextCursor != null;
+        _loading = false;
+        _error = null;
+      });
+      _markReadSoon();
+      unawaited(_loadPins());
+      final highlight = widget.highlightMessageId;
+      if (highlight != null && highlight.isNotEmpty) {
+        unawaited(_revealMessage(highlight));
+      }
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _loading = false;
+        _error = error;
+      });
+    }
+  }
+
+  /// Best-effort fetch of the pinned list (contract §2.6).
+  Future<void> _loadPins() async {
+    try {
+      final pins = await DmApi(_api).pins(widget.conversation.id);
+      if (!mounted) return;
+      setState(() => _pins = pins);
+    } catch (_) {
+      // Pins are an enhancement: a failure never blocks the chat.
+    }
+  }
+
+  Future<void> _loadOlder() async {
+    if (_loadingOlder || !_hasMore || _cursor == null) return;
+    setState(() => _loadingOlder = true);
+    try {
+      final page = await DmApi(_api)
+          .messages(widget.conversation.id, cursor: _cursor, limit: 30);
+      if (!mounted) return;
+      setState(() {
+        _messages.insertAll(0, page.items.reversed);
+        _cursor = page.nextCursor;
+        _hasMore = page.nextCursor != null;
+        _loadingOlder = false;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _loadingOlder = false);
+    }
+  }
+
+  // ------------------------------------------------------------------ realtime
+  void _onDmNew(Map<String, dynamic> payload) {
+    if (!mounted) return;
+    final conversationId = payload['conversationId'] is String
+        ? payload['conversationId'] as String
+        : '';
+    if (conversationId != widget.conversation.id) return;
+    final message = DmMessage.tryParse(payload['message']);
+    if (message == null) return;
+    setState(() {
+      _appendOrReconcile(message);
+      // A soft gold flash when the peer's message lands (reduce-motion safe).
+      if (message.senderId != _myId) {
+        _arrivalTick++;
+        if (_showJumpToBottom) {
+          _unreadWhileScrolled++;
+        }
+      }
+    });
+    _inbox?.bumpConversation(conversationId, message);
+    if (message.senderId != _myId) {
+      _markReadSoon();
+    }
+  }
+
+  void _appendOrReconcile(DmMessage message) {
+    final existing = _messages.indexWhere((item) => item.id == message.id);
+    if (existing >= 0) {
+      _messages[existing] = message.copyWith(read: _messages[existing].read);
+      return;
+    }
+    // If this is my own message echoed back before the POST resolved, reconcile
+    // it with the matching optimistic bubble instead of duplicating.
+    if (message.senderId == _myId) {
+      final index = _messages.indexWhere(
+        (item) =>
+            item.pending &&
+            item.type == message.type &&
+            (item.text == message.text ||
+                (message.isImage && item.isImage) ||
+                (message.isVoice && item.isVoice)),
+      );
+      if (index >= 0) {
+        _messages[index] = message.copyWith(read: false);
+        return;
+      }
+    }
+    _messages.add(message);
+  }
+
+  /// `dm:update` — edit / unsend / reaction / pin patched in place (§2.3–§2.6).
+  void _onDmUpdate(Map<String, dynamic> payload) {
+    if (!mounted) return;
+    final conversationId = payload['conversationId'] is String
+        ? payload['conversationId'] as String
+        : '';
+    if (conversationId != widget.conversation.id) return;
+    final message = DmMessage.tryParse(payload['message']);
+    if (message == null) return;
+    setState(() {
+      _applyServerMessage(message);
+      _syncPinned(message);
+      _reconcileLocalMode(message);
+    });
+  }
+
+  /// Replaces a message by id, preserving the local read-receipt flag.
+  void _applyServerMessage(DmMessage updated) {
+    final index = _messages.indexWhere((item) => item.id == updated.id);
+    if (index < 0) {
+      // A reaction on a message we do not have loaded yet: ignore it; the
+      // history page will carry the current state when it arrives.
+      return;
+    }
+    _messages[index] = updated.copyWith(read: _messages[index].read);
+  }
+
+  /// Keeps the pinned banner/list in sync with a server message (§2.6).
+  void _syncPinned(DmMessage message) {
+    if (message.isDeleted || !message.pinned) {
+      _pins = _pins
+          .where((item) => item.id != message.id)
+          .toList(growable: false);
+      return;
+    }
+    final had = _pins.any((item) => item.id == message.id);
+    if (had) {
+      _pins = [
+        for (final item in _pins) item.id == message.id ? message : item,
+      ];
+    } else {
+      _pins = [message, ..._pins];
+    }
+  }
+
+  /// Drops reply/edit modes when their target message was recalled.
+  void _reconcileLocalMode(DmMessage message) {
+    if (!message.isDeleted) return;
+    if (_editing?.id == message.id) {
+      _editing = null;
+      _input.clear();
+    }
+    if (_replyingTo?.id == message.id) _replyingTo = null;
+  }
+
+  void _onDmRead(Map<String, dynamic> payload) {
+    if (!mounted) return;
+    if (payload['conversationId'] != widget.conversation.id) return;
+    final userId = payload['userId'];
+    if (userId == _myId) return;
+    final lastReadId = payload['lastReadMessageId'];
+    if (lastReadId is! String) return;
+    final index = _messages.indexWhere((item) => item.id == lastReadId);
+    setState(() {
+      if (index < 0) {
+        // The read message is not loaded yet: treat all my visible ones as read.
+        for (var i = 0; i < _messages.length; i++) {
+          if (_messages[i].senderId == _myId && !_messages[i].read) {
+            _messages[i] = _messages[i].copyWith(read: true);
+          }
+        }
+      } else {
+        for (var i = 0; i <= index; i++) {
+          if (_messages[i].senderId == _myId && !_messages[i].read) {
+            _messages[i] = _messages[i].copyWith(read: true);
+          }
+        }
+      }
+    });
+  }
+
+  void _onDmTyping(Map<String, dynamic> payload) {
+    if (!mounted) return;
+    if (payload['conversationId'] != widget.conversation.id) return;
+    final userId = payload['userId'];
+    if (userId == _myId) return;
+    final typing = payload['isTyping'] == true;
+    _peerTypingTimer?.cancel();
+    setState(() => _peerTyping = typing);
+    if (typing) {
+      _peerTypingTimer = Timer(const Duration(seconds: 4), () {
+        if (mounted) setState(() => _peerTyping = false);
+      });
+    }
+  }
+
+  void _watchPresence() {
+    final peer = widget.conversation.otherUser;
+    if (peer == null || peer.id.isEmpty) return;
+    _socket.emit('presence:watch', {
+      'userIds': [peer.id],
+    });
+  }
+
+  void _onPresenceState(Map<String, dynamic> payload) {
+    final states = payload['states'];
+    if (states is! List) return;
+    final peerId = widget.conversation.otherUser?.id;
+    if (peerId == null) return;
+    for (final raw in states) {
+      if (raw is! Map) continue;
+      if ('${raw['userId']}' != peerId) continue;
+      _applyPresence(raw['online'] == true, raw['lastSeenAt']);
+      return;
+    }
+  }
+
+  void _onPresenceUpdate(Map<String, dynamic> payload) {
+    final peerId = widget.conversation.otherUser?.id;
+    if (peerId == null || '${payload['userId']}' != peerId) return;
+    _applyPresence(payload['online'] == true, payload['lastSeenAt']);
+  }
+
+  void _applyPresence(bool online, dynamic lastSeenAt) {
+    if (!mounted) return;
+    final ms = (lastSeenAt as num?)?.toInt();
+    setState(() {
+      _peerOnline = online;
+      if (ms != null && ms > 0) {
+        _peerLastSeen = DateTime.fromMillisecondsSinceEpoch(ms);
+      } else if (online) {
+        _peerLastSeen = DateTime.now();
+      }
+    });
+  }
+
+  String _presenceLabel() {
+    if (_peerOnline) return 'Đang hoạt động';
+    final at = _peerLastSeen;
+    if (at == null) return 'Ngoại tuyến';
+    final diff = DateTime.now().difference(at);
+    if (diff.inMinutes < 1) return 'Vừa hoạt động';
+    if (diff.inMinutes < 60) return 'Hoạt động ${diff.inMinutes} phút trước';
+    if (diff.inHours < 24) return 'Hoạt động ${diff.inHours} giờ trước';
+    return 'Hoạt động ${diff.inDays} ngày trước';
+  }
+
+  void _signalTyping() {
+    if (_typingSignalled) return;
+    _typingSignalled = true;
+    _socket.emit('dm:typing', {
+      'conversationId': widget.conversation.id,
+      'isTyping': true,
+    });
+    _typingStopTimer?.cancel();
+    _typingStopTimer = Timer(const Duration(milliseconds: 1600), _stopTyping);
+  }
+
+  void _stopTyping() {
+    _typingStopTimer?.cancel();
+    if (!_typingSignalled) return;
+    _typingSignalled = false;
+    _socket.emit('dm:typing', {
+      'conversationId': widget.conversation.id,
+      'isTyping': false,
+    });
+  }
+
+  void _markReadSoon() {
+    _markReadTimer?.cancel();
+    _markReadTimer = Timer(const Duration(milliseconds: 450), () async {
+      final lastInbound = _messages.reversed
+          .where((message) => message.senderId != _myId)
+          .firstOrNull;
+      try {
+        await DmApi(_api)
+            .markRead(widget.conversation.id, messageId: lastInbound?.id);
+      } catch (_) {
+        // read receipts are best-effort
+      }
+      _inbox?.markConversationRead(widget.conversation.id);
+    });
+  }
+
+  // ------------------------------------------------------------------ sending
+  DmMessage _localMessage({
+    required String type,
+    String text = '',
+    String? mediaUrl,
+    int durationMs = 0,
+    DmMessage? replyTo,
+    String? stickerId,
+    String? stickerEmoji,
+  }) {
+    return DmMessage(
+      id: 'local-${DateTime.now().microsecondsSinceEpoch}',
+      conversationId: widget.conversation.id,
+      senderId: _myId,
+      senderName: 'Bạn',
+      type: type,
+      text: text,
+      mediaUrl: mediaUrl,
+      durationMs: durationMs,
+      createdAt: DateTime.now(),
+      pending: true,
+      replyToId: replyTo?.id,
+      replyTo: replyTo == null ? null : DmReplyPreview.fromMessage(replyTo),
+      stickerId: stickerId,
+      stickerEmoji: stickerEmoji,
+    );
+  }
+
+  Future<void> _sendText() async {
+    final text = _input.text.trim();
+    if (text.isEmpty || _sending) return;
+    if (_editing != null) {
+      await _submitEdit(text);
+      return;
+    }
+    _stopTyping();
+    final replyTo = _replyingTo;
+    final local = _localMessage(type: 'text', text: text, replyTo: replyTo);
+    setState(() {
+      _messages.add(local);
+      _sending = true;
+      _input.clear();
+      _replyingTo = null;
+    });
+    _scrollToBottom();
+    _inbox?.bumpConversation(widget.conversation.id, local);
+    try {
+      final message = await DmApi(_api).send(
+        widget.conversation.id,
+        type: 'text',
+        text: text,
+        replyToId: replyTo?.id,
+      );
+      if (!mounted) return;
+      setState(() => _replaceLocal(local.id, message));
+      _inbox?.bumpConversation(widget.conversation.id, message);
+    } on ApiException catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _failLocal(local.id);
+        // Give the reply context back so the user can retry it.
+        if (replyTo != null) _replyingTo = replyTo;
+      });
+      showSnack(
+        context,
+        dmErrorText(error.code, error.friendly),
+        isError: true,
+      );
+    } finally {
+      if (mounted) setState(() => _sending = false);
+    }
+  }
+
+  /// Opens the sticker picker and sends the chosen sticker (v3.5.0 R1).
+  ///
+  /// Stickers send optimistically like text: the bubble appears instantly with
+  /// `pending: true` and is reconciled by the server DTO (or the `dm:new` echo).
+  Future<void> _pickSticker() async {
+    if (_editing != null) return;
+    final stickerId = await showDmStickerPicker(context, api: DmApi(_api));
+    if (!mounted || stickerId == null || stickerId.isEmpty) return;
+    final replyTo = _replyingTo;
+    final local = _localMessage(type: 'sticker', replyTo: replyTo).copyWith(
+      stickerId: stickerId,
+    );
+    setState(() {
+      _messages.add(local);
+      _replyingTo = null;
+    });
+    _stopTyping();
+    _scrollToBottom();
+    _inbox?.bumpConversation(widget.conversation.id, local);
+    try {
+      final message = await DmApi(_api).sendSticker(
+        widget.conversation.id,
+        stickerId: stickerId,
+        replyToId: replyTo?.id,
+      );
+      if (!mounted) return;
+      setState(() => _replaceLocal(local.id, message));
+      _inbox?.bumpConversation(widget.conversation.id, message);
+    } on ApiException catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _failLocal(local.id);
+        if (replyTo != null) _replyingTo = replyTo;
+      });
+      showSnack(context, dmErrorText(error.code, error.friendly), isError: true);
+    }
+  }
+
+  /// Opens in-conversation search (v3.5.0). Resolves with the id of the message
+  /// the user tapped, which is then revealed and briefly highlighted.
+  Future<void> _openSearch() async {
+    final targetId = await showDmSearchSheet(
+      context,
+      api: DmApi(_api),
+      conversationId: widget.conversation.id,
+      peerName: widget.conversation.otherUser?.displayName,
+    );
+    if (!mounted || targetId == null || targetId.isEmpty) return;
+    await _revealMessage(targetId);
+  }
+
+  /// Submits the edit currently staged in the composer (contract §2.4).
+  Future<void> _submitEdit(String text) async {    final editing = _editing;
+    if (editing == null) return;
+    final index = _messages.indexWhere((item) => item.id == editing.id);
+    final previous = index >= 0 ? _messages[index] : editing;
+    final trimmed = text.trim();
+    if (trimmed == previous.text.trim()) {
+      _cancelEdit();
+      return;
+    }
+    setState(() {
+      _sending = true;
+      _editing = null;
+      _input.clear();
+      if (index >= 0) {
+        _messages[index] = previous.copyWith(
+          text: trimmed,
+          editedAt: DateTime.now(),
+        );
+      }
+    });
+    try {
+      final message = await DmApi(_api)
+          .editMessage(widget.conversation.id, previous.id, trimmed);
+      if (!mounted) return;
+      setState(() => _replaceLocal(previous.id, message));
+      _inbox?.bumpConversation(widget.conversation.id, message);
+      Haptics.tap();
+    } on ApiException catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _replaceLocal(previous.id, previous);
+        // Restore the draft so nothing the user typed is lost.
+        _editing = previous;
+        _input.text = trimmed;
+        _input.selection = TextSelection.collapsed(offset: trimmed.length);
+      });
+      showSnack(
+        context,
+        dmErrorText(error.code, error.friendly),
+        isError: true,
+      );
+    } finally {
+      if (mounted) setState(() => _sending = false);
+    }
+  }
+
+  Future<void> _sendImage({required bool camera}) async {
+    if (_uploading) return;
+    _stopTyping();
+    final replyTo = _replyingTo;
+    if (_editing != null) _cancelEdit();
+    final caption = _input.text.trim();
+    try {
+      final media = await pickAndUploadImage(
+        context,
+        purpose: 'dm',
+        source: camera ? ImageSource.camera : ImageSource.gallery,
+      );
+      if (media == null || !mounted) return;
+      final local = _localMessage(
+        type: 'image',
+        text: caption,
+        mediaUrl: media.url,
+        replyTo: replyTo,
+      );
+      setState(() {
+        _uploading = true;
+        _messages.add(local);
+        _input.clear();
+        _replyingTo = null;
+      });
+      _scrollToBottom();
+      final message = await DmApi(_api).send(
+        widget.conversation.id,
+        type: 'image',
+        text: caption.isEmpty ? null : caption,
+        mediaUrl: media.url,
+        replyToId: replyTo?.id,
+      );
+      if (!mounted) return;
+      setState(() => _replaceLocal(local.id, message));
+      _inbox?.bumpConversation(widget.conversation.id, message);
+    } on ApiException catch (error) {
+      if (!mounted) return;
+      setState(() {
+        if (replyTo != null) _replyingTo = replyTo;
+      });
+      showSnack(
+        context,
+        dmErrorText(error.code, error.friendly),
+        isError: true,
+      );
+    } catch (error) {
+      if (!mounted) return;
+      showSnack(context, 'Không gửi được ảnh: $error', isError: true);
+    } finally {
+      if (mounted) setState(() => _uploading = false);
+    }
+  }
+
+  Future<void> _startRecording() async {
+    if (_recording || _editing != null) return;
+    final status = await Permission.microphone.request();
+    if (!mounted) return;
+    if (!status.isGranted) {
+      showSnack(
+        context,
+        'Cần quyền micro để ghi tin nhắn thoại.',
+        isError: true,
+      );
+      return;
+    }
+    try {
+      await _recorder.start();
+      if (!mounted) return;
+      setState(() {
+        _recording = true;
+        _recordLocked = false;
+        _recordCancelled = false;
+        _recordSeconds = 0;
+      });
+      _recordStartedAt = DateTime.now();
+      _recordClock?.cancel();
+      _recordClock = Timer.periodic(const Duration(seconds: 1), (_) {
+        if (!mounted) return;
+        setState(() => _recordSeconds++);
+        if (_recordSeconds >= 60) _finishRecording();
+      });
+    } catch (error) {
+      if (!mounted) return;
+      debugPrint('dm record start failed: $error');
+      showSnack(
+        context,
+        'Ghi âm chưa hỗ trợ trên thiết bị này. Bạn vẫn có thể nhắn chữ hoặc ảnh.',
+        isError: true,
+      );
+    }
+  }
+
+  void _updateRecordingDrag(Offset localOffset) {
+    if (!_recording || _recordLocked) return;
+    if (localOffset.dy < -45) {
+      Haptics.impact();
+      setState(() {
+        _recordLocked = true;
+        _recordCancelled = false;
+      });
+      return;
+    }
+    final cancelled = localOffset.dx < -70;
+    if (cancelled != _recordCancelled) {
+      setState(() => _recordCancelled = cancelled);
+    }
+  }
+
+  Future<void> _sendActiveLiveInvite() async {
+    final live = LiveRoomController.current;
+    if (live == null || live.isEnded || _sending) return;
+    Haptics.impact();
+    final inviteText =
+        '🎧 Cùng vào nghe phòng Live "${live.title}" với mình nhé!\ndnkradio://live/${live.roomId}';
+    _input.text = inviteText;
+    await _sendText();
+  }
+
+  Future<void> _finishRecording() async {
+    if (!_recording) return;
+    _recordClock?.cancel();
+    final cancelled = _recordCancelled;
+    final startedAt = _recordStartedAt;
+    final fallbackMs = _recordSeconds * 1000;
+    setState(() {
+      _recording = false;
+      _recordLocked = false;
+      _recordCancelled = false;
+    });
+    if (cancelled) {
+      await _recorder.cancel();
+      return;
+    }
+    final clip = await _recorder.stop();
+    if (!mounted) return;
+    if (clip == null) {
+      showSnack(context, 'Không ghi được tin nhắn thoại.', isError: true);
+      return;
+    }
+    final elapsed = startedAt == null
+        ? fallbackMs
+        : DateTime.now().difference(startedAt).inMilliseconds;
+    final durationMs = elapsed.clamp(400, 60000);
+    final replyTo = _replyingTo;
+    final local = _localMessage(
+      type: 'voice',
+      durationMs: durationMs,
+      replyTo: replyTo,
+    );
+    setState(() {
+      _uploading = true;
+      _messages.add(local);
+      _replyingTo = null;
+    });
+    _scrollToBottom();
+    try {
+      final url = await DmApi(_api)
+          .uploadMedia(bytes: clip.bytes, mimeType: clip.mimeType);
+      if (!mounted) return;
+      final message = await DmApi(_api).send(
+        widget.conversation.id,
+        type: 'voice',
+        mediaUrl: url,
+        durationMs: durationMs,
+        replyToId: replyTo?.id,
+      );
+      if (!mounted) return;
+      setState(() => _replaceLocal(local.id, message));
+      _inbox?.bumpConversation(widget.conversation.id, message);
+    } on ApiException catch (error) {
+      if (!mounted) return;
+      setState(() => _failLocal(local.id));
+      showSnack(
+        context,
+        dmErrorText(error.code, error.friendly),
+        isError: true,
+      );
+    } catch (error) {
+      if (!mounted) return;
+      setState(() => _failLocal(local.id));
+      showSnack(context, 'Không gửi được tin nhắn thoại.', isError: true);
+      debugPrint('dm voice send failed: $error');
+    } finally {
+      if (mounted) setState(() => _uploading = false);
+    }
+  }
+
+  void _replaceLocal(String localId, DmMessage message) {
+    final index = _messages.indexWhere((item) => item.id == localId);
+    if (index >= 0) {
+      _messages[index] = message.copyWith(read: _messages[index].read);
+      return;
+    }
+    final existing = _messages.indexWhere((item) => item.id == message.id);
+    if (existing >= 0) {
+      _messages[existing] = message.copyWith(read: _messages[existing].read);
+    } else {
+      _messages.add(message);
+    }
+  }
+
+  void _failLocal(String localId) {
+    final index = _messages.indexWhere((item) => item.id == localId);
+    if (index >= 0) {
+      _messages[index] = _messages[index].copyWith(
+        pending: false,
+        failed: true,
+      );
+    }
+  }
+
+  Future<void> _retry(DmMessage message) async {
+    setState(() {
+      final index = _messages.indexWhere((item) => item.id == message.id);
+      if (index >= 0) {
+        _messages[index] = _messages[index].copyWith(
+          pending: true,
+          failed: false,
+        );
+      }
+    });
+    try {
+      final sent = await DmApi(_api).send(
+        widget.conversation.id,
+        type: message.type,
+        text: message.text.isEmpty ? null : message.text,
+        mediaUrl: message.mediaUrl,
+        durationMs: message.durationMs,
+        replyToId: message.replyToId,
+      );
+      if (!mounted) return;
+      setState(() => _replaceLocal(message.id, sent));
+      SuccessBurst.show(context, message: 'Đã gửi lại');
+    } on ApiException catch (error) {
+      if (!mounted) return;
+      setState(() => _failLocal(message.id));
+      showSnack(
+        context,
+        dmErrorText(error.code, error.friendly),
+        isError: true,
+      );
+    }
+  }
+
+  void _scrollToBottom() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_scroll.hasClients) return;
+      _scroll.animateTo(
+        0,
+        duration: const Duration(milliseconds: 240),
+        curve: Curves.easeOut,
+      );
+    });
+  }
+
+  // ------------------------------------------------------------------ v2 ops
+  /// Long-press menu (contract §2.3–§2.6).
+  Future<void> _openActions(DmMessage message) async {
+    if (message.isDeleted) return;
+    final result = await showDmActionsSheet(
+      context,
+      message: message,
+      myId: _myId,
+    );
+    if (result == null || !mounted) return;
+    switch (result.action) {
+      case DmMessageAction.react:
+        final emoji = result.emoji;
+        if (emoji != null) await _toggleReaction(message, emoji);
+        return;
+      case DmMessageAction.reply:
+        _startReply(message);
+        return;
+      case DmMessageAction.pin:
+        await _setPinned(message, true);
+        return;
+      case DmMessageAction.unpin:
+        await _setPinned(message, false);
+        return;
+      case DmMessageAction.copy:
+        await _copyMessage(message);
+        return;
+      case DmMessageAction.forward:
+        await _forwardMessage(message);
+        return;
+      case DmMessageAction.edit:
+        _startEdit(message);
+        return;
+      case DmMessageAction.unsend:
+        await _unsendMessage(message);
+        return;
+    }
+  }
+
+  /// Optimistic reaction toggle with rollback (contract §2.3).
+  Future<void> _toggleReaction(DmMessage message, String emoji) async {
+    if (message.isDeleted) return;
+    final index = _messages.indexWhere((item) => item.id == message.id);
+    if (index < 0) return;
+    final previous = _messages[index];
+    final removing = dmMyReaction(previous.reactions) == emoji;
+    setState(() {
+      _messages[index] = previous.copyWith(
+        reactions: dmToggleReaction(previous.reactions, emoji),
+      );
+    });
+    try {
+      final updated = removing
+          ? await DmApi(_api)
+                .unreact(widget.conversation.id, message.id, emoji: emoji)
+          : await DmApi(_api).react(widget.conversation.id, message.id, emoji);
+      if (!mounted) return;
+      setState(() {
+        _applyServerMessage(updated);
+        _syncPinned(updated);
+      });
+    } on ApiException catch (error) {
+      if (!mounted) return;
+      setState(() => _applyServerMessage(previous));
+      showSnack(
+        context,
+        dmErrorText(error.code, error.friendly),
+        isError: true,
+      );
+    }
+  }
+
+  /// Optimistic pin / unpin with rollback (contract §2.6).
+  Future<void> _setPinned(DmMessage message, bool pinned) async {
+    final index = _messages.indexWhere((item) => item.id == message.id);
+    final previous = index >= 0 ? _messages[index] : message;
+    final previousPins = _pins;
+    setState(() {
+      if (index >= 0) {
+        _messages[index] = previous.copyWith(pinned: pinned);
+      }
+      if (pinned) {
+        _pins = [
+          previous.copyWith(pinned: true),
+          ..._pins.where((item) => item.id != message.id),
+        ];
+      } else {
+        _pins = _pins
+            .where((item) => item.id != message.id)
+            .toList(growable: false);
+      }
+    });
+    try {
+      final updated = pinned
+          ? await DmApi(_api).pin(widget.conversation.id, message.id)
+          : await DmApi(_api).unpin(widget.conversation.id, message.id);
+      if (!mounted) return;
+      setState(() {
+        _applyServerMessage(updated);
+        _syncPinned(updated);
+      });
+      showSnack(context, pinned ? 'Đã ghim tin nhắn' : 'Đã bỏ ghim tin nhắn');
+    } on ApiException catch (error) {
+      if (!mounted) return;
+      setState(() {
+        if (index >= 0) _messages[index] = previous;
+        _pins = previousPins;
+      });
+      showSnack(
+        context,
+        dmErrorText(error.code, error.friendly),
+        isError: true,
+      );
+    }
+  }
+
+  Future<void> _copyMessage(DmMessage message) async {
+    final text = message.text.trim();
+    if (text.isEmpty) {
+      showSnack(context, 'Tin nhắn này không có nội dung để sao chép.');
+      return;
+    }
+    await Clipboard.setData(ClipboardData(text: text));
+    if (!mounted) return;
+    Haptics.tap();
+    showSnack(context, 'Đã sao chép tin nhắn');
+  }
+
+  /// Forward one message (single picker fast path) or a multi-selection.
+  ///
+  /// Single message → the familiar one-tap picker. When [selection] holds more
+  /// than one message the multi-target sheet is used instead, and every chosen
+  /// thread receives the whole selection through the batch endpoint.
+  Future<void> _forwardMessage(
+    DmMessage message, {
+    List<DmMessage>? selection,
+  }) async {
+    final batch = (selection ?? const <DmMessage>[]).where(
+      (item) => !item.isDeleted && !item.pending,
+    );
+    final messages = batch.length > 1 ? batch.toList(growable: false) : [message];
+
+    final targets = await showDmForwardMultiPicker(
+      context,
+      api: DmApi(_api),
+      myId: _myId,
+      excludeConversationId: widget.conversation.id,
+    );
+    if (targets == null || targets.isEmpty || !mounted) return;
+    try {
+      final result = await DmApi(_api).forwardMessages(
+        widget.conversation.id,
+        messageIds: [for (final item in messages) item.id],
+        targetConversationIds: [for (final target in targets) target.id],
+      );
+      if (!mounted) return;
+      final failed = result.results.where((row) => !row.ok).length;
+      if (result.totalCreated == 0) {
+        showSnack(context, 'Không chuyển tiếp được tin nhắn nào.', isError: true);
+        return;
+      }
+      final label = targets.length == 1
+          ? targets.first.title
+          : '${result.results.where((row) => row.ok).length} cuộc trò chuyện';
+      showSnack(
+        context,
+        failed == 0
+            ? 'Đã chuyển tiếp tới $label'
+            : 'Đã chuyển tiếp tới $label · $failed nơi lỗi',
+        isError: failed > 0,
+      );
+    } on ApiException catch (error) {
+      if (!mounted) return;
+      showSnack(
+        context,
+        dmErrorText(error.code, error.friendly),
+        isError: true,
+      );
+    }
+  }
+
+  /// Confirm, then optimistically recall (contract §2.5).
+  Future<void> _unsendMessage(DmMessage message) async {
+    final confirmed = await confirmUnsendMessage(context, message);
+    if (!confirmed || !mounted) return;
+    final index = _messages.indexWhere((item) => item.id == message.id);
+    if (index < 0) return;
+    final previous = _messages[index];
+    final previousPins = _pins;
+    setState(() {
+      _messages[index] = previous.copyWith(
+        deletedAt: DateTime.now(),
+        text: '',
+        reactions: const [],
+        pinned: false,
+      );
+      _pins = _pins
+          .where((item) => item.id != message.id)
+          .toList(growable: false);
+      if (_editing?.id == message.id) {
+        _editing = null;
+        _input.clear();
+      }
+      if (_replyingTo?.id == message.id) _replyingTo = null;
+    });
+    try {
+      final updated = await DmApi(_api)
+          .unsendMessage(widget.conversation.id, message.id);
+      if (!mounted) return;
+      setState(() => _replaceLocal(message.id, updated));
+      Haptics.tap();
+    } on ApiException catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _messages[index] = previous;
+        _pins = previousPins;
+      });
+      showSnack(
+        context,
+        dmErrorText(error.code, error.friendly),
+        isError: true,
+      );
+    }
+  }
+
+  void _startReply(DmMessage message) {
+    if (message.isDeleted) return;
+    setState(() {
+      _editing = null;
+      _replyingTo = message;
+    });
+    _focus.requestFocus();
+  }
+
+  void _cancelReply() {
+    if (_replyingTo == null) return;
+    setState(() => _replyingTo = null);
+  }
+
+  void _startEdit(DmMessage message) {
+    if (!DmMessage.canEdit(message, _myId)) {
+      showSnack(context, 'Bạn chỉ có thể sửa tin nhắn văn bản của mình.');
+      return;
+    }
+    setState(() {
+      _replyingTo = null;
+      _editing = message;
+      _input.text = message.text;
+      _input.selection = TextSelection.collapsed(offset: _input.text.length);
+    });
+    _focus.requestFocus();
+  }
+
+  void _cancelEdit() {
+    if (_editing == null) return;
+    setState(() {
+      _editing = null;
+      _input.clear();
+    });
+  }
+
+  /// Briefly outlines a message in gold (used after jumping to a pin).
+  void _flashHighlight(String messageId) {
+    _highlightTimer?.cancel();
+    setState(() => _highlightedMessageId = messageId);
+    _highlightTimer = Timer(const Duration(milliseconds: 2200), () {
+      if (!mounted) return;
+      setState(() => _highlightedMessageId = null);
+    });
+  }
+
+  /// Scrolls a message into view, loading older pages when necessary.
+  Future<void> _revealMessage(String messageId) async {
+    if (_revealing) return;
+    _revealing = true;
+    try {
+      var found = _messages.any((item) => item.id == messageId);
+      var attempts = 0;
+      while (!found && _hasMore && _cursor != null && attempts < 10) {
+        await _loadOlder();
+        if (!mounted) return;
+        attempts++;
+        found = _messages.any((item) => item.id == messageId);
+      }
+      if (!mounted || !found) return;
+      final index = _messages.indexWhere((item) => item.id == messageId);
+      if (index < 0) return;
+      // The list is reversed, so item N renders at timeline.length - 1 - N.
+      final offset = (_messages.length - 1 - index) * 74.0;
+      if (_scroll.hasClients) {
+        _scroll.animateTo(
+          offset.clamp(0.0, _scroll.position.maxScrollExtent),
+          duration: DnkDurations.normal,
+          curve: Curves.easeOut,
+        );
+      }
+      _flashHighlight(messageId);
+    } finally {
+      _revealing = false;
+    }
+  }
+
+  Future<void> _openPinnedSheet() async {
+    final picked = await showDmPinnedSheet(
+      context,
+      api: DmApi(_api),
+      conversationId: widget.conversation.id,
+      myId: _myId,
+      initial: _pins,
+    );
+    if (picked == null || !mounted) return;
+    await _revealMessage(picked.id);
+  }
+
+  // ------------------------------------------------------------------ build
+  List<Widget> _timeline() {
+    final widgets = <Widget>[];
+    DmMessage? previous;
+    for (final message in _messages) {
+      final createdAt = message.createdAt;
+      if (createdAt != null && !dmSameDay(previous?.createdAt, createdAt)) {
+        widgets.add(DmDaySeparator(label: dmDayLabel(createdAt)));
+      }
+      widgets.add(_messageRow(message));
+      previous = message;
+    }
+    if (_loadingOlder) {
+      widgets.add(
+        const Padding(
+          padding: EdgeInsets.symmetric(vertical: 12),
+          child: Center(
+            child: SizedBox(
+              width: 18,
+              height: 18,
+              child: CircularProgressIndicator(
+                strokeWidth: 2,
+                color: DnkColors.gold,
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+    if (_peerTyping) {
+      widgets.add(
+        Padding(
+          padding: const EdgeInsets.only(top: 4, bottom: 6),
+          child: DmTypingBubble(
+            name: widget.conversation.otherUser?.displayName,
+          ),
+        ),
+      );
+    }
+    return widgets;
+  }
+
+  Widget _messageRow(DmMessage message) {
+    final mine = message.senderId == _myId;
+    final other = widget.conversation.otherUser;
+    final isMediaImage = message.isImage;
+    final isVoice = message.isVoice;
+    final highlighted = _highlightedMessageId == message.id;
+    final replyTo = message.replyTo;
+    // A recalled message renders as a muted italic strip with no media (§2.1).
+    final Widget bubble;
+    if (message.isDeleted) {
+      bubble = DmDeletedBubble(mine: mine);
+    } else if (isMediaImage) {
+      bubble = DmImageBubble(
+        message: message,
+        mine: mine,
+        peerRead: message.read,
+        highlighted: highlighted,
+        onLongPress: () => _openActions(message),
+        onReplyTap: replyTo == null ? null : () => _revealMessage(replyTo.id),
+      );
+    } else if (isVoice) {
+      bubble = DmVoiceBubble(
+        message: message,
+        mine: mine,
+        peerRead: message.read,
+        highlighted: highlighted,
+        onLongPress: () => _openActions(message),
+        onReplyTap: replyTo == null ? null : () => _revealMessage(replyTo.id),
+      );
+    } else if (message.isSticker) {
+      bubble = DmStickerBubble(
+        message: message,
+        mine: mine,
+        peerRead: message.read,
+        highlighted: highlighted,
+        onLongPress: () => _openActions(message),
+        onReplyTap: replyTo == null ? null : () => _revealMessage(replyTo.id),
+      );
+    } else {
+      bubble = DmTextBubble(
+        message: message,
+        mine: mine,
+        peerRead: message.read,
+        highlighted: highlighted,
+        onLongPress: () => _openActions(message),
+        onReplyTap: replyTo == null ? null : () => _revealMessage(replyTo.id),
+      );
+    }
+    final width = MediaQuery.sizeOf(context).width;
+    final row = Row(
+      mainAxisAlignment: mine ? MainAxisAlignment.end : MainAxisAlignment.start,
+      crossAxisAlignment: CrossAxisAlignment.end,
+      children: [
+        if (!mine) ...[
+          DnkAvatar(
+            imageUrl: _api.absoluteUrl(other?.avatarUrl),
+            initials: other?.initials ?? '?',
+            size: 27,
+            borderColor: DnkColors.borderSoft,
+          ),
+          const SizedBox(width: 7),
+        ],
+        Flexible(
+          child: ConstrainedBox(
+            constraints: BoxConstraints(maxWidth: width * 0.76),
+            child: Column(
+              crossAxisAlignment: mine
+                  ? CrossAxisAlignment.end
+                  : CrossAxisAlignment.start,
+              children: [
+                GestureDetector(
+                  onDoubleTap: message.isDeleted
+                      ? null
+                      : () {
+                          Haptics.impact();
+                          _toggleReaction(message, '❤️');
+                        },
+                  onHorizontalDragEnd: message.isDeleted
+                      ? null
+                      : (details) {
+                          if ((details.primaryVelocity ?? 0).abs() > 260) {
+                            Haptics.tap();
+                            _startReply(message);
+                          }
+                        },
+                  child: bubble,
+                ),
+                if (message.reactions.isNotEmpty)
+                  DmReactionRow(
+                    reactions: message.reactions,
+                    mine: mine,
+                    onToggle: (emoji) => _toggleReaction(message, emoji),
+                    onLongPress: () => _openActions(message),
+                  ),
+                if (message.failed)
+                  GestureDetector(
+                    onTap: () => _retry(message),
+                    child: const Padding(
+                      padding: EdgeInsets.only(top: 3),
+                      child: Text(
+                        'Gửi lỗi · chạm để thử lại',
+                        style: TextStyle(
+                          fontSize: 9.5,
+                          color: DnkColors.danger,
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ),
+        if (mine) const SizedBox(width: 2),
+      ],
+    );
+    return Padding(padding: const EdgeInsets.only(bottom: 8), child: row);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final other = widget.conversation.otherUser;
+    final palette = DayPhaseScope.paletteOf(context);
+    final timeline = _timeline();
+    return Scaffold(
+      backgroundColor: palette.ink,
+      appBar: AppBar(
+        titleSpacing: 0,
+        title: Row(
+          children: [
+            DnkAvatar(
+              imageUrl: _api.absoluteUrl(other?.avatarUrl),
+              initials: other?.initials ?? '?',
+              size: 34,
+              live: other?.isLive ?? false,
+              onTap: other == null
+                  ? null
+                  : () => Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                        builder: (_) => UserProfilePage(userId: other.id),
+                      ),
+                    ),
+            ),
+            const SizedBox(width: 9),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Flexible(
+                        child: Text(
+                          widget.conversation.title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            fontFamily: 'BeVietnamPro',
+                            fontSize: 15,
+                            fontWeight: FontWeight.w700,
+                            color: DnkColors.textPrimary,
+                          ),
+                        ),
+                      ),
+                      if ((other?.vipTier ?? 0) > 0) ...[
+                        const SizedBox(width: 5),
+                        VipBadge(level: other!.vipTier, compact: true),
+                      ],
+                    ],
+                  ),
+                  Row(
+                    children: [
+                      Container(
+                        width: 6,
+                        height: 6,
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          color: _peerOnline
+                              ? DnkColors.success
+                              : DnkColors.textTertiary.withValues(alpha: 0.55),
+                          boxShadow: _peerOnline
+                              ? [
+                                  BoxShadow(
+                                    color: DnkColors.success.withValues(alpha: 0.55),
+                                    blurRadius: 6,
+                                  ),
+                                ]
+                              : null,
+                        ),
+                      ),
+                      const SizedBox(width: 5),
+                      Flexible(
+                        child: Text(
+                          _peerTyping
+                              ? 'đang nhập…'
+                              : '@${other?.username ?? 'nguoi_dung'} · ${_presenceLabel()}',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontFamily: 'BeVietnamPro',
+                            fontSize: 10.5,
+                            color: _peerTyping
+                                ? DnkColors.goldBright
+                                : _peerOnline
+                                    ? DnkColors.success
+                                    : DnkColors.textTertiary,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          Builder(
+            builder: (context) {
+              final mini = context.watch<MiniPlayerState>();
+              final activeRoomId = mini.hasSession ? (mini.room?.id ?? '') : '';
+              if (activeRoomId.isEmpty) return const SizedBox.shrink();
+              return IconButton(
+                onPressed: () {
+                  Haptics.impact();
+                  _input.text =
+                      '🎙️ Mời bạn vào nghe phòng Live cùng mình nhé! dnkradio://live/$activeRoomId';
+                  unawaited(_sendText());
+                },
+                tooltip: 'Mời vào phòng Live đang nghe',
+                icon: const Icon(
+                  Icons.podcasts_rounded,
+                  size: 20,
+                  color: DnkColors.live,
+                ),
+              );
+            },
+          ),
+          IconButton(
+            onPressed: _openSearch,
+            tooltip: 'Tìm tin nhắn',
+            icon: const Icon(
+              Icons.search_rounded,
+              size: 21,
+              color: DnkColors.textSecondary,
+            ),
+          ),
+          if (other != null)
+            IconButton(
+              onPressed: () => Navigator.of(context).push(
+                MaterialPageRoute<void>(
+                  builder: (_) => UserProfilePage(userId: other.id),
+                ),
+              ),
+              tooltip: 'Hồ sơ',
+              icon: const Icon(
+                Icons.person_outline_rounded,
+                size: 21,
+                color: DnkColors.textSecondary,
+              ),
+            ),
+          const SizedBox(width: 4),
+        ],
+      ),
+      body: GoldArrivalFlash(
+        trigger: _arrivalTick,
+        child: Column(
+          children: [
+            if (other != null && other.isLive && (other.liveRoomId ?? '').isNotEmpty)
+              InkWell(
+                onTap: () {
+                  Haptics.impact();
+                  AppNav.push(
+                    Routes.liveRoom,
+                    args: LiveRoomArgs(roomId: other.liveRoomId!),
+                  );
+                },
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                  decoration: BoxDecoration(
+                    color: DnkColors.live.withValues(alpha: 0.14),
+                    border: Border(
+                      bottom: BorderSide(color: DnkColors.live.withValues(alpha: 0.35)),
+                    ),
+                  ),
+                  child: Row(
+                    children: [
+                      const Icon(Icons.podcasts_rounded, size: 16, color: DnkColors.live),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          '${other.displayName} đang phát sóng trực tiếp · Chạm để vào nghe ngay',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w700,
+                            color: DnkColors.textPrimary,
+                          ),
+                        ),
+                      ),
+                      const Icon(Icons.chevron_right_rounded, size: 18, color: DnkColors.goldBright),
+                    ],
+                  ),
+                ),
+              ),
+            if (_pins.isNotEmpty)
+              DmPinnedBanner(
+                message: _pins.first,
+                total: _pins.length,
+                onTap: _openPinnedSheet,
+              ),
+            Expanded(
+              child: _loading
+                  ? const SkeletonList(rows: 8, leadingSize: 30)
+                  : _error != null && _messages.isEmpty
+                  ? ErrorPane(error: _error!, onRetry: _load)
+                  : _messages.isEmpty
+                  ? SingleChildScrollView(
+                      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 28),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const EmptyState(
+                            icon: Icons.waving_hand_rounded,
+                            title: 'Bắt đầu cuộc trò chuyện',
+                            message: 'Gửi lời chào đầu tiên — tin nhắn tức thì 0 độ trễ.',
+                          ),
+                          const SizedBox(height: 16),
+                          Wrap(
+                            spacing: 8,
+                            runSpacing: 8,
+                            alignment: WrapAlignment.center,
+                            children: [
+                              for (final quick in const [
+                                '👋 Chào bạn!',
+                                '🎙️ Hôm nay có lên phòng Live không?',
+                                '🔥 Giọng bạn hay quá!',
+                                '✨ Rất vui được làm quen!',
+                              ])
+                                ActionChip(
+                                  backgroundColor: DnkColors.surface2,
+                                  side: BorderSide(
+                                    color: DnkColors.gold.withValues(alpha: 0.4),
+                                  ),
+                                  label: Text(
+                                    quick,
+                                    style: const TextStyle(
+                                      fontSize: 12,
+                                      color: DnkColors.textPrimary,
+                                    ),
+                                  ),
+                                  onPressed: () {
+                                    Haptics.tap();
+                                    _input.text = quick;
+                                    unawaited(_sendText());
+                                  },
+                                ),
+                            ],
+                          ),
+                        ],
+                      ),
+                    )
+                  : Stack(
+                      children: [
+                        ListView.builder(
+                          controller: _scroll,
+                          reverse: true,
+                          keyboardDismissBehavior:
+                              ScrollViewKeyboardDismissBehavior.onDrag,
+                          padding: const EdgeInsets.fromLTRB(12, 10, 12, 6),
+                          itemCount: timeline.length,
+                          itemBuilder: (context, index) =>
+                              timeline[timeline.length - 1 - index],
+                        ),
+                        if (_showJumpToBottom)
+                          Positioned(
+                            right: 14,
+                            bottom: 12,
+                            child: GestureDetector(
+                              onTap: () {
+                                Haptics.tap();
+                                setState(() {
+                                  _showJumpToBottom = false;
+                                  _unreadWhileScrolled = 0;
+                                });
+                                _scrollToBottom();
+                              },
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 12,
+                                  vertical: 7,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: DnkColors.surface.withValues(alpha: 0.95),
+                                  borderRadius: BorderRadius.circular(999),
+                                  border: Border.all(
+                                    color: DnkColors.goldBright.withValues(alpha: 0.7),
+                                  ),
+                                  boxShadow: [
+                                    BoxShadow(
+                                      color: Colors.black.withValues(alpha: 0.35),
+                                      blurRadius: 10,
+                                    ),
+                                  ],
+                                ),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    const Icon(
+                                      Icons.arrow_downward_rounded,
+                                      size: 15,
+                                      color: DnkColors.goldBright,
+                                    ),
+                                    if (_unreadWhileScrolled > 0) ...[
+                                      const SizedBox(width: 5),
+                                      Text(
+                                        '$_unreadWhileScrolled tin mới',
+                                        style: const TextStyle(
+                                          fontSize: 11.5,
+                                          fontWeight: FontWeight.w800,
+                                          color: DnkColors.goldBright,
+                                        ),
+                                      ),
+                                    ],
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+            ),
+            _composer(),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _composer() {
+    final palette = DayPhaseScope.paletteOf(context);
+    final editing = _editing;
+    final replying = _replyingTo;
+    return SafeArea(
+      top: false,
+      child: Container(
+        padding: const EdgeInsets.fromLTRB(8, 8, 8, 8),
+        decoration: BoxDecoration(
+          color: palette.ink2,
+          border: Border(top: BorderSide(color: palette.borderSoft)),
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (editing != null) _editStrip(editing),
+            if (editing == null && replying != null) _replyStrip(replying),
+            _recording ? _recordingBar() : _inputBar(),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// “Đang chỉnh sửa” bar above the composer (contract §2.4).
+  Widget _editStrip(DmMessage message) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 6, left: 2, right: 2),
+      child: Container(
+        padding: const EdgeInsets.fromLTRB(10, 7, 4, 7),
+        decoration: BoxDecoration(
+          color: DnkColors.gold.withValues(alpha: 0.10),
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(color: DnkColors.gold.withValues(alpha: 0.38)),
+        ),
+        child: Row(
+          children: [
+            const Icon(
+              Icons.edit_outlined,
+              size: 14,
+              color: DnkColors.goldBright,
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Text(
+                    'Đang chỉnh sửa',
+                    style: TextStyle(
+                      fontFamily: 'BeVietnamPro',
+                      fontSize: 10,
+                      fontWeight: FontWeight.w700,
+                      letterSpacing: 0.2,
+                      color: DnkColors.goldBright,
+                    ),
+                  ),
+                  const SizedBox(height: 1),
+                  Text(
+                    message.text,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontFamily: 'BeVietnamPro',
+                      fontSize: 11,
+                      color: DnkColors.textSecondary,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            IconButton(
+              onPressed: _cancelEdit,
+              visualDensity: VisualDensity.compact,
+              tooltip: 'Huỷ chỉnh sửa',
+              icon: const Icon(
+                Icons.close_rounded,
+                size: 17,
+                color: DnkColors.textTertiary,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// Quote strip above the composer while replying (contract §2.2).
+  Widget _replyStrip(DmMessage message) {
+    final mine = message.senderId == _myId;
+    final sender = mine ? 'Bạn' : (message.senderName ?? 'Người dùng');
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 6, left: 2, right: 2),
+      child: Container(
+        padding: const EdgeInsets.fromLTRB(10, 7, 4, 7),
+        decoration: BoxDecoration(
+          color: DnkColors.surface2,
+          borderRadius: BorderRadius.circular(10),
+          border: Border(
+            left: const BorderSide(color: DnkColors.gold, width: 2.4),
+            top: BorderSide(color: DnkColors.borderSoft),
+            right: BorderSide(color: DnkColors.borderSoft),
+            bottom: BorderSide(color: DnkColors.borderSoft),
+          ),
+        ),
+        child: Row(
+          children: [
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Row(
+                    children: [
+                      const Icon(
+                        Icons.reply_rounded,
+                        size: 11,
+                        color: DnkColors.gold,
+                      ),
+                      const SizedBox(width: 5),
+                      Text(
+                        'Đang trả lời $sender',
+                        style: const TextStyle(
+                          fontFamily: 'BeVietnamPro',
+                          fontSize: 10,
+                          fontWeight: FontWeight.w700,
+                          color: DnkColors.goldBright,
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    dmPreview(message),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontFamily: 'BeVietnamPro',
+                      fontSize: 11,
+                      color: DnkColors.textTertiary,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            IconButton(
+              onPressed: _cancelReply,
+              visualDensity: VisualDensity.compact,
+              tooltip: 'Huỷ trả lời',
+              icon: const Icon(
+                Icons.close_rounded,
+                size: 17,
+                color: DnkColors.textTertiary,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _inputBar() {
+    final hasText = _input.text.trim().isNotEmpty;
+    final editing = _editing != null;
+    return Row(
+      children: [
+        if (!editing) ...[
+          _ComposerIcon(
+            icon: Icons.photo_camera_outlined,
+            onTap: () => _sendImage(camera: true),
+          ),
+          _ComposerIcon(
+            icon: Icons.photo_library_outlined,
+            onTap: () => _sendImage(camera: false),
+          ),
+          // Stickers (v3.5.0): a one-tap emoji-art picker, no upload.
+          _ComposerIcon(
+            icon: Icons.emoji_emotions_outlined,
+            onTap: _pickSticker,
+          ),
+          if (LiveRoomController.current != null &&
+              !LiveRoomController.current!.isEnded)
+            _ComposerIcon(
+              icon: Icons.podcasts_rounded,
+              onTap: _sendActiveLiveInvite,
+            ),
+        ] else
+          const Padding(
+            padding: EdgeInsets.symmetric(horizontal: 7),
+            child: Icon(
+              Icons.edit_outlined,
+              size: 20,
+              color: DnkColors.goldBright,
+            ),
+          ),
+        Expanded(
+          child: Container(
+            margin: const EdgeInsets.symmetric(horizontal: 4),
+            padding: const EdgeInsets.symmetric(horizontal: 14),
+            decoration: BoxDecoration(
+              color: DnkColors.surface2,
+              borderRadius: BorderRadius.circular(999),
+              border: Border.all(
+                color: editing
+                    ? DnkColors.gold.withValues(alpha: 0.55)
+                    : DnkColors.borderSoft,
+              ),
+            ),
+            child: TextField(
+              controller: _input,
+              focusNode: _focus,
+              minLines: 1,
+              maxLines: 5,
+              maxLength: 4000,
+              textInputAction: TextInputAction.send,
+              onSubmitted: (_) => _sendText(),
+              onChanged: (value) {
+                setState(() {});
+                if (value.trim().isEmpty) {
+                  _stopTyping();
+                } else {
+                  _signalTyping();
+                }
+              },
+              style: const TextStyle(
+                fontFamily: 'BeVietnamPro',
+                fontSize: 14,
+                color: DnkColors.textPrimary,
+              ),
+              cursorColor: DnkColors.gold,
+              decoration: InputDecoration(
+                hintText: editing ? 'Nhập nội dung mới…' : 'Nhắn tin…',
+                hintStyle: const TextStyle(
+                  fontSize: 13.5,
+                  color: DnkColors.textTertiary,
+                ),
+                counterText: '',
+                isDense: true,
+                filled: false,
+                border: InputBorder.none,
+                enabledBorder: InputBorder.none,
+                focusedBorder: InputBorder.none,
+                contentPadding: const EdgeInsets.symmetric(vertical: 11),
+              ),
+            ),
+          ),
+        ),
+        if (hasText || _uploading)
+          GestureDetector(
+            onTap: _uploading ? null : _sendText,
+            child: Container(
+              width: 42,
+              height: 42,
+              decoration: const BoxDecoration(
+                shape: BoxShape.circle,
+                gradient: DnkColors.goldGradient,
+              ),
+              child: _uploading
+                  ? const Padding(
+                      padding: EdgeInsets.all(12),
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        valueColor: AlwaysStoppedAnimation<Color>(
+                          DnkColors.textOnGold,
+                        ),
+                      ),
+                    )
+                  : Icon(
+                      editing ? Icons.check_rounded : Icons.send_rounded,
+                      size: 19,
+                      color: DnkColors.textOnGold,
+                    ),
+            ),
+          )
+        else if (editing)
+          const SizedBox(width: 42)
+        else
+          GestureDetector(
+            onLongPressStart: (_) => _startRecording(),
+            onLongPressMoveUpdate: (details) =>
+                _updateRecordingDrag(details.localOffsetFromOrigin),
+            onLongPressEnd: (_) {
+              if (!_recordLocked) _finishRecording();
+            },
+            child: Container(
+              width: 42,
+              height: 42,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: DnkColors.surface2,
+                border: Border.all(color: DnkColors.border),
+              ),
+              child: const Icon(
+                Icons.mic_rounded,
+                size: 21,
+                color: DnkColors.goldBright,
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+
+  Widget _recordingBar() {
+    final progress = (_recordSeconds / 60).clamp(0.0, 1.0);
+    return Row(
+      children: [
+        GestureDetector(
+          onTap: () {
+            _recordCancelled = true;
+            _finishRecording();
+          },
+          child: const Padding(
+            padding: EdgeInsets.all(8),
+            child: Icon(
+              Icons.delete_outline_rounded,
+              color: DnkColors.danger,
+              size: 22,
+            ),
+          ),
+        ),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Container(
+                    width: 7,
+                    height: 7,
+                    decoration: const BoxDecoration(
+                      shape: BoxShape.circle,
+                      color: DnkColors.live,
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  Text(
+                    dmDuration(_recordSeconds * 1000),
+                    style: const TextStyle(
+                      fontFamily: 'BeVietnamPro',
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700,
+                      color: DnkColors.textPrimary,
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Flexible(
+                    child: Text(
+                      _recordCancelled
+                          ? 'Thả để huỷ'
+                          : _recordLocked
+                              ? '🔒 Rảnh tay · chạm Gửi'
+                              : '↑ Vuốt lên khoá · ← Vuốt trái huỷ',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontFamily: 'BeVietnamPro',
+                        fontSize: 10,
+                        color: _recordCancelled
+                            ? DnkColors.danger
+                            : _recordLocked
+                                ? DnkColors.goldBright
+                                : DnkColors.textTertiary,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 5),
+              ClipRRect(
+                borderRadius: BorderRadius.circular(4),
+                child: LinearProgressIndicator(
+                  value: progress,
+                  minHeight: 3,
+                  backgroundColor: DnkColors.surface3,
+                  valueColor: const AlwaysStoppedAnimation<Color>(
+                    DnkColors.live,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+        GestureDetector(
+          onTap: _finishRecording,
+          child: Container(
+            width: 40,
+            height: 40,
+            margin: const EdgeInsets.only(left: 8),
+            decoration: const BoxDecoration(
+              shape: BoxShape.circle,
+              gradient: DnkColors.goldGradient,
+            ),
+            child: const Icon(
+              Icons.send_rounded,
+              size: 18,
+              color: DnkColors.textOnGold,
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _ComposerIcon extends StatelessWidget {
+  const _ComposerIcon({required this.icon, required this.onTap});
+
+  final IconData icon;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      onTap: () {
+        Haptics.tap();
+        onTap();
+      },
+      child: Padding(
+        padding: const EdgeInsets.all(7),
+        child: Icon(icon, size: 22, color: DnkColors.goldBright),
+      ),
+    );
+  }
+}

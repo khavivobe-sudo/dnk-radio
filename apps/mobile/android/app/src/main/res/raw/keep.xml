@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Release builds enable isShrinkResources = true. The media-notification icon is
+  referenced only by *name* from Dart (AudioServiceConfig.androidNotificationIcon),
+  so the resource shrinker cannot see a reference and deletes it. Android then
+  throws "Invalid notification (no valid small icon)" when the live room starts
+  its foreground service.
+
+  This keep file pins the icon (and the launcher artwork the notification may
+  fall back to) so the resource survives shrinking in every build variant.
+-->
+<resources xmlns:tools="http://schemas.android.com/tools"
+    tools:keep="@drawable/ic_dnk_notification,@mipmap/launcher_icon,@mipmap/ic_launcher" />

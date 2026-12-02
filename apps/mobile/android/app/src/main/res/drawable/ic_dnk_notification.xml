@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Small icon for the live-room media notification.
+
+  Android requires notification small icons to be a flat, single-colour glyph on
+  a transparent background (the system tints it). Pointing audio_service at
+  `mipmap/ic_launcher` crashed the process with
+  "java.lang.IllegalArgumentException: Invalid notification (no valid small
+  icon)" because the launcher icon is an adaptive icon XML with no usable
+  monochrome layer. This vector is the safe resource to reference.
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24"
+    android:tint="#FFFFFFFF">
+    <!-- Microphone glyph -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M12,14.5c1.38,0 2.49,-1.12 2.49,-2.5L14.5,5c0,-1.38 -1.12,-2.5 -2.5,-2.5S9.5,3.62 9.5,5v7c0,1.38 1.12,2.5 2.5,2.5zM17.3,12c0,3 -2.54,5.1 -5.3,5.1S6.7,15 6.7,12L5,12c0,3.41 2.72,6.23 6,6.72L11,22h2v-3.28c3.28,-0.48 6,-3.3 6,-6.72h-1.7z" />
+</vector>

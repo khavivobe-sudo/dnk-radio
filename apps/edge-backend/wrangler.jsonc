@@ -1,0 +1,52 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "dnk-radio-edge-backend",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-26",
+  "compatibility_flags": ["nodejs_compat"],
+  "observability": {
+    "enabled": true,
+    "head_sampling_rate": 1,
+    "logs": {
+      "enabled": true,
+      "invocation_logs": true
+    },
+    "traces": {
+      "enabled": true,
+      "head_sampling_rate": 0.25
+    }
+  },
+  "vars": {
+    "ENVIRONMENT": "production",
+    "WEBRTC_LISTENER_CEILING": "350",
+    "R2_PUBLIC_CDN_URL": "https://cdn.dnkradio.app",
+    "LL_HLS_CDN_BASE_URL": "https://hls.dnkradio.app",
+    "STORE_COMMISSION_BPS": "1500"
+  },
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "LIVE_ROOM_ACTOR",
+        "class_name": "LiveRoomActor"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["LiveRoomActor"]
+    }
+  ],
+  "r2_buckets": [
+    {
+      "binding": "MEDIA_BUCKET",
+      "bucket_name": "dnk-radio-media"
+    }
+  ],
+  "ai": {
+    "binding": "AI"
+  },
+  "triggers": {
+    "crons": ["*/15 * * * *", "0 */12 * * *"]
+  }
+}

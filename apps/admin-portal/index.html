@@ -1,0 +1,184 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="robots" content="noindex, nofollow" />
+  <title>DNK Radio — Zero-Trust Admin Portal (Internal)</title>
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div class="shell">
+    <header class="topbar">
+      <div class="brand">
+        <span class="shield">🛡️</span>
+        <div>
+          <h1>DNK Radio · Zero-Trust Control Plane</h1>
+          <p class="subtitle">Cloudflare Access + TOTP MFA · Tuân thủ Nghị định 147/2024/NĐ-CP · Sổ cái Bất biến</p>
+        </div>
+      </div>
+      <div class="session-pill" id="session-pill">Chưa đăng nhập MFA</div>
+    </header>
+
+    <!-- Step-up Staff Admin Login (staff_admins + TOTP 6-digit MFA) -->
+    <section class="card auth-card" id="login-panel">
+      <h2>Xác thực Quản trị viên Nội bộ (Staff RBAC + TOTP 2FA)</h2>
+      <p class="hint">
+        Cổng này tách biệt vật lý 100% khỏi ứng dụng di động (<code>aud: dnk-admin-portal</code>).
+        Mọi thao tác đều ghi vào bảng chỉ-thêm <code>admin_audit_logs</code> nối chuỗi băm SHA-256.
+      </p>
+      <form id="admin-login-form" class="form-grid">
+        <label>
+          <span>Máy chủ API quản trị</span>
+          <input id="api-base-input" type="url" value="http://localhost:8080" required />
+        </label>
+        <label>
+          <span>Tài khoản Staff Admin</span>
+          <input id="admin-username" type="text" autocomplete="username" placeholder="Nhập định danh quản trị" required />
+        </label>
+        <label>
+          <span>Mật khẩu Quản trị</span>
+          <input id="admin-password" type="password" autocomplete="current-password" required />
+        </label>
+        <label>
+          <span>Mã TOTP 6 chữ số (Authenticator / YubiKey)</span>
+          <input id="admin-totp" type="text" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" placeholder="000000" required />
+        </label>
+        <button type="submit" class="btn-primary">Đăng nhập Zero-Trust</button>
+      </form>
+      <div id="login-error" class="error-box" hidden></div>
+    </section>
+
+    <!-- Authenticated Operations Console -->
+    <main id="console-main" hidden>
+      <nav class="tabs" role="tablist">
+        <button class="tab active" data-tab="overview">1. Tổng quan &amp; Kinh tế 15%</button>
+        <button class="tab" data-tab="cashouts">2. Duyệt Rút Sao (KYC 18+)</button>
+        <button class="tab" data-tab="moderation">3. Kiểm duyệt NĐ 147 &amp; Phòng Live</button>
+        <button class="tab" data-tab="gifts">4. Quà tặng 3D VAP/PAG</button>
+        <button class="tab" data-tab="audit">5. Nhật ký Bất biến (SHA-256)</button>
+      </nav>
+
+      <!-- Tab 1: Overview & Economics -->
+      <section class="tab-pane active" id="tab-overview">
+        <div class="kpi-grid" id="kpi-grid"></div>
+        <div class="card">
+          <h3>Đối soát Kinh tế Kim cương &amp; Sao (Apple / Google Small Business 15% Tier)</h3>
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Gói nạp IAP</th>
+                <th>Mệnh giá (VNĐ)</th>
+                <th>Kim cương cấp</th>
+                <th>Chi trả DJ tối đa (1 Sao = 50đ)</th>
+                <th>Giữ lại ở phí 30%</th>
+                <th>Giữ lại ở gói 15% Small Business</th>
+              </tr>
+            </thead>
+            <tbody id="economics-tbody"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- Tab 2: DJ Star Cashout Approval -->
+      <section class="tab-pane" id="tab-cashouts" hidden>
+        <div class="card">
+          <div class="row-between">
+            <h3>Hàng đợi Duyệt Rút Sao DJ (Tối thiểu 20.000 Sao = 1.000.000 VNĐ · Đã KYC 18+)</h3>
+            <button id="refresh-cashouts-btn" class="btn-ghost">Làm mới</button>
+          </div>
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Mã lệnh</th>
+                <th>DJ</th>
+                <th>KYC 18+</th>
+                <th>Số Sao trừ</th>
+                <th>Thực nhận (VNĐ)</th>
+                <th>Ngân hàng</th>
+                <th>Trạng thái</th>
+                <th>Hành động (bắt buộc nhập lý do)</th>
+              </tr>
+            </thead>
+            <tbody id="cashouts-tbody"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- Tab 3: Decree 147 Moderation & Live Takedown -->
+      <section class="tab-pane" id="tab-moderation" hidden>
+        <div class="card">
+          <div class="row-between">
+            <h3>Trung tâm Tuân thủ Nghị định 147/2024/NĐ-CP &amp; Quyết định 874/QĐ-BTTTT</h3>
+            <button id="export-nd147-btn" class="btn-primary">Xuất Báo cáo Định kỳ (trước 25/11)</button>
+          </div>
+          <p class="hint">
+            Tất cả tài khoản mở mic, đăng bài, bình luận ảnh đều bắt buộc xác thực SĐT Việt Nam (+84 OTP) và người giám hộ nếu dưới 16 tuổi.
+          </p>
+          <div id="live-rooms-admin-list" class="stack"></div>
+          <h4>Báo cáo Vi phạm &amp; Hậu kiểm AI</h4>
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>ID</th>
+                <th>Đối tượng</th>
+                <th>Lý do / Nhãn AI</th>
+                <th>Trạng thái</th>
+                <th>Xử lý</th>
+              </tr>
+            </thead>
+            <tbody id="reports-tbody"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- Tab 4: 3D PAG / VAP Gift Catalog -->
+      <section class="tab-pane" id="tab-gifts" hidden>
+        <div class="card">
+          <h3>Danh mục Quà tặng 3D Tách nền (Tencent PAG + VAP MP4/VAPX trên Cloudflare R2)</h3>
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Mã quà</th>
+                <th>Tên hiển thị</th>
+                <th>Giá (💎)</th>
+                <th>Định dạng</th>
+                <th>VAPX Cá nhân hóa</th>
+                <th>Ngân sách tải R2</th>
+              </tr>
+            </thead>
+            <tbody id="gifts-tbody"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- Tab 5: Immutable Hash-Chained Audit Ledger -->
+      <section class="tab-pane" id="tab-audit" hidden>
+        <div class="card">
+          <div class="row-between">
+            <h3>Sổ cái Kiểm toán Chỉ-Thêm (<code>admin_audit_logs</code> · Trigger Chặn UPDATE/DELETE)</h3>
+            <button id="verify-chain-btn" class="btn-primary">Kiểm định Chuỗi Băm SHA-256</button>
+          </div>
+          <div id="chain-verdict" class="verdict-banner">Chưa chạy kiểm định chuỗi băm</div>
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Thời gian</th>
+                <th>Quản trị viên</th>
+                <th>Hành động</th>
+                <th>Đối tượng</th>
+                <th>Lý do</th>
+                <th>IP</th>
+                <th>Prev Hash → Entry Hash</th>
+              </tr>
+            </thead>
+            <tbody id="audit-tbody"></tbody>
+          </table>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script type="module" src="./src/portal-app.js"></script>
+</body>
+</html>

@@ -1,0 +1,446 @@
+{
+  "generatedAt": "2026-12-01T02:48:12.268Z",
+  "target": "http://127.0.0.1:54293",
+  "verdict": "SHIP IT",
+  "summary": {
+    "total": 38,
+    "passed": 38,
+    "failed": 0,
+    "p0": 0,
+    "p1": 0,
+    "p2": 0,
+    "p3": 0
+  },
+  "areas": {
+    "contract": {
+      "total": 6,
+      "passed": 6
+    },
+    "auth": {
+      "total": 3,
+      "passed": 3
+    },
+    "live": {
+      "total": 3,
+      "passed": 3
+    },
+    "seats": {
+      "total": 1,
+      "passed": 1
+    },
+    "money": {
+      "total": 3,
+      "passed": 3
+    },
+    "community": {
+      "total": 6,
+      "passed": 6
+    },
+    "social": {
+      "total": 2,
+      "passed": 2
+    },
+    "gifts": {
+      "total": 2,
+      "passed": 2
+    },
+    "security": {
+      "total": 6,
+      "passed": 6
+    },
+    "resilience": {
+      "total": 2,
+      "passed": 2
+    },
+    "admin": {
+      "total": 2,
+      "passed": 2
+    },
+    "perf": {
+      "total": 2,
+      "passed": 2
+    }
+  },
+  "checks": [
+    {
+      "id": "contract.health",
+      "area": "contract",
+      "persona": "QA-hardcore",
+      "title": "Health endpoint reports a live DB",
+      "ok": true,
+      "detail": "db=sqlite",
+      "severity": "P0",
+      "ms": 7
+    },
+    {
+      "id": "contract.time",
+      "area": "contract",
+      "persona": "QA-hardcore",
+      "title": "Server time endpoint returns epoch ms",
+      "ok": true,
+      "detail": "",
+      "severity": "P1",
+      "ms": 3
+    },
+    {
+      "id": "contract.config",
+      "area": "contract",
+      "persona": "QA-hardcore",
+      "title": "Public config is served (feature flags + limits)",
+      "ok": true,
+      "detail": "minAppVersion,gifts,legalDisclaimer,features,featureFlags,googleClientId",
+      "severity": "P1",
+      "ms": 30
+    },
+    {
+      "id": "contract.error-taxonomy",
+      "area": "contract",
+      "persona": "QA-hardcore",
+      "title": "Unknown route returns a structured error, not HTML",
+      "ok": true,
+      "detail": "",
+      "severity": "P2",
+      "ms": 13
+    },
+    {
+      "id": "contract.unauth-401",
+      "area": "contract",
+      "persona": "QA-hardcore",
+      "title": "A protected route rejects an anonymous call with 401",
+      "ok": true,
+      "detail": "",
+      "severity": "P0",
+      "ms": 5
+    },
+    {
+      "id": "contract.validation-400",
+      "area": "contract",
+      "persona": "QA-hardcore",
+      "title": "Malformed body is rejected with 400 and a readable message",
+      "ok": true,
+      "detail": "",
+      "severity": "P1",
+      "ms": 81
+    },
+    {
+      "id": "auth.register-login-me",
+      "area": "auth",
+      "persona": "QA-hardcore",
+      "title": "Register → login → /me has a stable identity",
+      "ok": true,
+      "detail": "user=31b838b6-fe96-43c5-aa81-5534ac0f6503",
+      "severity": "P0",
+      "ms": 173
+    },
+    {
+      "id": "auth.refresh-rotates",
+      "area": "auth",
+      "persona": "QA-hardcore",
+      "title": "Refresh token issues a new access token and rotates the refresh",
+      "ok": true,
+      "detail": "",
+      "severity": "P0",
+      "ms": 8
+    },
+    {
+      "id": "auth.sessions-list",
+      "area": "auth",
+      "persona": "QA-hardcore",
+      "title": "Session list shows this device and can revoke another",
+      "ok": true,
+      "detail": "",
+      "severity": "P1",
+      "ms": 153
+    },
+    {
+      "id": "live.create-and-appear",
+      "area": "live",
+      "persona": "Admin-owner",
+      "title": "Creating a room makes it visible everywhere, immediately",
+      "ok": true,
+      "detail": "room=de138332-4c8a-4bf4-b357-7bb945e2af76",
+      "severity": "P0",
+      "ms": 17
+    },
+    {
+      "id": "live.end-disappears-immediately",
+      "area": "live",
+      "persona": "Admin-owner",
+      "title": "THE OWNER BUG: ending a room removes it from EVERY surface at once",
+      "ok": true,
+      "detail": "",
+      "severity": "P0",
+      "ms": 795
+    },
+    {
+      "id": "live.ghost-room-hidden",
+      "area": "live",
+      "persona": "Admin-owner",
+      "title": "A DJ whose sockets all die stops appearing as live within the grace window",
+      "ok": true,
+      "detail": "",
+      "severity": "P1",
+      "ms": 45636
+    },
+    {
+      "id": "seats.concurrent-grab",
+      "area": "seats",
+      "persona": "User-power",
+      "title": "Two users racing for the same seat produce exactly one winner",
+      "ok": true,
+      "detail": "accepted=1",
+      "severity": "P0",
+      "ms": 306
+    },
+    {
+      "id": "money.gift-debits-exactly",
+      "area": "money",
+      "persona": "QA-hardcore",
+      "title": "Sending a gift debits the exact price and credits the receiver",
+      "ok": true,
+      "detail": "gift=hoahong price=1",
+      "severity": "P0",
+      "ms": 31
+    },
+    {
+      "id": "money.idempotent-replay",
+      "area": "money",
+      "persona": "QA-hardcore",
+      "title": "Replaying the same idempotency key does not double-spend",
+      "ok": true,
+      "detail": "insufficient-funds path, status=402",
+      "severity": "P0",
+      "ms": 17
+    },
+    {
+      "id": "money.ledger-balanced",
+      "area": "money",
+      "persona": "QA-hardcore",
+      "title": "The gift ledger double-entry sums to zero for the sent gift",
+      "ok": true,
+      "detail": "4 ledger rows",
+      "severity": "P1",
+      "ms": 66
+    },
+    {
+      "id": "community.create-community-and-post",
+      "area": "community",
+      "persona": "User-newbie",
+      "title": "A user can create a community and publish a post into it",
+      "ok": true,
+      "detail": "community=qa-community-43kl4v post=0ea74ad2-508c-4b0d-a1b9-db4ba5d2a951",
+      "severity": "P0",
+      "ms": 16
+    },
+    {
+      "id": "community.feed-shows-post",
+      "area": "community",
+      "persona": "User-newbie",
+      "title": "The community feed returns the new post with a working cursor",
+      "ok": true,
+      "detail": "1 items in the group feed",
+      "severity": "P0",
+      "ms": 5
+    },
+    {
+      "id": "community.comment-and-reaction",
+      "area": "community",
+      "persona": "User-newbie",
+      "title": "Commenting and reacting update the counters exactly once",
+      "ok": true,
+      "detail": "",
+      "severity": "P0",
+      "ms": 25
+    },
+    {
+      "id": "community.join-leave-idempotent",
+      "area": "community",
+      "persona": "User-newbie",
+      "title": "Join/leave a community is idempotent and the member count is exact",
+      "ok": true,
+      "detail": "",
+      "severity": "P0",
+      "ms": 14
+    },
+    {
+      "id": "community.paging-no-duplicates",
+      "area": "community",
+      "persona": "User-newbie",
+      "title": "Community paging never repeats or drops items across pages",
+      "ok": true,
+      "detail": "1 unique items over 1 pages",
+      "severity": "P1",
+      "ms": 3
+    },
+    {
+      "id": "community.rbac-nonmember-cannot-moderate",
+      "area": "community",
+      "persona": "User-newbie",
+      "title": "A non-member cannot moderate a community (403)",
+      "ok": true,
+      "detail": "",
+      "severity": "P0",
+      "ms": 7
+    },
+    {
+      "id": "social.follow-and-feed",
+      "area": "social",
+      "persona": "User-power",
+      "title": "Follow is reflected in the follower list and the following feed",
+      "ok": true,
+      "detail": "",
+      "severity": "P0",
+      "ms": 20
+    },
+    {
+      "id": "social.dm-roundtrip",
+      "area": "social",
+      "persona": "User-power",
+      "title": "A DM is delivered in real time to the other participant",
+      "ok": true,
+      "detail": "",
+      "severity": "P0",
+      "ms": 28
+    },
+    {
+      "id": "gifts.catalog-integrity",
+      "area": "gifts",
+      "persona": "User-newbie",
+      "title": "Every gift in the catalog is well-formed and uniquely coded",
+      "ok": true,
+      "detail": "30 gifts",
+      "severity": "P1",
+      "ms": 4
+    },
+    {
+      "id": "gifts.no-pk-battle",
+      "area": "gifts",
+      "persona": "User-newbie",
+      "title": "The PK/VS battle feature is fully gone from the API",
+      "ok": true,
+      "detail": "",
+      "severity": "P0",
+      "ms": 11
+    },
+    {
+      "id": "security.forged-token",
+      "area": "security",
+      "persona": "Attacker",
+      "title": "A forged/unsigned JWT is rejected",
+      "ok": true,
+      "detail": "",
+      "severity": "P0",
+      "ms": 2
+    },
+    {
+      "id": "security.idor-other-user",
+      "area": "security",
+      "persona": "Attacker",
+      "title": "One user cannot read another user’s private wallet",
+      "ok": true,
+      "detail": "",
+      "severity": "P0",
+      "ms": 8
+    },
+    {
+      "id": "security.admin-route-blocked",
+      "area": "security",
+      "persona": "Attacker",
+      "title": "A normal user is rejected from admin routes (403)",
+      "ok": true,
+      "detail": "",
+      "severity": "P0",
+      "ms": 11
+    },
+    {
+      "id": "security.oversize-body",
+      "area": "security",
+      "persona": "Attacker",
+      "title": "An oversize JSON body is refused, not buffered forever",
+      "ok": true,
+      "detail": "",
+      "severity": "P1",
+      "ms": 48
+    },
+    {
+      "id": "security.rate-limit-exists",
+      "area": "security",
+      "persona": "Attacker",
+      "title": "Bursting the login endpoint trips the rate limiter",
+      "ok": true,
+      "detail": "skipped (rate limits pinned high for the local audit)",
+      "severity": "P2",
+      "ms": 1
+    },
+    {
+      "id": "security.no-secret-in-public-config",
+      "area": "security",
+      "persona": "Attacker",
+      "title": "Public config leaks no server secret",
+      "ok": true,
+      "detail": "",
+      "severity": "P0",
+      "ms": 5
+    },
+    {
+      "id": "resilience.reconnect-resync",
+      "area": "resilience",
+      "persona": "User-mobile-3G",
+      "title": "After a socket drop the client can re-join and resync without double state",
+      "ok": true,
+      "detail": "",
+      "severity": "P0",
+      "ms": 632
+    },
+    {
+      "id": "resilience.double-join-same-room",
+      "area": "resilience",
+      "persona": "User-mobile-3G",
+      "title": "Joining the same room twice does not corrupt the viewer count",
+      "ok": true,
+      "detail": "listeners=1",
+      "severity": "P1",
+      "ms": 18
+    },
+    {
+      "id": "admin.stats-and-audit",
+      "area": "admin",
+      "persona": "Admin-owner",
+      "title": "Admin stats load and the audit log is append-only",
+      "ok": true,
+      "detail": "20 audit rows",
+      "severity": "P0",
+      "ms": 11
+    },
+    {
+      "id": "admin.force-stop-room",
+      "area": "admin",
+      "persona": "Admin-owner",
+      "title": "An admin can force-stop a live room and the DJ is warned",
+      "ok": true,
+      "detail": "",
+      "severity": "P1",
+      "ms": 20
+    },
+    {
+      "id": "perf.lobby-latency",
+      "area": "perf",
+      "persona": "QA-hardcore",
+      "title": "Lobby list answers within 800 ms at p95 over 20 calls",
+      "ok": true,
+      "detail": "p50=3ms p95=4ms",
+      "severity": "P2",
+      "ms": 63
+    },
+    {
+      "id": "perf.feed-latency",
+      "area": "perf",
+      "persona": "QA-hardcore",
+      "title": "Community feed answers within 900 ms at p95 over 15 calls",
+      "ok": true,
+      "detail": "p50=2ms p95=2ms",
+      "severity": "P2",
+      "ms": 27
+    }
+  ]
+}

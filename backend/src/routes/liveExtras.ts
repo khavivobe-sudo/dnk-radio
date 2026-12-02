@@ -1,0 +1,197 @@
+/** Additive live-room feature routes: queue, moderation, schedule, insights. */
+import { Router } from 'express';
+import { z } from 'zod';
+import { currentUser } from '../lib/http.ts';
+import { parse } from '../lib/validate.ts';
+import { getModeration, setModeration } from '../services/moderation.ts';
+import { approveQueueEntry, joinQueue, leaveQueue, listQueue, skipQueueEntry } from '../services/queue.ts';
+import { cancelSchedule, createSchedule, listSchedule } from '../services/schedule.ts';
+import { giftLeaderboard, roomHistory } from '../services/roomInsights.ts';
+import {
+  controlRoomMusic,
+  currentRoomMusic,
+  setRoomMusic,
+  stopRoomMusic,
+} from '../services/roomMusic.ts';
+import { listUserPosts } from '../services/posts.ts';
+import { requireAuth, optionalAuth } from '../middleware/auth.ts';
+import { bodyOf, h, param, queryOf, type RouteDeps } from './helpers.ts';
+
+const moderationSchema = z
+  .object({
+    chatLocked: z.boolean().optional(),
+    listenOnly: z.boolean().optional(),
+  })
+  .refine((value) => Object.keys(value).length > 0, { message: 'Không có trường nào để cập nhật' });
+
+const scheduleSchema = z.object({
+  title: z.string().min(1).max(80),
+  scheduledAt: z.string().min(10).max(60),
+  topic: z.string().max(60).optional(),
+  category: z.string().max(40).optional(),
+  maxListeners: z.number().int().min(2).max(10000).optional(),
+});
+
+// ---- v3.5.0: room background music ---------------------------------------
+// `title` / `durationMs` are optional: when the app could not decode a duration
+// (some Android FLAC/OGG pickers report none) the server still accepts the
+// track and simply reports `durationMs: 0`, which the player bar renders as a
+// live (indeterminate) progress line instead of hiding the controls.
+const musicSetSchema = z.object({
+  mediaUrl: z.string().min(1).max(2048),
+  title: z.string().min(1).max(120).optional(),
+  durationMs: z.number().int().min(0).max(4 * 60 * 60 * 1000).optional(),
+});
+
+const musicControlSchema = z.object({
+  action: z.enum(['play', 'pause', 'resume', 'seek', 'volume']),
+  positionMs: z.number().int().min(0).optional(),
+  volume: z.number().min(0).max(1).optional(),
+});
+
+export function createLiveExtrasRouter(deps: RouteDeps): Router {
+  const router = Router();
+  const auth = requireAuth(deps.db);
+  const maybeAuth = optionalAuth(deps.db);
+
+  // ---- history & schedule (public reads) ---------------------------------
+  router.get(
+    '/rooms/history',
+    h(async (req, res) => {
+      res.json(await roomHistory(deps.db, queryOf(req)));
+    }),
+  );
+
+  router.get(
+    '/rooms/schedule',
+    h(async (_req, res) => {
+      res.json(await listSchedule(deps.db));
+    }),
+  );
+
+  router.post(
+    '/rooms/schedule',
+    auth,
+    h(async (req, res) => {
+      const body = parse(scheduleSchema, bodyOf(req));
+      res.json(await createSchedule(deps.db, currentUser(req), body));
+    }),
+  );
+
+  router.delete(
+    '/rooms/schedule/:id',
+    auth,
+    h(async (req, res) => {
+      res.json(await cancelSchedule(deps.db, currentUser(req), param(req, 'id')));
+    }),
+  );
+
+  // ---- gift leaderboard ---------------------------------------------------
+  router.get(
+    '/rooms/:id/gift-leaderboard',
+    maybeAuth,
+    h(async (req, res) => {
+      res.json(await giftLeaderboard(deps.db, param(req, 'id'), queryOf(req).limit));
+    }),
+  );
+
+  // ---- room background music (v3.5.0) -------------------------------------
+  // Anyone may read the current track (a listener opening the room needs it);
+  // only the DJ may change it.
+  router.get(
+    '/rooms/:id/music',
+    maybeAuth,
+    h(async (req, res) => {
+      res.json({ track: await currentRoomMusic(deps.db, param(req, 'id')) });
+    }),
+  );
+
+  router.post(
+    '/rooms/:id/music',
+    auth,
+    h(async (req, res) => {
+      const body = parse(musicSetSchema, bodyOf(req));
+      res.json({ track: await setRoomMusic(deps.db, param(req, 'id'), currentUser(req), body) });
+    }),
+  );
+
+  router.patch(
+    '/rooms/:id/music',
+    auth,
+    h(async (req, res) => {
+      const body = parse(musicControlSchema, bodyOf(req));
+      res.json({ track: await controlRoomMusic(deps.db, param(req, 'id'), currentUser(req), body) });
+    }),
+  );
+
+  router.delete(
+    '/rooms/:id/music',
+    auth,
+    h(async (req, res) => {
+      res.json(await stopRoomMusic(deps.db, param(req, 'id'), currentUser(req)));
+    }),
+  );
+
+  // ---- moderation ---------------------------------------------------------
+  router.get(
+    '/rooms/:id/moderation',
+    auth,
+    h(async (req, res) => {
+      res.json(await getModeration(deps.db, param(req, 'id')));
+    }),
+  );
+
+  router.post(
+    '/rooms/:id/moderate',
+    auth,
+    h(async (req, res) => {
+      const body = parse(moderationSchema, bodyOf(req));
+      res.json(await setModeration(deps.db, currentUser(req), param(req, 'id'), body));
+    }),
+  );
+
+  // ---- speaking queue -----------------------------------------------------
+  router.get(
+    '/rooms/:id/queue',
+    auth,
+    h(async (req, res) => {
+      res.json(await listQueue(deps.db, param(req, 'id'), currentUser(req).id));
+    }),
+  );
+
+  router.post(
+    '/rooms/:id/queue',
+    auth,
+    h(async (req, res) => {
+      res.json(await joinQueue(deps.db, currentUser(req), param(req, 'id')));
+    }),
+  );
+
+  router.delete(
+    '/rooms/:id/queue',
+    auth,
+    h(async (req, res) => {
+      res.json(await leaveQueue(deps.db, currentUser(req), param(req, 'id')));
+    }),
+  );
+
+  router.post(
+    '/rooms/queue/:entryId/approve',
+    auth,
+    h(async (req, res) => {
+      res.json(await approveQueueEntry(deps.db, currentUser(req), param(req, 'entryId')));
+    }),
+  );
+
+  router.post(
+    '/rooms/queue/:entryId/skip',
+    auth,
+    h(async (req, res) => {
+      res.json(await skipQueueEntry(deps.db, currentUser(req), param(req, 'entryId')));
+    }),
+  );
+
+  return router;
+}
+
+export { listUserPosts };

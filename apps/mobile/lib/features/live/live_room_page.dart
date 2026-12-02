@@ -1,0 +1,2364 @@
+import 'dart:async';
+import 'dart:ui' as ui;
+
+import 'package:cached_network_image/cached_network_image.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart';
+import 'package:image_picker/image_picker.dart';
+import 'package:permission_handler/permission_handler.dart';
+import 'package:provider/provider.dart';
+import 'package:wakelock_plus/wakelock_plus.dart';
+
+import '../../core/app_services.dart';import '../../core/models/models.dart';
+import '../../core/platform/live_pip.dart';
+import '../../core/router/routes.dart';
+import '../../core/state/app_settings.dart';
+import '../../core/state/mini_player.dart';
+import '../../core/theme/app_colors.dart';
+import '../../core/theme/app_theme.dart';
+import '../../core/utils/formatters.dart';
+import '../../core/widgets/brand.dart';
+import '../../core/widgets/common.dart';
+import '../../core/widgets/premium_motion.dart';
+import '../../features/gift/gift_exports.dart';
+import '../chat/dm_entry.dart';
+import '../chat/dm_recorder.dart';
+import '../../services/audio/live_audio_engine.dart' show AudioEngineState;
+import '../../services/audio/media_engine_adapter.dart'
+    show MicInputSelectorSheet;
+import '../../services/audio/mic_profile.dart' show VoicePreset;
+import 'live_room_controller.dart';
+import 'live_pro_api.dart';
+import '../gift/vap_pag_gift_queue.dart';
+import 'widgets/category_chips.dart';
+import 'widgets/connection_banner.dart';
+import 'widgets/chat_overlay.dart';
+import 'widgets/floating_reactions.dart';
+import 'widgets/gift_leaderboard_sheet.dart';
+import 'widgets/hearts_layer.dart';
+import 'widgets/live_badge.dart';
+import 'widgets/live_controls.dart';
+import 'widgets/live_room_hud.dart';
+import 'widgets/live_toast_layer.dart';
+import 'widgets/mic_queue_sheet.dart';
+import 'widgets/mic_test_sheet.dart';
+import 'widgets/quick_action_bar.dart';
+import 'widgets/quick_profile_sheet.dart';
+import 'widgets/room_history_sheet.dart';
+import 'widgets/room_more_menu.dart';
+import 'widgets/live_atmosphere.dart';
+import 'widgets/room_themes.dart';
+import 'widgets/schedule_sheet.dart';
+import 'widgets/viewer_marquee.dart';
+import '../gift/painted/art_scenes.dart';
+import 'live_music_controller.dart';
+import 'music_sheet.dart';
+import 'widgets/seat_widget.dart';
+import 'widgets/speaking_ring.dart';
+import 'widgets/viewers_sheet.dart';
+
+/// The immersive live-room screen (route `Routes.liveRoom`).
+///
+/// The widget itself is intentionally stateless: the actual session
+/// ([LiveRoomController]) is owned above the route via [MiniPlayerState], so
+/// popping this screen keeps the audio alive and drops into the mini-player.
+/// The stateful [_LiveRoomView] only owns ephemeral UI (scroll/input/dialogs).
+class LiveRoomPage extends StatelessWidget {
+  const LiveRoomPage({super.key, required this.args});
+
+  final LiveRoomArgs args;
+
+  @override
+  Widget build(BuildContext context) => _LiveRoomView(args: args);
+}
+
+class _LiveRoomView extends StatefulWidget {
+  const _LiveRoomView({required this.args});
+
+  final LiveRoomArgs args;
+
+  @override
+  State<_LiveRoomView> createState() => _LiveRoomViewState();
+}
+
+class _LiveRoomViewState extends State<_LiveRoomView> {
+  LiveRoomController? _controller;
+  bool _booting = true;
+  bool _endedHandled = false;
+  bool _permissionSheetShown = false;
+  bool _inviteSheetOpen = false;
+  bool _seatSheetOpen = false;
+  bool _effectActive = false;
+
+  /// v3.5.0 - room background music.
+  ///
+  /// The *player* lives on [LiveRoomController] so it survives this route being
+  /// popped into the mini-player; the page only mirrors "is something playing"
+  /// into the top-bar dot. `_musicSub` follows the controller's stream purely to
+  /// rebuild that indicator.
+  StreamSubscription<RoomMusicState?>? _musicSub;
+  bool _musicPlaying = false;
+
+  /// v3.10.0 — the DJ's chosen backdrop. Local-only for now: the backend has no
+  /// `room.theme` column yet, so the selection is a per-session mood rather than
+  /// a synced room setting (a listener sees their own default).
+  RoomTheme _roomTheme = RoomTheme.moonPalace;
+  StreamSubscription<ScheduledRoom>? _scheduleReminderSub;
+  VoiceRecorder? _voiceRecorder;
+  Timer? _recordTimer;
+  int _recordSeconds = 0;
+  bool _recording = false;
+  bool _mediaBusy = false;
+
+  /// True while the Android host is showing us in a floating PiP window. Drives
+  /// the compact layout in [_buildPip]; never true on other platforms.
+  final ValueNotifier<bool> _inPip = LivePip.instance.inPip;
+
+  static const int _maxVoiceSeconds = 60;
+
+  final TextEditingController _chatController = TextEditingController();
+  final FocusNode _chatFocus = FocusNode();
+
+  @override
+  void initState() {
+    super.initState();
+    // Keep the screen awake while the room is on top (best-effort, web-safe).
+    unawaited(_enableWakelock());
+    // Arm Android picture-in-picture for the whole visit: a home swipe then
+    // floats the room instead of hiding it (no-op off Android / before 12).
+    unawaited(LivePip.instance.arm(enabled: true));
+    WidgetsBinding.instance.addPostFrameCallback((_) => _boot());
+  }
+
+  Future<void> _enableWakelock() async {
+    try {
+      if (!kIsWeb) await WakelockPlus.enable();
+    } catch (_) {
+      // plugin unavailable (tests/desktop) — the room still works
+    }
+  }
+
+  Future<void> _disableWakelock() async {
+    try {
+      if (!kIsWeb) await WakelockPlus.disable();
+    } catch (_) {
+      // ignore
+    }
+  }
+
+  Future<void> _boot() async {
+    if (!mounted) return;
+    try {
+      final mini = context.dnk.miniPlayer;
+      final existing = mini.session;
+      LiveRoomController controller;
+      if (existing is LiveRoomController &&
+          existing.roomId == widget.args.roomId &&
+          !existing.isClosed &&
+          !existing.isEnded) {
+        // Re-opening from the mini-player: reuse the live session (audio keeps
+        // playing, no re-join, no gap).
+        controller = existing;
+        controller.setRouteOpen(true);
+      } else {
+        controller = await LiveRoomController.open(context, widget.args);
+      }
+      if (!mounted) return;
+      _controller = controller;
+      controller.addListener(_onControllerChanged);
+      _endedHandled = controller.isEnded;
+      setState(() => _booting = false);
+      _watchMusic(controller);
+      // Decode the gift sound assets before the first gift can arrive.
+      unawaited(preloadGiftSounds());
+      // Decode the painted gift artwork too: an art-based gift must never
+      // show a placeholder for its first frame.
+      unawaited(ArtGiftAssets.preload());
+      // 15-minute "sắp lên sóng" reminder for scheduled rooms.
+      _scheduleReminderSub?.cancel();
+      _scheduleReminderSub = controller.scheduleReminders.listen((schedule) {
+        if (mounted) unawaited(showScheduleReminder(context, schedule));
+      });
+      _maybeShowInvite();
+      _maybeShowPermissionSheet();
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _booting = false);
+      AppNav.snack('Không mở được phòng Live: $e', isError: true);
+    }
+  }
+
+  // ------------------------------------------------------------- room music
+  /// Mirrors the room's music state into the top-bar indicator dot.
+  void _watchMusic(LiveRoomController controller) {
+    _musicPlaying = controller.roomMusic?.playing ?? false;
+    _musicSub?.cancel();
+    _musicSub = controller.roomMusicStream.listen((state) {
+      if (!mounted) return;
+      final playing = state?.playing ?? false;
+      if (playing == _musicPlaying) return;
+      setState(() => _musicPlaying = playing);
+    });
+  }
+
+  Future<void> _openMusicSheet(LiveRoomController controller) async {
+    Haptics.tap();
+    await showMusicSheet(context, controller: controller);
+  }
+
+  @override
+  void dispose() {
+    // Never leave auto-PiP armed after the room closes: the next home swipe from
+    // Home or Profile must behave normally.
+    unawaited(LivePip.instance.arm(enabled: false));
+    unawaited(_disableWakelock());
+    unawaited(_scheduleReminderSub?.cancel());
+    _recordTimer?.cancel();
+    if (_recording) unawaited(_voiceRecorder?.cancel() ?? Future<void>.value());
+    _chatController.dispose();
+    _chatFocus.dispose();
+    unawaited(_musicSub?.cancel());
+    _musicSub = null;
+    final controller = _controller;
+    if (controller != null) {
+      controller.removeListener(_onControllerChanged);
+      if (!controller.isEnded && !controller.isClosed) controller.setRouteOpen(false);
+    }
+    super.dispose();
+  }
+
+  void _onControllerChanged() {
+    final controller = _controller;
+    if (controller == null) return;
+    if (controller.isEnded && !_endedHandled) {
+      _endedHandled = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) => _handleEnded(controller));
+      return;
+    }
+    _maybeShowPermissionSheet();
+    _maybeShowInvite();
+    _maybeShowSeatSheet();
+    if (mounted) setState(() {});
+  }
+
+  // ------------------------------------------------------------------ dialogs
+  Future<void> _handleEnded(LiveRoomController controller) async {
+    if (!mounted) return;
+    if (controller.leftVoluntarily) {
+      await _exitToShell();
+      return;
+    }
+    final title = controller.endedByAdmin ? 'Live đã bị dừng' : 'Live đã kết thúc';
+    final message = controller.endMessage ??
+        (controller.endedByAdmin
+            ? 'Ban quản trị đã dừng phòng Live này.'
+            : 'DJ đã kết thúc phòng Live. Hẹn gặp bạn ở phòng tiếp theo!');
+    await showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: DnkColors.surface2,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(DnkRadius.lg),
+          side: const BorderSide(color: DnkColors.border),
+        ),
+        icon: Icon(
+          controller.endedByAdmin ? Icons.gavel_rounded : Icons.logout_rounded,
+          color: controller.endedByAdmin ? DnkColors.danger : DnkColors.gold,
+          size: 30,
+        ),
+        title: Text(title),
+        content: Text(message),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('Đã hiểu', style: TextStyle(color: DnkColors.gold)),
+          ),
+        ],
+      ),
+    );
+    if (!mounted) return;
+    // LIVE-PRO: show the real ended-room recap (title, DJ, duration, peak,
+    // likes, diamonds) when the record is available — never fabricated.
+    try {
+      for (var i = 0; i < 6 && controller.lastRecap == null; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 300));
+        if (!mounted) return;
+      }
+      if (mounted && controller.lastRecap != null) {
+        await showRoomRecapSheet(context, controller: controller);
+      }
+    } catch (e) {
+      debugPrint('LiveRoomPage recap failed: $e');
+    }
+    if (!mounted) return;
+    await _leaveSession(controller);
+    if (!mounted) return;
+    await _exitToShell();
+  }
+
+  Future<void> _leaveSession(LiveRoomController controller) async {
+    final mini = context.dnk.miniPlayer;
+    try {
+      if (identical(mini.session, controller)) {
+        await mini.leaveRoom();
+      } else {
+        await controller.leaveRoom();
+      }
+    } catch (_) {
+      // best effort
+    }
+  }
+
+  Future<void> _exitToShell() async {
+    if (!mounted) return;
+    final navigator = Navigator.of(context);
+    if (navigator.canPop()) {
+      navigator.pop();
+    } else {
+      AppNav.root(Routes.shell);
+    }
+  }
+
+  void _maybeShowPermissionSheet() {
+    final controller = _controller;
+    if (controller == null || _permissionSheetShown || !controller.micPermissionDenied) return;
+    _permissionSheetShown = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) => _showPermissionSheet());
+  }
+
+  Future<void> _showPermissionSheet() async {
+    if (!mounted) return;
+    await DnkBottomSheet.show<void>(
+      context,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(22, 6, 22, 24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              width: 62,
+              height: 62,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: DnkColors.gold.withValues(alpha: 0.12),
+                border: Border.all(color: DnkColors.gold.withValues(alpha: 0.4)),
+              ),
+              child: const Icon(Icons.mic_off_rounded, color: DnkColors.gold, size: 28),
+            ),
+            const SizedBox(height: 14),
+            const Text(
+              'Cần quyền truy cập micro',
+              style: TextStyle(fontFamily: 'BeVietnamPro', fontSize: 16, fontWeight: FontWeight.w700),
+            ),
+            const SizedBox(height: 8),
+            const Text(
+              'Bạn vẫn có thể nghe phòng Live bình thường. Để nói chuyện, hãy cho phép '
+              'DNK Radio dùng micro trong phần cài đặt của thiết bị.',
+              textAlign: TextAlign.center,
+              style: TextStyle(fontSize: 13, height: 1.5, color: DnkColors.textSecondary),
+            ),
+            const SizedBox(height: 18),
+            PrimaryButton(
+              label: 'Mở cài đặt',
+              icon: Icons.settings_rounded,
+              onPressed: () async {
+                Navigator.of(context).pop();
+                try {
+                  await openAppSettings();
+                } catch (_) {
+                  AppNav.snack('Không mở được cài đặt hệ thống.', isError: true);
+                }
+              },
+            ),
+            const SizedBox(height: 10),
+            SecondaryButton(
+              label: 'Tiếp tục nghe',
+              onPressed: () => Navigator.of(context).pop(),
+            ),
+          ],
+        ),
+      ),
+    );
+    // The sheet is shown at most once per room visit: the 1 s room ticker must
+    // never re-open it, otherwise a denied permission becomes a dialog loop.
+    _permissionSheetShown = true;
+  }
+
+  void _maybeShowInvite() {
+    final controller = _controller;
+    if (controller == null || _inviteSheetOpen) return;
+    final invite = controller.pendingInvite;
+    if (invite == null) return;
+    _inviteSheetOpen = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) => _showInviteSheet(controller, invite));
+  }
+
+  Future<void> _showInviteSheet(LiveRoomController controller, SeatInvite invite) async {
+    if (!mounted) return;
+    final accept = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: DnkColors.surface2,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(DnkRadius.lg),
+          side: const BorderSide(color: DnkColors.border),
+        ),
+        icon: const Icon(Icons.how_to_reg_rounded, color: DnkColors.gold, size: 30),
+        title: const Text('Lời mời lên ghế'),
+        content: Text(
+          '${invite.by.displayName} mời bạn lên ghế ${invite.seatIndex + 1} để cùng trò chuyện.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Từ chối', style: TextStyle(color: DnkColors.textTertiary)),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('Lên ghế', style: TextStyle(color: DnkColors.gold, fontWeight: FontWeight.w700)),
+          ),
+        ],
+      ),
+    );
+    _inviteSheetOpen = false;
+    if (!mounted || accept == null) {
+      await controller.declineSeatInvite();
+      return;
+    }
+    if (accept) {
+      await controller.acceptSeatInvite(invite);
+    } else {
+      await controller.declineSeatInvite();
+    }
+  }
+
+  void _maybeShowSeatSheet() {
+    final controller = _controller;
+    if (controller == null || !controller.isDj || _seatSheetOpen) return;
+    if (controller.pendingSeatRequests.isEmpty) return;
+    _seatSheetOpen = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      if (!mounted) return;
+      await showSeatRequestsSheet(context, controller: controller);
+      _seatSheetOpen = false;
+    });
+  }
+
+  // ------------------------------------------------------------------ actions
+  void _onSeatTap(Seat seat) {
+    final controller = _controller!;
+    final user = seat.user;
+    if (seat.isOccupied && user != null) {
+      showQuickProfileSheet(
+        context,
+        user: user,
+        controller: controller,
+        seatIndex: seat.index,
+        canModerate: controller.isDj,
+      );
+      return;
+    }
+    if (seat.isRequested) {
+      if (controller.isDj) {
+        showSeatRequestsSheet(context, controller: controller);
+      } else {
+        showSnack(context, 'Yêu cầu lên ghế của bạn đang chờ DJ duyệt.');
+      }
+      return;
+    }
+    // Locked seat.
+    if (seat.isLocked) {
+      if (controller.isDj) {
+        _onSeatLongPress(seat);
+      } else {
+        showSnack(context, 'Ghế #${seat.index + 1} đang được DJ tạm khoá.');
+      }
+      return;
+    }
+    // Empty seat.
+    if (controller.isDj) {
+      _onSeatLongPress(seat);
+      return;
+    }
+    if (controller.mySeatIndex >= 0) {
+      showSnack(context, 'Bạn đang ở ghế ${controller.mySeatIndex + 1}.');
+      return;
+    }
+    if (controller.pendingInvite != null) {
+      _maybeShowInvite();
+      return;
+    }
+    // LIVE-PRO: with a real queue available, "Xin lên ghế" joins the queue
+    // (position badge + auto-seat when a seat opens). Otherwise keep the
+    // existing direct seat-request behaviour.
+    if (controller.queueAvailable) {
+      unawaited(showMicQueueSheet(context, controller: controller));
+      return;
+    }
+    unawaited(_requestSeatWithMicTest(controller, seat.index));
+  }
+
+  /// Seat request with a microphone check first (v3.11.0).
+  Future<void> _requestSeatWithMicTest(
+    LiveRoomController controller,
+    int seatIndex,
+  ) async {
+    if (!mounted) return;
+    await controller.testMicThenRequestSeat(
+      seatIndex,
+      confirm: (levelStream, permissionGranted) => showMicTestSheet(
+        context,
+        levelStream: levelStream,
+        micPermissionGranted: permissionGranted,
+        seatLabel: 'ghế ${seatIndex + 1}',
+        deviceRouter: controller.audioDeviceRouter,
+      ),
+    );
+  }
+
+  void _onSeatLongPress(Seat seat) {
+    final controller = _controller!;
+    final user = seat.user;
+    if (user == null) {
+      if (!controller.isDj) return;
+      DnkBottomSheet.actions(
+        context,
+        title: 'Quản lý ghế #${seat.index + 1}',
+        actions: [
+          SheetAction(
+            label: seat.isLocked ? 'Mở khoá ghế #${seat.index + 1}' : 'Khoá ghế #${seat.index + 1}',
+            icon: seat.isLocked ? Icons.lock_open_rounded : Icons.lock_outline_rounded,
+            onTap: () => controller.toggleSeatLock(seat.index, !seat.isLocked),
+          ),
+          if (!seat.isLocked)
+            SheetAction(
+              label: 'Mời thính giả lên ghế #${seat.index + 1}',
+              icon: Icons.person_add_alt_1_rounded,
+              onTap: () => showViewersSheet(context, controller: controller),
+            ),
+        ],
+      );
+      return;
+    }
+    final mine = user.id == controller.myId;
+    final actions = <SheetAction>[
+      SheetAction(
+        label: 'Xem hồ sơ',
+        icon: Icons.person_outline_rounded,
+        onTap: () => showQuickProfileSheet(
+          context,
+          user: user,
+          controller: controller,
+          seatIndex: seat.index,
+          canModerate: controller.isDj,
+        ),
+      ),
+      if (!mine)
+        SheetAction(
+          label: 'Nhắn tin riêng',
+          icon: Icons.chat_bubble_outline_rounded,
+          onTap: () => openDmWithUser(context, userId: user.id, displayName: user.displayName),
+        ),
+      if (controller.isDj && seat.isOccupied) ...[
+        SheetAction(
+          label: seat.hostMuted
+              ? 'Mở khoá micro khách (Host Unmute)'
+              : 'Tạm tắt micro khách (Host Mute)',
+          icon: seat.hostMuted ? Icons.mic_rounded : Icons.voice_over_off_rounded,
+          onTap: () => user.id == controller.myId
+              ? controller.toggleSeatMic(seat.index, !seat.micMuted)
+              : controller.toggleSeatHostMute(seat.index, !seat.hostMuted),
+        ),
+        SheetAction(
+          label: 'Mời xuống ghế',
+          icon: Icons.person_remove_alt_1_rounded,
+          danger: true,
+          onTap: () => controller.removeFromSeat(seat.index),
+        ),
+      ],
+    ];
+    DnkBottomSheet.actions(context, title: user.displayName, actions: actions);
+  }
+
+  Future<void> _sendChat() async {
+    final controller = _controller;
+    if (controller == null) return;
+    final text = _chatController.text.trim();
+    if (text.isEmpty) return;
+    _chatController.clear();
+    controller.sendText(text);
+  }
+
+  /// Chat image: gallery **or** camera → `/media` (purpose `live`, falling back
+  /// to `chat` on older servers) → `chat:send {type:'image'}`.
+  Future<void> _sendImage() async {
+    final controller = _controller;
+    if (controller == null || _mediaBusy) return;
+    Haptics.tap();
+    final source = await showModalBottomSheet<ImageSource>(
+      context: context,
+      backgroundColor: Colors.transparent,
+      builder: (sheetContext) => Container(
+        decoration: const BoxDecoration(
+          color: DnkColors.surface,
+          borderRadius: BorderRadius.vertical(top: Radius.circular(DnkRadius.xl)),
+          border: Border(top: BorderSide(color: DnkColors.border)),
+        ),
+        child: SafeArea(
+          top: false,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 16, 20, 6),
+                child: Row(
+                  children: [
+                    GoldText(
+                      'Gửi ảnh vào phòng',
+                      style: const TextStyle(fontFamily: 'Playfair', fontSize: 13, letterSpacing: 2.0),
+                    ),
+                  ],
+                ),
+              ),
+              ListTile(
+                leading: const Icon(Icons.photo_library_outlined, color: DnkColors.gold),
+                title: const Text('Chọn từ thư viện', style: TextStyle(fontSize: 14)),
+                onTap: () => Navigator.of(sheetContext).pop(ImageSource.gallery),
+              ),
+              ListTile(
+                leading: const Icon(Icons.photo_camera_outlined, color: DnkColors.gold),
+                title: const Text('Chụp ảnh mới', style: TextStyle(fontSize: 14)),
+                onTap: () => Navigator.of(sheetContext).pop(ImageSource.camera),
+              ),
+              const SizedBox(height: 10),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (source == null || !mounted) return;
+    if (source == ImageSource.camera) {
+      final status = await Permission.camera.request();
+      if (!status.isGranted) {
+        if (mounted) showSnack(context, 'Cần quyền camera để chụp ảnh.', isError: true);
+        return;
+      }
+    }
+    setState(() => _mediaBusy = true);
+    try {
+      final picker = ImagePicker();
+      final file = await picker.pickImage(
+        source: source,
+        maxWidth: 1600,
+        imageQuality: 88,
+        requestFullMetadata: false,
+      );
+      if (file == null) return;
+      final bytes = await file.readAsBytes();
+      final mime = _mimeForName(file.name, file.mimeType);
+      if (!mounted) return;
+      await controller.sendImageBytes(bytes, mimeType: mime);
+    } catch (e) {
+      if (mounted) showSnack(context, 'Không gửi được ảnh: $e', isError: true);
+    } finally {
+      if (mounted) setState(() => _mediaBusy = false);
+    }
+  }
+
+  static String _mimeForName(String name, String? hinted) {
+    if (hinted != null && hinted.isNotEmpty) return hinted;
+    final lower = name.toLowerCase();
+    if (lower.endsWith('.png')) return 'image/png';
+    if (lower.endsWith('.webp')) return 'image/webp';
+    if (lower.endsWith('.gif')) return 'image/gif';
+    return 'image/jpeg';
+  }
+
+  Future<void> _startVoiceRecording(LiveRoomController controller) async {
+    if (_recording || _mediaBusy || !controller.joined) return;
+    if (controller.isChatLocked && !controller.isDj) {
+      showSnack(context, 'Chủ phòng đã khoá chat.', isError: true);
+      return;
+    }
+    Haptics.heavy();
+    try {
+      final recorder = _voiceRecorder ??= createVoiceRecorder();
+      await recorder.start();
+      if (!mounted) return;
+      setState(() {
+        _recording = true;
+        _recordSeconds = 0;
+      });
+      _recordTimer?.cancel();
+      _recordTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+        if (!mounted) return;
+        setState(() => _recordSeconds += 1);
+        if (_recordSeconds >= _maxVoiceSeconds) {
+          unawaited(_stopVoiceRecording(controller, send: true));
+        }
+      });
+    } catch (e) {
+      if (!mounted) return;
+      final unsupported = e is UnsupportedError || kIsWeb;
+      showSnack(
+        context,
+        unsupported ? 'Thiết bị này chưa hỗ trợ ghi âm trong trình duyệt.' : 'Không mở được micro để ghi âm: $e',
+        isError: true,
+      );
+      unawaited(_voiceRecorder?.cancel() ?? Future<void>.value());
+    }
+  }
+
+  Future<void> _stopVoiceRecording(LiveRoomController controller, {required bool send}) async {
+    if (!_recording) return;
+    _recordTimer?.cancel();
+    _recordTimer = null;
+    final seconds = _recordSeconds;
+    setState(() => _recording = false);
+    final recorder = _voiceRecorder;
+    if (recorder == null) return;
+    if (!send || seconds < 1) {
+      await recorder.cancel();
+      return;
+    }
+    Haptics.impact();
+    try {
+      final clip = await recorder.stop();
+      if (clip == null || clip.bytes.isEmpty) {
+        if (mounted) showSnack(context, 'Không thu được âm thanh.', isError: true);
+        return;
+      }
+      final durationMs = (seconds * 1000).clamp(400, _maxVoiceSeconds * 1000);
+      setState(() => _mediaBusy = true);
+      await controller.sendVoiceBytes(clip.bytes, mimeType: clip.mimeType, durationMs: durationMs);
+    } catch (e) {
+      if (mounted) showSnack(context, 'Không gửi được tin nhắn thoại: $e', isError: true);
+    } finally {
+      if (mounted) setState(() => _mediaBusy = false);
+    }
+  }
+
+  Future<void> _openGift() async {
+    final controller = _controller;
+    if (controller == null) return;
+    Haptics.tap();
+    if (controller.gifts.isEmpty) {
+      await controller.refreshGifts();
+    }
+    if (!mounted) return;
+    if (controller.gifts.isEmpty) {
+      showSnack(context, 'Chưa tải được danh sách quà. Thử lại sau nhé.', isError: true);
+      return;
+    }
+
+    var receiverId = controller.room?.dj?.id ?? '';
+    var receiverName = controller.djName;
+    final seats = controller.seats
+        .where((s) => s.isOccupied && s.user != null && s.user!.id != controller.myId)
+        .toList(growable: false);
+    if (seats.isNotEmpty) {
+      final picked = await _pickGiftReceiver(controller, seats);
+      if (picked == null) return;
+      receiverId = picked.$1;
+      receiverName = picked.$2;
+    }
+    if (!mounted || receiverId.isEmpty) return;
+    final user = controller.me;
+    final selection = await GiftCatalogSheet.showSelection(
+      context,
+      gifts: controller.gifts,
+      balance: user?.diamonds ?? 0,
+      unlimited: user?.isUnlimitedDiamonds ?? false,
+      receiverName: receiverName,
+    );
+    if (selection == null || !mounted) return;
+    final comboId = selection.count > 1
+        ? 'c${DateTime.now().millisecondsSinceEpoch}-${selection.gift.code}'
+        : null;
+    await controller.sendGift(
+      selection.gift.code,
+      receiverId: receiverId,
+      count: selection.count,
+      comboId: comboId,
+      comboSeq: comboId == null ? null : 1,
+    );
+  }
+
+  Future<(String, String)?> _pickGiftReceiver(LiveRoomController controller, List<Seat> seats) async {
+    final result = await showModalBottomSheet<(String, String)>(
+      context: context,
+      backgroundColor: Colors.transparent,
+      barrierColor: Colors.black.withValues(alpha: 0.62),
+      builder: (ctx) => Container(
+        decoration: const BoxDecoration(
+          color: DnkColors.surface,
+          borderRadius: BorderRadius.vertical(top: Radius.circular(DnkRadius.xl)),
+          border: Border(top: BorderSide(color: DnkColors.border)),
+        ),
+        child: SafeArea(
+          top: false,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 18, 20, 6),
+                child: Row(
+                  children: [
+                    GoldText('Tặng quà cho', style: AppTheme.marcellus(13, color: DnkColors.gold)),
+                  ],
+                ),
+              ),
+              if (controller.room?.dj != null)
+                ListTile(
+                  leading: DnkAvatar(
+                    imageUrl: controller.room!.dj!.avatarUrl,
+                    initials: controller.room!.dj!.initials,
+                    size: 40,
+                    ring: true,
+                  ),
+                  title: Text(
+                    controller.room!.dj!.displayName,
+                    style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
+                  ),
+                  subtitle: const Text('DJ của phòng', style: TextStyle(fontSize: 11.5)),
+                  trailing: const Icon(Icons.chevron_right_rounded, color: DnkColors.gold),
+                  onTap: () => Navigator.of(ctx).pop((controller.room!.dj!.id, controller.room!.dj!.displayName)),
+                ),
+              for (final seat in seats)
+                ListTile(
+                  leading: DnkAvatar(
+                    imageUrl: seat.user!.avatarUrl,
+                    initials: seat.user!.initials,
+                    size: 40,
+                  ),
+                  title: Text(
+                    seat.user!.displayName,
+                    style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
+                  ),
+                  subtitle: Text('Ghế ${seat.index + 1}', style: const TextStyle(fontSize: 11.5)),
+                  trailing: const Icon(Icons.chevron_right_rounded, color: DnkColors.gold),
+                  onTap: () => Navigator.of(ctx).pop((seat.user!.id, seat.user!.displayName)),
+                ),
+              const SizedBox(height: 12),
+            ],
+          ),
+        ),
+      ),
+    );
+    return result;
+  }
+
+  Future<void> _toggleMic() async {
+    final controller = _controller;
+    if (controller == null) return;
+    Haptics.tap();
+    if (!controller.canPublish) {
+      final empty = controller.seats.where((s) => s.isEmpty).toList();
+      if (empty.isEmpty) {
+        showSnack(context, 'Tất cả ghế khách mời hiện đã có người ngồi.', isError: true);
+        return;
+      }
+      await _requestSeatWithMicTest(controller, empty.first.index);
+      return;
+    }
+    await controller.toggleMic(!controller.isMicOn);
+  }
+
+  Future<void> _seatActions() async {
+    final controller = _controller;
+    if (controller == null) return;
+    if (!controller.isSeated) return;
+    final leave = await confirmDialog(
+      context,
+      title: 'Rời ghế?',
+      message: 'Bạn sẽ tắt micro và trở lại làm người nghe.',
+      confirmLabel: 'Rời ghế',
+      destructive: true,
+    );
+    if (leave) await controller.leaveSeat();
+  }
+
+  // ------------------------------------------------------------------ build
+  @override
+  Widget build(BuildContext context) {
+    final controller = _controller;
+    return PopScope(
+      // Collapsing (back gesture, the chevron, or a PiP restore that pops) must
+      // flip the shared state *before* the shell rebuilds, so the mini-player
+      // bar slides up in the same frame the room disappears.
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) return;
+        final c = _controller;
+        if (c != null && !c.isEnded && !c.isClosed) c.setRouteOpen(false);
+      },
+      child: Scaffold(
+        backgroundColor: DnkColors.ink,
+        resizeToAvoidBottomInset: true,
+        body: ValueListenableBuilder<bool>(
+          valueListenable: _inPip,
+          builder: (context, inPip, _) {
+            if (controller == null || _booting || (controller.joining && !controller.joined)) {
+              return const RoomLoadingView();
+            }
+            if (controller.fatal && !controller.joined) {
+              return RoomErrorView(controller: controller);
+            }
+            // The floating window is a few hundred px wide: the full room layout
+            // (top bar + stage + chat + controls) would overflow it, so it gets a
+            // dedicated surface built for that size.
+            if (inPip) return _buildPip(controller);
+            return _buildRoom(context, controller);
+          },
+        ),
+      ),
+    );
+  }
+
+  /// The layout shown while Android holds the room in its picture-in-picture
+  /// window. Deliberately three elements — who is live, that it is live, and one
+  /// tap target to get back — because everything else is unreadable at ~200 px.
+  Widget _buildPip(LiveRoomController controller) {
+    final dj = controller.room?.dj;
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        _background(controller),
+        SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.all(10),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    SpeakingRing(
+                      dimension: 54,
+                      strokeWidth: 2,
+                      speaking: controller.isConnected,
+                      child: DnkAvatar(
+                        imageUrl: dj?.avatarUrl,
+                        initials: dj?.initials ?? 'DJ',
+                        size: 44,
+                      ),
+                    ),
+                    const SizedBox(width: 9),
+                    Expanded(
+                      child: Column(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const LiveBadge(compact: true),
+                          const SizedBox(height: 3),
+                          Text(
+                            dj?.displayName ?? controller.djName,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontFamily: 'BeVietnamPro',
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w700,
+                              color: DnkColors.textPrimary,
+                              height: 1.15,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+                const Spacer(),
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        '${controller.viewerCount} đang nghe',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(fontSize: 11, color: DnkColors.textSecondary),
+                      ),
+                    ),
+                    _PipIconButton(
+                      icon: controller.isMuted ? Icons.volume_off_rounded : Icons.volume_up_rounded,
+                      onTap: () => controller.setMuted(!controller.isMuted),
+                    ),
+                    const SizedBox(width: 6),
+                    // Leaving from the floating window must also dismiss the
+                    // route underneath, otherwise the user lands back on a room
+                    // they just left.
+                    _PipIconButton(
+                      icon: Icons.close_rounded,
+                      onTap: () {
+                        final navigator = Navigator.of(context);
+                        final mini = context.dnk.miniPlayer;
+                        unawaited(mini.leaveRoom().whenComplete(() {
+                          if (mounted) navigator.maybePop();
+                        }));
+                      },
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildRoom(BuildContext context, LiveRoomController controller) {
+    final settings = context.watch<AppSettings>();
+    // Effects and the room share the socket-synced clock (gift sync contract).
+    final effectiveClock = context.api.clock;
+
+    return GiftEffectHost(
+      events: controller.giftEvents,
+      clock: effectiveClock,
+      muted: !settings.soundEnabled,
+      onEffectStart: (_) {
+        if (mounted) setState(() => _effectActive = true);
+      },
+      onEffectEnd: (_) {
+        if (mounted) setState(() => _effectActive = false);
+      },
+      child: AnimatedOpacity(
+        opacity: _effectActive ? 0.55 : 1,
+        duration: DnkDurations.normal,
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            _background(controller),
+            SafeArea(
+              bottom: false,
+              child: Column(
+                children: [
+                  _topBar(controller),
+                  // v3.11 — honest reconnect state. Waits 1.5 s before
+                  // appearing so an ordinary blip never flashes a warning;
+                  // the banner is the only thing that tells the user their
+                  // audio died for a network reason rather than the app.
+                  ConnectionBanner(
+                    // Source of truth: the controller reconnect state, which it
+                    // already derives from AudioEngineState (reconnecting / live /
+                    // failed). Using isConnected alone would leave a window where
+                    // audio is down but the socket still reports connected, so the
+                    // banner would stay hidden while the room is silent.
+                    connected:
+                        controller.isConnected && !controller.isReconnecting,
+                    failed:
+                        controller.engineState == AudioEngineState.failed,
+                    retryCount: controller.retryCount,
+                    onRetry: () => unawaited(controller.retry()),
+                  ),
+                  Expanded(
+                    child: Center(
+                      // Scale down instead of overflowing on short devices.
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: _stage(controller),
+                      ),
+                    ),
+                  ),
+                  _chatArea(controller),
+                  _bottomBar(controller),
+                ],
+              ),
+            ),
+            Positioned(
+              right: 4,
+              bottom: 92,
+              child: HeartsLayer(pulses: controller.heartPulses),
+            ),
+            // v3.10.0 — floating emoji reactions. Full-height so an emoji can
+            // travel the whole stage; IgnorePointer inside keeps the tap surface
+            // belonging to the room controls underneath.
+            Positioned.fill(
+              child: FloatingReactionLayer(taps: controller.reactionTap),
+            ),
+            Positioned(
+              left: 12,
+              top: 96,
+              child: GiftComboLayer(events: controller.giftEvents),
+            ),
+            // v6.0 — Instant PAG Sticker Combo Badge + Sequential GPU-Safe VAP/VAPX 3D Overlay
+            Positioned(
+              left: 14,
+              top: 142,
+              child: IgnorePointer(
+                child: ValueListenableBuilder<VapPagGiftPlayRequest?>(
+                  valueListenable: controller.vapPagGiftQueue.activePagSticker,
+                  builder: (context, pag, _) {
+                    if (pag == null) return const SizedBox.shrink();
+                    return ValueListenableBuilder<int>(
+                      valueListenable: controller.vapPagGiftQueue.comboCounter,
+                      builder: (context, combo, _) => Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                        decoration: BoxDecoration(
+                          color: const Color(0xD91A1329),
+                          borderRadius: BorderRadius.circular(999),
+                          border: Border.all(color: DnkColors.gold.withValues(alpha: 0.5)),
+                        ),
+                        child: Text(
+                          '✨ ${pag.senderDisplayName} tặng ${pag.giftName} ×$combo',
+                          style: const TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w700,
+                            color: DnkColors.goldBright,
+                          ),
+                        ),
+                      ),
+                    );
+                  },
+                ),
+              ),
+            ),
+            Positioned.fill(
+              child: IgnorePointer(
+                child: ValueListenableBuilder<VapPagGiftPlayRequest?>(
+                  valueListenable: controller.vapPagGiftQueue.activeVapGift,
+                  builder: (context, vap, _) {
+                    if (vap == null) return const SizedBox.shrink();
+                    final senderPlate = vap.vapxSlotPayload['[sender_name]'];
+                    return Center(
+                      child: Container(
+                        margin: const EdgeInsets.symmetric(horizontal: 24),
+                        padding: const EdgeInsets.all(16),
+                        decoration: BoxDecoration(
+                          gradient: const LinearGradient(
+                            colors: [Color(0xEE1A102E), Color(0xEE2B1640)],
+                          ),
+                          borderRadius: BorderRadius.circular(20),
+                          border: Border.all(color: DnkColors.goldBright, width: 1.5),
+                          boxShadow: [
+                            BoxShadow(
+                              color: DnkColors.gold.withValues(alpha: 0.35),
+                              blurRadius: 32,
+                            ),
+                          ],
+                        ),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              vap.giftCode == 'rong_anh_sang' ? '🐉' : (vap.giftCode == 'sieu_xe_neon' ? '🏎️' : '🎆'),
+                              style: const TextStyle(fontSize: 48),
+                            ),
+                            const SizedBox(height: 6),
+                            Text(
+                              vap.giftName,
+                              style: const TextStyle(
+                                fontSize: 17,
+                                fontWeight: FontWeight.w800,
+                                color: DnkColors.goldBright,
+                              ),
+                            ),
+                            if (senderPlate != null) ...[
+                              const SizedBox(height: 4),
+                              Text(
+                                'VAPX 3D · Biển số VIP: $senderPlate',
+                                style: const TextStyle(fontSize: 12, color: Colors.white),
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                    );
+                  },
+                ),
+              ),
+            ),
+            Positioned(
+              top: 46,
+              left: 16,
+              right: 16,
+              child: IgnorePointer(
+                child: ValueListenableBuilder<String?>(
+                  valueListenable: controller.globalMarqueeBanner,
+                  builder: (context, banner, _) {
+                    if (banner == null || banner.isEmpty) return const SizedBox.shrink();
+                    return Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                      decoration: BoxDecoration(
+                        gradient: DnkColors.goldGradient,
+                        borderRadius: BorderRadius.circular(999),
+                      ),
+                      child: Text(
+                        banner,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        textAlign: TextAlign.center,
+                        style: const TextStyle(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w800,
+                          color: DnkColors.textOnGold,
+                        ),
+                      ),
+                    );
+                  },
+                ),
+              ),
+            ),
+            // v3.4.0 — live reaction toasts (gift banner / milestone /
+            // legendary / seat + mic). Placed above the stage but below the
+            // reconnect pill, and it is IgnorePointer internally so it can never
+            // eat a tap meant for the room.
+            Positioned(
+              top: 74,
+              left: 0,
+              right: 0,
+              child: LiveToastLayer(toasts: controller.liveToasts),
+            ),
+            // v3.10.0 — quick actions (share / music / queue / theme). Collapsed
+            // by default so the primary bar keeps its full width on small phones.
+            Positioned(
+              right: 8,
+              bottom: 96,
+              child: QuickActionBar(
+                actions: [
+                  QuickAction(
+                    icon: Icons.ios_share_rounded,
+                    label: 'Chia sẻ phòng',
+                    onPressed: () => showRoomMoreMenu(context, controller: controller),
+                  ),
+                  QuickAction(
+                    icon: Icons.music_note_rounded,
+                    label: 'Nhạc nền',
+                    onPressed: () => _openMusicSheet(controller),
+                  ),
+                  QuickAction(
+                    icon: Icons.queue_music_rounded,
+                    label: 'Hàng chờ mic',
+                    badge: controller.isDj ? controller.queueWaitingCount : controller.myQueuePosition,
+                    onPressed: () => showMicQueueSheet(context, controller: controller),
+                  ),
+                  if (controller.isDj)
+                    QuickAction(
+                      icon: Icons.palette_outlined,
+                      label: 'Đổi nền phòng',
+                      gold: true,
+                      onPressed: () => _pickTheme(controller),
+                    ),
+                ],
+              ),
+            ),
+            if (controller.isReconnecting)
+              const Positioned(
+                top: 6,
+                left: 0,
+                right: 0,
+                child: Center(child: ReconnectingPill()),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  // ------------------------------------------------------------------ background
+  Widget _background(LiveRoomController controller) {
+    final cover = controller.coverUrl;
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        // v3.10.0 — DJ-selected themed backdrop sits under the cover art, so a
+        // room with no cover (the common case) still has an atmosphere instead
+        // of a flat gradient.
+        RoomThemeBackdrop(theme: _roomTheme),
+        if (cover.isNotEmpty)
+          // Perf/stability: the backdrop is decorative, so it is decoded at a
+          // tiny resolution (240px wide) before the blur. Blurring a full-size
+          // 1080p cover allocates tens of MB on every repaint and is the main
+          // reason opening a live room could kill the process on low-RAM
+          // phones. RepaintBoundary keeps the blurred layer cached.
+          RepaintBoundary(
+            child: ImageFiltered(
+              imageFilter: ui.ImageFilter.blur(sigmaX: 18, sigmaY: 18),
+              child: CachedNetworkImage(
+                imageUrl: cover,
+                fit: BoxFit.cover,
+                memCacheWidth: 240,
+                maxWidthDiskCache: 480,
+                filterQuality: FilterQuality.low,
+                fadeInDuration: const Duration(milliseconds: 220),
+                placeholder: (_, _) => const ColoredBox(color: DnkColors.ink2),
+                errorWidget: (_, _, _) => const ColoredBox(color: DnkColors.ink2),
+              ),
+            ),
+          )
+        else
+          const DecoratedBox(decoration: BoxDecoration(gradient: DnkColors.nightSky)),
+        // Dark scrim keeps the gold UI readable over any cover.
+        const DecoratedBox(
+          decoration: BoxDecoration(
+            gradient: LinearGradient(
+              begin: Alignment.topCenter,
+              end: Alignment.bottomCenter,
+              colors: [Color(0xB308060A), Color(0xCC0D0A12), Color(0xF208060A)],
+              stops: [0.0, 0.45, 1.0],
+            ),
+          ),
+        ),
+        // Subtle arched light spilling from the top — the brand motif.
+        Positioned(
+          top: -90,
+          left: 0,
+          right: 0,
+          child: IgnorePointer(
+            child: Container(
+              height: 420,
+              decoration: BoxDecoration(
+                gradient: RadialGradient(
+                  center: const Alignment(0, -0.6),
+                  radius: 1.0,
+                  colors: [
+                    DnkColors.gold.withValues(alpha: 0.20),
+                    DnkColors.goldDeep.withValues(alpha: 0.05),
+                    Colors.transparent,
+                  ],
+                  stops: const [0.0, 0.45, 1.0],
+                ),
+              ),
+            ),
+          ),
+        ),
+        // Arched window hairline.
+        Positioned(
+          top: 58,
+          left: 36,
+          right: 36,
+          child: IgnorePointer(
+            child: Container(
+              height: 210,
+              decoration: BoxDecoration(
+                borderRadius: const BorderRadius.only(
+                  topLeft: Radius.circular(120),
+                  topRight: Radius.circular(120),
+                ),
+                border: Border.all(color: DnkColors.gold.withValues(alpha: 0.10)),
+              ),
+            ),
+          ),
+        ),
+        // v4.0.0 — living atmosphere.
+        //
+        // Everything above this line is STATIC: a gradient, a blurred cover and
+        // two painted shapes. A room where nothing moves except the user's own
+        // taps reads as a mock-up. This layer adds drifting colour fields, corner
+        // light shafts, floating motes and an audio-reactive stage bloom, all in a
+        // single cached painter so it costs one paint pass.
+        //
+        // It sits AFTER the scrim (so its colours are not darkened away) and BEFORE
+        // the UI (so text stays fully legible on top).
+        LiveAtmosphere(
+          level: _audioLevelOf(controller),
+          accent: DnkColors.goldBright,
+          palette: _atmospherePalette,
+        ),
+      ],
+    );
+  }
+
+  /// Room audio level for the stage bloom.
+  ///
+  /// Read straight from the audio engine's 10 Hz meter, which already performs
+  /// attack/decay smoothing on the WebRTC `audioLevel` stat. Smoothing it a
+  /// second time here would make the bloom lag the voice.
+  double _audioLevelOf(LiveRoomController controller) => controller.audioLevel;
+
+  /// The atmosphere palette follows the room's theme, so a themed room is themed
+  /// all the way down rather than only in its backdrop.
+  LiveAtmospherePalette get _atmospherePalette {
+    switch (_roomTheme.name) {
+      case 'moonGate':
+      case 'nightLanterns':
+        return LiveAtmospherePalette.night;
+      case 'peachGarden':
+      case 'goldenDawn':
+        return LiveAtmospherePalette.dawn;
+      case 'jadeRiver':
+        return LiveAtmospherePalette.neon;
+      default:
+        return LiveAtmospherePalette.dusk;
+    }
+  }
+
+  // ------------------------------------------------------------------ top bar
+  Widget _topBar(LiveRoomController controller) {
+    final dj = controller.room?.dj;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(8, 6, 8, 4),
+      child: Row(
+        children: [
+          GlassIconButton(
+            icon: Icons.keyboard_arrow_down_rounded,
+            tooltip: 'Thu nhỏ',
+            onTap: () => Navigator.of(context).maybePop(),
+          ),
+          const SizedBox(width: 2),
+          Stack(
+            clipBehavior: Clip.none,
+            children: [
+              GestureDetector(
+                onLongPress: (dj != null && dj.id != controller.myId)
+                    ? () => openDmWithUser(context, userId: dj.id, displayName: dj.displayName)
+                    : null,
+                child: DnkAvatar(
+                  imageUrl: dj?.avatarUrl,
+                  initials: dj?.initials ?? 'DJ',
+                  size: 38,
+                  ring: true,
+                ),
+              ),
+              Positioned(
+                bottom: -1,
+                right: -1,
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 3, vertical: 1),
+                  decoration: BoxDecoration(
+                    color: DnkColors.live,
+                    borderRadius: BorderRadius.circular(4),
+                    border: Border.all(color: DnkColors.ink, width: 1.2),
+                  ),
+                  child: const Text(
+                    'DJ',
+                    style: TextStyle(
+                      fontSize: 7,
+                      fontWeight: FontWeight.w800,
+                      color: Colors.white,
+                      letterSpacing: 0.3,
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Row(
+                  children: [
+                    Flexible(
+                      child: Text(
+                        dj?.displayName ?? 'DNK Radio',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontFamily: 'BeVietnamPro',
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w700,
+                          color: DnkColors.textPrimary,
+                          height: 1.2,
+                        ),
+                      ),
+                    ),
+                    if (dj?.isAdmin == true) ...[
+                      const SizedBox(width: 5),
+                      RoleBadge(role: dj!.role, fontSize: 7.5),
+                    ],
+                  ],
+                ),
+                const SizedBox(height: 2),
+                Row(
+                  children: [
+                    Flexible(
+                      child: Text(
+                        (controller.room?.topic ?? '').trim().isEmpty
+                            ? controller.title
+                            : '${controller.title} · ${controller.room!.topic}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 11.5,
+                          color: DnkColors.textSecondary,
+                          height: 1.2,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                // v3.10.0 — sliding listener faces. Sits under the topic line and
+                // is clipped to the column, so a long strip can never push the
+                // header buttons off screen.
+                Padding(
+                  padding: const EdgeInsets.only(top: 3),
+                  child: ValueListenableBuilder<List<User>>(
+                    valueListenable: controller.marqueeViewers,
+                    builder: (context, viewers, _) => SizedBox(
+                      height: 22,
+                      child: ViewerMarquee(
+                        viewers: viewers,
+                        height: 22,
+                        avatarSize: 18,
+                        sectionWidth: 78,
+                        onTap: (user) => showQuickProfileSheet(
+                          context,
+                          user: user,
+                          controller: controller,
+                          canModerate: controller.isDj,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 6),
+          ViewerCountPill(
+            count: controller.viewerCount,
+            onTap: () => showViewersSheet(context, controller: controller),
+          ),
+          const SizedBox(width: 6),
+          // v3.5.0 - background music. Always visible (a listener needs it to turn
+          // the music down); the sheet itself decides what the user may change.
+          Stack(
+            clipBehavior: Clip.none,
+            children: [
+              GlassIconButton(
+                icon: Icons.music_note_rounded,
+                tooltip: 'Nhạc nền phòng',
+                onTap: () => _openMusicSheet(controller),
+              ),
+              if (_musicPlaying)
+                Positioned(
+                  right: 2,
+                  top: 2,
+                  child: Container(
+                    width: 8,
+                    height: 8,
+                    decoration: const BoxDecoration(
+                      shape: BoxShape.circle,
+                      color: DnkColors.goldBright,
+                    ),
+                  ),
+                ),
+            ],
+          ),
+          const SizedBox(width: 6),
+          GlassIconButton(
+            icon: Icons.more_horiz_rounded,
+            tooltip: 'Tuỳ chọn',
+            onTap: () => showRoomMoreMenu(context, controller: controller),
+          ),
+        ],
+      ),
+    );
+  }
+
+  // ------------------------------------------------------------------ stage
+  Widget _stage(LiveRoomController controller) {
+    final dj = controller.room?.dj;
+    final isDjSelf = controller.isDj;
+    final speaking = controller.isConnected && (!isDjSelf || controller.isMicOn);
+    final canPublish = controller.canPublish;
+    final requestCounts = <int, int>{};
+    for (final request in controller.pendingSeatRequests) {
+      requestCounts[request.seatIndex] = (requestCounts[request.seatIndex] ?? 0) + 1;
+    }
+
+    return DnkRise(
+      // The stage rises ~20 px and settles with a soft scale, so opening a room
+      // feels like stepping in rather than a hard cut.
+      offset: 22,
+      scaleFrom: 0.94,
+      duration: const Duration(milliseconds: 520),
+      child: Padding(
+      padding: const EdgeInsets.only(top: 4),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          GestureDetector(
+            onLongPress: (dj != null && dj.id != controller.myId)
+                ? () => openDmWithUser(context, userId: dj.id, displayName: dj.displayName)
+                : null,
+            child: SpeakingRing(
+              dimension: 132,
+              strokeWidth: 2.8,
+              speaking: speaking,
+              child: DnkAvatar(
+                imageUrl: dj?.avatarUrl,
+                initials: dj?.initials ?? 'DJ',
+                size: 112,
+              ),
+            ),
+          ),
+          const SizedBox(height: 10),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Text(
+                dj?.displayName ?? controller.djName,
+                style: const TextStyle(
+                  fontFamily: 'BeVietnamPro',
+                  fontSize: 18,
+                  fontWeight: FontWeight.w700,
+                  color: DnkColors.textPrimary,
+                ),
+              ),
+              if (dj?.isAdmin == true) ...[
+                const SizedBox(width: 6),
+                RoleBadge(role: dj!.role, fontSize: 8.5),
+              ],
+            ],
+          ),
+          const SizedBox(height: 6),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              if (controller.categoryCode.isNotEmpty) ...[
+                RoomCategoryLabel(code: controller.categoryCode),
+                const SizedBox(width: 8),
+              ],
+              LiveBadge(),
+              const SizedBox(width: 8),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                decoration: BoxDecoration(
+                  color: DnkColors.ink.withValues(alpha: 0.42),
+                  borderRadius: BorderRadius.circular(DnkRadius.pill),
+                  border: Border.all(color: DnkColors.borderSoft),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Icon(Icons.timer_outlined, size: 12, color: DnkColors.goldBright),
+                    const SizedBox(width: 4),
+                    Text(
+                      formatElapsed(controller.room?.startedAt),
+                      style: const TextStyle(
+                        fontFamily: 'BeVietnamPro',
+                        fontSize: 11,
+                        fontWeight: FontWeight.w600,
+                        color: DnkColors.goldBright,
+                        letterSpacing: 0.4,
+                        height: 1.1,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              // v3.10.0 — "còn 4:32" until the server force-ends the room.
+              // Renders nothing when the backend does not publish an expiry.
+              if (controller.room?.expiresAtMs != null) ...[
+                const SizedBox(width: 8),
+                LiveRoomCountdown(expiresAtMs: controller.room!.expiresAtMs),
+              ],
+              if (isDjSelf) ...[
+                const SizedBox(width: 8),
+                Icon(
+                  controller.isMicOn ? Icons.mic_rounded : Icons.mic_off_rounded,
+                  size: 14,
+                  color: controller.isMicOn ? DnkColors.success : DnkColors.textTertiary,
+                ),
+              ],
+            ],
+          ),
+          if (canPublish || controller.rttMs != null) ...[
+            const SizedBox(height: 6),
+            GestureDetector(
+              onTap: canPublish ? () => _openMicStudioSheet(controller) : null,
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                decoration: BoxDecoration(
+                  color: DnkColors.surface2.withValues(alpha: 0.72),
+                  borderRadius: BorderRadius.circular(DnkRadius.pill),
+                  border: Border.all(color: DnkColors.gold.withValues(alpha: 0.28)),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      Icons.graphic_eq_rounded,
+                      size: 13,
+                      color: controller.networkStressed
+                          ? DnkColors.warning
+                          : DnkColors.success,
+                    ),
+                    const SizedBox(width: 5),
+                    Text(
+                      [
+                        if (controller.rttMs != null) '${controller.rttMs!.round()} ms',
+                        if (canPublish)
+                          controller.broadcastMode.wireValue == 'dj_music_stereo'
+                              ? 'Stereo 128k'
+                              : 'Mono 48k',
+                        if (canPublish) 'Studio Mic ›',
+                      ].join(' · '),
+                      style: const TextStyle(
+                        fontSize: 10.5,
+                        fontWeight: FontWeight.w700,
+                        color: DnkColors.goldBright,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ],
+          if (controller.isListenOnly && !isDjSelf) ...[
+            const SizedBox(height: 8),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+              decoration: BoxDecoration(
+                color: DnkColors.warning.withValues(alpha: 0.12),
+                borderRadius: BorderRadius.circular(DnkRadius.pill),
+                border: Border.all(color: DnkColors.warning.withValues(alpha: 0.45)),
+              ),
+              child: const Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(Icons.hearing_rounded, size: 12, color: DnkColors.warning),
+                  SizedBox(width: 5),
+                  Text(
+                    'Chế độ chỉ nghe',
+                    style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w700, color: DnkColors.warning),
+                  ),
+                ],
+              ),
+            ),
+          ],
+          if (controller.isChatLocked && !controller.isDj) ...[
+            const SizedBox(height: 8),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+              decoration: BoxDecoration(
+                color: DnkColors.surface2.withValues(alpha: 0.8),
+                borderRadius: BorderRadius.circular(DnkRadius.pill),
+                border: Border.all(color: DnkColors.borderSoft),
+              ),
+              child: const Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(Icons.lock_outline_rounded, size: 11, color: DnkColors.textTertiary),
+                  SizedBox(width: 5),
+                  Text(
+                    'Chủ phòng đã khoá chat',
+                    style: TextStyle(fontSize: 10, color: DnkColors.textSecondary),
+                  ),
+                ],
+              ),
+            ),
+          ],
+          if (canPublish && controller.isSeated) ...[
+            const SizedBox(height: 4),
+            TextButton(
+              onPressed: _seatActions,
+              child: const Text(
+                'Rời ghế',
+                style: TextStyle(fontSize: 11.5, color: DnkColors.textTertiary),
+              ),
+            ),
+          ],
+          const SizedBox(height: 14),
+          if (controller.isDj && controller.queueWaitingCount > 0) ...[
+            GestureDetector(
+              onTap: () => showMicQueueSheet(context, controller: controller),
+              behavior: HitTestBehavior.opaque,
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                decoration: BoxDecoration(
+                  color: DnkColors.gold.withValues(alpha: 0.12),
+                  borderRadius: BorderRadius.circular(DnkRadius.pill),
+                  border: Border.all(color: DnkColors.gold.withValues(alpha: 0.38)),
+                ),
+                child: Text(
+                  '${controller.queueWaitingCount} người đang chờ micro · duyệt',
+                  style: const TextStyle(fontSize: 10.5, fontWeight: FontWeight.w600, color: DnkColors.goldBright),
+                ),
+              ),
+            ),
+            const SizedBox(height: 8),
+          ] else if (!controller.isDj && controller.isInQueue) ...[
+            GestureDetector(
+              onTap: () => showMicQueueSheet(context, controller: controller),
+              behavior: HitTestBehavior.opaque,
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                decoration: BoxDecoration(
+                  color: DnkColors.gold.withValues(alpha: 0.12),
+                  borderRadius: BorderRadius.circular(DnkRadius.pill),
+                  border: Border.all(color: DnkColors.gold.withValues(alpha: 0.38)),
+                ),
+                child: Text(
+                  'Hàng chờ micro: vị trí #${controller.myQueuePosition}',
+                  style: const TextStyle(fontSize: 10.5, fontWeight: FontWeight.w600, color: DnkColors.goldBright),
+                ),
+              ),
+            ),
+            const SizedBox(height: 8),
+          ],
+          SeatRow(
+            seats: controller.seats,
+            myId: controller.myId,
+            isDjViewer: controller.isDj,
+            mySeatIndex: controller.mySeatIndex,
+            speakingUserIds: controller.isConnected
+                ? controller.seats
+                    .where((s) => s.isOccupied && s.user != null && !s.micMuted)
+                    .map((s) => s.user!.id)
+                    .toSet()
+                : const <String>{},
+            requestCounts: requestCounts,
+            pendingRequestCount: controller.pendingRequestCount,
+            peerLevels: controller.isConnected
+                ? controller.peerLevelsSnapshot
+                : const <String, double>{},
+            onSeatTap: _onSeatTap,
+            onSeatLongPress: _onSeatLongPress,
+          ),
+        ],
+      ),
+    ),
+  );
+  }
+
+  // ------------------------------------------------------------------ chat
+  Widget _chatArea(LiveRoomController controller) {
+    return Padding(
+      padding: const EdgeInsets.only(top: 6),
+      child: ChatOverlay(
+        messages: controller.messagesListenable,
+        playback: controller.voicePlayback,
+        myId: controller.myId,
+        maxHeight: 196,
+        onTapUser: (user) => showQuickProfileSheet(
+          context,
+          user: user,
+          controller: controller,
+          canModerate: controller.isDj,
+        ),
+        onLongPressUser: (user) => openDmWithUser(context, userId: user.id, displayName: user.displayName),
+      ),
+    );
+  }
+
+  // ------------------------------------------------------------------ bottom bar
+  Widget _bottomBar(LiveRoomController controller) {
+    final canPublish = controller.canPublish;
+    final bottomInset = MediaQuery.viewInsetsOf(context).bottom;
+    return Container(
+      decoration: BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [Colors.transparent, DnkColors.ink.withValues(alpha: 0.92)],
+        ),
+      ),
+      padding: EdgeInsets.only(bottom: bottomInset > 0 ? 6 : 0),
+      child: SafeArea(
+        top: false,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(10, 4, 10, 8),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              // v3.10.0 — the floating-reaction row. Above the composer so it is
+              // reachable one-thumb, and hidden while typing (the keyboard already
+              // covers that space).
+              if (bottomInset == 0 && !_recording)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 6, left: 2),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: LiveReactionBar(
+                          enabled: controller.isConnected && !controller.isEnded,
+                          onTap: controller.sendReaction,
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      // DJ-only theme switch, tucked next to the emoji row so it
+                      // does not compete with the primary actions.
+                      if (controller.isDj)
+                        GestureDetector(
+                          onTap: () => _pickTheme(controller),
+                          behavior: HitTestBehavior.opaque,
+                          child: Container(
+                            width: 30,
+                            height: 30,
+                            decoration: BoxDecoration(
+                              shape: BoxShape.circle,
+                              color: DnkColors.ink.withValues(alpha: 0.52),
+                              border: Border.all(color: DnkColors.gold.withValues(alpha: 0.34)),
+                            ),
+                            child: const Icon(
+                              Icons.palette_outlined,
+                              size: 15,
+                              color: DnkColors.goldBright,
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+              if (canPublish && controller.isMicOn && controller.pushToTalkEnabled)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: GestureDetector(
+                    onTapDown: (_) {
+                      Haptics.impact();
+                      controller.setPushToTalkPressed(true);
+                    },
+                    onTapUp: (_) => controller.setPushToTalkPressed(false),
+                    onTapCancel: () => controller.setPushToTalkPressed(false),
+                    child: AnimatedContainer(
+                      duration: const Duration(milliseconds: 120),
+                      height: 44,
+                      decoration: BoxDecoration(
+                        gradient: controller.pushToTalkPressed
+                            ? DnkColors.goldGradient
+                            : null,
+                        color: controller.pushToTalkPressed
+                            ? null
+                            : DnkColors.ink.withValues(alpha: 0.72),
+                        borderRadius: BorderRadius.circular(DnkRadius.pill),
+                        border: Border.all(
+                          color: controller.pushToTalkPressed
+                              ? DnkColors.goldBright
+                              : DnkColors.gold.withValues(alpha: 0.45),
+                          width: controller.pushToTalkPressed ? 1.5 : 1,
+                        ),
+                      ),
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          Icon(
+                            controller.pushToTalkPressed
+                                ? Icons.mic_rounded
+                                : Icons.touch_app_rounded,
+                            size: 18,
+                            color: controller.pushToTalkPressed
+                                ? DnkColors.textOnGold
+                                : DnkColors.goldBright,
+                          ),
+                          const SizedBox(width: 8),
+                          Text(
+                            controller.pushToTalkPressed
+                                ? 'ĐANG PHÁT GIỌNG NÓI · Thả tay để tắt'
+                                : 'NHẤN GIỮ ĐỂ NÓI (Push-to-Talk)',
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w800,
+                              letterSpacing: 0.4,
+                              color: controller.pushToTalkPressed
+                                  ? DnkColors.textOnGold
+                                  : DnkColors.goldBright,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              Row(
+                children: [
+                  Expanded(child: _chatInput(controller)),
+                  const SizedBox(width: 6),
+                  RoundActionButton(
+                    icon: Icons.image_outlined,
+                    tooltip: 'Gửi ảnh',
+                    onTap: _sendImage,
+                  ),
+                  const SizedBox(width: 6),
+                  HeartActionButton(controller: controller),
+                  const SizedBox(width: 6),
+                  RoundActionButton(
+                    icon: Icons.card_giftcard_rounded,
+                    tooltip: 'Tặng quà · giữ để xem BXH quà',
+                    gold: true,
+                    onTap: _openGift,
+                    onLongPress: () => showGiftLeaderboardSheet(context, controller: controller),
+                  ),
+                  const SizedBox(width: 6),
+                  MicActionButton(
+                    micOn: controller.isMicOn,
+                    canPublish: canPublish,
+                    seated: controller.isSeated,
+                    onTap: _toggleMic,
+                    onLongPress: controller.isSeated ? _seatActions : null,
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// DJ-only backdrop picker (v3.10.0).
+  Future<void> _pickTheme(LiveRoomController controller) async {
+    if (!controller.isDj) return;
+    final picked = await showRoomThemePicker(context, current: _roomTheme);
+    if (!mounted || picked == null) return;
+    setState(() => _roomTheme = picked);
+    showSnack(context, 'Đã đổi nền phòng: ${picked.label}');
+  }
+
+  Future<void> _openMicStudioSheet(LiveRoomController controller) async {
+    Haptics.tap();
+    var preset = controller.voicePreset;
+    var ptt = controller.pushToTalkEnabled;
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: DnkColors.surface,
+      isScrollControlled: true,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setSheetState) {
+          final diagnostics = controller.peerDiagnostics;
+          final connectedCount = diagnostics.where((d) => d.connected).length;
+          return SafeArea(
+            top: false,
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.fromLTRB(20, 16, 20, 22),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    children: [
+                      const Icon(Icons.graphic_eq_rounded, color: DnkColors.goldBright, size: 20),
+                      const SizedBox(width: 8),
+                      const Expanded(
+                        child: Text(
+                          'Phòng thu Micro & Âm thanh Live',
+                          style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
+                        ),
+                      ),
+                      if (controller.rttMs != null)
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                          decoration: BoxDecoration(
+                            color: (controller.networkStressed
+                                    ? DnkColors.warning
+                                    : DnkColors.success)
+                                .withValues(alpha: 0.16),
+                            borderRadius: BorderRadius.circular(DnkRadius.pill),
+                          ),
+                          child: Text(
+                            '${controller.rttMs!.round()} ms',
+                            style: TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w700,
+                              color: controller.networkStressed
+                                  ? DnkColors.warning
+                                  : DnkColors.success,
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  // Live Audio Mesh Health Card
+                  Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: DnkColors.surface2,
+                      borderRadius: BorderRadius.circular(DnkRadius.md),
+                      border: Border.all(color: DnkColors.border),
+                    ),
+                    child: Row(
+                      children: [
+                        Icon(
+                          connectedCount > 0 || diagnostics.isEmpty
+                              ? Icons.podcasts_rounded
+                              : Icons.sync_problem_rounded,
+                          size: 18,
+                          color: connectedCount > 0 || diagnostics.isEmpty
+                              ? DnkColors.success
+                              : DnkColors.warning,
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                'Opus 48 kHz + RED/FEC · ${(preset.targetBitrate / 1000).round()} kbps',
+                                style: const TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w700,
+                                  color: DnkColors.textPrimary,
+                                ),
+                              ),
+                              const SizedBox(height: 2),
+                              Text(
+                                'Kết nối thoại: $connectedCount/${diagnostics.length} kênh · Đệm ${controller.adaptiveJitterTargetMs} ms',
+                                style: const TextStyle(
+                                  fontSize: 11,
+                                  color: DnkColors.textSecondary,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        TextButton.icon(
+                          onPressed: () {
+                            Haptics.tap();
+                            unawaited(controller.repairAudioMesh());
+                          },
+                          icon: const Icon(Icons.refresh_rounded, size: 15),
+                          label: const Text('Làm mới', style: TextStyle(fontSize: 11.5)),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                  const Text(
+                    'Bộ lọc giọng phòng thu (Studio Vocal Preset)',
+                    style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+                  ),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: VoicePreset.values.map((p) {
+                      final selected = preset == p;
+                      return ChoiceChip(
+                        selected: selected,
+                        label: Text(p.label),
+                        selectedColor: DnkColors.gold.withValues(alpha: 0.24),
+                        side: BorderSide(
+                          color: selected ? DnkColors.goldBright : DnkColors.border,
+                        ),
+                        labelStyle: TextStyle(
+                          fontSize: 12,
+                          fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                          color: selected ? DnkColors.goldBright : DnkColors.textPrimary,
+                        ),
+                        onSelected: (_) {
+                          Haptics.tap();
+                          setSheetState(() => preset = p);
+                          unawaited(controller.setVoicePreset(p));
+                        },
+                      );
+                    }).toList(growable: false),
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    preset.subtitle,
+                    style: const TextStyle(fontSize: 11.5, color: DnkColors.textSecondary),
+                  ),
+                  const SizedBox(height: 12),
+                  SwitchListTile.adaptive(
+                    contentPadding: EdgeInsets.zero,
+                    dense: true,
+                    activeTrackColor: DnkColors.gold,
+                    title: const Text(
+                      'Chế độ Nhấn giữ để nói (Push-to-Talk)',
+                      style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+                    ),
+                    subtitle: const Text(
+                      'Tự động giữ im lặng khi không giữ nút, tránh lọt tạp âm khi nhiều người cùng ghế.',
+                      style: TextStyle(fontSize: 11, color: DnkColors.textSecondary),
+                    ),
+                    value: ptt,
+                    onChanged: (v) {
+                      setSheetState(() => ptt = v);
+                      controller.setPushToTalkMode(v);
+                    },
+                  ),
+                  const SizedBox(height: 10),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: SecondaryButton(
+                          label: 'Đổi nguồn Mic',
+                          icon: Icons.headset_mic_rounded,
+                          onPressed: () {
+                            Navigator.of(ctx).pop();
+                            showModalBottomSheet<void>(
+                              context: context,
+                              backgroundColor: DnkColors.surface,
+                              builder: (_) => MicInputSelectorSheet(
+                                router: controller.audioDeviceRouter,
+                              ),
+                            );
+                          },
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: PrimaryButton(
+                          label: 'Kiểm tra Mic 2s',
+                          icon: Icons.mic_external_on_rounded,
+                          onPressed: () async {
+                            Navigator.of(ctx).pop();
+                            final started = await controller.startMicPreview();
+                            try {
+                              if (!mounted) return;
+                              await showMicTestSheet(
+                                context,
+                                levelStream: controller.micLevelStream,
+                                micPermissionGranted: controller.hasMicPermission,
+                                deviceRouter: controller.audioDeviceRouter,
+                              );
+                            } finally {
+                              if (started) {
+                                unawaited(controller.stopMicPreview().catchError((Object _) {}));
+                              }
+                            }
+                          },
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _chatInput(LiveRoomController controller) {
+    final locked = controller.isChatLocked && !controller.isDj;
+    if (_recording) return _recordingBar();
+    if (locked) {
+      // Server-driven chat lock: the composer is disabled with a clear notice.
+      return GestureDetector(
+        onTap: () => showSnack(context, 'Chủ phòng đã khoá chat.', isError: true),
+        behavior: HitTestBehavior.opaque,
+        child: Container(
+          height: 42,
+          padding: const EdgeInsets.symmetric(horizontal: 14),
+          decoration: BoxDecoration(
+            color: DnkColors.ink.withValues(alpha: 0.5),
+            borderRadius: BorderRadius.circular(DnkRadius.pill),
+            border: Border.all(color: DnkColors.borderSoft),
+          ),
+          child: const Row(
+            children: [
+              Icon(Icons.lock_outline_rounded, size: 16, color: DnkColors.textTertiary),
+              SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  'Chủ phòng đã khoá chat',
+                  style: TextStyle(fontSize: 12.5, color: DnkColors.textTertiary),
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+    return Container(
+      height: 42,
+      padding: const EdgeInsets.symmetric(horizontal: 14),
+      decoration: BoxDecoration(
+        color: DnkColors.ink.withValues(alpha: 0.5),
+        borderRadius: BorderRadius.circular(DnkRadius.pill),
+        border: Border.all(color: DnkColors.borderSoft),
+      ),
+      child: Row(
+        children: [
+          Expanded(
+            child: TextField(
+              controller: _chatController,
+              focusNode: _chatFocus,
+              maxLength: 200,
+              maxLines: 1,
+              textInputAction: TextInputAction.send,
+              onSubmitted: (_) => _sendChat(),
+              style: const TextStyle(fontSize: 13.5, color: DnkColors.textPrimary),
+              cursorColor: DnkColors.gold,
+              decoration: const InputDecoration(
+                counterText: '',
+                isCollapsed: true,
+                border: InputBorder.none,
+                enabledBorder: InputBorder.none,
+                focusedBorder: InputBorder.none,
+                hintText: 'Nói gì đó…',
+                hintStyle: TextStyle(fontSize: 13.5, color: DnkColors.textTertiary),
+              ),
+            ),
+          ),
+          GestureDetector(
+            onLongPressStart: (_) => _startVoiceRecording(controller),
+            onLongPressEnd: (_) => _stopVoiceRecording(controller, send: true),
+            onLongPressCancel: () => _stopVoiceRecording(controller, send: false),
+            behavior: HitTestBehavior.opaque,
+            child: const Padding(
+              padding: EdgeInsets.only(left: 8),
+              child: Icon(Icons.mic_none_rounded, size: 19, color: DnkColors.gold),
+            ),
+          ),
+          GestureDetector(
+            onTap: _sendChat,
+            behavior: HitTestBehavior.opaque,
+            child: const Padding(
+              padding: EdgeInsets.only(left: 6),
+              child: Icon(Icons.send_rounded, size: 18, color: DnkColors.gold),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// Hold-to-record HUD shown in place of the composer while the mic records.
+  Widget _recordingBar() {
+    final seconds = _recordSeconds;
+    final label = '${(seconds ~/ 60)}:${(seconds % 60).toString().padLeft(2, '0')}';
+    return Container(
+      height: 42,
+      padding: const EdgeInsets.symmetric(horizontal: 14),
+      decoration: BoxDecoration(
+        color: DnkColors.heart.withValues(alpha: 0.16),
+        borderRadius: BorderRadius.circular(DnkRadius.pill),
+        border: Border.all(color: DnkColors.heart.withValues(alpha: 0.55)),
+      ),
+      child: Row(
+        children: [
+          const LivePulsingDot(color: DnkColors.heart),
+          const SizedBox(width: 8),
+          Text(
+            'Đang ghi $label',
+            style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: DnkColors.heart),
+          ),
+          const Spacer(),
+          Text(
+            'Thả để gửi · tối đa ${_maxVoiceSeconds}s',
+            style: const TextStyle(fontSize: 10.5, color: DnkColors.textTertiary),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// One square glass button for the PiP surface. Kept local (and tiny) because
+/// the PiP layout must not depend on the full-size control widgets.
+class _PipIconButton extends StatelessWidget {
+  const _PipIconButton({required this.icon, required this.onTap});
+
+  final IconData icon;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: Colors.transparent,
+      child: InkResponse(
+        onTap: onTap,
+        radius: 20,
+        child: Container(
+          width: 32,
+          height: 32,
+          decoration: BoxDecoration(
+            shape: BoxShape.circle,
+            color: DnkColors.ink.withValues(alpha: 0.55),
+            border: Border.all(color: DnkColors.borderSoft),
+          ),
+          child: Icon(icon, size: 17, color: DnkColors.goldBright),
+        ),
+      ),
+    );
+  }
+}
+

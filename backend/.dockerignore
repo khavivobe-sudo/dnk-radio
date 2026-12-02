@@ -1,0 +1,33 @@
+# Build context filter for the Railway image.
+#
+# The Dockerfile ends with `COPY . .`, which on a developer machine used to drag
+# three things into the image that must not be there:
+#
+#   * `node_modules/` — Windows-built binaries that then overwrite (or shadow)
+#     the Alpine ones `npm ci` just installed. `pg` and any future native module
+#     segfault on boot in a way that reads like a database outage.
+#   * `data/` — the local SQLite file plus uploaded images. On a Postgres
+#     deployment these are dead weight; worse, a stale `dnk.db` in the image
+#     invites someone to "fix" a problem by pointing at it.
+#   * `.env` — never present in git, but `COPY . .` does not know that. The
+#     production values come from Railway Variables, not from a file.
+#
+# Test fixtures are excluded too: they are not needed at runtime and the test
+# suite cannot run inside the production image anyway (no devDependencies).
+
+node_modules
+npm-debug.log*
+data
+uploads
+test
+*.db
+*.db-shm
+*.db-wal
+.env
+.env.*
+!.env.example
+.git
+.gitignore
+.DS_Store
+*.log
+coverage

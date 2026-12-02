@@ -1,0 +1,1156 @@
+﻿import 'dart:async';
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:provider/provider.dart';
+
+import '../../core/api/api_client.dart';
+import '../../core/api/api_exception.dart';
+import '../../core/app_services.dart';
+import '../../core/models/models.dart';
+import '../../core/router/routes.dart';
+import '../../core/state/auth_state.dart';
+import '../../core/state/social_events.dart';
+import '../../core/theme/app_colors.dart';
+import '../../core/theme/day_phase.dart';
+import '../../core/utils/formatters.dart';
+import '../../core/widgets/common.dart';
+import '../../core/widgets/skeletons.dart';
+import '../chat/dm_entry.dart';
+import '../chat/dm_inbox_state.dart';
+import '../social/ig_collection_page.dart';
+import '../social/ig_routes.dart';
+import '../../core/widgets/premium_motion.dart';
+import '../common/dnk_ui.dart';
+import '../common/motion.dart';
+import '../settings/dnk_drawer.dart';
+import '../settings/settings_page.dart';
+import '../social/create_post_page.dart';
+import '../social/post_detail_page.dart';
+import '../social/stream_scene.dart';
+import '../vip/vip_badge.dart';
+import '../vip/vip_models.dart';
+import '../wallet/topup_page.dart';
+import '../wallet/wallet_page.dart';
+import 'edit_profile_page.dart';
+import 'streak_store.dart';
+import 'profile_garden_header.dart';
+
+/// "Vườn của tôi" — my profile as a moonlit garden.
+///
+/// The scene is painted entirely from real data: followers glow as flowers,
+/// posts become stepping stones, diamonds hang as lanterns and the local visit
+/// streak lights the path. A brand-new account sees a quiet empty plot with a
+/// clear CTA — never fake decoration. All actions stay real: tappable
+/// follower/following counters, edit, share, wallet, settings, drawer and the
+/// real posts grid (now "viên đá" tiles) below.
+class ProfilePage extends StatefulWidget {
+  const ProfilePage({super.key});
+
+  @override
+  State<ProfilePage> createState() => _ProfilePageState();
+}
+
+class _ProfilePageState extends State<ProfilePage> {
+  final ScrollController _scroll = ScrollController();
+  DmInboxState? _dm;
+
+  User? _user;
+  int _postsCount = 0;
+  int _followerCount = 0;
+  int _followingCount = 0;
+  int _streak = 0;
+  List<Post> _posts = const [];
+  String? _cursor;
+  bool _hasMore = false;
+  bool _loading = true;
+  bool _loadingMore = false;
+  Object? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _scroll.addListener(_onScroll);
+    SocialEvents.instance.addListener(_onSocialChanged);
+    _dm = DmInboxState.ensure(
+      api: context.api,
+      socket: context.sock,
+      myId: context.read<AuthState>().user?.id,
+    );
+    _dm!.addListener(_onDmChanged);
+    WidgetsBinding.instance.addPostFrameCallback((_) => _load());
+    unawaited(_loadStreak());
+  }
+
+  void _onDmChanged() {
+    if (mounted) setState(() {});
+  }
+
+  /// The garden path is lit from a real local streak (consecutive app days).
+  Future<void> _loadStreak() async {
+    final streak = await StreakStore.touchToday();
+    if (!mounted) return;
+    setState(() => _streak = streak);
+  }
+
+  void _onSocialChanged() {
+    if (mounted) _load(silent: true);
+  }
+
+  @override
+  void dispose() {
+    SocialEvents.instance.removeListener(_onSocialChanged);
+    _dm?.removeListener(_onDmChanged);
+    _scroll
+      ..removeListener(_onScroll)
+      ..dispose();
+    super.dispose();
+  }
+
+  void _onScroll() {
+    if (!_scroll.hasClients) return;
+    final pos = _scroll.position;
+    if (pos.pixels > pos.maxScrollExtent - 420 && !_loadingMore && _hasMore) {
+      _loadMorePosts();
+    }
+  }
+
+  Future<void> _load({bool silent = false}) async {
+    final authUser = context.read<AuthState>().user;
+    if (authUser == null) return;
+    if (!silent) {
+      setState(() {
+        _loading = true;
+        _error = null;
+      });
+    }
+    try {
+      final results = await Future.wait<dynamic>([
+        context.api.userProfile(authUser.id),
+        context.api.userPosts(authUser.id, limit: 24),
+      ]);
+      if (!mounted) return;
+      final view = results[0] as UserProfileView;
+      final page = results[1] as Paged<Post>;
+      setState(() {
+        _user = view.user;
+        _postsCount = view.postsCount;
+        _followerCount = view.followerCount;
+        _followingCount = view.followingCount;
+        _posts = page.items;
+        _cursor = page.nextCursor;
+        _hasMore = page.hasMore;
+        _loading = false;
+        _error = null;
+      });
+    } on ApiException catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _loading = false;
+        _error = error;
+      });
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _loading = false;
+        _error = error;
+      });
+    }
+  }
+
+  Future<void> _loadMorePosts() async {
+    final user = _user;
+    if (user == null || _loadingMore || _cursor == null) return;
+    setState(() => _loadingMore = true);
+    try {
+      final page = await context.api.userPosts(user.id, cursor: _cursor);
+      if (!mounted) return;
+      setState(() {
+        _posts = [..._posts, ...page.items];
+        _cursor = page.nextCursor;
+        _hasMore = page.hasMore;
+        _loadingMore = false;
+      });
+    } catch (error) {
+      if (!mounted) return;
+      setState(() => _loadingMore = false);
+      showSnack(
+        context,
+        error is ApiException
+            ? error.friendly
+            : 'Không tải thêm được bài viết.',
+        isError: true,
+      );
+    }
+  }
+
+  Future<void> _composePost() async {
+    Haptics.tap();
+    await Navigator.of(context)
+        .push(MaterialPageRoute<void>(builder: (_) => const CreatePostPage()));
+    if (!mounted) return;
+    await _load(silent: true);
+  }
+
+  void _openMenu() {
+    Haptics.tap();
+    final scaffold = Scaffold.maybeOf(context);
+    if (scaffold != null && scaffold.hasDrawer) {
+      scaffold.openDrawer();
+      return;
+    }
+    showGeneralDialog<void>(
+      context: context,
+      barrierDismissible: true,
+      barrierLabel: 'menu',
+      barrierColor: Colors.black54,
+      transitionDuration: DnkDurations.normal,
+      pageBuilder: (ctx, _, _) => Align(
+        alignment: Alignment.centerLeft,
+        child: SizedBox(
+          width: 306,
+          height: MediaQuery.sizeOf(ctx).height,
+          child: const DnkDrawer(),
+        ),
+      ),
+      transitionBuilder: (ctx, anim, _, child) => SlideTransition(
+        position: Tween<Offset>(
+          begin: const Offset(-1, 0),
+          end: Offset.zero,
+        ).animate(CurvedAnimation(parent: anim, curve: Curves.easeOutCubic)),
+        child: child,
+      ),
+    );
+  }
+
+  Future<void> _openConnections({required bool followers}) async {
+    final user = _user ?? context.read<AuthState>().user;
+    if (user == null) return;
+    Haptics.tap();
+    await AppNav.push(
+      followers ? Routes.userFollowers : Routes.userFollowing,
+      args: user.id,
+    );
+    if (!mounted) return;
+    await _load(silent: true);
+  }
+
+  Future<void> _openEdit() async {
+    Haptics.tap();
+    await Navigator.of(context)
+        .push(MaterialPageRoute<void>(builder: (_) => const EditProfilePage()));
+    if (!mounted) return;
+    await _load(silent: true);
+  }
+
+  Future<void> _shareProfile() async {
+    final user = _user ?? context.read<AuthState>().user;
+    final handle = user?.username ?? '';
+    Haptics.tap();
+    await Clipboard.setData(
+      ClipboardData(text: 'https://dnkradio.app/u/$handle'),
+    );
+    if (!mounted) return;
+    showSnack(context, 'Đã sao chép liên kết hồ sơ');
+  }
+
+  void _openWallet() {
+    Navigator.of(context)
+        .push(MaterialPageRoute<void>(builder: (_) => const WalletPage()));
+  }
+
+  void _openTopup() {
+    Navigator.of(context)
+        .push(MaterialPageRoute<void>(builder: (_) => const TopupPage()));
+  }
+
+  void _openSettings() {
+    Navigator.of(context)
+        .push(MaterialPageRoute<void>(builder: (_) => const SettingsPage()));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final auth = context.watch<AuthState>();
+    final user = _user ?? auth.user;
+    final palette = DayPhaseScope.paletteOf(context);
+    return Scaffold(
+      backgroundColor: palette.ink,
+      appBar: AppBar(
+        backgroundColor: palette.ink,
+        surfaceTintColor: Colors.transparent,
+        elevation: 0,
+        leading: IconButton(
+          onPressed: _openMenu,
+          tooltip: 'Menu',
+          icon: const Icon(
+            Icons.menu_rounded,
+            size: 23,
+            color: StreamPalette.paperEdge,
+          ),
+        ),
+        title: Text(
+          'Vườn của tôi',
+          style: InkType.serif(18, color: StreamPalette.paper),
+        ),
+        actions: [
+          IconButton(
+            onPressed: () => openDmInbox(context),
+            tooltip: 'Tin nhắn',
+            icon: Stack(
+              alignment: Alignment.center,
+              children: [
+                const Icon(
+                  Icons.chat_bubble_outline_rounded,
+                  size: 20,
+                  color: StreamPalette.paperEdge,
+                ),
+                if ((_dm?.unreadTotal ?? 0) > 0)
+                  Positioned(
+                    right: 0,
+                    top: 0,
+                    child: Container(
+                      width: 9,
+                      height: 9,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        color: DnkColors.live,
+                        border: Border.all(
+                          color: StreamPalette.night0,
+                          width: 1.5,
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          IconButton(
+            onPressed: _openEdit,
+            tooltip: 'Sửa ảnh đại diện / ảnh bìa / tiểu sử',
+            icon: const Icon(
+              Icons.manage_accounts_rounded,
+              size: 21,
+              color: DnkColors.goldBright,
+            ),
+          ),
+          IconButton(
+            onPressed: _shareProfile,
+            tooltip: 'Chia sẻ hồ sơ',
+            icon: const Icon(
+              Icons.ios_share_rounded,
+              size: 20,
+              color: StreamPalette.paperEdge,
+            ),
+          ),
+          IconButton(
+            onPressed: _openSettings,
+            tooltip: 'Cài đặt',
+            icon: const Icon(
+              Icons.tune_rounded,
+              size: 21,
+              color: StreamPalette.paperEdge,
+            ),
+          ),
+          const SizedBox(width: 4),
+        ],
+      ),
+      body: RefreshIndicator(
+        color: palette.accent,
+        backgroundColor: palette.surface2,
+        strokeWidth: 2.2,
+        displacement: 46,
+        onRefresh: () async {
+          await auth.refreshUser();
+          await _load(silent: true);
+          unawaited(_loadStreak());
+        },
+        child: user == null
+            ? const _ProfileShellSkeleton()
+            : CustomScrollView(
+                controller: _scroll,
+                physics: const AlwaysScrollableScrollPhysics(
+                  parent: BouncingScrollPhysics(),
+                ),
+                slivers: [
+                  SliverToBoxAdapter(
+                    child: ProfileGardenHeader(
+                      user: user,
+                      followers: _followerCount,
+                      posts: _postsCount,
+                      diamonds: user.diamonds ?? 0,
+                      unlimitedDiamonds: user.isUnlimitedDiamonds,
+                      streak: _streak,
+                      onCompose: _composePost,
+                      onEdit: _openEdit,
+                      editPill: _EditProfilePill(onTap: _openEdit),
+                      avatarUrlBuilder: context.api.absoluteUrl,                    ),
+                  ),
+                  SliverToBoxAdapter(child: _gardenStats(user, auth)),
+                  if (_loading)
+                    const SliverToBoxAdapter(
+                      child: Padding(
+                        padding: EdgeInsets.fromLTRB(
+                          DnkSpacing.lg,
+                          10,
+                          DnkSpacing.lg,
+                          24,
+                        ),
+                        child: SkeletonPhotoGrid(count: 9),
+                      ),
+                    )
+                  else if (_error != null && _posts.isEmpty)
+                    SliverToBoxAdapter(
+                      child: Padding(
+                        padding: const EdgeInsets.only(top: 30),
+                        child: ErrorPane(error: _error!, onRetry: _load),
+                      ),
+                    )
+                  else if (_posts.isEmpty)
+                    SliverToBoxAdapter(
+                      child: ProfileEmptyStones(onCompose: _composePost),
+                    )
+                  else
+                    SliverPadding(
+                      padding: const EdgeInsets.fromLTRB(16, 6, 16, 0),
+                      sliver: SliverGrid(
+                        gridDelegate:
+                            const SliverGridDelegateWithFixedCrossAxisCount(
+                              crossAxisCount: 3,
+                              mainAxisSpacing: 5,
+                              crossAxisSpacing: 5,
+                              childAspectRatio: 0.94,
+                            ),
+                        delegate: SliverChildBuilderDelegate((context, index) {
+                          final post = _posts[index];
+                          return FadeSlideIn(
+                            index: index % 9,
+                            child: ProfileStoneTile(
+                              post: post,
+                              seed: index,
+                              onTap: () {
+                                Haptics.tap();
+                                Navigator.of(context).push(
+                                  MaterialPageRoute<void>(
+                                    builder: (_) =>
+                                        PostDetailPage(postId: post.id),
+                                  ),
+                                );
+                              },
+                            ),
+                          );
+                        }, childCount: _posts.length),
+                      ),
+                    ),
+                  if (_loadingMore)
+                    const SliverToBoxAdapter(
+                      child: Padding(
+                        padding: EdgeInsets.symmetric(vertical: 18),
+                        child: Center(
+                          // Skeleton block instead of a bare spinner (Part C:
+                          // no naked `CircularProgressIndicator` in list
+                          // footers — it reads as "stuck" while the shimmer
+                          // reads as "loading").
+                          child: DnkShimmer(width: 96, height: 10, radius: 5),
+                        ),
+                      ),
+                    ),
+                  SliverToBoxAdapter(
+                    child: SizedBox(height: shellNavSafeBottom(context)),
+                  ),
+                ],
+              ),
+      ),
+    );
+  }
+
+  Widget _gardenStats(User user, AuthState auth) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 4, 16, 0),
+      // Each block (stats → VIP → wallet → actions → collections) rises into
+      // place 60 ms after the previous one instead of appearing all at once.
+      child: DnkStagger(
+        step: const Duration(milliseconds: 55),
+        initialDelay: const Duration(milliseconds: 120),
+        children: [
+          Row(
+            children: [
+              ProfileGardenStat(
+                value: _postsCount,
+                label: 'viên đá',
+                icon: Icons.landscape_outlined,
+              ),
+              const SizedBox(width: 8),
+              ProfileGardenStat(
+                value: _followerCount,
+                label: 'đoá hoa',
+                icon: Icons.local_florist_outlined,
+                onTap: () => _openConnections(followers: true),
+              ),
+              const SizedBox(width: 8),
+              ProfileGardenStat(
+                value: _followingCount,
+                label: 'theo dõi',
+                icon: Icons.nights_stay_outlined,
+                onTap: () => _openConnections(followers: false),
+              ),
+              const SizedBox(width: 8),
+              ProfileGardenStat(
+                value: _streak,
+                label: 'ngày sáng',
+                icon: Icons.local_fire_department_outlined,
+                highlight: _streak > 0,
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          _vipCard(user),
+          const SizedBox(height: 10),
+          _walletCard(user),
+          const SizedBox(height: 10),
+          Row(
+            children: [
+              Expanded(
+                child: _ActionTile(
+                  icon: Icons.manage_accounts_outlined,
+                  label: 'Sửa hồ sơ',
+                  onTap: _openEdit,
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: _ActionTile(
+                  icon: Icons.ios_share_rounded,
+                  label: 'Chia sẻ',
+                  onTap: _shareProfile,
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: _ActionTile(
+                  icon: Icons.account_balance_wallet_outlined,
+                  label: 'Ví',
+                  onTap: _openWallet,
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: _ActionTile(
+                  icon: Icons.settings_outlined,
+                  label: 'Cài đặt',
+                  onTap: _openSettings,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Row(
+            children: [
+              const Expanded(
+                child: _CollectionEntry(
+                  mode: IgCollectionMode.saved,
+                  icon: Icons.bookmark_rounded,
+                  label: 'Đã lưu',
+                  subtitle: 'giữ riêng trong vườn',
+                ),
+              ),
+              const SizedBox(width: 8),
+              const Expanded(
+                child: _CollectionEntry(
+                  mode: IgCollectionMode.archived,
+                  icon: Icons.inventory_2_outlined,
+                  label: 'Lưu trữ',
+                  subtitle: 'tờ giấy đã cất',
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          // v3.6.0: named shelves over the flat "Đã lưu" list above.
+          _SavedCollectionsEntry(onTap: () => openSavedCollections(context)),
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              Expanded(
+                child: _ActionTile(
+                  icon: Icons.shield_moon_rounded,
+                  label: 'Gia tộc (+5% Sao)',
+                  onTap: () {
+                    Haptics.tap();
+                    AppNav.push(Routes.teams);
+                  },
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: _ActionTile(
+                  icon: Icons.stars_rounded,
+                  label: 'Sao DJ & Rút tiền',
+                  onTap: _openWallet,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 18),
+          Row(
+            children: [
+              Text(
+                'Viên đá trong vườn',
+                style: InkType.serif(18, color: StreamPalette.paper),
+              ),
+              const SizedBox(width: 8),
+              Text('· $_postsCount', style: InkType.caption),
+              const Spacer(),
+              const AnimatedGoldHairline(width: 44, thickness: 1.1),
+            ],
+          ),
+          const SizedBox(height: 4),
+          Text(
+            'mỗi bài viết là một bước chân trên lối đá',
+            style: InkType.caption.copyWith(
+              color: StreamPalette.paperEdge.withValues(alpha: 0.75),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _vipCard(User user) {
+    final tier = VipStyles.of(user.vipTier);
+    final next = VipTier.fallback.firstWhere(
+      (item) => item.level == user.vipTier + 1,
+      orElse: () => tier,
+    );
+    final span = next.minPoints - tier.minPoints;
+    final progress = span <= 0 ? 1.0 : ((user.vipPoints - tier.minPoints) / span).clamp(0.0, 1.0);
+    return PressableScale(
+      onTap: () => AppNav.push(Routes.vip),
+      scale: 0.985,
+      child: Container(
+        padding: const EdgeInsets.fromLTRB(15, 13, 14, 13),
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(DnkRadius.lg),
+          gradient: LinearGradient(
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            colors: [
+              tier.color.withValues(alpha: 0.20),
+              DnkColors.surface2,
+              DnkColors.ink2,
+            ],
+          ),
+          border: Border.all(color: tier.color.withValues(alpha: 0.38)),
+        ),
+        child: Row(
+          children: [
+            Container(
+              width: 42,
+              height: 42,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: tier.color.withValues(alpha: 0.14),
+                border: Border.all(color: tier.color.withValues(alpha: 0.55)),
+              ),
+              child: Icon(
+                user.vipTier >= 5 ? Icons.diamond_rounded : Icons.workspace_premium_rounded,
+                size: 21,
+                color: tier.color,
+              ),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Text(
+                        'DNK VIP · ${tier.name}',
+                        style: TextStyle(
+                          fontFamily: 'BeVietnamPro',
+                          fontSize: 13,
+                          fontWeight: FontWeight.w800,
+                          color: tier.color,
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      VipBadge(level: user.vipTier, compact: true, showMember: true),
+                    ],
+                  ),
+                  const SizedBox(height: 3),
+                  Text(
+                    '${formatCount(user.vipPoints)} điểm · ${user.vipTier >= 6 ? 'đỉnh cao' : 'còn ${formatCount(next.minPoints - user.vipPoints)} lên ${next.name}'}',
+                    style: const TextStyle(
+                      fontFamily: 'BeVietnamPro',
+                      fontSize: 10.5,
+                      color: DnkColors.textTertiary,
+                    ),
+                  ),
+                  const SizedBox(height: 7),
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(4),
+                    child: LinearProgressIndicator(
+                      value: progress,
+                      minHeight: 4,
+                      backgroundColor: DnkColors.surface3,
+                      valueColor: AlwaysStoppedAnimation<Color>(tier.color),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(width: 8),
+            const Icon(Icons.chevron_right_rounded, size: 19, color: DnkColors.textTertiary),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _walletCard(User user) {
+    final unlimited = user.isUnlimitedDiamonds;
+    return GoldShimmer(
+      borderRadius: BorderRadius.circular(DnkRadius.lg),
+      opacity: 0.22,
+      child: PressableScale(
+        onTap: _openWallet,
+        scale: 0.985,
+        child: Container(
+          padding: const EdgeInsets.fromLTRB(15, 13, 12, 13),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(DnkRadius.lg),
+            gradient: const LinearGradient(
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+              colors: [
+                Color(0xFF2A1F13),
+                Color(0xFF191320),
+                DnkColors.surface2,
+              ],
+            ),
+            border: Border.all(color: DnkColors.gold.withValues(alpha: 0.35)),
+            boxShadow: [
+              BoxShadow(
+                color: DnkColors.gold.withValues(alpha: 0.08),
+                blurRadius: 18,
+              ),
+            ],
+          ),
+          child: Row(
+            children: [
+              Container(
+                width: 42,
+                height: 42,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: DnkColors.gold.withValues(alpha: 0.12),
+                  border: Border.all(
+                    color: DnkColors.gold.withValues(alpha: 0.4),
+                  ),
+                ),
+                child: const Icon(
+                  Icons.local_fire_department_rounded,
+                  size: 21,
+                  color: DnkColors.goldBright,
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Đèn treo trong vườn',
+                      style: InkType.caption.copyWith(
+                        color: StreamPalette.paperEdge,
+                      ),
+                    ),
+                    const SizedBox(height: 1),
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.end,
+                      children: [
+                        if (unlimited)
+                          const PulseScale(
+                            child: Text(
+                              '∞',
+                              style: TextStyle(
+                                fontFamily: 'BeVietnamPro',
+                                fontSize: 22,
+                                fontWeight: FontWeight.w800,
+                                height: 1.1,
+                                color: DnkColors.goldBright,
+                              ),
+                            ),
+                          )
+                        else
+                          CountUpText(
+                            value: user.diamonds ?? 0,
+                            formatter: formatThousands,
+                            duration: const Duration(milliseconds: 800),
+                            style: const TextStyle(
+                              fontFamily: 'BeVietnamPro',
+                              fontSize: 22,
+                              fontWeight: FontWeight.w800,
+                              height: 1.1,
+                              color: DnkColors.goldBright,
+                            ),
+                          ),
+                        const SizedBox(width: 6),
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 3),
+                          child: Text(
+                            unlimited ? 'kim cương · ∞' : 'kim cương',
+                            style: TextStyle(
+                              fontSize: 9.5,
+                              color: StreamPalette.paperEdge.withValues(
+                                alpha: 0.8,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+              PressableScale(
+                onTap: _openTopup,
+                scale: 0.94,
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 7,
+                  ),
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(DnkRadius.pill),
+                    border: Border.all(
+                      color: DnkColors.gold.withValues(alpha: 0.6),
+                    ),
+                    color: DnkColors.gold.withValues(alpha: 0.08),
+                  ),
+                  child: const Text(
+                    'Thêm thắt',
+                    style: TextStyle(
+                      fontFamily: 'BeVietnamPro',
+                      fontSize: 11,
+                      fontWeight: FontWeight.w700,
+                      color: DnkColors.goldBright,
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+
+/// Own-profile entry to the "Đã lưu" / "Lưu trữ" collections.
+class _CollectionEntry extends StatelessWidget {
+  const _CollectionEntry({
+    required this.mode,
+    required this.icon,
+    required this.label,
+    required this.subtitle,
+  });
+
+  final IgCollectionMode mode;
+  final IconData icon;
+  final String label;
+  final String subtitle;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(DnkRadius.md),
+        onTap: () {
+          Haptics.tap();
+          Navigator.of(context).push(
+            MaterialPageRoute<void>(
+              builder: (_) => IgCollectionPage(mode: mode),
+            ),
+          );
+        },
+        child: Container(
+          padding: const EdgeInsets.fromLTRB(12, 10, 8, 10),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(DnkRadius.md),
+            color: DnkColors.surface2,
+            border: Border.all(color: DnkColors.borderSoft),
+          ),
+          child: Row(
+            children: [
+              Icon(icon, size: 17, color: DnkColors.goldBright),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontFamily: 'BeVietnamPro',
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        color: DnkColors.textPrimary,
+                      ),
+                    ),
+                    const SizedBox(height: 1),
+                    Text(
+                      subtitle,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontFamily: 'BeVietnamPro',
+                        fontSize: 9,
+                        color: DnkColors.textTertiary,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const Icon(
+                Icons.chevron_right_rounded,
+                size: 16,
+                color: DnkColors.textTertiary,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Full-width row opening the named saved-post collections (v3.6.0).
+///
+/// Sits directly under the flat "Đã lưu" / "Lưu trữ" pair: those two are the
+/// automatic buckets, this is the filing layer where the reader creates their
+/// own shelves ("Nhạc hay", "Công thức"…).
+class _SavedCollectionsEntry extends StatelessWidget {
+  const _SavedCollectionsEntry({required this.onTap});
+
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(DnkRadius.md),
+        onTap: () {
+          Haptics.tap();
+          onTap();
+        },
+        child: Container(
+          padding: const EdgeInsets.fromLTRB(12, 10, 8, 10),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(DnkRadius.md),
+            color: DnkColors.surface2,
+            border: Border.all(color: DnkColors.borderSoft),
+          ),
+          child: Row(
+            children: [
+              const Icon(
+                Icons.collections_bookmark_outlined,
+                size: 17,
+                color: DnkColors.goldBright,
+              ),
+              const SizedBox(width: 8),
+              const Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Bộ sưu tập',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontFamily: 'BeVietnamPro',
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        color: DnkColors.textPrimary,
+                      ),
+                    ),
+                    SizedBox(height: 1),
+                    Text(
+                      'tự chia ngăn cho tờ giấy đã lưu',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontFamily: 'BeVietnamPro',
+                        fontSize: 9,
+                        color: DnkColors.textTertiary,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const Icon(
+                Icons.chevron_right_rounded,
+                size: 16,
+                color: DnkColors.textTertiary,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _ActionTile extends StatelessWidget {
+  const _ActionTile({
+    required this.icon,
+    required this.label,
+    required this.onTap,
+  });
+
+  final IconData icon;
+  final String label;
+  final VoidCallback onTap;
+
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: DnkColors.surface2,
+      borderRadius: BorderRadius.circular(DnkRadius.md),
+      child: InkWell(
+        onTap: () {
+          Haptics.tap();
+          onTap();
+        },
+        borderRadius: BorderRadius.circular(DnkRadius.md),
+        child: Container(
+          padding: const EdgeInsets.symmetric(vertical: 11),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(DnkRadius.md),
+            border: Border.all(color: DnkColors.borderSoft),
+          ),
+          child: Column(
+            children: [
+              Icon(icon, size: 19, color: DnkColors.gold),
+              const SizedBox(height: 5),
+              Text(
+                label,
+                style: const TextStyle(
+                  fontSize: 10.5,
+                  color: DnkColors.textSecondary,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Prominent, labelled entry to the profile editor (avatar · cover · bio).
+///
+/// The old entry was a tiny "Chỉnh sửa" tile buried in the action grid, which
+/// made avatar/cover editing effectively undiscoverable. This pill sits right
+/// under the name, and the app-bar also has an account-edit action.
+class _EditProfilePill extends StatelessWidget {
+  const _EditProfilePill({required this.onTap});
+
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(999),
+        onTap: () {
+          Haptics.tap();
+          onTap();
+        },
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(999),
+            color: StreamPalette.night0.withValues(alpha: 0.58),
+            border: Border.all(
+              color: DnkColors.gold.withValues(alpha: 0.55),
+            ),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Icon(
+                Icons.edit_rounded,
+                size: 12,
+                color: DnkColors.goldBright,
+              ),
+              const SizedBox(width: 6),
+              Flexible(
+                child: Text(
+                  'Sửa ảnh đại diện · ảnh bìa · tiểu sử',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: InkType.caption.copyWith(
+                    fontSize: 10,
+                    fontWeight: FontWeight.w600,
+                    color: StreamPalette.paper.withValues(alpha: 0.94),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _ProfileShellSkeleton extends StatelessWidget {
+  const _ProfileShellSkeleton();
+
+  @override
+  Widget build(BuildContext context) {
+    return ListView(
+      physics: const NeverScrollableScrollPhysics(),
+      padding: EdgeInsets.zero,
+      children: const [
+        Padding(
+          padding: EdgeInsets.fromLTRB(12, 8, 12, 0),
+          child: ShimmerBox(height: 300, radius: DnkRadius.lg),
+        ),
+        SizedBox(height: 14),
+        Padding(
+          padding: EdgeInsets.symmetric(horizontal: 16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Expanded(child: ShimmerBox(height: 62, radius: 14)),
+                  SizedBox(width: 8),
+                  Expanded(child: ShimmerBox(height: 62, radius: 14)),
+                  SizedBox(width: 8),
+                  Expanded(child: ShimmerBox(height: 62, radius: 14)),
+                ],
+              ),
+              SizedBox(height: 14),
+              ShimmerBox(height: 74, radius: DnkRadius.md),
+              SizedBox(height: 22),
+              ShimmerBox(width: 150, height: 13),
+              SizedBox(height: 12),
+              SkeletonPhotoGrid(count: 9),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+}

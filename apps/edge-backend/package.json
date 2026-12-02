@@ -1,0 +1,14 @@
+{
+  "name": "@dnk-radio/edge-backend",
+  "version": "6.0.0",
+  "private": true,
+  "type": "module",
+  "description": "DNK Radio v6.0 Cloudflare Edge Backend — Workers, LiveRoomActor Durable Object, Realtime SFU/TURN, R2, Workers AI, Upstash Redis",
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "scripts": {
+    "test": "node --test --test-concurrency=1 test/*.test.ts",
+    "deploy": "npx wrangler deploy"
+  }
+}

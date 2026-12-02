@@ -1,0 +1,434 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:flutter/foundation.dart';
+import 'package:google_sign_in/google_sign_in.dart';
+
+import '../api/api_client.dart';
+import '../api/api_exception.dart';
+import '../api/socket_client.dart';
+import '../app_services.dart';
+import '../config/app_config.dart';
+import '../models/models.dart';
+import '../storage/local_store.dart';
+import 'app_settings.dart';
+
+/// The current session: identity, tokens, realtime connection and auth flows.
+///
+/// There is no mock user anywhere — this class is the only source of identity
+/// and every screen reads `AuthState.user`.
+class AuthState extends ChangeNotifier {
+  AuthState({
+    required this.api,
+    required this.socket,
+    required this.store,
+    required this.settings,
+  }) {
+    api.onAuthLost = _onAuthLost;
+  }
+
+  final ApiClient api;
+  final SocketClient socket;
+  final LocalStore store;
+  final AppSettings settings;
+
+  /// Runs before the session is torn down — lets the app stop a live audio
+  /// session (WebRTC + foreground service) before the token/socket disappears.
+  Future<void> Function()? onBeforeLogout;
+
+  User? _user;
+  bool _initialized = false;
+  bool _busy = false;
+  String? _error;
+  bool _bootstrappedFromCache = false;
+
+  User? get user => _user;
+  bool get initialized => _initialized;
+  bool get busy => _busy;
+  String? get error => _error;
+  bool get isLoggedIn => _user != null;
+  bool get isAdmin => _user?.isAdmin ?? false;
+  bool get isSuperAdmin => _user?.isSuperAdmin ?? false;
+  bool get ghostMode => _user?.ghostMode ?? false;
+
+  String get platformName {
+    if (kIsWeb) return 'web';
+    switch (defaultTargetPlatform) {
+      case TargetPlatform.iOS:
+        return 'ios';
+      case TargetPlatform.android:
+        return 'android';
+      default:
+        return 'android';
+    }
+  }
+
+  bool get isMobilePlatform =>
+      !kIsWeb &&
+      (defaultTargetPlatform == TargetPlatform.iOS ||
+          defaultTargetPlatform == TargetPlatform.android);
+
+  // ------------------------------------------------------------------ bootstrap
+  /// Restores the persisted session (instant UI) then validates it in the
+  /// background so a cold start is fast even on a slow network.
+  Future<void> bootstrap() async {
+    if (_initialized) return;
+    final token = store.accessToken;
+    final refresh = store.refreshToken;
+
+    if ((token ?? '').isEmpty) {
+      _initialized = true;
+      notifyListeners();
+      return;
+    }
+
+    api.applySession(accessToken: token, refreshToken: refresh);
+    final cached = store.rawUserJson;
+    if (cached != null && cached.isNotEmpty) {
+      try {
+        _user = User.fromJson(
+          (jsonDecode(cached) as Map).map((k, v) => MapEntry('$k', v)),
+        );
+        _bootstrappedFromCache = true;
+        notifyListeners();
+      } catch (_) {
+        // ignore corrupt cache
+      }
+    }
+
+    try {
+      final me = await api.me();
+      await _applyUser(me);
+      _connectSocket();
+    } on ApiException catch (e) {
+      if (e.isUnauthorized) {
+        await _hardSignOut();
+      } else if (!_bootstrappedFromCache) {
+        // Offline: keep cached identity but stay usable.
+        _error = e.message;
+      }
+    } catch (_) {
+      // offline — cached identity is enough
+    } finally {
+      unawaited(api.syncTime());
+      _initialized = true;
+      notifyListeners();
+    }
+  }
+
+  // ------------------------------------------------------------------ google
+
+  /// The client id the plugin was initialised with, or null while not ready.
+  ///
+  /// Held as a string rather than a `bool` because the id can arrive *after*
+  /// the first attempt: `/config` is fetched during the splash and may publish
+  /// a server client id that the APK was not built with. A `bool` would pin the
+  /// first (unconfigured) initialisation and Google would stay broken until the
+  /// app was restarted.
+  String? _googleReadyFor;
+
+  Future<void> _ensureGoogleInitialized() async {
+    final serverClientId = AppConfig.effectiveGoogleServerClientId;
+    final iosClientId = AppConfig.googleIosClientId.isNotEmpty
+        ? AppConfig.googleIosClientId
+        : (defaultTargetPlatform == TargetPlatform.iOS && serverClientId.isNotEmpty
+              ? serverClientId
+              : null);
+    final key = '$serverClientId|$iosClientId';
+    if (_googleReadyFor == key) return;
+    final g = GoogleSignIn.instance;
+    await g.initialize(
+      clientId: iosClientId,
+      serverClientId: serverClientId.isEmpty ? null : serverClientId,
+    );
+    _googleReadyFor = key;
+  }
+
+  /// Real Google OAuth2 sign-in. The backend validates the `idToken` against
+  /// Google's JWKS — the client never trusts itself.
+  Future<void> loginWithGoogle() async {
+    await _run(() async {
+      // On-demand remote config refresh: if the server's `GOOGLE_CLIENT_ID`
+      // was turned on after app boot (or boot was offline), fetch `/config`
+      // once before deciding Google is unavailable.
+      if (!AppConfig.hasGoogleClientId) {
+        try {
+          final cfg = await api.appConfig();
+          AppConfig.applyRemoteGoogleClientId(cfg['googleClientId']);
+        } catch (_) {
+          // Offline or unreachable — fall through to clear error below.
+        }
+      }
+      if (!AppConfig.hasGoogleClientId) {
+        throw ApiException(
+          code: 'GOOGLE_NOT_CONFIGURED',
+          message:
+              'Máy chủ chưa cấu hình GOOGLE_CLIENT_ID. '
+              'Bạn có thể đăng nhập nhanh bằng email & mật khẩu bên dưới.',
+        );
+      }
+      try {
+        await _ensureGoogleInitialized();
+        final g = GoogleSignIn.instance;
+        if (!g.supportsAuthenticate()) {
+          throw ApiException(
+            code: 'GOOGLE_UNSUPPORTED',
+            message:
+                'Thiết bị này chưa hỗ trợ Google Play Services để đăng nhập Google trực tiếp.',
+          );
+        }
+        final account = await g.authenticate();
+        final idToken = account.authentication.idToken;
+        if (idToken == null || idToken.isEmpty) {
+          throw ApiException(
+            code: 'GOOGLE_NO_TOKEN',
+            message:
+                'Không lấy được Google ID Token. '
+                'Hãy kiểm tra SHA-1 của APK và Web Client ID trên Google Cloud.',
+          );
+        }
+        final res = await api.loginWithGoogle(
+          idToken: idToken,
+          platform: platformName,
+        );
+        await _applyAuth(res);
+      } on GoogleSignInException catch (e) {
+        if (e.code == GoogleSignInExceptionCode.canceled ||
+            e.code == GoogleSignInExceptionCode.interrupted) {
+          throw ApiException(
+            code: 'GOOGLE_CANCELED',
+            message: 'Bạn đã huỷ chọn tài khoản Google.',
+          );
+        }
+        if (e.code == GoogleSignInExceptionCode.clientConfigurationError) {
+          throw ApiException(
+            code: 'GOOGLE_CONFIG_ERROR',
+            message:
+                'Cấu hình OAuth Google chưa khớp (kiểm tra SHA-1 & Client ID của gói app.dnkradio).',
+          );
+        }
+        throw ApiException(
+          code: 'GOOGLE_FAILED',
+          message: e.description?.isNotEmpty == true
+              ? 'Đăng nhập Google lỗi: ${e.description}'
+              : 'Không thể đăng nhập Google lúc này. Vui lòng thử lại.',
+        );
+      }
+    });
+  }
+
+  /// QA / demo shortcut. Only shown when the build enables `SHOW_DEV_LOGIN`.
+  Future<void> devLogin({required String email, String? displayName}) async {
+    await _run(() async {
+      final res = await api.devLogin(
+        email: email,
+        displayName: displayName,
+        platform: platformName,
+      );
+      await _applyAuth(res);
+    });
+  }
+
+  /// Email or username + password sign-in.
+  Future<void> loginWithPassword({
+    required String identifier,
+    required String password,
+  }) async {
+    await _run(() async {
+      final res = await api.loginWithPassword(
+        identifier: identifier.trim(),
+        password: password,
+      );
+      await _applyAuth(res);
+    });
+  }
+
+  /// Create a new account with email + password, then sign in immediately.
+  Future<void> register({
+    required String email,
+    required String password,
+    String? displayName,
+  }) async {
+    await _run(() async {
+      final res = await api.registerWithPassword(
+        email: email.trim(),
+        password: password,
+        displayName: displayName,
+      );
+      await _applyAuth(res);
+    });
+  }
+
+  Future<void> changeOwnPassword({
+    required String current,
+    required String next,
+  }) async {
+    await _run(
+      () => api.changeOwnPassword(currentPassword: current, newPassword: next),
+    );
+  }
+
+  // ------------------------------------------------------------------ session ops
+  Future<void> refreshUser() async {
+    try {
+      final me = await api.me();
+      await _applyUser(me);
+    } catch (_) {
+      // keep previous
+    }
+  }
+
+  /// Applies a locally-known user update (e.g. after profile edit or a gift).
+  Future<void> applyUser(User u) => _applyUser(u);
+
+  void applyDiamondDelta(int delta) {
+    final u = _user;
+    if (u == null || u.isUnlimitedDiamonds) return;
+    final next = (u.diamonds ?? 0) + delta;
+    _user = u.copyWith(diamonds: next < 0 ? 0 : next);
+    unawaited(store.saveUserJson(jsonEncode(_userToJson(_user!))));
+    notifyListeners();
+  }
+
+  Future<void> logout() async {
+    _busy = true;
+    notifyListeners();
+    try {
+      await onBeforeLogout?.call();
+    } catch (_) {
+      // never block logout on audio teardown
+    }
+    try {
+      await socket.disposeAsync();
+      await api.logout();
+    } catch (_) {
+      // ignore
+    } finally {
+      await _googleSignOut();
+      _user = null;
+      _busy = false;
+      _initialized = true;
+      notifyListeners();
+    }
+  }
+
+  /// Drops the Google account from the plugin's cache.
+  ///
+  /// Without this, logging out of DNK and tapping "Tiếp tục với Google" signs the
+  /// same account straight back in with no chooser — the user sees logout as
+  /// broken. Failures are swallowed: a shared device where the plugin was never
+  /// initialised has nothing to sign out of, and that must not fail a logout.
+  Future<void> _googleSignOut() async {
+    if (_googleReadyFor == null) return;
+    try {
+      await GoogleSignIn.instance.signOut();
+    } catch (_) {
+      // Plugin not initialised on this platform, or no cached account.
+    } finally {
+      _googleReadyFor = null;
+    }
+  }
+
+  void _onAuthLost() {
+    unawaited(_hardSignOut());
+  }
+
+  Future<void> _hardSignOut() async {
+    await _hardSignOutInternal();
+  }
+
+  Future<void> _hardSignOutInternal() async {
+    socket.disconnect();
+    api.clearSession();
+    await store.clearSession();
+    await _googleSignOut();
+    _user = null;
+    notifyListeners();
+    AppNav.root('/login');
+  }
+
+  // ------------------------------------------------------------------ internals
+  Future<void> _run(Future<void> Function() action) async {
+    _busy = true;
+    _error = null;
+    notifyListeners();
+    try {
+      await action();
+    } on ApiException catch (e) {
+      _error = e.friendly;
+      rethrow;
+    } finally {
+      _busy = false;
+      notifyListeners();
+    }
+  }
+
+  Future<void> _applyAuth(AuthResult res) async {
+    api.applySession(
+      accessToken: res.accessToken,
+      refreshToken: res.refreshToken,
+    );
+    await store.saveSession(
+      accessToken: res.accessToken,
+      refreshToken: res.refreshToken,
+      userJson: jsonEncode(_userToJson(res.user)),
+    );
+    await _applyUser(res.user);
+    _connectSocket();
+    await api.syncTime();
+  }
+
+  Future<void> _applyUser(User u) async {
+    _user = u;
+    await store.saveUserJson(jsonEncode(_userToJson(u)));
+    settings.setGhostPreferred(u.ghostMode);
+    notifyListeners();
+  }
+
+  void _connectSocket() {
+    final token = api.accessToken;
+    if (token == null || token.isEmpty) return;
+    unawaited(socket.connect(token));
+  }
+
+  /// Re-auths the socket after a token rotation.
+  void refreshSocketAuth() {
+    final token = api.accessToken;
+    if (token == null || token.isEmpty) return;
+    unawaited(socket.connect(token));
+  }
+
+  /// Serialises the user for local caching without leaking server-only fields.
+  Map<String, dynamic> _userToJson(User u) => <String, dynamic>{
+    'id': u.id,
+    'username': u.username,
+    'displayName': u.displayName,
+    'bio': u.bio,
+    'avatarUrl': u.avatarUrl,
+    'coverUrl': u.coverUrl,
+    'role': u.role,
+    'provider': u.provider,
+    'diamonds': u.diamonds,
+    'isUnlimitedDiamonds': u.isUnlimitedDiamonds,
+    'ghostMode': u.ghostMode,
+    'isBanned': u.isBanned,
+    'level': u.level,
+    'xp': u.xp,
+    'followerCount': u.followerCount,
+    'followingCount': u.followingCount,
+    'isFollowing': u.isFollowing,
+    'isLive': u.isLive,
+    'liveRoomId': u.liveRoomId,
+    'createdAt': u.createdAt?.toIso8601String(),
+  };
+
+  @override
+  void dispose() {
+    api.onAuthLost = null;
+    super.dispose();
+  }
+}
+
+extension on SocketClient {
+  Future<void> disposeAsync() async => disconnect();
+}

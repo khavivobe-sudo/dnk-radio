@@ -1,0 +1,1737 @@
+import 'dart:async';
+import 'dart:math' as math;
+
+import 'package:audioplayers/audioplayers.dart';
+import 'package:flutter/material.dart';
+
+import '../../core/api/api_exception.dart';
+import '../../core/app_services.dart';
+import '../../core/router/routes.dart';
+import '../../core/theme/app_colors.dart';
+import '../../core/utils/formatters.dart';
+import '../../core/widgets/common.dart';
+import '../../core/widgets/motion_kit.dart';
+import '../../core/widgets/premium_list.dart';
+import '../../core/widgets/premium_motion.dart';
+import '../common/dnk_ui.dart';
+import '../social/stream_scene.dart' show StreamPalette;
+import 'dm_api.dart';
+import 'dm_models.dart';
+import 'dm_stickers.dart';
+
+// ============================================================================
+// bubbles
+// ============================================================================
+
+/// A text bubble: mine = gold on the right, theirs = warm paper on the left.
+class DmTextBubble extends StatelessWidget {
+  const DmTextBubble({
+    super.key,
+    required this.message,
+    required this.mine,
+    this.peerRead = false,
+    this.onLongPress,
+    this.onReplyTap,
+    this.highlighted = false,
+  });
+
+  final DmMessage message;
+  final bool mine;
+  final bool peerRead;
+  final VoidCallback? onLongPress;
+  final VoidCallback? onReplyTap;
+
+  /// A short gold glow used when jumping to a pinned / highlighted message.
+  final bool highlighted;
+
+  static final RegExp _liveLinkRe = RegExp(r'dnkradio://live/([A-Za-z0-9_-]+)');
+
+  @override
+  Widget build(BuildContext context) {
+    final liveMatch = _liveLinkRe.firstMatch(message.text);
+    final invitedRoomId = liveMatch?.group(1);
+
+    return DmBubbleGesture(
+      onLongPress: onLongPress,
+      child: _BubbleShell(
+        mine: mine,
+        highlighted: highlighted,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            if (message.isForwarded) DmForwardLabel(mine: mine),
+            if (message.replyTo != null)
+              DmReplyQuote(
+                reply: message.replyTo!,
+                mine: mine,
+                onTap: onReplyTap,
+              ),
+            Text(
+              message.text,
+              style: TextStyle(
+                fontFamily: 'BeVietnamPro',
+                fontSize: 14.5,
+                height: 1.5,
+                color: mine ? DnkColors.textOnGold : StreamPalette.ink,
+              ),
+            ),
+            if (invitedRoomId != null && invitedRoomId.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              InkWell(
+                borderRadius: BorderRadius.circular(12),
+                onTap: () {
+                  Haptics.impact();
+                  AppNav.push(
+                    Routes.liveRoom,
+                    args: LiveRoomArgs(roomId: invitedRoomId),
+                  );
+                },
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                  decoration: BoxDecoration(
+                    color: Colors.black.withValues(alpha: mine ? 0.16 : 0.08),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(
+                      color: mine
+                          ? DnkColors.textOnGold.withValues(alpha: 0.28)
+                          : DnkColors.gold.withValues(alpha: 0.45),
+                    ),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        Icons.podcasts_rounded,
+                        size: 18,
+                        color: mine ? DnkColors.textOnGold : DnkColors.live,
+                      ),
+                      const SizedBox(width: 8),
+                      Flexible(
+                        child: Text(
+                          'Vào nghe Phòng Live ngay ›',
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w800,
+                            color: mine ? DnkColors.textOnGold : StreamPalette.ink,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+            const SizedBox(height: 3),
+            _BubbleMeta(message: message, mine: mine, peerRead: peerRead),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// An image bubble (thumbnail -> full-screen viewer, optional caption).
+class DmImageBubble extends StatelessWidget {
+  const DmImageBubble({
+    super.key,
+    required this.message,
+    required this.mine,
+    this.peerRead = false,
+    this.onLongPress,
+    this.onReplyTap,
+    this.highlighted = false,
+  });
+
+  final DmMessage message;
+  final bool mine;
+  final bool peerRead;
+  final VoidCallback? onLongPress;
+  final VoidCallback? onReplyTap;
+  final bool highlighted;
+
+  @override
+  Widget build(BuildContext context) {
+    final url = context.api.absoluteUrl(message.mediaUrl ?? '');
+    return GestureDetector(
+      // Long-press anywhere on the bubble cluster (caption + meta included);
+      // the inner image detector still wins inside the thumbnail itself.
+      onLongPress: onLongPress == null
+          ? null
+          : () {
+              Haptics.impact();
+              onLongPress!();
+            },
+      child: Column(
+        crossAxisAlignment: mine
+            ? CrossAxisAlignment.end
+            : CrossAxisAlignment.start,
+        children: [
+          if (message.isForwarded)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 4, left: 4, right: 4),
+              child: DmForwardLabel(mine: mine, onPaper: true),
+            ),
+          if (message.replyTo != null)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 5),
+              child: DmReplyQuote(
+                reply: message.replyTo!,
+                mine: mine,
+                onPaper: true,
+                onTap: onReplyTap,
+              ),
+            ),
+          GestureDetector(
+            onTap: url.isEmpty ? null : () => showDmImage(context, url),
+            onLongPress: onLongPress == null
+                ? null
+                : () {
+                    Haptics.impact();
+                    onLongPress!();
+                  },
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(16),
+              child: Container(
+                constraints: const BoxConstraints(
+                  maxWidth: 236,
+                  maxHeight: 300,
+                ),
+                decoration: BoxDecoration(
+                  border: Border.all(
+                    color: highlighted
+                        ? DnkColors.goldBright
+                        : DnkColors.gold.withValues(alpha: 0.35),
+                    width: highlighted ? 2 : 1,
+                  ),
+                  borderRadius: BorderRadius.circular(16),
+                ),
+                child: Stack(
+                  children: [
+                    AspectRatio(
+                      aspectRatio: 4 / 5,
+                      child: RemoteImage(url: message.mediaUrl),
+                    ),
+                    Positioned(
+                      right: 6,
+                      bottom: 6,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 6,
+                          vertical: 3,
+                        ),
+                        decoration: BoxDecoration(
+                          color: Colors.black.withValues(alpha: 0.5),
+                          borderRadius: BorderRadius.circular(999),
+                        ),
+                        child: const Icon(
+                          Icons.fullscreen_rounded,
+                          size: 13,
+                          color: Colors.white,
+                        ),
+                      ),
+                    ),
+                    if (message.pending) ...[
+                      const Positioned.fill(
+                        child: GoldSendingShimmer(borderRadius: 15),
+                      ),
+                      const Positioned(
+                        left: 7,
+                        bottom: 7,
+                        child: _SendingChip(),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ),
+          ),
+          if (message.text.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(top: 4, left: 4, right: 4),
+              child: Text(
+                message.text,
+                style: TextStyle(
+                  fontFamily: 'BeVietnamPro',
+                  fontSize: 12.5,
+                  color: mine ? DnkColors.textSecondary : StreamPalette.inkSoft,
+                ),
+              ),
+            ),
+          Padding(
+            padding: const EdgeInsets.only(top: 3, right: 2),
+            child: _BubbleMeta(
+              message: message,
+              mine: mine,
+              peerRead: peerRead,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Voice message with a duration-derived waveform, play/pause and progress.
+class DmVoiceBubble extends StatefulWidget {
+  const DmVoiceBubble({
+    super.key,
+    required this.message,
+    required this.mine,
+    this.peerRead = false,
+    this.onLongPress,
+    this.onReplyTap,
+    this.highlighted = false,
+  });
+
+  final DmMessage message;
+  final bool mine;
+  final bool peerRead;
+  final VoidCallback? onLongPress;
+  final VoidCallback? onReplyTap;
+  final bool highlighted;
+
+  @override
+  State<DmVoiceBubble> createState() => _DmVoiceBubbleState();
+}
+
+class _DmVoiceBubbleState extends State<DmVoiceBubble>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _progress = AnimationController(
+    vsync: this,
+    duration: Duration(milliseconds: math.max(500, widget.message.durationMs)),
+  );
+
+  /// Lazily created on first play so simply *rendering* a voice bubble never
+  /// touches the audio plugin (cheap lists, no platform init, test-friendly).
+  AudioPlayer? _player;
+  StreamSubscription<dynamic>? _completeSub;
+  bool _playing = false;
+  bool _loadingAudio = false;
+  double _speed = 1.0;
+
+  Future<void> _cycleSpeed() async {
+    Haptics.tap();
+    final next = _speed == 1.0 ? 1.5 : (_speed == 1.5 ? 2.0 : 1.0);
+    setState(() => _speed = next);
+    final baseMs = math.max(500, widget.message.durationMs);
+    _progress.duration = Duration(milliseconds: (baseMs / next).round());
+    try {
+      await _player?.setPlaybackRate(next);
+    } catch (_) {}
+    if (_playing) {
+      _progress.forward(from: _progress.value);
+    }
+  }
+
+  @override
+  void dispose() {
+    unawaited(_completeSub?.cancel());
+    _player?.dispose();
+    _progress.dispose();
+    super.dispose();
+  }
+
+  Future<void> _toggle() async {
+    Haptics.tap();
+    final player = _player ??= AudioPlayer();
+    _completeSub ??= player.onPlayerComplete.listen((_) {
+      if (!mounted) return;
+      setState(() => _playing = false);
+      _progress.reset();
+    });
+    if (_playing) {
+      await player.pause();
+      _progress.stop();
+      if (mounted) setState(() => _playing = false);
+      return;
+    }
+    final url = context.api.absoluteUrl(widget.message.mediaUrl);
+    if (url.isEmpty) return;
+    setState(() {
+      _loadingAudio = true;
+      _playing = true;
+    });
+    _progress.forward(from: _progress.value >= 1 ? 0 : _progress.value);
+    try {
+      await player.setPlaybackRate(_speed);
+      await player.play(UrlSource(url));
+    } catch (error) {
+      debugPrint('dm voice play failed: $error');
+      if (!mounted) return;
+      setState(() => _playing = false);
+      _progress.stop();
+      showSnack(context, 'Không phát được tin nhắn thoại.', isError: true);
+    } finally {
+      if (mounted) setState(() => _loadingAudio = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final mine = widget.mine;
+    final tint = mine ? DnkColors.textOnGold : StreamPalette.ink;
+    final duration = dmDuration(widget.message.durationMs);
+    return DmBubbleGesture(
+      onLongPress: widget.onLongPress,
+      child: _BubbleShell(
+        mine: mine,
+        highlighted: widget.highlighted,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            if (widget.message.isForwarded) DmForwardLabel(mine: mine),
+            if (widget.message.replyTo != null)
+              DmReplyQuote(
+                reply: widget.message.replyTo!,
+                mine: mine,
+                onTap: widget.onReplyTap,
+              ),
+            SizedBox(
+              width: 190,
+              child: Row(
+                children: [
+                  _PlayButton(
+                    playing: _playing,
+                    loading: _loadingAudio,
+                    mine: mine,
+                    onTap: _toggle,
+                  ),
+                  const SizedBox(width: 9),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        AnimatedBuilder(
+                          animation: _progress,
+                          builder: (context, _) => CustomPaint(
+                            size: const Size(double.infinity, 20),
+                            painter: _WavePainter(
+                              progress: _progress.value,
+                              seed: widget.message.id.hashCode,
+                              active: mine
+                                  ? DnkColors.textOnGold
+                                  : StreamPalette.ink,
+                              inactive: tint.withValues(alpha: 0.25),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Row(
+                          children: [
+                            Text(
+                              _playing ? 'Đang phát…' : 'Nghe',
+                              style: TextStyle(
+                                fontFamily: 'BeVietnamPro',
+                                fontSize: 9.5,
+                                color: tint.withValues(alpha: 0.7),
+                              ),
+                            ),
+                            const Spacer(),
+                            GestureDetector(
+                              onTap: _cycleSpeed,
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 6,
+                                  vertical: 1.5,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: tint.withValues(alpha: 0.14),
+                                  borderRadius: BorderRadius.circular(999),
+                                ),
+                                child: Text(
+                                  '${_speed == _speed.roundToDouble() ? _speed.toInt() : _speed}x',
+                                  style: TextStyle(
+                                    fontFamily: 'BeVietnamPro',
+                                    fontSize: 9,
+                                    fontWeight: FontWeight.w800,
+                                    color: tint,
+                                  ),
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 6),
+                            if (widget.message.durationMs > 0)
+                              Text(
+                                duration,
+                                style: TextStyle(
+                                  fontFamily: 'BeVietnamPro',
+                                  fontSize: 9.5,
+                                  color: tint.withValues(alpha: 0.5),
+                                ),
+                              ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 2),
+            _BubbleMeta(
+              message: widget.message,
+              mine: mine,
+              peerRead: widget.peerRead,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// A recalled message: italic, no media, no actions (contract §2.1).
+class DmDeletedBubble extends StatelessWidget {
+  const DmDeletedBubble({super.key, required this.mine});
+
+  final bool mine;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.fromLTRB(12, 9, 12, 9),
+      decoration: BoxDecoration(
+        color: DnkColors.surface2.withValues(alpha: 0.72),
+        borderRadius: BorderRadius.only(
+          topLeft: const Radius.circular(18),
+          topRight: const Radius.circular(18),
+          bottomLeft: Radius.circular(mine ? 18 : 5),
+          bottomRight: Radius.circular(mine ? 5 : 18),
+        ),
+        border: Border.all(color: DnkColors.borderSoft),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(
+            Icons.block_rounded,
+            size: 12,
+            color: DnkColors.textTertiary.withValues(alpha: 0.8),
+          ),
+          const SizedBox(width: 6),
+          Flexible(
+            child: Text(
+              'Tin nhắn đã thu hồi',
+              style: TextStyle(
+                fontFamily: 'BeVietnamPro',
+                fontSize: 12.5,
+                height: 1.4,
+                fontStyle: FontStyle.italic,
+                color: DnkColors.textTertiary.withValues(alpha: 0.9),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Wraps a bubble with the long-press affordance (contract §2 action sheet).
+class DmBubbleGesture extends StatelessWidget {
+  const DmBubbleGesture({super.key, required this.child, this.onLongPress});
+
+  final Widget child;
+  final VoidCallback? onLongPress;
+
+  @override
+  Widget build(BuildContext context) {
+    if (onLongPress == null) return child;
+    return GestureDetector(
+      onLongPress: () {
+        Haptics.impact();
+        onLongPress!();
+      },
+      child: child,
+    );
+  }
+}
+
+/// “Đã chuyển tiếp” label rendered on top of a forwarded bubble.
+class DmForwardLabel extends StatelessWidget {
+  const DmForwardLabel({super.key, required this.mine, this.onPaper = false});
+
+  final bool mine;
+
+  /// Set when the label sits above an image bubble (outside the shell).
+  final bool onPaper;
+
+  @override
+  Widget build(BuildContext context) {
+    final color = onPaper
+        ? DnkColors.textTertiary
+        : (mine ? DnkColors.textOnGold : StreamPalette.inkSoft).withValues(
+            alpha: 0.72,
+          );
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 4),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(Icons.forward_rounded, size: 11, color: color),
+          const SizedBox(width: 4),
+          Text(
+            'Đã chuyển tiếp',
+            style: TextStyle(
+              fontFamily: 'BeVietnamPro',
+              fontSize: 9.5,
+              fontStyle: FontStyle.italic,
+              fontWeight: FontWeight.w500,
+              color: color,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// The quoted original rendered at the top of a reply bubble.
+class DmReplyQuote extends StatelessWidget {
+  const DmReplyQuote({
+    super.key,
+    required this.reply,
+    required this.mine,
+    this.onTap,
+    this.onPaper = false,
+  });
+
+  final DmReplyPreview reply;
+  final bool mine;
+  final VoidCallback? onTap;
+
+  /// Set when the quote sits outside the bubble (above an image bubble).
+  final bool onPaper;
+
+  @override
+  Widget build(BuildContext context) {
+    final onDark = onPaper;
+    final barColor = onDark
+        ? DnkColors.goldDeep
+        : (mine ? DnkColors.textOnGold : DnkColors.goldDeep);
+    final titleColor = onDark
+        ? DnkColors.textSecondary
+        : (mine ? DnkColors.textOnGold : DnkColors.goldDeep);
+    final bodyColor = onDark
+        ? DnkColors.textTertiary
+        : (mine ? DnkColors.textOnGold : StreamPalette.inkSoft).withValues(
+            alpha: 0.78,
+          );
+    final background = onDark
+        ? DnkColors.surface2.withValues(alpha: 0.9)
+        : (mine
+              ? DnkColors.textOnGold.withValues(alpha: 0.13)
+              : StreamPalette.paperEdge.withValues(alpha: 0.24));
+    final sender = (reply.senderName ?? '').trim();
+
+    final content = Container(
+      width: double.infinity,
+      margin: const EdgeInsets.only(bottom: 6),
+      padding: const EdgeInsets.fromLTRB(7, 5, 8, 6),
+      decoration: BoxDecoration(
+        color: background,
+        borderRadius: BorderRadius.circular(9),
+        border: Border(left: BorderSide(color: barColor, width: 2.2)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              if (reply.isImage) ...[
+                Icon(Icons.photo_rounded, size: 10, color: titleColor),
+                const SizedBox(width: 3),
+              ] else if (reply.isVoice) ...[
+                Icon(Icons.mic_rounded, size: 10, color: titleColor),
+                const SizedBox(width: 3),
+              ] else if (reply.isSticker) ...[
+                Icon(
+                  Icons.emoji_emotions_rounded,
+                  size: 10,
+                  color: titleColor,
+                ),
+                const SizedBox(width: 3),
+              ],
+              Flexible(
+                child: Text(
+                  sender.isEmpty ? 'Tin nhắn gốc' : sender,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontFamily: 'BeVietnamPro',
+                    fontSize: 9.5,
+                    fontWeight: FontWeight.w700,
+                    color: titleColor,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 1.5),
+          Text(
+            reply.previewText,
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontFamily: 'BeVietnamPro',
+              fontSize: 10.5,
+              height: 1.3,
+              fontStyle: reply.deleted ? FontStyle.italic : FontStyle.normal,
+              color: bodyColor,
+            ),
+          ),
+        ],
+      ),
+    );
+    if (onTap == null) return content;
+    return GestureDetector(
+      onTap: () {
+        Haptics.tap();
+        onTap!();
+      },
+      behavior: HitTestBehavior.opaque,
+      child: content,
+    );
+  }
+}
+
+/// A sticker bubble (v3.5.0): big art, no bubble chrome, quote + meta below.
+///
+/// Stickers intentionally break the bubble shell: Telegram-style stickers are
+/// the message, not content inside a card. A reply quote and the timestamp still
+/// render underneath so the message stays actionable and time-anchored.
+class DmStickerBubble extends StatelessWidget {
+  const DmStickerBubble({
+    super.key,
+    required this.message,
+    required this.mine,
+    this.peerRead = false,
+    this.onLongPress,
+    this.onReplyTap,
+    this.highlighted = false,
+    this.size = 132,
+  });
+
+  final DmMessage message;
+  final bool mine;
+  final bool peerRead;
+  final VoidCallback? onLongPress;
+  final VoidCallback? onReplyTap;
+  final bool highlighted;
+  final double size;
+
+  @override
+  Widget build(BuildContext context) {
+    final readColor = mine
+        ? DnkColors.textOnGold.withValues(alpha: 0.62)
+        : DnkColors.textTertiary;
+    return DmBubbleGesture(
+      onLongPress: onLongPress,
+      child: AnimatedContainer(
+        duration: MediaQuery.maybeDisableAnimationsOf(context) ?? false
+            ? Duration.zero
+            : DnkMotion.fast,
+        padding: const EdgeInsets.all(3),
+        decoration: highlighted
+            ? BoxDecoration(
+                color: DnkColors.goldBright.withValues(alpha: 0.16),
+                borderRadius: BorderRadius.circular(DnkRadius.lg),
+                border: Border.all(
+                  color: DnkColors.goldBright.withValues(alpha: 0.55),
+                ),
+              )
+            : null,
+        child: Column(
+          crossAxisAlignment: mine
+              ? CrossAxisAlignment.end
+              : CrossAxisAlignment.start,
+          children: [
+            if (message.isForwarded)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 3, left: 4, right: 4),
+                child: DmForwardLabel(mine: mine, onPaper: true),
+              ),
+            if (message.replyTo != null)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 4),
+                child: DmReplyQuote(
+                  reply: message.replyTo!,
+                  mine: mine,
+                  onPaper: true,
+                  onTap: onReplyTap,
+                ),
+              ),
+            DmStickerArt(
+              stickerId: message.stickerId ?? '',
+              emoji: message.stickerEmoji,
+              size: size,
+            ),
+            Padding(
+              padding: const EdgeInsets.only(top: 2, left: 4, right: 4),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (message.isEdited)
+                    Padding(
+                      padding: const EdgeInsets.only(right: 4),
+                      child: Text(
+                        'đã sửa',
+                        style: TextStyle(
+                          fontFamily: 'BeVietnamPro',
+                          fontSize: 9,
+                          fontStyle: FontStyle.italic,
+                          color: readColor,
+                        ),
+                      ),
+                    ),
+                  Text(
+                    formatClock(message.createdAt ?? DateTime.now()),
+                    style: TextStyle(
+                      fontFamily: 'BeVietnamPro',
+                      fontSize: 9.5,
+                      color: readColor,
+                    ),
+                  ),
+                  if (mine) ...[
+                    const SizedBox(width: 4),
+                    DmTicks(
+                      pending: message.pending,
+                      failed: message.failed,
+                      read: peerRead,
+                      size: 12,
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Reaction chips under a bubble; tap toggles, long-press opens the sheet.
+class DmReactionRow extends StatelessWidget {
+  const DmReactionRow({
+    super.key,
+    required this.reactions,
+    required this.mine,
+    required this.onToggle,
+    this.onLongPress,
+  });
+
+  final List<DmReaction> reactions;
+
+  /// Whether the bubble belongs to the signed-in user (alignment only).
+  final bool mine;
+  final ValueChanged<String> onToggle;
+  final VoidCallback? onLongPress;
+
+  @override
+  Widget build(BuildContext context) {
+    if (reactions.isEmpty) return const SizedBox.shrink();
+    return Padding(
+      padding: const EdgeInsets.only(top: 3),
+      child: Wrap(
+        spacing: 4,
+        runSpacing: 4,
+        alignment: mine ? WrapAlignment.end : WrapAlignment.start,
+        children: [
+          for (final reaction in reactions)
+            GestureDetector(
+              onTap: () {
+                Haptics.tap();
+                onToggle(reaction.emoji);
+              },
+              onLongPress: onLongPress == null
+                  ? null
+                  : () {
+                      Haptics.impact();
+                      onLongPress!();
+                    },
+              child: AnimatedContainer(
+                duration: DnkDurations.fast,
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 7,
+                  vertical: 2.5,
+                ),
+                decoration: BoxDecoration(
+                  color: reaction.mine
+                      ? DnkColors.gold.withValues(alpha: 0.20)
+                      : DnkColors.surface2,
+                  borderRadius: BorderRadius.circular(999),
+                  border: Border.all(
+                    color: reaction.mine
+                        ? DnkColors.goldBright.withValues(alpha: 0.85)
+                        : DnkColors.borderSoft,
+                  ),
+                  boxShadow: reaction.mine
+                      ? [
+                          BoxShadow(
+                            color: DnkColors.gold.withValues(alpha: 0.22),
+                            blurRadius: 8,
+                          ),
+                        ]
+                      : null,
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      reaction.emoji,
+                      style: const TextStyle(fontSize: 11.5, height: 1.1),
+                    ),
+                    if (reaction.count > 1) ...[
+                      const SizedBox(width: 3),
+                      Text(
+                        '${reaction.count}',
+                        style: TextStyle(
+                          fontFamily: 'BeVietnamPro',
+                          fontSize: 9.5,
+                          fontWeight: FontWeight.w700,
+                          color: reaction.mine
+                              ? DnkColors.goldBright
+                              : DnkColors.textSecondary,
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Banner pinned under the app bar showing the newest pinned message.
+class DmPinnedBanner extends StatelessWidget {
+  const DmPinnedBanner({
+    super.key,
+    required this.message,
+    required this.total,
+    required this.onTap,
+  });
+
+  final DmMessage message;
+  final int total;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        onTap: () {
+          Haptics.tap();
+          onTap();
+        },
+        child: Container(
+          margin: const EdgeInsets.fromLTRB(10, 6, 10, 2),
+          padding: const EdgeInsets.fromLTRB(10, 7, 10, 7),
+          decoration: BoxDecoration(
+            gradient: LinearGradient(
+              begin: Alignment.centerLeft,
+              end: Alignment.centerRight,
+              colors: [
+                DnkColors.gold.withValues(alpha: 0.18),
+                DnkColors.surface2.withValues(alpha: 0.95),
+              ],
+            ),
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(color: DnkColors.gold.withValues(alpha: 0.42)),
+          ),
+          child: Row(
+            children: [
+              Container(
+                width: 26,
+                height: 26,
+                alignment: Alignment.center,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: DnkColors.gold.withValues(alpha: 0.18),
+                  border: Border.all(
+                    color: DnkColors.gold.withValues(alpha: 0.45),
+                  ),
+                ),
+                child: const Icon(
+                  Icons.push_pin_rounded,
+                  size: 13,
+                  color: DnkColors.goldBright,
+                ),
+              ),
+              const SizedBox(width: 9),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Row(
+                      children: [
+                        const Text(
+                          'Tin nhắn đã ghim',
+                          style: TextStyle(
+                            fontFamily: 'BeVietnamPro',
+                            fontSize: 9.5,
+                            fontWeight: FontWeight.w700,
+                            letterSpacing: 0.2,
+                            color: DnkColors.goldBright,
+                          ),
+                        ),
+                        if (total > 1) ...[
+                          const SizedBox(width: 5),
+                          Text(
+                            '· $total',
+                            style: const TextStyle(
+                              fontFamily: 'BeVietnamPro',
+                              fontSize: 9.5,
+                              fontWeight: FontWeight.w600,
+                              color: DnkColors.textTertiary,
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                    const SizedBox(height: 1),
+                    Text(
+                      dmPreview(message),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontFamily: 'BeVietnamPro',
+                        fontSize: 11.5,
+                        color: DnkColors.textSecondary,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 6),
+              const Icon(
+                Icons.chevron_right_rounded,
+                size: 18,
+                color: DnkColors.gold,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _PlayButton extends StatelessWidget {
+  const _PlayButton({
+    required this.playing,
+    required this.loading,
+    required this.mine,
+    required this.onTap,
+  });
+
+  final bool playing;
+  final bool loading;
+  final bool mine;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      onTap: onTap,
+      child: Container(
+        width: 32,
+        height: 32,
+        decoration: BoxDecoration(
+          shape: BoxShape.circle,
+          color: mine
+              ? DnkColors.textOnGold.withValues(alpha: 0.14)
+              : StreamPalette.ink.withValues(alpha: 0.08),
+          border: Border.all(
+            color: mine
+                ? DnkColors.textOnGold.withValues(alpha: 0.5)
+                : StreamPalette.paperEdge,
+          ),
+        ),
+        child: loading
+            ? Padding(
+                padding: const EdgeInsets.all(9),
+                child: CircularProgressIndicator(
+                  strokeWidth: 1.8,
+                  valueColor: AlwaysStoppedAnimation<Color>(
+                    mine ? DnkColors.textOnGold : StreamPalette.ink,
+                  ),
+                ),
+              )
+            : Icon(
+                playing ? Icons.pause_rounded : Icons.play_arrow_rounded,
+                size: 18,
+                color: mine ? DnkColors.textOnGold : StreamPalette.ink,
+              ),
+      ),
+    );
+  }
+}
+
+class _WavePainter extends CustomPainter {
+  _WavePainter({
+    required this.progress,
+    required this.seed,
+    required this.active,
+    required this.inactive,
+  });
+
+  final double progress;
+  final int seed;
+  final Color active;
+  final Color inactive;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    const bars = 22;
+    final random = math.Random(seed & 0x7fffffff);
+    final width = size.width / bars;
+    final activeWidth = size.width * progress.clamp(0.0, 1.0);
+    for (var i = 0; i < bars; i++) {
+      final height = 4 + random.nextDouble() * (size.height - 6);
+      final x = i * width + width * 0.25;
+      final paint = Paint()
+        ..strokeWidth = width * 0.5
+        ..strokeCap = StrokeCap.round
+        ..color = x < activeWidth ? active : inactive;
+      canvas.drawLine(
+        Offset(x, (size.height - height) / 2),
+        Offset(x, (size.height + height) / 2),
+        paint,
+      );
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _WavePainter oldDelegate) =>
+      oldDelegate.progress != progress || oldDelegate.active != active;
+}
+
+class _BubbleShell extends StatelessWidget {
+  const _BubbleShell({
+    required this.mine,
+    required this.child,
+    this.highlighted = false,
+  });
+
+  final bool mine;
+  final Widget child;
+  final bool highlighted;
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedContainer(
+      duration: DnkDurations.normal,
+      padding: const EdgeInsets.fromLTRB(12, 9, 12, 7),
+      decoration: BoxDecoration(
+        gradient: mine
+            ? const LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: [Color(0xFFF0CE8E), DnkColors.gold, Color(0xFFC79443)],
+              )
+            : const LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: [StreamPalette.paper, StreamPalette.paperWarm],
+              ),
+        borderRadius: BorderRadius.only(
+          topLeft: const Radius.circular(18),
+          topRight: const Radius.circular(18),
+          bottomLeft: Radius.circular(mine ? 18 : 5),
+          bottomRight: Radius.circular(mine ? 5 : 18),
+        ),
+        border: Border.all(
+          color: highlighted
+              ? DnkColors.goldBright
+              : (mine
+                    ? DnkColors.goldDeep.withValues(alpha: 0.7)
+                    : StreamPalette.paperEdge.withValues(alpha: 0.9)),
+          width: highlighted ? 1.8 : 1,
+        ),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.24),
+            blurRadius: 10,
+            offset: const Offset(0, 4),
+          ),
+          if (highlighted)
+            BoxShadow(
+              color: DnkColors.gold.withValues(alpha: 0.45),
+              blurRadius: 22,
+              spreadRadius: 1,
+            ),
+        ],
+      ),
+      child: child,
+    );
+  }
+}
+
+class _BubbleMeta extends StatelessWidget {
+  const _BubbleMeta({
+    required this.message,
+    required this.mine,
+    required this.peerRead,
+  });
+
+  final DmMessage message;
+  final bool mine;
+  final bool peerRead;
+
+  @override
+  Widget build(BuildContext context) {
+    final color = (mine ? DnkColors.textOnGold : StreamPalette.inkSoft)
+        .withValues(alpha: 0.65);
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (message.isEdited) ...[
+          Text(
+            '(đã sửa)',
+            style: TextStyle(
+              fontFamily: 'BeVietnamPro',
+              fontSize: 8.5,
+              fontStyle: FontStyle.italic,
+              color: color,
+            ),
+          ),
+          const SizedBox(width: 4),
+        ],
+        Text(
+          formatClock(message.createdAt ?? DateTime.now()),
+          style: TextStyle(
+            fontFamily: 'BeVietnamPro',
+            fontSize: 8.5,
+            color: color,
+          ),
+        ),
+        if (mine) ...[
+          const SizedBox(width: 4),
+          DmTicks(
+            pending: message.pending,
+            failed: message.failed,
+            read: peerRead,
+          ),
+        ],
+      ],
+    );
+  }
+}
+
+/// `⏳` while sending, `✓` sent, `✓✓` read, `!` failed.
+class DmTicks extends StatelessWidget {
+  const DmTicks({
+    super.key,
+    this.pending = false,
+    this.failed = false,
+    this.read = false,
+    this.size = 12,
+  });
+
+  final bool pending;
+  final bool failed;
+  final bool read;
+  final double size;
+
+  @override
+  Widget build(BuildContext context) {
+    if (failed) {
+      return Icon(Icons.error_rounded, size: size, color: DnkColors.danger);
+    }
+    if (pending) {
+      return Icon(
+        Icons.schedule_rounded,
+        size: size,
+        color: DnkColors.textOnGold.withValues(alpha: 0.7),
+      );
+    }
+    return Icon(
+      read ? Icons.done_all_rounded : Icons.done_rounded,
+      size: size,
+      color: read
+          ? DnkColors.textOnGold
+          : DnkColors.textOnGold.withValues(alpha: 0.55),
+    );
+  }
+}
+
+/// A three-dot “đang nhập…” bubble on the peer side.
+class DmTypingBubble extends StatefulWidget {
+  const DmTypingBubble({super.key, required this.name});
+
+  final String? name;
+
+  @override
+  State<DmTypingBubble> createState() => _DmTypingBubbleState();
+}
+
+class _DmTypingBubbleState extends State<DmTypingBubble>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _controller = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 1100),
+  )..repeat();
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+          decoration: BoxDecoration(
+            color: StreamPalette.paper,
+            borderRadius: const BorderRadius.only(
+              topLeft: Radius.circular(18),
+              topRight: Radius.circular(18),
+              bottomLeft: Radius.circular(5),
+              bottomRight: Radius.circular(18),
+            ),
+            border: Border.all(color: StreamPalette.paperEdge),
+          ),
+          child: AnimatedBuilder(
+            animation: _controller,
+            builder: (context, _) => Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                for (var i = 0; i < 3; i++)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 2),
+                    child: Transform.translate(
+                      offset: Offset(
+                        0,
+                        -3 *
+                            math
+                                .sin(
+                                  (_controller.value * math.pi * 2) - i * 0.9,
+                                )
+                                .clamp(-1, 1),
+                      ),
+                      child: Container(
+                        width: 6,
+                        height: 6,
+                        decoration: const BoxDecoration(
+                          shape: BoxShape.circle,
+                          color: StreamPalette.inkSoft,
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+/// Small “Đang gửi…” chip shown over an uploading image bubble.
+class _SendingChip extends StatelessWidget {
+  const _SendingChip();
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3.5),
+      decoration: BoxDecoration(
+        color: Colors.black.withValues(alpha: 0.55),
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(color: DnkColors.goldBright.withValues(alpha: 0.35)),
+      ),
+      child: const Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          SizedBox(
+            width: 8,
+            height: 8,
+            child: CircularProgressIndicator(
+              strokeWidth: 1.4,
+              valueColor: AlwaysStoppedAnimation<Color>(DnkColors.goldBright),
+            ),
+          ),
+          SizedBox(width: 5),
+          Text(
+            'Đang gửi…',
+            style: TextStyle(
+              fontFamily: 'BeVietnamPro',
+              fontSize: 8.5,
+              fontWeight: FontWeight.w600,
+              color: DnkColors.goldBright,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Full-screen image viewer for image messages.
+Future<void> showDmImage(BuildContext context, String url) {
+  return showDialog<void>(
+    context: context,
+    barrierColor: Colors.black.withValues(alpha: 0.92),
+    builder: (dialogContext) => Dialog(
+      backgroundColor: Colors.transparent,
+      insetPadding: const EdgeInsets.all(10),
+      child: Stack(
+        alignment: Alignment.center,
+        children: [
+          InteractiveViewer(
+            minScale: 0.8,
+            maxScale: 4,
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(14),
+              child: RemoteImage(url: url),
+            ),
+          ),
+          Positioned(
+            top: 4,
+            right: 4,
+            child: IconButton(
+              onPressed: () => Navigator.of(dialogContext).pop(),
+              icon: const Icon(Icons.close_rounded, color: Colors.white),
+            ),
+          ),
+        ],
+      ),
+    ),
+  );
+}
+
+/// Centered day pill used between bubbles.
+class DmDaySeparator extends StatelessWidget {
+  const DmDaySeparator({super.key, required this.label});
+
+  final String label;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 14),
+      child: Row(
+        children: [
+          const Expanded(child: GoldHairline(opacity: 0.18)),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 10),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+              decoration: BoxDecoration(
+                color: DnkColors.surface2,
+                borderRadius: BorderRadius.circular(999),
+                border: Border.all(color: DnkColors.borderSoft),
+              ),
+              child: Text(
+                label,
+                style: const TextStyle(
+                  fontFamily: 'BeVietnamPro',
+                  fontSize: 9.5,
+                  fontWeight: FontWeight.w600,
+                  color: DnkColors.textTertiary,
+                ),
+              ),
+            ),
+          ),
+          const Expanded(child: GoldHairline(opacity: 0.18)),
+        ],
+      ),
+    );
+  }
+}
+
+// ============================================================================
+// pinned list sheet
+// ============================================================================
+
+/// Opens the pinned-message list (contract §2.6 `GET /conversations/:id/pins`).
+///
+/// Resolves with the tapped message so the chat can jump to it, or `null` when
+/// the sheet was simply dismissed.
+Future<DmMessage?> showDmPinnedSheet(
+  BuildContext context, {
+  required DmApi api,
+  required String conversationId,
+  required String myId,
+  List<DmMessage> initial = const [],
+}) {
+  return showModalBottomSheet<DmMessage>(
+    context: context,
+    backgroundColor: Colors.transparent,
+    barrierColor: Colors.black.withValues(alpha: 0.66),
+    isScrollControlled: true,
+    builder: (ctx) => _PinnedSheet(
+      api: api,
+      conversationId: conversationId,
+      myId: myId,
+      initial: initial,
+    ),
+  );
+}
+
+class _PinnedSheet extends StatefulWidget {
+  const _PinnedSheet({
+    required this.api,
+    required this.conversationId,
+    required this.myId,
+    this.initial = const [],
+  });
+
+  final DmApi api;
+  final String conversationId;
+  final String myId;
+  final List<DmMessage> initial;
+
+  @override
+  State<_PinnedSheet> createState() => _PinnedSheetState();
+}
+
+class _PinnedSheetState extends State<_PinnedSheet> {
+  late List<DmMessage> _items = widget.initial;
+  late bool _loading = widget.initial.isEmpty;
+  Object? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.initial.isEmpty) _load();
+  }
+
+  Future<void> _load() async {
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+    try {
+      final items = await widget.api.pins(widget.conversationId);
+      if (!mounted) return;
+      setState(() {
+        _items = items;
+        _loading = false;
+      });
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _loading = false;
+        _error = error;
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final height = MediaQuery.sizeOf(context).height * 0.62;
+    return Container(
+      height: height,
+      decoration: const BoxDecoration(
+        color: DnkColors.surface,
+        borderRadius: BorderRadius.vertical(top: Radius.circular(DnkRadius.xl)),
+        border: Border(top: BorderSide(color: DnkColors.border)),
+      ),
+      child: Column(
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(18, 14, 8, 8),
+            child: Row(
+              children: [
+                const Icon(
+                  Icons.push_pin_rounded,
+                  size: 18,
+                  color: DnkColors.goldBright,
+                ),
+                const SizedBox(width: 9),
+                const Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Tin nhắn đã ghim',
+                        style: TextStyle(
+                          fontFamily: 'BeVietnamPro',
+                          fontSize: 15.5,
+                          fontWeight: FontWeight.w700,
+                          color: DnkColors.textPrimary,
+                        ),
+                      ),
+                      SizedBox(height: 2),
+                      Text(
+                        'Chạm vào một tin nhắn để xem trong cuộc trò chuyện.',
+                        style: TextStyle(
+                          fontFamily: 'BeVietnamPro',
+                          fontSize: 10.5,
+                          color: DnkColors.textTertiary,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                IconButton(
+                  onPressed: () => Navigator.of(context).pop(),
+                  icon: const Icon(
+                    Icons.close_rounded,
+                    size: 20,
+                    color: DnkColors.textSecondary,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const Padding(
+            padding: EdgeInsets.symmetric(horizontal: 18),
+            child: GoldHairline(opacity: 0.16),
+          ),
+          Expanded(child: _body()),
+        ],
+      ),
+    );
+  }
+
+  Widget _body() {
+    if (_loading) {
+      // Skeleton rows instead of a spinner: this panel lists peers, so the
+      // skeleton shows the list's own shape while it loads.
+      return const Padding(
+        padding: EdgeInsets.fromLTRB(16, 8, 16, 4),
+        child: ShimmerList(count: 4, leading: 40, lines: 1, spacing: 10),
+      );
+    }
+    final error = _error;
+    if (error != null) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Icon(
+                Icons.cloud_off_rounded,
+                size: 30,
+                color: DnkColors.textTertiary,
+              ),
+              const SizedBox(height: 10),
+              Text(
+                error is ApiExceptionLike
+                    ? error.friendly
+                    : 'Không tải được tin nhắn đã ghim.',
+                textAlign: TextAlign.center,
+                style: const TextStyle(
+                  fontFamily: 'BeVietnamPro',
+                  fontSize: 12.5,
+                  color: DnkColors.textTertiary,
+                ),
+              ),
+              const SizedBox(height: 14),
+              SizedBox(
+                width: 150,
+                child: SecondaryButton(
+                  label: 'Thử lại',
+                  onPressed: _load,
+                  height: 40,
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+    if (_items.isEmpty) {
+      return const Center(
+        child: Padding(
+          padding: EdgeInsets.all(24),
+          child: Text(
+            'Chưa có tin nhắn nào được ghim trong cuộc trò chuyện này.',
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              fontFamily: 'BeVietnamPro',
+              fontSize: 12.5,
+              color: DnkColors.textTertiary,
+            ),
+          ),
+        ),
+      );
+    }
+    return ListView.separated(
+      padding: const EdgeInsets.fromLTRB(10, 8, 10, 20),
+      itemCount: _items.length,
+      separatorBuilder: (_, _) => const PremiumDivider(indent: 4),
+      itemBuilder: (context, index) {
+        final message = _items[index];
+        final mine = message.senderId == widget.myId;
+        return Material(
+          color: Colors.transparent,
+          child: InkWell(
+            borderRadius: BorderRadius.circular(DnkRadius.sm),
+            onTap: () {
+              Haptics.tap();
+              Navigator.of(context).pop(message);
+            },
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(8, 10, 8, 10),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Text(
+                        mine ? 'Bạn' : (message.senderName ?? 'Người dùng'),
+                        style: const TextStyle(
+                          fontFamily: 'BeVietnamPro',
+                          fontSize: 10.5,
+                          fontWeight: FontWeight.w700,
+                          color: DnkColors.goldBright,
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      Text(
+                        formatClock(message.createdAt ?? DateTime.now()),
+                        style: const TextStyle(
+                          fontFamily: 'BeVietnamPro',
+                          fontSize: 9,
+                          color: DnkColors.textTertiary,
+                        ),
+                      ),
+                      const Spacer(),
+                      if (message.isEdited)
+                        const Text(
+                          '(đã sửa)',
+                          style: TextStyle(
+                            fontFamily: 'BeVietnamPro',
+                            fontSize: 9,
+                            fontStyle: FontStyle.italic,
+                            color: DnkColors.textTertiary,
+                          ),
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 3),
+                  Text(
+                    dmPreview(message),
+                    maxLines: 3,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontFamily: 'BeVietnamPro',
+                      fontSize: 12.5,
+                      height: 1.4,
+                      color: DnkColors.textSecondary,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+}

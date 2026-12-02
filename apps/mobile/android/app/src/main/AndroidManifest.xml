@@ -1,0 +1,148 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <!--
+      ========================================================== API 23 support
+
+      Five plugins (shared_preferences, image_picker, video_player,
+      audio_session, google_sign_in) declare `minSdk 24` in their own manifests
+      even though nothing in their code needs 24. The manifest merger takes the
+      MAXIMUM minSdk across the app and every library, so without this override
+      the APK would still refuse to install on Android 6.0 despite
+      `minSdk = dnkMinSdk` (23) in app/build.gradle.kts.
+
+      `tools:overrideLibrary` is the supported mechanism for "I have verified
+      this library on this API level". Each of the five was checked: they touch
+      no API newer than 23 on the paths this app uses (the newer APIs they do
+      reference are all behind `Build.VERSION.SDK_INT` guards).
+
+      The app's own `minSdk` still wins, because `uses-sdk` here only names
+      libraries; the merger still takes 23 from the Gradle config.
+    -->
+    <uses-sdk
+        tools:overrideLibrary="io.flutter.plugins.sharedpreferences,io.flutter.plugins.imagepicker,io.flutter.plugins.videoplayer,com.ryanheise.audioservice,com.ryanheise.audio_session,io.flutter.plugins.googlesignin,com.baseflow.permissionhandler,io.flutter.plugins.pathprovider,io.flutter.plugins.packageinfo,dev.fluttercommunity.plus.wakelock,com.cloudwebrtc.webrtc,com.tekartik.sqflite,io.flutter.plugins.flutter_plugin_android_lifecycle" />
+    <!-- ============================================================ live audio -->
+    <!-- Network for REST + Socket.IO + WebRTC signaling/media -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- WebRTC microphone capture (DJ + seated co-hosts) -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+    <!-- Bluetooth headset / car audio routing -->
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+    <!-- Background playback: audio_service foreground media service -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <!-- Android 14+ requires an explicit foreground-service type + permission -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <!-- Media notification (Android 13+) -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
+    <!-- A listener-only device must still be able to install the app. -->
+    <uses-feature android:name="android.hardware.microphone" android:required="false" />
+
+    <application
+        android:label="DNK Radio"
+        android:name="${applicationName}"
+        android:icon="@mipmap/launcher_icon"
+        android:usesCleartextTraffic="true"
+        android:largeHeap="true">
+        <!-- RENDERER: the live room paints large blurred backdrops and animated
+             gradients. Impeller's Vulkan backend aborts the process on a number
+             of older Adreno/Mali/PowerVR drivers (symptom: the app "vÄƒng" the
+             moment a live room opens, with no Dart exception). The Skia backend
+             is the stable path for this UI, so it is pinned here. -->
+        <meta-data
+            android:name="io.flutter.embedding.android.EnableImpeller"
+            android:value="false" />
+        <!-- NOTE: do NOT add io.flutter.embedding.android.EnableVulkanValidation
+             here. Flutter rejects it in release builds ("Flag with metadata key ...
+             is not allowed in release builds") and logs an error on every launch. -->
+        <!-- MainActivity extends com.ryanheise.audioservice.AudioServiceActivity so
+             the background media service can share audio_service's FlutterEngine. -->
+        <!-- supportsPictureInPicture: a listener leaving the app mid-stream keeps
+             the room in a floating window instead of losing the view. -->
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:launchMode="singleTop"
+            android:taskAffinity=""
+            android:theme="@style/LaunchTheme"
+            android:supportsPictureInPicture="true"
+            android:resizeableActivity="true"
+            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|locale|layoutDirection|fontScale|screenLayout|density|uiMode"
+            android:hardwareAccelerated="true"
+            android:windowSoftInputMode="adjustResize">
+            <!-- Specifies an Android theme to apply to this Activity as soon as
+                 the Android process has started. This theme is visible to the user
+                 while the Flutter UI initializes. After that, this theme continues
+                 to determine the Window background behind the Flutter UI. -->
+            <meta-data
+              android:name="io.flutter.embedding.android.NormalTheme"
+              android:resource="@style/NormalTheme"
+              />
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+            <!-- "Chia sáº» phÃ²ng" copies dnkradio://live/<roomId>. Without this
+                 filter Android shows "no app found" when a friend taps it. -->
+            <intent-filter android:autoVerify="false">
+                <action android:name="android.intent.action.VIEW"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <category android:name="android.intent.category.BROWSABLE"/>
+                <!-- v5.1.0 â€” the Dart side now actually consumes this link
+                     (`lib/core/platform/app_links.dart` â†’ `MainShell`); before
+                     that the filter merely foregrounded the app. Both schemes
+                     are declared because the spec names `app://live/<roomId>`
+                     while older shared links use `dnkradio://`. -->
+                <data android:scheme="dnkradio" android:host="live"/>
+                <data android:scheme="app" android:host="live"/>
+                <data android:scheme="dnkradio" android:host="dm"/>
+                <data android:scheme="app" android:host="dm"/>
+                <data android:scheme="dnkradio" android:host="inbox"/>
+                <data android:scheme="app" android:host="inbox"/>
+            </intent-filter>
+        </activity>
+
+        <!-- audio_service: foreground media playback service (keeps the live room
+             and the microphone alive when the app is backgrounded). -->
+        <service
+            android:name="com.ryanheise.audioservice.AudioService"
+            android:foregroundServiceType="mediaPlayback|microphone"
+            android:exported="true"
+            tools:ignore="Instantiatable">
+            <intent-filter>
+                <action android:name="android.media.browse.MediaBrowserService" />
+            </intent-filter>
+        </service>
+
+        <!-- audio_service: hardware media button / headset controls. -->
+        <receiver
+            android:name="com.ryanheise.audioservice.MediaButtonReceiver"
+            android:exported="true"
+            tools:ignore="Instantiatable">
+            <intent-filter>
+                <action android:name="android.intent.action.MEDIA_BUTTON" />
+            </intent-filter>
+        </receiver>
+
+        <!-- Don't delete the meta-data below.
+             This is used by the Flutter tool to generate GeneratedPluginRegistrant.java -->
+        <meta-data
+            android:name="flutterEmbedding"
+            android:value="2" />
+    </application>
+    <!-- Required to query activities that can process text, see:
+         https://developer.android.com/training/package-visibility and
+         https://developer.android.com/reference/android/content/Intent#ACTION_PROCESS_TEXT.
+
+         In particular, this is used by the Flutter engine in io.flutter.plugin.text.ProcessTextPlugin. -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.PROCESS_TEXT"/>
+            <data android:mimeType="text/plain"/>
+        </intent>
+    </queries>
+</manifest>

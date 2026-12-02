@@ -1,0 +1,642 @@
+/**
+ * Express app factory (testable, never listens) + runtime bootstrap helper.
+ */
+import express, { type Express, type NextFunction, type Request, type Response } from 'express';
+import { createServer as createHttpServer, type Server as HttpServer } from 'node:http';
+import path from 'node:path';
+import { existsSync } from 'node:fs';
+import { loadConfig, type Config } from './config.ts';
+import { createDb, type Db } from './db/index.ts';
+import { runMigrations } from './db/migrations.ts';
+import { runSeed } from './db/seed.ts';
+import { logger } from './lib/logger.ts';
+import { notFound, unauthorized } from './lib/errors.ts';
+import { metricsEnabled, renderMetrics, resetMetrics, setGauge } from './lib/metrics.ts';
+import { deepHealth, healthHttpStatus, liveness, readiness } from './lib/health.ts';
+import { isDraining, lifecycleSnapshot, markReady } from './lib/lifecycle.ts';
+import { createObservability } from './middleware/observability.ts';
+import { createCommunityFeedRateLimit, createGlobalRateLimit, createWriteRateLimit } from './middleware/rateLimit.ts';
+import { createCompression } from './middleware/compression.ts';
+import { cacheRoute } from './middleware/cache.ts';
+import { cacheInvalidationMiddleware } from './middleware/cacheInvalidation.ts';
+import { cacheKeys, cacheTtl } from './lib/cache.ts';
+import { errorHandler, notFoundHandler } from './middleware/errorHandler.ts';
+import { createIo, closeIo } from './realtime/io.ts';
+import { registerRealtimeHandlers, stopRealtimeTickers } from './realtime/handlers.ts';
+import { presence } from './realtime/presence.ts';
+import { drainJobs, registerJob, startScheduler, stopScheduler } from './jobs/scheduler.ts';
+import { gracefulShutdown } from './lib/shutdown.ts';
+import { createSystemRouter } from './routes/system.ts';
+import { createAuthRouter } from './routes/auth.ts';
+import { createAccountRouter } from './routes/account.ts';
+import { createVipRouter } from './routes/vip.ts';
+import { createRtcRouter } from './routes/rtc.ts';
+import { createDmRouter } from './routes/dm.ts';
+import { createDmGroupsRouter } from './routes/dmGroups.ts';
+import { createInstagramRouter } from './routes/instagram.ts';
+import { createSavedRouter } from './routes/saved.ts';
+import { createSocialRouter } from './routes/social.ts';
+import { createLiveExtrasRouter } from './routes/liveExtras.ts';
+import { createUsersRouter } from './routes/users.ts';
+import { createRoomsRouter } from './routes/rooms.ts';
+import { createSeatsRouter } from './routes/seats.ts';
+import { createGiftsRouter } from './routes/gifts.ts';
+import { createStickersRouter } from './routes/stickers.ts';
+import { createWalletRouter } from './routes/wallet.ts';
+import { createMediaRouter } from './routes/media.ts';
+import { createPostsRouter } from './routes/posts.ts';
+import { createReportsRouter } from './routes/reports.ts';
+import { createAdminRouter } from './routes/admin.ts';
+import { createAdminPortalRouter } from './routes/adminPortal.ts';
+import { createLedgerRouter } from './routes/ledger.ts';
+import { createInsightsRouter } from './routes/insights.ts';
+import { createV6SuperAppRouter } from './routes/v6SuperApp.ts';
+import { LEDGER_AUDIT_INTERVAL_MS, runLedgerJobOnce, stopLedgerJob } from './jobs/ledger.ts';
+import { REAPER_INTERVAL_MS, stopRoomReaper, sweepStaleRooms } from './jobs/roomReaper.ts';
+import { OUTBOX_INTERVAL_MS, reconcileGiftOutbox } from './jobs/giftOutbox.ts';
+import { backfillLedger } from './services/ledger.ts';
+import type { RouteDeps } from './routes/helpers.ts';
+import type { Server as SocketServer } from 'socket.io';
+
+export interface BootState {
+  /** Migrations finished for this process. */
+  migrationsApplied: boolean;
+  /** Seed finished for this process. */
+  seedCompleted: boolean;
+  /** Boot completed (migrations + seed) — the readiness gate. */
+  ready: boolean;
+  /** Directory whose disk space the deep health check reports. */
+  dataDir: string | null;
+  /** App version reported by `/health/deep`. */
+  version: string;
+}
+
+export interface CreateAppDeps {
+  db: Db;
+  config: Config;
+  /** Attach the public `/uploads` static handler (default true). */
+  serveUploads?: boolean;
+  /**
+   * Boot facts for the health endpoints (v3.9.0). Defaults to "everything done"
+   * so `createApp` called directly (tests, tooling) reports a ready process
+   * instead of pretending it is still booting.
+   */
+  bootState?: BootState;
+}
+
+const DEFAULT_BOOT_STATE: BootState = {
+  migrationsApplied: true,
+  seedCompleted: true,
+  ready: true,
+  dataDir: null,
+  version: '1.0.0',
+};
+
+const DEFAULT_JSON_LIMIT_MB = 2;
+
+/**
+ * Where the gift render assets (MP4/M4A) live on disk.
+ *
+ * Resolution order:
+ *  1. `GIFT_ASSETS_DIR` env var (absolute, or relative to the process CWD);
+ *  2. `<cwd>/../app/assets/gift-video` — the repo layout when the backend runs
+ *     from `01-source/backend` (same convention as `serveWebDir`).
+ *
+ * The directory is allowed to be missing: `/gift-assets/*` then 404s and the
+ * app keeps using the CustomPainter puppet tier. No error is thrown at boot.
+ */
+function resolveGiftAssetsDir(): string {
+  const explicit = process.env.GIFT_ASSETS_DIR;
+  if (typeof explicit === 'string' && explicit.trim().length > 0) return path.resolve(process.cwd(), explicit.trim());
+  const v6Mobile = path.resolve(process.cwd(), '..', 'apps', 'mobile', 'assets', 'gift-video');
+  if (existsSync(v6Mobile)) return v6Mobile;
+  const repoGifts = path.resolve(process.cwd(), '..', 'gift-assets');
+  if (existsSync(repoGifts)) return repoGifts;
+  return path.resolve(process.cwd(), '..', 'app', 'assets', 'gift-video');
+}
+
+export function createApp(deps: CreateAppDeps): Express {
+  const { db, config } = deps;
+  const bootState: BootState = deps.bootState ?? DEFAULT_BOOT_STATE;
+  const app = express();
+  app.disable('x-powered-by');
+  app.set('trust proxy', config.trustProxy);
+  app.set('query parser', 'simple');
+
+  // ---- CORS ----
+  //
+  // Two modes, and getting the distinction wrong breaks the hosted web build:
+  //
+  //  * `CORS_ORIGIN=*` (the default) must answer with the literal `*`. An earlier
+  //    version wrote `config.corsOrigin` straight into the header, so a
+  //    deployment that set `CORS_ORIGIN` to its own URL replied
+  //    `Access-Control-Allow-Origin: https://backend-production-…` to a page
+  //    served from anywhere else. Chrome rejects that as
+  //    `PreflightAllowOriginMismatch` and **every** REST call fails, while a
+  //    `curl` probe of the same endpoint returns 200 — which is exactly the
+  //    "server is down but the server is up" report this fixes.
+  //
+  //  * An explicit list (comma separated) is honoured by echoing the caller's
+  //    origin only when it is on the list; anything else gets no CORS header at
+  //    all, so the browser blocks it and the server is not silently lying.
+  const allowedOrigins = config.corsOrigin === '*'
+    ? null
+    : config.corsOrigin.split(',').map((s) => s.trim()).filter(Boolean);
+  app.use((req: Request, res: Response, next: NextFunction) => {
+    const requestOrigin = req.headers.origin;
+    let allowOrigin = '*';
+    if (allowedOrigins) {
+      allowOrigin = requestOrigin && allowedOrigins.includes(requestOrigin)
+        ? requestOrigin
+        : '';
+    }
+    if (allowOrigin) res.setHeader('Access-Control-Allow-Origin', allowOrigin);
+    res.setHeader('Vary', 'Origin');
+    res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PATCH,DELETE,OPTIONS');
+    // Reflect whatever the browser asks for in the preflight. The Flutter web
+    // client sends X-App-Version / X-Device-Id / Idempotency-Key, and any header
+    // missing here makes the browser reject the *whole* request (the app then
+    // reports "Không kết nối được máy chủ" even though the server is healthy).
+    const requestedHeaders = req.headers['access-control-request-headers'];
+    res.setHeader(
+      'Access-Control-Allow-Headers',
+      typeof requestedHeaders === 'string' && requestedHeaders.length > 0
+        ? requestedHeaders
+        : 'Authorization, Content-Type, Idempotency-Key, X-Request-Id, X-Device-Id, X-App-Version',
+    );
+    res.setHeader('Access-Control-Expose-Headers', 'X-Request-Id, X-RateLimit-Limit, X-RateLimit-Remaining, Retry-After');
+    res.setHeader('Access-Control-Max-Age', '86400');
+    if (req.method === 'OPTIONS') {
+      res.status(204).end();
+      return;
+    }
+    next();
+  });
+
+  // ---- observable + correlation id + in-flight accounting (v3.9.0) ----
+  // Replaces the inline request-id middleware: every response now also carries an
+  // `X-Request-Id` (client value preserved when sane), each request is counted
+  // into the Prometheus registry after it finishes, and a process-wide in-flight
+  // counter is maintained for graceful shutdown to drain.
+  // `/metrics` is excluded from its own metrics so scrapes never pollute the
+  // real-traffic percentiles.
+  app.use(createObservability({ skipPaths: ['/metrics'] }));
+
+  // ---- body parsing ----
+  // v3.5.0 — a room-music upload arrives as base64 JSON, which inflates the
+  // payload by 4/3, and `purpose:'music'` is allowed to be much larger than an
+  // image (`maxMusicUploadMb`). Without including it here a legitimate 15 MB
+  // track would be rejected by `express.json` with a 413 before the media route
+  // ever got to enforce the real, per-purpose limit.
+  const jsonLimitMb = Math.max(
+    DEFAULT_JSON_LIMIT_MB,
+    config.maxUploadMb + 2,
+    Math.ceil((config.maxMusicUploadMb * 4) / 3) + 2,
+  );
+  app.use(express.json({ limit: `${jsonLimitMb}mb` }));
+
+  // ---- uploaded files: read-only + immutable cache ----
+  if (deps.serveUploads !== false) {
+    app.use(
+      '/uploads',
+      express.static(config.uploadDir, {
+        fallthrough: true,
+        maxAge: '365d',
+        immutable: true,
+        etag: true,
+        setHeaders: (res) => {
+          res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+          res.setHeader('X-Content-Type-Options', 'nosniff');
+        },
+      }),
+    );
+    app.use('/uploads', (_req: Request, res: Response) => {
+      res.status(404).json({ error: { code: 'NOT_FOUND', message: 'Không tìm thấy tệp' } });
+    });
+  }
+
+  // ---- gift render assets (additive): full-screen gift videos + audio ------
+  // Served from `01-source/app/assets/gift-video/` (override with GIFT_ASSETS_DIR).
+  // The catalog advertises absolute URLs under /gift-assets/<file>; a missing
+  // file simply 404s and the app falls back to the CustomPainter puppet tier.
+  // Range requests are enabled by express.static, which video players need.
+  const giftAssetsDir = resolveGiftAssetsDir();
+  app.use(
+    '/gift-assets',
+    express.static(giftAssetsDir, {
+      fallthrough: true,
+      maxAge: '7d',
+      etag: true,
+      setHeaders: (res, filePath) => {
+        // Long-lived but not immutable: assets are replaced when the artist
+        // delivers a new cut under the same file name.
+        res.setHeader('Cache-Control', 'public, max-age=604800');
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        if (filePath.endsWith('.mp4')) res.setHeader('Content-Type', 'video/mp4');
+        else if (filePath.endsWith('.m4a')) res.setHeader('Content-Type', 'audio/mp4');
+      },
+    }),
+  );
+  app.use('/gift-assets', (_req: Request, res: Response) => {
+    res.status(404).json({ error: { code: 'NOT_FOUND', message: 'Không tìm thấy tệp quà' } });
+  });
+
+  // ---- response compression (gzip / brotli, node:zlib, no dependency) -----
+  // Mounted after CORS (so the preflight is never buffered) and before the
+  // static handlers, which are excluded by content type inside the middleware.
+  if (config.compressionEnabled) {
+    app.use(createCompression());
+  }
+
+  // ---- global rate limit ----
+  if (config.rateLimitRpm < 1_000_000) {
+    app.use('/api/', createGlobalRateLimit(config));
+  }
+
+  // ---- REST API ----
+  const routeDeps: RouteDeps = { db, config };
+  const api = express.Router();
+
+  // ---- read caches (v3.6 perf) -------------------------------------------
+  // These four paths are read by every client and change slowly: the catalog,
+  // the app config, and the discovery shelves. Caching the finished JSON here
+  // (rather than inside each service) keeps the services untouched and makes
+  // the invalidation namespace a single documented prefix (`social:*`).
+  //
+  // Mounted BEFORE the routers they cover, so the inner handler only runs on a
+  // miss. `perUser` is false everywhere here because all four payloads are
+  // viewer-independent — the per-viewer flags (`likedByMe`, `savedByMe`) live on
+  // the post feed, which is deliberately NOT cached.
+  api.use(
+    '/gifts/catalog',
+    cacheRoute({ key: cacheKeys.giftCatalog, ttlMs: cacheTtl.giftCatalog }),
+  );
+  api.use('/config', cacheRoute({ key: cacheKeys.config, ttlMs: cacheTtl.config }));
+  api.use(
+    '/social/discover',
+    cacheRoute({ key: cacheKeys.discover, ttlMs: cacheTtl.discover }),
+  );
+  api.use(
+    '/social/trending',
+    cacheRoute({ key: cacheKeys.trending, ttlMs: cacheTtl.trending }),
+  );
+  api.use(
+    '/social/trending-posts',
+    cacheRoute({ key: `${cacheKeys.trending}:posts`, ttlMs: cacheTtl.trending }),
+  );
+  api.use(
+    '/social/leaderboard',
+    cacheRoute({ key: cacheKeys.leaderboard, ttlMs: cacheTtl.leaderboard }),
+  );
+
+  // ---- per-account write limit (v3.6 perf) --------------------------------
+  // Only the endpoints a script would hammer. Reads are intentionally excluded:
+  // they come from the pooled DB and the caches above, and throttling them
+  // would punish a user scrolling a feed far more than an attacker.
+  const writeLimit = createWriteRateLimit(config);
+  // v5.1.0 — the public discovery grid is the one *read* that runs a ranked
+  // scan, so it gets its own per-IP bucket. Mounted before the router so it
+  // applies to the route itself and not to every `/feed` request.
+  api.use('/feed/community', createCommunityFeedRateLimit(config));
+  api.use('/rooms/:id/gifts', writeLimit);
+  api.use('/posts', writeLimit);
+  api.use('/stories', writeLimit);
+  api.use('/conversations', writeLimit);
+  api.use('/social/posts', writeLimit);
+
+  // ---- cache invalidation on successful writes (v3.6 perf) ---------------
+  // Mounted on the whole API router so no individual route has to remember it.
+  // Only 2xx responses clear anything; a rejected write leaves the caches warm.
+  api.use(cacheInvalidationMiddleware());
+
+  api.use(createSystemRouter(routeDeps));
+  api.use(createAuthRouter(routeDeps));
+  api.use(createAccountRouter(routeDeps));
+  api.use(createVipRouter(routeDeps));
+  api.use(createRtcRouter(routeDeps));
+  // Group routes mount BEFORE the DM router so `/conversations/groups` matches
+  // literally instead of being captured by `/conversations/:id`.
+  api.use(createDmGroupsRouter(routeDeps));
+  api.use(createDmRouter(routeDeps));
+  api.use(createLiveExtrasRouter(routeDeps));
+  api.use(createUsersRouter(routeDeps));
+  api.use(createRoomsRouter(routeDeps));
+  api.use(createSeatsRouter(routeDeps));
+  api.use(createGiftsRouter(routeDeps));
+  api.use(createStickersRouter(routeDeps));
+  api.use(createWalletRouter(routeDeps));
+  api.use(createMediaRouter(routeDeps));
+  api.use(createPostsRouter(routeDeps));
+  api.use(createInstagramRouter(routeDeps));
+  // v3.6.0 saved-post collections (`/saved/collections/*`): named shelves over
+  // the existing bookmark table. Auth-only; mounted next to instagram.ts, whose
+  // `/me/saved` remains the flat "everything I saved" list.
+  api.use(createSavedRouter(routeDeps));
+  // v3.5.0 community layer (`/social/*`): discovery, reactions, shares,
+  // leaderboard. Mounted after posts/instagram so it only owns its own paths.
+  api.use('/social', createSocialRouter(routeDeps));
+  api.use(createReportsRouter(routeDeps));
+  // Ledger routes mount BEFORE the admin router: that router applies
+  // `router.use('/admin', requireAdmin)`, which would short-circuit
+  // /admin/ledger/* with NOT_ADMIN before the super-admin guard could run.
+  api.use(createLedgerRouter(routeDeps));
+  api.use(createAdminRouter(routeDeps));
+  // Hidden insights mount last; every route is behind requireSuperAdmin.
+  api.use(createInsightsRouter(routeDeps));
+  // v6.0 Live Radio Social Super-App + Standalone Zero-Trust Admin Portal
+  api.use(createV6SuperAppRouter(routeDeps));
+  api.use(createAdminPortalRouter(routeDeps));
+  app.use('/api/v1', api);
+
+  // ---- ops endpoints: layered health + Prometheus metrics (v3.9.0) --------
+  //
+  // Mounted OUTSIDE `/api/v1` on purpose: orchestrator probes and a Prometheus
+  // scrape config point at `/health/*` and `/metrics`, and a scraper must not
+  // depend on the API version path. `GET /api/v1/health` keeps its old meaning
+  // (see routes/system.ts) so existing clients are unaffected.
+  //
+  // `/metrics` is OFF unless `METRICS_ENABLED=1`: the payload exposes internal
+  // route structure and traffic volume, so a deployment that forgets to opt in
+  // must not leak it. Health endpoints are always on (they reveal nothing beyond
+  // process state and are what an orchestrator needs).
+  const ops = express.Router();
+  ops.get('/health/live', (_req: Request, res: Response) => {
+    res.status(200).json(liveness());
+  });
+  ops.get('/health/ready', async (_req: Request, res: Response) => {
+    // A draining process is NOT ready, even while its DB is perfectly fine: that
+    // 503 is what removes this instance from the load balancer before the socket
+    // closes. `GET /health/ready` also reflects the boot state below.
+    if (isDraining() || !bootState.ready) {
+      res.status(503).json({
+        status: 'fail',
+        at: new Date().toISOString(),
+        checks: { draining: !isDraining(), booted: bootState.ready },
+        reason: isDraining() ? 'draining' : 'booting',
+      });
+      return;
+    }
+    const report = await readiness({
+      db: deps.db,
+      migrationsApplied: bootState.migrationsApplied,
+      seedCompleted: bootState.seedCompleted,
+    });
+    res.status(report.status === 'ok' ? 200 : 503).json(report);
+  });
+  ops.get('/health/deep', async (_req: Request, res: Response) => {
+    const report = await deepHealth({
+      db: deps.db,
+      migrationsApplied: bootState.migrationsApplied,
+      seedCompleted: bootState.seedCompleted,
+      dataDir: bootState.dataDir,
+      version: bootState.version,
+    });
+    res.status(healthHttpStatus(report)).json({ ...report, lifecycle: lifecycleSnapshot() });
+  });
+  if (metricsEnabled()) {
+    ops.get('/metrics', (_req: Request, res: Response) => {
+      res.setHeader('Content-Type', 'text/plain; version=0.0.4; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-store');
+      res.status(200).send(renderMetrics());
+    });
+  }
+  app.use(ops);
+
+  // ---- optional: serve the Flutter web build from the same origin ---------
+  // When `SERVE_WEB=true` (or a build/web folder is present) the API also hosts
+  // the web app. One public URL then serves UI + REST + WebSocket, which means
+  // no CORS, and the microphone works because the page is same-origin HTTPS.
+  const webDir = config.serveWebDir;
+  if (webDir && existsSync(path.join(webDir, 'index.html'))) {
+    app.use(
+      express.static(webDir, {
+        index: 'index.html',
+        fallthrough: true,
+        setHeaders: (res, filePath) => {
+          // Never cache the entry points; hash-named assets can be cached hard.
+          if (filePath.endsWith('index.html') || filePath.endsWith('flutter_bootstrap.js')) {
+            res.setHeader('Cache-Control', 'no-cache');
+          } else {
+            res.setHeader('Cache-Control', 'public, max-age=3600');
+          }
+        },
+      }),
+    );
+    // SPA fallback: unknown non-API paths return index.html.
+    // `/health/*` and `/metrics` are explicitly excluded: those must 404 (or be
+    // served by the ops router above) rather than returning an HTML app shell —
+    // a Prometheus scraper parsing `index.html` is a silent monitoring outage.
+    app.get(/^\/(?!api\/|uploads\/|socket\.io\/|rt\/|health\/|metrics$|metrics\/).*/, (_req: Request, res: Response) => {
+      res.setHeader('Cache-Control', 'no-cache');
+      res.sendFile(path.join(webDir, 'index.html'));
+    });
+    logger.info('web_app_served', { dir: webDir });
+  }
+
+  app.use(notFoundHandler);
+  app.use(errorHandler(config) as unknown as express.ErrorRequestHandler);
+  return app;
+}
+
+export interface Runtime {
+  app: Express;
+  server: HttpServer;
+  io: SocketServer;
+  db: Db;
+  config: Config;
+  /**
+   * Shut the runtime down.
+   *
+   * `opts.force` closes the DB even if it was already closed (used by a second
+   * signal); the default path is idempotent. `opts.drainTimeoutMs` shortens the
+   * in-flight drain for tests.
+   */
+  shutdown: (opts?: { drainTimeoutMs?: number; readinessDelayMs?: number; forceExitMs?: number }) => Promise<void>;
+  /** Boot facts, exposed so tests can assert readiness transitions. */
+  bootState: BootState;
+}
+
+export interface RuntimeOptions {
+  config?: Config;
+  db?: Db;
+  migrate?: boolean;
+  seed?: boolean;
+  /** Start background jobs (ledger reconciliation). Tests usually disable this. */
+  startJobs?: boolean;
+  /** Run the one-off ledger backfill at boot (default true). */
+  backfillLedger?: boolean;
+}
+
+/**
+ * Full runtime bootstrap: DB → migrations → seed → express → Socket.IO.
+ * Does NOT listen; callers (main.ts / tests) own the port.
+ */
+export async function createRuntime(options: RuntimeOptions = {}): Promise<Runtime> {
+  // Resolve the config HERE, not from the module-level singleton.
+  //
+  // `config.ts` exports `const config = loadConfig()` which freezes the
+  // environment at *import* time. That is fine for a long-running server, but it
+  // silently broke the test harness: any test file with a static import of a
+  // module that pulls in `config.ts` (e.g. `import { luckyRoll } from
+  // '../src/services/gifts.ts'`) evaluated the singleton before `before()` had a
+  // chance to set `SQLITE_PATH`, so the test runtime opened the REAL
+  // `data/dnk.db` and wrote its fixtures into the developer's database.
+  //
+  // Calling `loadConfig()` per runtime makes the resolution explicit: an
+  // explicitly passed config still wins, otherwise we read the current process
+  // environment. `loadConfig()` is idempotent and cheap.
+  const cfg = options.config ?? loadConfig();
+  const db = options.db ?? createDb(cfg);
+
+  // ---- boot facts for the health endpoints --------------------------------
+  // `ready` stays false until the seed + backfill below have finished, so a
+  // `/health/ready` probe during boot correctly answers 503.
+  const bootState: BootState = {
+    migrationsApplied: false,
+    seedCompleted: false,
+    ready: false,
+    dataDir: (() => {
+      // The directory whose free space matters: the SQLite file's folder when the
+      // driver is file-backed, otherwise the upload directory.
+      if (cfg.dbDriver === 'sqlite' && typeof cfg.sqlitePath === 'string' && cfg.sqlitePath.length > 0) {
+        return path.dirname(cfg.sqlitePath);
+      }
+      return cfg.uploadDir ?? null;
+    })(),
+    version: '1.0.0',
+  };
+
+  if (options.migrate !== false) {
+    const migration = await runMigrations(db);
+    logger.info('migrations_ready', { version: migration.version, alreadyApplied: migration.alreadyApplied, driver: db.driver });
+  }
+  // Either the migration just ran or the caller supplied an already-migrated DB.
+  bootState.migrationsApplied = true;
+  if (options.seed !== false) {
+    await runSeed(db, cfg);
+  }
+  bootState.seedCompleted = true;
+
+  // Ledger backfill MUST finish before any traffic can move money: it derives
+  // journal rows for pre-existing transactions, and running it concurrently
+  // with live topups/gifts would double-post them. No-op once populated.
+  if (options.backfillLedger !== false) {
+    try {
+      const backfill = await backfillLedger(db);
+      if (!backfill.skipped) logger.info('ledger_backfill_completed', { rows: backfill.inserted });
+    } catch (error) {
+      logger.error('ledger_backfill_failed', {
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+
+  const app = createApp({ db, config: cfg, bootState });
+  const server = createHttpServer(app);
+
+  // ---- HTTP keep-alive tuning (v3.6 perf) --------------------------------
+  // Node's defaults (5 s keep-alive, 60 s headers) force a new TCP+TLS handshake
+  // for almost every API call from a mobile client, which is several hundred ms
+  // of latency that has nothing to do with the query. A longer keep-alive lets
+  // one connection carry a burst of requests, and `requestTimeout` bounds a
+  // stuck request so a slow client cannot pin a socket forever.
+  server.keepAliveTimeout = cfg.keepAliveTimeoutMs;
+  server.headersTimeout = Math.max(cfg.headersTimeoutMs, cfg.keepAliveTimeoutMs + 1_000);
+  server.requestTimeout = 30_000;
+  // `maxRequestsPerSocket` is deliberately left unset: a long-lived socket
+  // serving a chatty client is cheaper than repeatedly reconnecting it.
+
+  const io = createIo(server, cfg);
+  registerRealtimeHandlers(io, { db, config: cfg });
+
+  // ---- background jobs (v3.9.0) -------------------------------------------
+  // Everything periodic goes through one scheduler so the rules that used to be
+  // copy-pasted per job (no self-overlap, per-run timeout, stable jitter, kill
+  // switch) exist exactly once. `NODE_ENV=test` and `JOBS_ENABLED=0` keep the
+  // whole registry idle.
+  if (options.startJobs !== false) {
+    registerJob({
+      name: 'ledger_audit',
+      intervalMs: LEDGER_AUDIT_INTERVAL_MS,
+      timeoutMs: 60_000,
+      run: () => runLedgerJobOnce(db),
+    });
+    registerJob({
+      name: 'room_reaper',
+      intervalMs: REAPER_INTERVAL_MS,
+      timeoutMs: 30_000,
+      run: async () => {
+        await sweepStaleRooms(db);
+      },
+    });
+    // Gift outbox reconciliation: republishes every gift whose money committed
+    // but whose event never reached the room. Bounded, idempotent, and it skips
+    // rows older than STALE_AFTER_MS — see jobs/giftOutbox.ts.
+    registerJob({
+      name: 'gift_outbox',
+      intervalMs: OUTBOX_INTERVAL_MS,
+      timeoutMs: 20_000,
+      run: async () => {
+        await reconcileGiftOutbox(db);
+      },
+    });
+    // v3.4.0 — the boot sweep is the important half: presence is in-memory, so a
+    // restart forgets every DJ and any room that was live when the process died
+    // would otherwise stay "live" forever.
+    try {
+      const reaped = await sweepStaleRooms(db);
+      if (reaped.length > 0) logger.info('room_reaper_boot_sweep', { count: reaped.length });
+    } catch (error) {
+      logger.warn('room_reaper_boot_sweep_failed', {
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+    startScheduler();
+  }
+
+  // Boot is complete: readiness can now answer 200.
+  bootState.ready = true;
+  markReady();
+  logger.info('boot_complete', { ready: true, driver: db.driver });
+
+  let shuttingDown = false;
+  const shutdown = async (
+    opts: { drainTimeoutMs?: number; readinessDelayMs?: number; forceExitMs?: number } = {},
+  ): Promise<void> => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    const result = await gracefulShutdown({
+      signal: 'runtime',
+      server,
+      drainTimeoutMs: opts.drainTimeoutMs,
+      // No load balancer to notify for an in-process shutdown.
+      readinessDelayMs: opts.readinessDelayMs ?? 0,
+      forceExitMs: opts.forceExitMs ?? 0,
+      steps: {
+        closeServer: () => undefined, // gracefulShutdown owns `server.close()`
+        closeIo: async () => {
+          stopRealtimeTickers();
+          await closeIo();
+        },
+        stopJobs: async () => {
+          stopScheduler();
+          stopLedgerJob();
+          stopRoomReaper();
+          await drainJobs(5_000);
+        },
+        closeDb: () => db.close(),
+        extra: [{ name: 'presence_dispose', run: () => presence.dispose() }],
+      },
+    });
+    if (!result.ok) {
+      logger.error('runtime_shutdown_incomplete', {
+        steps: result.steps,
+        remainingInflight: result.remainingInflight,
+      });
+    }
+  };
+
+  return { app, server, io, db, config: cfg, shutdown, bootState };
+}
+
+export { unauthorized, path };

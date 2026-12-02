@@ -1,0 +1,31 @@
+{
+  "name": "dnk-radio-backend",
+  "version": "5.0.0",
+  "private": true,
+  "type": "module",
+  "description": "DNK Radio — real-time live-audio social backend (REST + Socket.IO)",
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "scripts": {
+    "start": "node src/main.ts",
+    "dev": "node --watch src/main.ts",
+    "seed": "node src/db/seed-cli.ts",
+    "migrate": "node src/db/migrate-cli.ts",
+    "purge:demo": "node scripts/purge-demo-data.ts --apply",
+    "inspect:db": "node scripts/inspect-db.ts",
+    "test": "node --test --test-concurrency=1 test/*.test.ts",
+    "test:one": "node --test",
+    "loadtest": "node scripts/loadtest.mjs",
+    "perf": "node --test --test-concurrency=1 test/perf.test.ts"
+  },
+  "dependencies": {
+    "express": "^5.1.0",
+    "pg": "^8.13.1",
+    "socket.io": "^4.8.1",
+    "zod": "^4.1.12"
+  },
+  "devDependencies": {
+    "socket.io-client": "^4.8.1"
+  }
+}

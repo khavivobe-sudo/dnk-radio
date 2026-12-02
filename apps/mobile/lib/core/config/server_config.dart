@@ -1,0 +1,153 @@
+import '../storage/local_store.dart';
+import 'app_config.dart';
+
+/// Mutable, persisted server endpoints.
+///
+/// The build-time `--dart-define` values are only the *factory default*: this
+/// lets a tester point an already-installed APK at any backend (LAN IP, VPS,
+/// staging) from the login screen — no rebuild required. That is essential for
+/// the handover build, which is installed on devices that cannot reach
+/// `localhost`.
+class ServerConfig {
+  ServerConfig._();
+
+  static const _defaultApi = AppConfig.baseApiUrl;
+  static const _defaultWs = AppConfig.wsUrl;
+
+  static String _apiBase = _defaultApi;
+  static String _ws = _defaultWs;
+  static LocalStore? _store;
+
+  /// `true` when the build is meant to talk to the page's own origin — used for
+  /// the hosted web app, where one URL serves the UI + REST + WebSocket.
+  static bool get isSameOrigin =>
+      _apiBase.isEmpty || _apiBase == 'same-origin' || _ws == 'same-origin';
+
+  /// Origin of the page the app is running in (works on web; on a native build
+  /// `Uri.base` is a file:// URI, so we fall back to the configured default).
+  static String get _pageOrigin {
+    final base = Uri.base;
+    if (base.scheme == 'http' || base.scheme == 'https') return base.origin;
+    return 'http://localhost:8080';
+  }
+
+  /// REST base URL, e.g. `http://192.168.1.10:8080`.
+  static String get apiBaseUrl => isSameOrigin ? _pageOrigin : _apiBase;
+
+  /// Full Socket.IO URL, e.g. `ws://192.168.1.10:8080/rt`.
+  static String get wsUrl {
+    if (!isSameOrigin) return _ws;
+    final origin = _pageOrigin;
+    final scheme = origin.startsWith('https') ? 'wss' : 'ws';
+    final host = origin.replaceFirst(RegExp(r'^https?://'), '');
+    return '$scheme://$host/rt';
+  }
+
+  static bool get isDefault =>
+      _apiBase == _defaultApi && _ws == _defaultWs;
+
+  static String get defaultApiBaseUrl {
+    final uri = Uri.tryParse(_defaultApi);
+    if (uri == null) return _defaultApi;
+    return '${uri.host}${uri.hasPort ? ':${uri.port}' : ''}';
+  }
+
+  static Future<void> load(LocalStore store) async {
+    _store = store;
+    final savedApi = store.serverApiUrl;
+    final savedWs = store.serverWsUrl;
+    if (savedApi != null && savedApi.isNotEmpty) _apiBase = savedApi;
+    if (savedWs != null && savedWs.isNotEmpty) _ws = savedWs;
+  }
+
+  /// Applies and persists new endpoints. Returns an error message, or null.
+  static Future<String?> save({required String apiBaseUrl, required String wsUrl}) async {
+    final apiErr = _validateApi(apiBaseUrl);
+    if (apiErr != null) return apiErr;
+    final wsErr = _validateWs(wsUrl);
+    if (wsErr != null) return wsErr;
+
+    _apiBase = _normaliseApi(apiBaseUrl);
+    _ws = _normaliseWs(wsUrl);
+    await _store?.saveServerEndpoints(api: _apiBase, ws: _ws);
+    return null;
+  }
+
+  static Future<void> reset() async {
+    _apiBase = _defaultApi;
+    _ws = _defaultWs;
+    await _store?.saveServerEndpoints(api: _defaultApi, ws: _defaultWs);
+  }
+
+  /// Origin (`http(s)://host:port`) for the Socket.IO handshake.
+  static String get socketOrigin {
+    // NOTE: always parse the *resolved* `wsUrl`, never the raw `_ws` define —
+    // for same-origin web builds `_ws` is the literal sentinel "same-origin",
+    // which used to make the socket dial `ws://same-origin/` and fail with
+    // ERR_NAME_NOT_RESOLVED (no realtime at all on the hosted web build).
+    final uri = Uri.tryParse(wsUrl);
+    if (uri == null) return _apiBase;
+    final scheme = uri.scheme == 'wss' ? 'https' : 'http';
+    final port = uri.hasPort ? ':${uri.port}' : '';
+    return '$scheme://${uri.host}$port';
+  }
+
+  /// Socket.IO mount path (`/rt`).
+  static String get socketPath {
+    final uri = Uri.tryParse(wsUrl);
+    final path = uri?.path ?? '';
+    return path.isEmpty ? '/socket.io' : path;
+  }
+
+  // ------------------------------------------------------------------ helpers
+  static String _normaliseApi(String value) {
+    var v = value.trim();
+    if (v.isEmpty) return _defaultApi;
+    if (!v.startsWith('http://') && !v.startsWith('https://')) v = 'http://$v';
+    while (v.endsWith('/')) {
+      v = v.substring(0, v.length - 1);
+    }
+    return v;
+  }
+
+  static String _normaliseWs(String value) {
+    var v = value.trim();
+    if (v.isEmpty) return _defaultWs;
+    if (!v.startsWith('ws://') && !v.startsWith('wss://')) {
+      v = v.startsWith('https://') ? 'wss://${v.substring(8)}' : 'ws://${v.replaceFirst('http://', '')}';
+    }
+    while (v.endsWith('/')) {
+      v = v.substring(0, v.length - 1);
+    }
+    if (!v.endsWith('/rt')) v = '$v/rt';
+    return v;
+  }
+
+  static String? _validateApi(String value) {
+    final v = value.trim();
+    if (v.isEmpty) return 'Vui lòng nhập địa chỉ máy chủ (API).';
+    final withScheme = v.startsWith('http') ? v : 'http://$v';
+    final uri = Uri.tryParse(withScheme);
+    if (uri == null || uri.host.isEmpty) return 'Địa chỉ API không hợp lệ.';
+    return null;
+  }
+
+  static String? _validateWs(String value) {
+    final v = value.trim();
+    if (v.isEmpty) return null; // derived from API is fine
+    final withScheme = (v.startsWith('ws') || v.startsWith('http')) ? v : 'ws://$v';
+    final uri = Uri.tryParse(withScheme);
+    if (uri == null || uri.host.isEmpty) return 'Địa chỉ WebSocket không hợp lệ.';
+    return null;
+  }
+
+  /// Suggests the WS URL matching an API URL (`http://h:8080` → `ws://h:8080/rt`).
+  static String suggestWsFrom(String api) {
+    final v = _normaliseApi(api);
+    final uri = Uri.tryParse(v);
+    if (uri == null) return _defaultWs;
+    final scheme = uri.scheme == 'https' ? 'wss' : 'ws';
+    final port = uri.hasPort ? ':${uri.port}' : '';
+    return '$scheme://${uri.host}$port/rt';
+  }
+}
