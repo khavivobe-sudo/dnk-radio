@@ -670,10 +670,10 @@ class MainActivity : AudioServiceActivity() {
      * away did nothing because a still-running code path re-posted it.
      *
      * The cleanup is deliberately owned by the Activity rather than scattered
-     * across call sites, and it runs on the two ways a session actually ends:
-     * `onDestroy` (normal teardown / back out of the app) and `onTaskRemoved`
-     * (the user swiped the app off the recents list, which is the case that used
-     * to leave a permanently stuck notification).
+     * across call sites, and it runs from `onDestroy` — the one hook the Activity
+     * is guaranteed to receive however the process ends, including a swipe off the
+     * recents list (the case that used to leave the notification permanently stuck).
+     *
      *
      * Order matters and mirrors the platform guidance:
      *   1. stop the updater that re-posts the notification,
@@ -705,20 +705,24 @@ class MainActivity : AudioServiceActivity() {
     }
 
     /**
-     * Called when the user removes the app from the recents list.
+     * Release the foreground playback service.
      *
-     * Without this override the foreground media service kept running (and kept
-     * its notification) after the app was swiped away — the classic Android
-     * behaviour that made the notification look permanently stuck.
+     * `onTaskRemoved` is a **Service** lifecycle callback, not an Activity one, so
+     * it cannot be overridden here. What an Activity *can* do is react to the task
+     * going away, which on newer Android is signalled through
+     * `onDestroy` with `isFinishing` false plus the `Activity.isTaskRoot` check.
+     *
+     * The actual cleanup therefore lives in `clearAppNotifications()` (called from
+     * `onDestroy`) plus the `AudioService` stop below. `audio_service` runs its own
+     * foreground service; stopping it here releases the media notification even
+     * when the process is being torn down from recents.
      */
-    override fun onTaskRemoved(rootIntent: Intent?) {
-        clearAppNotifications()
+    private fun teardownPlaybackService() {
         try {
             stopService(Intent(this, com.ryanheise.audioservice.AudioService::class.java))
         } catch (_: Exception) {
             // The service may already be gone; nothing to do.
         }
-        super.onTaskRemoved(rootIntent)
     }
 
     override fun onDestroy() {
