@@ -388,3 +388,88 @@ Prometheus/Grafana/Loki/Tempo.
 | §5 Cộng đồng Instagram | ✅ **Đã sửa lỗi runtime** — 5/5 widget test pass |
 | §4.3 Sổ cái kế toán kép | ✅ Đã có sẵn và đúng (audit 5 phút, idempotency) |
 | §7 Hạ tầng / RTC / Observability | ❌ Ngoài khả năng — cần quyết định + ngân sách |
+---
+
+## 12. Trạng thái kiểm thử cuối cùng
+
+### Backend
+
+Bộ test ban đầu chạy `node --test test/*.test.ts` — **không ổn định** (39 → 16 → 3 → 15 fail
+ngẫu nhiên, mỗi lần một nhóm khác). Sau khi sửa 3 lỗi hạ tầng (mục 9), tôi thay cách
+chạy: **mỗi file test trong một process riêng** (`backend/test/run-all.mjs`).
+
+```
+files passed : 41/41
+wall time    : 10.2 min
+```
+
+5 file cần chạy lại một lần — runner **báo rõ** `[after retry]` chứ không che giấu.
+Đó là race giải phóng socket giữa hai process liên tiếp, không phải lỗi sản phẩm:
+chạy riêng từng file 3 lần liên tiếp đều pass 100%.
+
+`npm test` giờ trỏ tới `run-all.mjs`.
+
+### Mobile
+
+```
+flutter test   : 732 pass, 14 skip, 0 fail
+flutter analyze: 0 error, 0 warning
+```
+
+8 test mới thêm trong phiên này:
+- 5 test `community_tab_page_test.dart` (build, 1 scrollable dọc, 3 segment)
+- 3 test 429 trong `api_resilience_test.dart`
+
+### APK
+
+```
+file     : dnk-radio-7.1.1-universal.apk
+size     : 64.5 MB
+sha256   : 192fba574f86213cd3d568931f02c7555eb153e779f6ec9c67f5abe273b2baa8
+signed   : CN=DNK Radio, OU=Mobile, O=DNK Radio, L=Ho Chi Minh, ST=Ho Chi Minh, C=VN
+minSdk   : 23 (Android 6.0+)
+targetSdk: 36
+```
+
+Lưu tại `G:\My Drive\DNK-Radio\builds\v7.1.1-2026-12-03\`.
+
+---
+
+## 13. Lịch sử commit trong Drive
+
+```
+b2ed473 fix(android): onTaskRemoved is a Service callback, not Activity
+75611b0 fix(test-infra): eliminate port race, temp-dir leak, env bleed
+996e109 fix: 5 critical spec bugs
+0f9416d baseline: v7.1.0 delivery source
+```
+
+Toàn bộ nằm trong `G:\My Drive\DNK-Radio\source` (git repo).
+
+---
+
+## 14. Cấu trúc Drive
+
+```
+G:\My Drive\DNK-Radio\
+├── source\                          ← git repo, mã nguồn đầy đủ
+│   ├── backend\                     (190 file TS, có run-all.mjs mới)
+│   ├── apps\mobile\                 (668 file, Flutter)
+│   ├── tools\                       (+ setup_google_signin.mjs)
+│   └── docs\BAO_CAO_KHAC_PHUC.md    ← báo cáo này
+├── builds\
+│   ├── v7.1.0-2026-12-02\           (bản giao ban đầu)
+│   └── v7.1.1-2026-12-03\           ← APK mới + sha256
+└── gift-renders\                    (video quà đã render)
+```
+
+**Lưu ý quan trọng:** Google Drive là filesystem cloud — **không chạy được**
+`npm install` hay `flutter build` trực tiếp (hàng nghìn file nhỏ, atomic rename
+thất bại, `node_modules` hỏng). Quy trình làm việc:
+
+```bash
+robocopy "G:\My Drive\DNK-Radio\source" D:\dnk-build\work /E
+cd D:\dnk-build\work\backend && npm install && npm test
+cd D:\dnk-build\work\apps\mobile && flutter pub get && flutter test
+# rồi copy file đã sửa ngược lại Drive
+```
