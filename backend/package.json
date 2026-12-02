@@ -14,7 +14,7 @@
     "migrate": "node src/db/migrate-cli.ts",
     "purge:demo": "node scripts/purge-demo-data.ts --apply",
     "inspect:db": "node scripts/inspect-db.ts",
-    "test": "node --test --test-concurrency=1 test/*.test.ts",
+    "test": "node test/run-all.mjs",
     "test:one": "node --test",
     "loadtest": "node scripts/loadtest.mjs",
     "perf": "node --test --test-concurrency=1 test/perf.test.ts"

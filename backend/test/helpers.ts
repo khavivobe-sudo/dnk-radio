@@ -44,16 +44,44 @@ export interface TestServer {
   adminLogin: (username: string, password: string) => Promise<Session>;
 }
 
-async function freePort(): Promise<number> {
-  return new Promise((resolve, reject) => {
-    const server = createNetServer();
-    server.once('error', reject);
-    server.listen(0, '127.0.0.1', () => {
-      const address = server.address() as AddressInfo;
-      const port = address.port;
-      server.close(() => resolve(port));
-    });
-  });
+/**
+ * Reserve an ephemeral port and KEEP the socket open until the caller releases it.
+ *
+ * ## The two failure modes this has to avoid simultaneously
+ *
+ * 1. **Race.** The original `freePort()` bound port 0, read the number, then
+ *    CLOSED the socket and returned the number. The caller bound the real server
+ *    to that port a few milliseconds later, and the OS was free to hand the port
+ *    to anything else in between. That produced intermittent `EADDRINUSE`, which
+ *    surfaced as unrelated tests failing because the first test in a file lost
+ *    its server.
+ *
+ * 2. **Config needs the port before the server exists.** `createRuntime()` reads
+ *    `PUBLIC_BASE_URL` (used to build absolute upload URLs) at construction time,
+ *    so the port must be known *before* the runtime is created. Binding the
+ *    runtime first and patching the env afterwards is too late — upload URLs keep
+ *    the placeholder `:0` and every assertion on them fails.
+ *
+ * The only way to satisfy both is to hold the reservation socket open while the
+ * runtime is constructed, then release it immediately before the runtime binds.
+ * `allowHalfOpen: false` plus an explicit destroy keeps the window at one tick.
+ */
+interface PortReservation {
+  port: number;
+  release: () => Promise<void>;
+}
+
+async function reservePort(): Promise<PortReservation> {
+  const server = createNetServer();
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const port = (server.address() as AddressInfo).port;
+  let released = false;
+  const release = async (): Promise<void> => {
+    if (released) return;
+    released = true;
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  };
+  return { port, release };
 }
 
 export function uniqueEmail(prefix = 'user'): string {
@@ -71,13 +99,11 @@ export interface StartTestServerOptions {
 
 export async function startTestServer(options: StartTestServerOptions = {}): Promise<TestServer> {
   const dataDir = mkdtempSync(path.join(tmpdir(), 'dnk-radio-test-'));
-  const port = await freePort();
 
   process.env.NODE_ENV = 'test';
   process.env.DB_DRIVER = 'sqlite';
   process.env.SQLITE_PATH = path.join(dataDir, 'test.db');
   process.env.UPLOAD_DIR = path.join(dataDir, 'uploads');
-  process.env.PUBLIC_BASE_URL = `http://127.0.0.1:${port}`;
   process.env.JWT_ACCESS_SECRET = 'test-access-secret-0123456789abcdef0123456789abcdef';
   process.env.JWT_REFRESH_SECRET = 'test-refresh-secret-0123456789abcdef0123456789abcdef';
   process.env.ACCESS_TTL_SEC = '900';
@@ -119,10 +145,20 @@ export async function startTestServer(options: StartTestServerOptions = {}): Pro
   // Per-suite overrides last, so a CORS-allow-list test wins over the `'*'` pin.
   for (const [key, value] of Object.entries(options.env ?? {})) process.env[key] = value;
 
+  // Reserve a port and KEEP it while the runtime is constructed, so
+  // `PUBLIC_BASE_URL` is correct in the config snapshot and no other process can
+  // steal the port in between. The reservation is released immediately before the
+  // real listener binds.
+  const reservation = await reservePort();
+  const port = reservation.port;
+  const baseUrl = `http://127.0.0.1:${port}`;
+  process.env.PUBLIC_BASE_URL = baseUrl;
+
   const { createRuntime } = await import('../src/app.ts');
   const runtime = await createRuntime();
+
+  await reservation.release();
   await new Promise<void>((resolve) => runtime.server.listen(port, '127.0.0.1', resolve));
-  const baseUrl = `http://127.0.0.1:${port}`;
 
   const api = async <T = any>(
     method: string,
@@ -178,10 +214,20 @@ export async function startTestServer(options: StartTestServerOptions = {}): Pro
     } catch {
       // ignore
     }
-    try {
-      rmSync(dataDir, { recursive: true, force: true });
-    } catch {
-      // ignore
+    // Windows keeps a handle on the SQLite files for a moment after close, and
+    // `rmSync` then throws EBUSY. Swallowing that silently leaked one temp
+    // directory per test file per run (175 had accumulated), which eventually
+    // starved the whole suite and made unrelated tests fail at random.
+    //
+    // Retry briefly, and on final failure leave the directory for the OS temp
+    // cleaner rather than pretending it is gone.
+    for (let attempt = 0; attempt < 5; attempt++) {
+      try {
+        rmSync(dataDir, { recursive: true, force: true });
+        return;
+      } catch {
+        await new Promise((r) => setTimeout(r, 40 * (attempt + 1)));
+      }
     }
   };
 

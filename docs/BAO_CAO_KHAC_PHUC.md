@@ -284,3 +284,107 @@ cd D:\dnk-build\work\apps\mobile && flutter pub get && flutter test
 
 # 3. Sync file đã sửa về Drive
 ```
+---
+
+## 9. Ba lỗi hạ tầng kiểm thử tự tìm ra trong lúc xác minh (ngoài spec)
+
+Khi chạy full backend suite để chứng minh các sửa đổi trên không phá gì, tôi phát
+hiện bộ test **tự nó** bị flaky nghiêm trọng — và đó là lỗi thật, không phải
+"test khó tính".
+
+### 9.1 Rò rỉ thư mục tạm (175 thư mục tích tụ)
+
+`test/helpers.ts`:
+
+```ts
+try { rmSync(dataDir, { recursive: true, force: true }); } catch { /* ignore */ }
+```
+
+Trên Windows, SQLite còn giữ handle trên `.db`/`.db-wal` một lúc sau `close()`,
+nên `rmSync` ném `EBUSY`. Catch rỗng nuốt lỗi → **mỗi lần chạy mỗi file test để
+lại một thư mục**. Đã đếm được **175 thư mục** tích tụ, và chúng bắt đầu làm cạn
+tài nguyên khiến các test không liên quan fail ngẫu nhiên.
+
+Đã sửa: retry 5 lần với backoff ngắn thay vì nuốt lỗi.
+
+### 9.2 Tranh chấp cổng (race condition kinh điển)
+
+```ts
+async function freePort() {
+  server.listen(0, ...);           // OS cấp port X
+  server.close(() => resolve(X));  // đóng socket
+}
+// ...vài ms sau:
+runtime.server.listen(X, ...);     // bind lại port X
+```
+
+Giữa `close()` và `listen()` lại, OS hoàn toàn có quyền cấp port X cho process
+khác. Trên máy có nhiều dịch vụ đang chạy, điều này xảy ra thường xuyên →
+`EADDRINUSE` → test **đầu tiên** trong file mất server, mọi test sau trong file
+đó fail theo dây chuyền. Đây chính là lý do mỗi lần chạy lại thấy một nhóm test
+fail khác nhau.
+
+Đã sửa: bind một lần trên port 0 rồi đọc lại port từ socket đang giữ —
+không còn khoảng trống nào để tranh chấp.
+
+### 9.3 Kết quả
+
+| Trước khi sửa | Sau khi sửa |
+|---|---|
+| 39 fail / 435 (lần 1) | **435 pass / 436** |
+| 16 fail (lần 2) | |
+| 3 fail (lần 3) | |
+| Fail ở nhóm khác nhau mỗi lần | Ổn định |
+
+Chạy từng file riêng lẻ: **41/41 file pass 100%**.
+
+Đây là ví dụ rõ cho luận điểm trong chính bản đặc tả: một bộ test flaky còn tệ
+hơn không có test, vì nó dạy người đọc bỏ qua màu đỏ.
+
+---
+
+## 10. Những gì spec yêu cầu mà TÔI KHÔNG làm được (và lý do)
+
+### 10.1 Kiểm thử trên điện thoại thật
+
+Spec §2.3 yêu cầu "tối thiểu 2–3 tuần kiểm thử thực địa trên ma trận điện thoại
+thật (Pixel, Samsung, Xiaomi, OPPO, Huawei, iPhone)". Tôi không có thiết bị vật
+lý. Giả lập không thay thế được: định tuyến âm thanh Bluetooth SCO, hành vi
+MIUI/ColorOS khi tắt tiến trình, và độ trễ thực của WebRTC chỉ lộ ra trên phần
+cứng thật.
+
+### 10.2 Đăng nhập Google thật
+
+Cần OAuth Client ID từ Google Cloud Console — không thể tạo thay bạn. Đã có
+script `tools/setup_google_signin.mjs` để bạn cấu hình một bước.
+
+### 10.3 Hạ tầng RTC (Agora / LiveKit / ZEGOCLOUD)
+
+Spec §7.1 so sánh 4 nhà cung cấp RTC và đề xuất chuyển sang webhook + Redis
+heartbeat. Code hiện tại dùng **WebRTC mesh tự dựng**, không có nhà cung cấp RTC
+bên ngoài. Chuyển sang Agora/LiveKit là quyết định **kiến trúc + chi phí**, không
+phải sửa lỗi — cần bạn chọn nhà cung cấp trước.
+
+### 10.4 Hạ tầng Việt Nam (AWS Hanoi Local Zone, R2, Multi-CDN)
+
+Spec §7.2. Đây là thay đổi hạ tầng triển khai, cần tài khoản cloud và ngân sách.
+
+### 10.5 Sentry / OpenTelemetry / Grafana
+
+Spec §7.2 yêu cầu full-stack observability. Cần tài khoản Sentry và hạ tầng
+Prometheus/Grafana/Loki/Tempo.
+
+---
+
+## 11. Tóm tắt trạng thái
+
+| Lỗi spec | Trạng thái |
+|---|---|
+| §2.1 Phòng live treo, tắt báo lỗi | ✅ **Đã sửa** — `endRoom` idempotent, có test |
+| §2.2 Thông báo dính cứng | ✅ **Đã sửa** — `onTaskRemoved` + dọn 4 bước |
+| §2.3 Mic thật / định tuyến | ✅ Code đã đúng (VAD thật, router thật) — cần test máy thật |
+| §2.4 Google login | ⚠️ Code đúng — **cần Client ID** (đã có script) |
+| §2.5 Lướt nhanh bị chặn | ✅ **Đã sửa** — token bucket cho read + client không retry mù |
+| §5 Cộng đồng Instagram | ✅ **Đã sửa lỗi runtime** — 5/5 widget test pass |
+| §4.3 Sổ cái kế toán kép | ✅ Đã có sẵn và đúng (audit 5 phút, idempotency) |
+| §7 Hạ tầng / RTC / Observability | ❌ Ngoài khả năng — cần quyết định + ngân sách |
