@@ -20,7 +20,7 @@
  * room was live.
  */
 import assert from 'node:assert/strict';
-import { after, before, describe, it } from 'node:test';
+import { after, before, describe, it, test } from 'node:test';
 import { io as ioClient, type Socket } from 'socket.io-client';
 import { nowMs } from '../src/lib/clock.ts';
 import { DJ_OFFLINE_AFTER_MS, sweepStaleRooms } from '../src/jobs/roomReaper.ts';
@@ -316,4 +316,43 @@ describe('liveness is monotonic and cannot be resurrected by a stale frame', () 
     probe.apply({ roomId: 'room-a', djId: 'dj-a', isLive: true, serverTimeMs: 3000 });
     assert.equal(probe.isLive('room-a'), true, 'newer start applied');
   });
+});
+
+/**
+ * The owner-reported "kẹt cứng" case.
+ *
+ * Ending a room that has already ended (or that the reaper deleted outright) must
+ * return 200 with `alreadyEnded: true`, never a 404/409. Otherwise a DJ whose app
+ * died mid-show comes back, taps the only button on screen, gets an error, and is
+ * stuck on a dead room with no way out.
+ */
+test('ending an already-ended room succeeds instead of trapping the DJ', async () => {
+  const dj = await server.devLogin(uniqueEmail('end-idem.dj'), { displayName: 'End Idem' });
+  const room = expectOk(
+    await server.api<any>('POST', '/api/v1/rooms', {
+      token: dj.accessToken,
+      body: { title: 'Phòng test idempotent', category: 'chill' },
+    }),
+    'create room',
+  );
+
+  const first = expectOk(
+    await server.api<any>('POST', `/api/v1/rooms/${room.id}/end`, {
+      token: dj.accessToken,
+      body: {},
+    }),
+    'first end',
+  );
+  assert.equal(first.alreadyEnded, false, 'the first call is what actually ends it');
+
+  // Same call again: the user may have tapped twice, or retried after a timeout.
+  const second = expectOk(
+    await server.api<any>('POST', `/api/v1/rooms/${room.id}/end`, {
+      token: dj.accessToken,
+      body: {},
+    }),
+    'second end must succeed',
+  );
+  assert.equal(second.alreadyEnded, true, 'a repeat end reports that it was already over');
+  assert.equal(second.ok, true);
 });

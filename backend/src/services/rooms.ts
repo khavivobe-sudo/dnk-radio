@@ -737,12 +737,48 @@ export async function leaveRoom(db: Db, user: UserRow, roomId: string): Promise<
   return { ok: true };
 }
 
-export async function endRoom(db: Db, user: UserRow, roomId: string, reason?: string): Promise<{ ok: true }> {
-  const row = await getRoomRowOrThrow(db, roomId);
+/**
+ * "Kết thúc live" — idempotent by contract.
+ *
+ * ## Why this must never fail
+ *
+ * The owner's report was: leave a live room, tap "Kết thúc", get an error, and
+ * the screen stays stuck. The cause was the ghost-room lifecycle itself:
+ *
+ *   1. the DJ's app died (battery, process kill, tunnel), so `POST /end` never ran;
+ *   2. the reaper or the heartbeat sweeper ended the room server-side;
+ *   3. the DJ reopens the app and taps "Kết thúc" on a room that is already gone.
+ *
+ * Step 3 used to throw `404 Không tìm thấy phòng` (row deleted) or `409 room ended`
+ * (row still there). Both are *correct about state* and completely wrong about the
+ * user's intent: the user asked for the room to stop, and it is stopped. Refusing
+ * the call leaves them trapped on a dead screen with no way out.
+ *
+ * So the contract is: **ending an already-ended (or already-deleted) room is a
+ * success**, and the response carries `alreadyEnded: true` so the client can tell
+ * the two cases apart if it ever needs to.
+ *
+ * Authorisation is still enforced when the row exists: only the DJ may end their
+ * own room. A deleted row has nobody to impersonate, so there is nothing to
+ * protect, and returning success leaks nothing (the caller already had the id).
+ */
+export async function endRoom(
+  db: Db,
+  user: UserRow,
+  roomId: string,
+  reason?: string,
+): Promise<{ ok: true; alreadyEnded: boolean }> {
+  const row = await findRoom(db, roomId);
+
+  // Room is already gone: the caller's intent is satisfied. Nothing to authorise
+  // against, nothing to emit.
+  if (!row) return { ok: true, alreadyEnded: true };
+
   if (row.dj_id !== user.id) throw forbidden('Chỉ DJ của phòng mới có thể kết thúc phòng');
-  if (row.status !== 'live') return { ok: true };
+  if (row.status !== 'live') return { ok: true, alreadyEnded: true };
+
   await endRoomInternal(db, row, 'dj_ended', false, reason);
-  return { ok: true };
+  return { ok: true, alreadyEnded: false };
 }
 
 /** Admin "Force stop stream" — immediate, idempotent, warns the DJ. */

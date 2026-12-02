@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:dnk_radio/core/api/api_config.dart';
+import 'package:dnk_radio/core/api/api_client.dart';
 import 'package:dnk_radio/core/api/api_exception.dart';
 import 'package:dnk_radio/core/api/api_metrics.dart';
 import 'package:dnk_radio/core/api/circuit_breaker.dart';
@@ -39,13 +40,51 @@ void main() {
 
     test('retries the transient statuses', () {
       final policy = RetryPolicy.idempotent;
-      for (final status in <int>[408, 429, 500, 501, 502, 503, 504]) {
+      // 429 is deliberately NOT in this list. A rate-limit rejection is only
+      // retryable when the server told us how long to wait; blind retries against
+      // a limiter are what turned "lướt nhanh bị chặn" into a self-inflicted
+      // lockout (each rejected read immediately retried and spent another token).
+      // See the dedicated 429 tests below.
+      for (final status in <int>[408, 500, 501, 502, 503, 504]) {
         expect(
           policy.classifyError(ApiException.fromHttp(status, '')),
           RetryDecision.retry,
           reason: '$status should be retryable',
         );
       }
+    });
+
+    test('429 without a Retry-After hint is final, not retried', () {
+      // No hint means the server is not telling us when its bucket refills.
+      // Guessing would deepen the hole.
+      final policy = RetryPolicy.idempotent;
+      expect(
+        policy.classifyError(ApiException.fromHttp(429, '')),
+        RetryDecision.noRetry,
+        reason: 'a bare 429 is a stop signal',
+      );
+    });
+
+    test('429 with a Retry-After hint IS retried, and honours the hint', () {
+      final policy = RetryPolicy.idempotent;
+      final error = ApiException.fromHttp(429, '')
+        ..retryAfter = const Duration(seconds: 7);
+      expect(policy.classifyError(error), RetryDecision.retry);
+      // The server's hint wins over the exponential estimate.
+      expect(
+        policy.delayFor(0, retryAfter: error.retryAfter),
+        const Duration(seconds: 7),
+        reason: 'the server knows when its bucket refills; we are guessing',
+      );
+    });
+
+    test('429 does not count as a server-health failure', () {
+      // "The server is up and pacing you" is the opposite of unhealthy. Counting
+      // it tripped the circuit breaker and took the app offline for the device.
+      expect(
+        ApiClient.isServerHealthFailureForTest(ApiException.fromHttp(429, '')),
+        isFalse,
+      );
     });
 
     test('does NOT retry the final client statuses', () {

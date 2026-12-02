@@ -288,12 +288,25 @@ class ApiClient {
     }
   }
 
+  /// Test seam for the circuit-breaker classification rule.
+  ///
+  /// Exposed because the rule itself is the bug surface: a 429 counted as a
+  /// health failure took the whole app offline on a device that merely scrolled
+  /// fast, and a regression there is invisible until a real user hits it.
+  @visibleForTesting
+  static bool isServerHealthFailureForTest(ApiException error) =>
+      _isServerHealthFailure(error);
+
   /// True for failures that indicate the *server* is unhealthy.
   static bool _isServerHealthFailure(ApiException error) {
     if (error.isNetwork) return true;
     final status = error.statusCode;
     if (status == 0) return true; // non-HTTP failure: treat as transport
-    return status >= 500 || status == 408 || status == 429;
+    // 429 is NOT a health failure. It means "the server is up and is pacing you",
+    // which is the opposite of unhealthy. Counting it here let a burst of feed
+    // reads trip the circuit breaker and take the whole app offline for everyone
+    // on that device — the rate limiter punished the user twice.
+    return status >= 500 || status == 408;
   }
 
   /// Collapses concrete resource ids into `:id` so metrics bucket by *route*

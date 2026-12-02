@@ -2,6 +2,7 @@
 import type { NextFunction, Request, Response } from 'express';
 import type { Config } from '../config.ts';
 import { RateLimiter } from '../lib/rateLimit.ts';
+import { TokenBucketLimiter } from '../lib/tokenBucket.ts';
 import { rateLimited } from '../lib/errors.ts';
 import { clientIp, currentUserOrNull } from '../lib/http.ts';
 import { decodeTokenUnsafe } from '../lib/jwt.ts';
@@ -42,12 +43,16 @@ function writeBucketKey(req: Request): string {
 }
 
 export function createGlobalRateLimit(config: Config) {
-  const limiter = new RateLimiter(config.rateLimitRpm, 60_000);
+  const readCapacity = Math.max(60, config.rateLimitRpm);
+  const readLimiter = new TokenBucketLimiter(readCapacity, readCapacity / 60);
+  const writeLimiter = new RateLimiter(config.rateLimitRpm, 60_000);
   return (req: Request, res: Response, next: NextFunction): void => {
     // Key authenticated traffic per account so 50–100+ Vietnamese users sharing
     // one café Wi-Fi, university dorm, or 4G CGNAT IP never lock each other out.
-    const result = limiter.check(`${writeBucketKey(req)}:${req.method}`);
-    res.setHeader('X-RateLimit-Limit', String(config.rateLimitRpm));
+    const key = writeBucketKey(req);
+    const isRead = req.method === 'GET' || req.method === 'HEAD';
+    const result = isRead ? readLimiter.check(key) : writeLimiter.check(`${key}:${req.method}`);
+    res.setHeader('X-RateLimit-Limit', String(isRead ? readCapacity : config.rateLimitRpm));
     res.setHeader('X-RateLimit-Remaining', String(result.remaining));
     if (!result.allowed) {
       res.setHeader('Retry-After', String(result.retryAfterSec));

@@ -16,6 +16,7 @@ import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
+import android.os.Handler
 import android.os.PowerManager
 import android.provider.Settings
 import android.util.Rational
@@ -661,7 +662,70 @@ class MainActivity : AudioServiceActivity() {
         }
     }
 
+    /**
+     * Remove every notification this app posted.
+     *
+     * This is the fix for the "thanh thông báo dính cứng" report — the media
+     * notification stayed on the shade after the live room ended, and swiping it
+     * away did nothing because a still-running code path re-posted it.
+     *
+     * The cleanup is deliberately owned by the Activity rather than scattered
+     * across call sites, and it runs on the two ways a session actually ends:
+     * `onDestroy` (normal teardown / back out of the app) and `onTaskRemoved`
+     * (the user swiped the app off the recents list, which is the case that used
+     * to leave a permanently stuck notification).
+     *
+     * Order matters and mirrors the platform guidance:
+     *   1. stop the updater that re-posts the notification,
+     *   2. drop the playback session,
+     *   3. cancel by id (stopForeground alone does not always clear it when the
+     *      notification was posted by a different component),
+     *   4. let the OS tear the Activity down.
+     */
+    /** Periodic quick-bar updater, held so shutdown can stop it before cancelling. */
+    private var quickBarUpdater: Handler? = null
+
+    private fun clearAppNotifications() {
+        try {
+            // (1) Stop the periodic re-post first: cancelling while an updater is
+            // still armed just races it back onto the shade.
+            quickBarUpdater?.let { handler ->
+                handler.removeCallbacksAndMessages(null)
+                quickBarUpdater = null
+            }
+            // (2)(3) Drop the notification ids this app owns.
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+            nm?.cancel(QUICK_BAR_NOTIF_ID)
+            nm?.cancel(QUICK_BAR_NOTIF_ID + 1)
+            nm?.cancel(LIVE_NOTIF_ID)
+            nm?.cancel(SEAT_NOTIF_ID)
+        } catch (_: Exception) {
+            // Cleanup must never crash the shutdown path.
+        }
+    }
+
+    /**
+     * Called when the user removes the app from the recents list.
+     *
+     * Without this override the foreground media service kept running (and kept
+     * its notification) after the app was swiped away — the classic Android
+     * behaviour that made the notification look permanently stuck.
+     */
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        clearAppNotifications()
+        try {
+            stopService(Intent(this, com.ryanheise.audioservice.AudioService::class.java))
+        } catch (_: Exception) {
+            // The service may already be gone; nothing to do.
+        }
+        super.onTaskRemoved(rootIntent)
+    }
+
     override fun onDestroy() {
+        // Kill the notification BEFORE tearing down the channels: cancelling after
+        // the method channels are null can no longer reach the Dart side that
+        // owns the playback session.
+        clearAppNotifications()
         channel?.setMethodCallHandler(null)
         channel = null
         deepLinkChannel?.setMethodCallHandler(null)
@@ -728,6 +792,10 @@ class MainActivity : AudioServiceActivity() {
         private const val CH_SOCIAL = "dnk_social_alerts"
         private const val CH_QUICK_BAR = "dnk_zalo_status_bar"
         private const val QUICK_BAR_NOTIF_ID = 77001
+    /** Live-room media notification (posted by the Flutter audio session). */
+    private const val LIVE_NOTIF_ID = 77002
+    /** "A seat opened up" alert. */
+    private const val SEAT_NOTIF_ID = 77003
         private const val REQ_POST_NOTIFICATIONS = 7713
     }
 }

@@ -60,6 +60,8 @@ class RetryPolicy {
   /// Injectable RNG so tests are deterministic.
   final math.Random? random;
 
+
+
   /// No retries at all — used for non-idempotent calls and for the token-refresh
   /// path (which must never be retried from here; it has its own single-flight).
   static const RetryPolicy none = RetryPolicy(maxAttempts: 1);
@@ -112,7 +114,17 @@ class RetryPolicy {
 
     final status = error.statusCode;
     if (status == 0) return RetryDecision.noRetry; // non-HTTP failure
-    if (status == 408 || status == 429) return RetryDecision.retry;
+    // 429 is retryable ONLY when the server told us how long to wait. Without a
+    // `Retry-After` we would be guessing, and blind retries against a rate limiter
+    // are how "lướt nhanh bị chặn" used to turn into a self-inflicted lockout:
+    // each rejected read immediately retried, spent another token, and pushed the
+    // recovery further away. A 429 with no hint is a stop signal, not a hiccup.
+    if (status == 429) {
+      final hint = error.retryAfter;
+      if (hint == null || hint <= Duration.zero) return RetryDecision.noRetry;
+      return RetryDecision.retry;
+    }
+    if (status == 408) return RetryDecision.retry;
     if (status >= 500 && status <= 504) {
       if (status == 503 && !retryOn503) return RetryDecision.noRetry;
       return RetryDecision.retry;
