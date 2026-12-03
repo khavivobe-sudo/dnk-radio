@@ -65,7 +65,11 @@ export function createSecurityHeaders(options: SecurityHeaderOptions) {
     "style-src 'self' 'unsafe-inline'",
     "img-src 'self' data: blob: https:",
     "media-src 'self' data: blob: https:",
-    "font-src 'self' data:",
+    // fonts.gstatic.com: Flutter's CanvasKit renderer loads the Roboto fallback
+    // face from there for text it cannot measure with a bundled font. Blocking it
+    // does not fail the boot, but every glyph falls back and Vietnamese diacritics
+    // render as boxes — a correctness bug that looks like a font bug.
+    "font-src 'self' data: https://fonts.gstatic.com",
     "connect-src 'self' ws: wss: https://www.gstatic.com",
     // Web Workers: CanvasKit spawns one for the offscreen render path. Without
     // worker-src/blob: it fails only on browsers that take that path, which is

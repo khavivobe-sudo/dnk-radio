@@ -49463,7 +49463,7 @@ $S:4}
 A.bQl.prototype={
 $1(a){var s=A.fW().b
 s=s==null?null:s.canvasKitBaseUrl
-return(s==null?"https://www.gstatic.com/flutter-canvaskit/cf636b1dfb818dd6a3ff16e390e93b1a036969c8/":s)+a},
+return(s==null?"canvaskit/":s)+a},
 $S:54}
 A.ac5.prototype={
 gL(a){var s=this.a
