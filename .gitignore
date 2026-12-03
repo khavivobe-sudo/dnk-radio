@@ -6,7 +6,6 @@ build/
 .idea/
 releases/*.zip
 releases/*.apk
-gift-assets/*.mp4
 apps/mobile/build/
 apps/mobile/.dart_tool/
 __pycache__/
@@ -29,3 +28,10 @@ tools/node_modules/
 # Published Flutter web bundle, committed so Docker builds have it.
 !web-dist/
 !web-dist/**
+
+# Gift MP4s are COMMITTED, not ignored: the server serves them from the image
+# at /gift-assets, and both `railway up` and a GitHub-triggered build produce
+# their build context from git. Ignoring them shipped an image with an empty
+# gift shelf while every other endpoint worked, which is a nasty way to fail.
+!gift-assets/
+!gift-assets/*.mp4
