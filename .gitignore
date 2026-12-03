@@ -17,3 +17,4 @@ apps/mobile/android/local.properties
 releases/qa-server.log
 backend/data/
 out/
+tools/node_modules/
