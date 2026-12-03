@@ -130,11 +130,14 @@ export async function connect(cdpBase, tabHint = '') {
         const b = e.getBoundingClientRect();
         return b.width > 20 && b.height > 6 && !e.disabled && e.type !== 'hidden';
       });
+      // Match on any of placeholder/name/id/aria-label, and use `includes` on the
+      // id too — GitHub's repo-name field is `repository-name-input`, so an exact
+      // comparison against "repository-name" misses it.
       const el = want
         ? els.find((e) =>
             (e.placeholder || '').toLowerCase().includes(want) ||
             (e.name || '').toLowerCase().includes(want) ||
-            (e.id || '').toLowerCase() === want ||
+            (e.id || '').toLowerCase().includes(want) ||
             (e.getAttribute('aria-label') || '').toLowerCase().includes(want))
         : els[0];
       if (!el) return 'not-found';
