@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:ui' show PlatformDispatcher;
 
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/semantics.dart';
 import 'package:flutter/services.dart';
@@ -27,6 +28,23 @@ import 'app.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+
+  // Bootstrap watchdog.
+  //
+  // Every await in `main()` happens BEFORE `runApp`, so any one of them hanging
+  // means no frame is ever scheduled: the splash spins, no exception is thrown, and
+  // the server sees a healthy app that nobody can open. That is exactly what a
+  // platform-channel call did on web (`setPreferredOrientations` never completes
+  // there), and it cost an afternoon to find because nothing logged anything.
+  //
+  // This timer converts "hang forever" into "slow start": after 12 s the splash is
+  // replaced by a readable failure screen instead of an endless spinner.
+  bool bootstrapDone = false;
+  Timer(const Duration(seconds: 12), () {
+    if (bootstrapDone) return;
+    debugPrint('DNK/BOOT-TIMEOUT bootstrap exceeded 12s without reaching runApp');
+    runApp(const _BootstrapTimeoutPane());
+  });
 
   // Error reporting is installed FIRST: a failure during bootstrap is exactly the
   // kind of bug that otherwise leaves no trace.
@@ -66,10 +84,23 @@ Future<void> main() async {
   }
 
   // Portrait-only: the live room and lobby are designed for a phone in hand.
-  await SystemChrome.setPreferredOrientations(const [
+  //
+  // MUST NOT be awaited on web. `SystemChrome.setPreferredOrientations` is a
+  // platform-channel call; on the web engine there is no orientation module and the
+  // returned future never completes. Because every call here runs BEFORE `runApp`,
+  // awaiting it left the app stuck on the splash screen forever — the Dart isolate
+  // was alive (it had already fetched /api/v1/config) but `runApp` was never
+  // reached, so no frame was ever scheduled and no exception was ever thrown.
+  //
+  // That is the worst possible failure shape: nothing in the console, nothing in
+  // the server logs, just a spinner. Fire-and-forget on web, await on native.
+  final orientation = SystemChrome.setPreferredOrientations(const [
     DeviceOrientation.portraitUp,
     DeviceOrientation.portraitDown,
   ]);
+  if (!kIsWeb) {
+    await orientation;
+  }
 
   SystemChrome.setSystemUIOverlayStyle(
     const SystemUiOverlayStyle(
@@ -159,6 +190,7 @@ Future<void> main() async {
     unawaited(ErrorReporter.instance.flush());
   }
 
+  bootstrapDone = true;
   runApp(
     DnkRadioApp(
       services: services,
@@ -203,6 +235,49 @@ class _SafeErrorPane extends StatelessWidget {
               ),
             ),
           ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Shown when bootstrap exceeds its deadline.
+///
+/// Deliberately dependency-free: it must render even when the thing that hung was
+/// the storage layer, the network stack or a platform channel.
+class _BootstrapTimeoutPane extends StatelessWidget {
+  const _BootstrapTimeoutPane();
+
+  @override
+  Widget build(BuildContext context) {
+    return MaterialApp(
+      debugShowCheckedModeBanner: false,
+      home: Scaffold(
+        backgroundColor: const Color(0xFF08060A),
+        body: Center(
+          child: Padding(
+            padding: const EdgeInsets.all(28),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: const [
+                Text(
+                  'Không khởi động được',
+                  style: TextStyle(
+                    color: Color(0xFFF0CE8E),
+                    fontSize: 20,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                SizedBox(height: 12),
+                Text(
+                  'Ứng dụng mất quá lâu để khởi động. '
+                  'Hãy kiểm tra kết nối mạng rồi tải lại trang.',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(color: Color(0xFF8B7E99), fontSize: 13, height: 1.5),
+                ),
+              ],
+            ),
+          ),
         ),
       ),
     );
