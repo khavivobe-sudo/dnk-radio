@@ -149,3 +149,40 @@ Muốn chạy tiếp:
 | Sentry / Grafana | Cần tài khoản dịch vụ |
 
 Chi tiết ở `docs/BAO_CAO_KHAC_PHUC.md` mục 10.
+
+---
+
+## Quan trọng — APK phải trỏ đúng server
+
+APK được build với URL server nhúng sẵn lúc compile:
+
+```powershell
+flutter build apk --release \
+  --dart-define=BASE_API_URL=https://dnk-api-production.up.railway.app \
+  --dart-define=WS_URL=wss://dnk-api-production.up.railway.app/rt
+```
+
+**Nếu quên hai `--dart-define` này**, APK sẽ dùng mặc định `http://localhost:8080`
+— nghĩa là app tìm server trên chính điện thoại, và luôn báo "không kết nối được".
+Đây chính là lỗi ở bản APK đầu tiên của bản giao này.
+
+Kiểm tra APK có đúng URL hay không:
+
+```powershell
+# mở APK, tìm libapp.so, đọc chuỗi ASCII
+# PHẢI thấy railway.app
+```
+
+### Đổi server không cần build lại
+
+App có sẵn cài đặt server ẩn: **giữ ngón tay 2.5 giây vào dòng số version**
+ở màn hình đăng nhập. Nhập URL mới, lưu lại, không cần cài lại APK.
+
+Hữu ích khi:
+- Chuyển từ Railway sang VPS riêng
+- Test trên máy chủ LAN
+- Railway hết credit, dựng server khác
+
+Cài đặt được lưu vào storage — **lần sau build lại APK vẫn giữ URL cũ đã lưu**
+trên máy đó. Nếu app vẫn báo lỗi sau khi cài APK mới, mở cài đặt server này ra
+kiểm tra.
