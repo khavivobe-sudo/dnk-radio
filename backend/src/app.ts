@@ -206,6 +206,23 @@ export function createApp(deps: CreateAppDeps): Express {
     Math.ceil((config.maxMusicUploadMb * 4) / 3) + 2,
   );
   app.use(express.json({ limit: `${jsonLimitMb}mb` }));
+  // ---- response compression (gzip / brotli, node:zlib, no dependency) -----
+  // Mounted right after CORS so it wraps EVERY response that follows, including
+  // the static handlers further down.
+  //
+  // This placement is load-bearing. It used to sit below `express.static(...)` for
+  // the web build, which meant the Flutter bundles were served raw: main.dart.js
+  // went out as 6 MB and canvaskit.wasm as 7 MB, uncompressed. On a Vietnamese
+  // mobile connection that is a multi-minute splash screen that never finishes
+  // loading — the app looks hung while the server is perfectly healthy.
+  //
+  // skipPaths inside the middleware still exclude /uploads, /gift-assets and
+  // /api/v1/media (video, already-compressed media), so moving it up does not pay
+  // a compression cost for the gift MP4s.
+  if (config.compressionEnabled) {
+    app.use(createCompression());
+  }
+
 
   // ---- uploaded files: read-only + immutable cache ----
   if (deps.serveUploads !== false) {
@@ -253,12 +270,6 @@ export function createApp(deps: CreateAppDeps): Express {
     res.status(404).json({ error: { code: 'NOT_FOUND', message: 'Không tìm thấy tệp quà' } });
   });
 
-  // ---- response compression (gzip / brotli, node:zlib, no dependency) -----
-  // Mounted after CORS (so the preflight is never buffered) and before the
-  // static handlers, which are excluded by content type inside the middleware.
-  if (config.compressionEnabled) {
-    app.use(createCompression());
-  }
 
   // ---- global rate limit ----
   if (config.rateLimitRpm < 1_000_000) {
