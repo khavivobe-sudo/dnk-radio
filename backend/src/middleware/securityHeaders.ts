@@ -70,7 +70,12 @@ export function createSecurityHeaders(options: SecurityHeaderOptions) {
     // does not fail the boot, but every glyph falls back and Vietnamese diacritics
     // render as boxes — a correctness bug that looks like a font bug.
     "font-src 'self' data: https://fonts.gstatic.com",
-    "connect-src 'self' ws: wss: https://www.gstatic.com",
+    // connect-src must include the font host: Flutter's web engine loads the
+    // Roboto fallback with `fetch()` (to measure text before rendering), not with
+    // a CSS @font-face request. `font-src` alone does not cover it, and the console
+    // error reads "Failed to complete HTTP request... TypeError: Failed to fetch",
+    // which looks like the network is down rather than a policy block.
+    "connect-src 'self' ws: wss: https://www.gstatic.com https://fonts.gstatic.com",
     // Web Workers: CanvasKit spawns one for the offscreen render path. Without
     // worker-src/blob: it fails only on browsers that take that path, which is
     // exactly the kind of platform-specific hang that never reproduces locally.
