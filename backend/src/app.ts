@@ -21,6 +21,7 @@ import { cacheRoute } from './middleware/cache.ts';
 import { cacheInvalidationMiddleware } from './middleware/cacheInvalidation.ts';
 import { cacheKeys, cacheTtl } from './lib/cache.ts';
 import { errorHandler, notFoundHandler } from './middleware/errorHandler.ts';
+import { createSecurityHeaders } from './middleware/securityHeaders.ts';
 import { createIo, closeIo } from './realtime/io.ts';
 import { registerRealtimeHandlers, stopRealtimeTickers } from './realtime/handlers.ts';
 import { presence } from './realtime/presence.ts';
@@ -122,6 +123,17 @@ export function createApp(deps: CreateAppDeps): Express {
   app.disable('x-powered-by');
   app.set('trust proxy', config.trustProxy);
   app.set('query parser', 'simple');
+
+  // ---- security headers ---------------------------------------------------
+  // Mounted FIRST, before CORS and before any handler that could throw: a
+  // response produced by an error path must still carry these headers, otherwise
+  // an error page becomes the one response a browser will happily frame.
+  app.use(
+    createSecurityHeaders({
+      isProd: config.isProd,
+      corsOrigin: config.corsOrigin,
+    }),
+  );
 
   // ---- CORS ----
   //

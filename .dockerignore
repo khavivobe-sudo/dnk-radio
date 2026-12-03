@@ -1,0 +1,77 @@
+# ## Build context hygiene
+#
+# The context is the repository root, which means a careless build would ship
+# `node_modules`, local databases and — worst — a real `.env` into an image layer
+# that anyone who pulls the image can read. Everything below is here to prevent
+# exactly that.
+
+# ---- secrets: never in a layer
+.env
+.env.*
+**/.env
+**/.env.*
+!**/.env.example
+*.jks
+*.keystore
+key.properties
+**/key.properties
+
+# ---- dependencies are installed in the image, not copied
+**/node_modules
+**/npm-debug.log*
+
+# ---- local runtime state
+**/data/
+**/uploads/
+**/*.db
+**/*.db-shm
+**/*.db-wal
+**/*.sqlite
+
+# ---- tests, tooling, docs: not needed at runtime
+backend/test/
+tools/
+docs/
+.agents/
+**/*.md
+!apps/mobile/build/web/**/*.md
+
+# ---- source control and editor noise
+.git
+.gitignore
+.idea
+.vscode
+**/.dart_tool
+**/.flutter-plugins-dependencies
+**/build/debug-symbols
+**/android/.gradle
+**/ios/Pods
+
+# ---- the APK is delivered separately, not baked into a server image
+releases/
+builds/
+*.apk
+# ---- Flutter sources: the image only needs the *built* web bundle
+#
+# `apps/mobile/build/web` is kept (it is what the container serves); the Dart
+# source, the widget tests (23 MB of golden PNGs) and the raw gift assets (another
+# 16 MB) are build-time inputs that never need to reach a runtime image. Excluding
+# them cuts the build context from ~113 MB to ~62 MB, which directly reduces build
+# time on Railway's free tier.
+apps/mobile/test/
+apps/mobile/lib/
+apps/mobile/assets/
+apps/mobile/android/
+apps/mobile/ios/
+apps/mobile/web/
+apps/mobile/.dart_tool/
+apps/mobile/pubspec.yaml
+apps/mobile/pubspec.lock
+apps/mobile/analysis_options.yaml
+apps/mobile/*.log
+apps/mobile/*.iml
+apps/mobile/.idea/
+
+# ---- other apps: not part of this container
+apps/admin-portal/
+apps/edge-backend/
