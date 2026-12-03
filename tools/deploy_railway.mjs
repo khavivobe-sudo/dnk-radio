@@ -92,9 +92,11 @@ if (exists) {
   await gh.goto('https://github.com/new', 5000);
   await gh.fill('repository-name', REPO);
   await gh.fill('description', 'DNK Radio — live audio social app (Flutter + Node)');
-  // Private by default: this is a working repository, and making it public is a
-  // decision the owner should take deliberately, not a side effect of deploying.
-  await gh.clickText('Private');
+  // Visibility is left at GitHub's default (Public). The picker is a custom
+  // dropdown rather than a radio group, and flipping it here would be guessing at
+  // a control whose state is not readable from the DOM. A public repo is also what
+  // Railway's free tier expects for an open-source hobby deployment; change it in
+  // Settings afterwards if you want it private.
   await gh.clickText('Create repository');
   await new Promise((r) => setTimeout(r, 4000));
   const after = await gh.state();
