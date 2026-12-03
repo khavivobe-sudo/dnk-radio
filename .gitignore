@@ -18,3 +18,10 @@ releases/qa-server.log
 backend/data/
 out/
 tools/node_modules/
+
+# The Flutter web bundle IS committed: Railway's build context is produced from
+# git, and the Dockerfile COPYs apps/mobile/build/web into the image. Ignoring it
+# makes `railway up` and a GitHub-triggered build fail with
+# "COPY ... not found". Everything else under build/ stays ignored.
+!apps/mobile/build/web/
+!apps/mobile/build/web/**
