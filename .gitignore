@@ -25,3 +25,7 @@ tools/node_modules/
 # "COPY ... not found". Everything else under build/ stays ignored.
 !apps/mobile/build/web/
 !apps/mobile/build/web/**
+
+# Published Flutter web bundle, committed so Docker builds have it.
+!web-dist/
+!web-dist/**

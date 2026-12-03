@@ -36,7 +36,12 @@ COPY backend/src ./src
 # ---- static assets served by the app
 # The Flutter web build is produced by `flutter build web` (see docs/DEPLOY_PUBLIC.md).
 # When it is absent the COPY is a no-op and the container serves API only.
-COPY apps/mobile/build/web ./web
+# Web bundle. It lives at /web-dist rather than under apps/mobile/build/,
+# because .gitignore ignores apps/mobile/build/ as a whole and a `!` exception
+# cannot re-include a path whose parent directory is excluded. Build contexts
+# are produced from git, so a COPY from the ignored path fails with not-found
+# no matter what the exception says. A top-level directory is visible to both.
+COPY web-dist ./web
 COPY gift-assets ./gift-assets
 
 # ---- unprivileged runtime

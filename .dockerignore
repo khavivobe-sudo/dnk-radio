@@ -75,3 +75,7 @@ apps/mobile/.idea/
 # ---- other apps: not part of this container
 apps/admin-portal/
 apps/edge-backend/
+
+# ---- published web bundle (must reach the image)
+!web-dist/
+!web-dist/**
