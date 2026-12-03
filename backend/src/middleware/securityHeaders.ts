@@ -43,14 +43,34 @@ export function createSecurityHeaders(options: SecurityHeaderOptions) {
   //    gift video player both create blob URLs.
   //  * `connect-src` must include ws:/wss: because Socket.IO upgrades to a
   //    WebSocket on the same origin.
+  // CanvasKit: Flutter's web renderer is a WASM module with a JS loader. The
+  // release build fetches it from `https://www.gstatic.com/flutter-canvaskit/<hash>/`
+  // unless the app pins a local copy. A strict `script-src 'self'` blocks that
+  // import and the app dies on the splash screen with
+  // `Failed to fetch dynamically imported module` — a blank-looking hang that
+  // reports nothing useful in the UI.
+  //
+  // Two narrow allowances rather than loosening the whole policy:
+  //   * `script-src`  — the loader is an ES module import.
+  //   * `connect-src` — the .wasm binary is fetched separately.
+  // `wasm-unsafe-eval` is what permits compiling the module at all; without it
+  // WebAssembly instantiation is refused regardless of where the bytes came from.
+  //
+  // The bundle also ships canvaskit under /canvaskit/ (same origin), so both paths
+  // work. Keep the gstatic allowance: it is the documented default and removing it
+  // would break the app again the moment the local copy is not copied.
   const csp = [
     "default-src 'self'",
-    `script-src 'self' 'wasm-unsafe-eval'${isProd ? '' : " 'unsafe-eval'"}`,
+    `script-src 'self' 'wasm-unsafe-eval' https://www.gstatic.com${isProd ? '' : " 'unsafe-eval'"}`,
     "style-src 'self' 'unsafe-inline'",
     "img-src 'self' data: blob: https:",
     "media-src 'self' data: blob: https:",
     "font-src 'self' data:",
-    "connect-src 'self' ws: wss: https:",
+    "connect-src 'self' ws: wss: https://www.gstatic.com",
+    // Web Workers: CanvasKit spawns one for the offscreen render path. Without
+    // worker-src/blob: it fails only on browsers that take that path, which is
+    // exactly the kind of platform-specific hang that never reproduces locally.
+    "worker-src 'self' blob:",
     // No object/embed: the app never uses Flash/Java applets and an attacker who
     // can inject one should not be able to load it.
     "object-src 'none'",
