@@ -67,6 +67,10 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--preview", action="store_true")
     p.add_argument("--out", default=None)
     p.add_argument("--scale", type=int, default=50, help="render %% of size")
+    p.add_argument(
+        "--crf", type=int, default=20,
+        help="x264 quality; raise it (24-26) when a dense scene misses the MB ceiling",
+    )
     p.add_argument("--no-comp", action="store_true", help="disable the compositor (alpha diagnostics)")
     p.add_argument("--no-studio", action="store_true", help="skip the emissive studio rig")
     p.add_argument("--no-volume", action="store_true", help="skip the scattering volume")
@@ -860,6 +864,59 @@ def build_lantern() -> None:
 
 BUILDERS = {"cau_vong_sao": build_celestial, "den_long": build_lantern}
 
+# Extra scenes live in their own module so this script stays readable; they are
+# registered here so `--gift hoa_anh_dao` resolves to a real builder instead of
+# silently falling back to another gift's scene (see `resolve_builder`).
+try:
+    import importlib.util
+    import os as _os
+
+    _scenes_path = _os.path.join(_os.path.dirname(_os.path.abspath(__file__)), "gift_scenes.py")
+    _spec = importlib.util.spec_from_file_location("gift_scenes", _scenes_path)
+    gift_scenes = importlib.util.module_from_spec(_spec)
+    _spec.loader.exec_module(gift_scenes)
+
+    BUILDERS.update(
+        gift_scenes.register(
+            principled=principled,
+            glass=glass,
+            bevel=bevel,
+            add_area_light=add_area_light,
+            add_camera=add_camera,
+            add_refraction_backdrop=add_refraction_backdrop,
+            add_volume=add_volume,
+            ARGS=ARGS,
+        )
+    )
+    print(f"SCENES registered={sorted(BUILDERS)}")
+except Exception as _scenes_error:  # noqa: BLE001 — a missing extra scene must not block the built-ins
+    print(f"SCENES extra module unavailable: {_scenes_error}")
+
+
+def resolve_builder(gift: str):
+    """Pick the scene builder for a gift code — and refuse to guess.
+
+    The first version of this script fell back to `build_celestial` for any
+    unknown code. That is worse than a crash: a batch loop named
+    `hoa_anh_dao`, `phao_dang` and `hoahong` and silently rendered **the same
+    crystal spire three times**, producing byte-identical frames under three
+    different filenames. Nothing in the logs objected, and the files passed every
+    size, frame-count and colour check — only hashing two supposedly different
+    gifts exposed it.
+
+    So an unknown code is now a hard error that lists the codes that do exist.
+    """
+    if gift in BUILDERS:
+        return BUILDERS[gift]
+    known = ", ".join(sorted(BUILDERS))
+    raise SystemExit(
+        f"render_dnk_gift: no scene builder for gift '{gift}'.\n"
+        f"Built so far: {known}.\n"
+        f"Add a `build_<name>()` and register it in BUILDERS before rendering — "
+        f"falling back to another gift's scene produces identical frames under a "
+        f"wrong filename."
+    )
+
 
 # ---------------------------------------------------------------------------
 # Animation — a slow dolly and parallax, never a spin-and-pose
@@ -1199,7 +1256,7 @@ def encode_alpha_separated(frames_dir: str, gift: str) -> list[str]:
             "-map", "[out]",
             "-c:v", "libx264",
             "-preset", "slow",
-            "-crf", "20",
+            "-crf", str(ARGS.crf),
             "-pix_fmt", "yuv420p",
             "-movflags", "+faststart",
             "-an",
@@ -1260,7 +1317,7 @@ def verify_alpha_separated(paths: list[str]) -> None:
 
 
 if __name__ == "__main__":
-    BUILDERS.get(ARGS.gift, build_celestial)()
+    resolve_builder(ARGS.gift)()
     animate()
     if ARGS.preview:
         out = render_preview_with_check()
