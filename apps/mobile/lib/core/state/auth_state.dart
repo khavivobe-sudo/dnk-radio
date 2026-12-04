@@ -255,10 +255,29 @@ class AuthState extends ChangeNotifier {
     required String password,
   }) async {
     await _run(() async {
-      final res = await api.loginWithPassword(
-        identifier: identifier.trim(),
-        password: password,
-      );
+      // Drop any leftover expired tokens before starting a fresh sign-in.
+      api.clearSession();
+      final cleanId = identifier.trim();
+      AuthResult res;
+      try {
+        res = await api.loginWithPassword(
+          identifier: cleanId,
+          password: password,
+        );
+      } on ApiException catch (e) {
+        // Common mobile/web copy-paste pitfall: trailing space or newline in
+        // the password. Try exact first so intentional spaces keep working, and
+        // only fall back to trimmed when the server rejects the exact string.
+        final trimmed = password.trim();
+        if (e.isUnauthorized && trimmed.isNotEmpty && trimmed != password) {
+          res = await api.loginWithPassword(
+            identifier: cleanId,
+            password: trimmed,
+          );
+        } else {
+          rethrow;
+        }
+      }
       if (res.requires2fa) {
         final challengeId = (res.challengeId ?? '').trim();
         if (challengeId.isEmpty) {

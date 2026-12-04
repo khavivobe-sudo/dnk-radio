@@ -13,8 +13,8 @@ class AppConfig {
   const AppConfig._();
 
   static const String appName = 'DNK Radio';
-  static const String version = '7.2.0';
-  static const String buildNumber = '73';
+  static const String version = '7.2.1';
+  static const String buildNumber = '74';
 
   /// True when `--dart-define=BASE_API_URL=...` was explicitly supplied at build time.
   static const bool hasExplicitBaseApiUrl = bool.hasEnvironment('BASE_API_URL');
