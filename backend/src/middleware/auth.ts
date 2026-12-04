@@ -64,13 +64,21 @@ export async function loadUserForToken(db: Db, token: string): Promise<{ user: U
   // It rejects only when a family row exists AND is explicitly revoked.
   const sid = typeof claims.sid === 'string' && claims.sid.length > 0 ? claims.sid : null;
   if (sid) {
-    const family = await db.one<{ revoked: number | boolean | null }>(
-      `SELECT MAX(CASE WHEN revoked = 1 THEN 1 ELSE 0 END) AS revoked
+    // Rotating a refresh token (`refreshSession`) marks the *previous* row in
+    // this family `revoked = 1` and inserts a fresh `revoked = 0` row with the
+    // SAME `family_id`. A session family is therefore revoked only when it has
+    // at least one row AND zero active (`revoked = 0`) rows left — never via
+    // `MAX(revoked)`, which falsely killed every session after its first refresh!
+    const family = await db.one<{ total: number | string | null; active: number | string | null }>(
+      `SELECT COUNT(*) AS total,
+              COALESCE(SUM(CASE WHEN revoked = 0 THEN 1 ELSE 0 END), 0) AS active
          FROM refresh_tokens
         WHERE user_id = ? AND family_id = ?`,
       [user.id, sid],
     );
-    if (family && (family.revoked === 1 || family.revoked === true)) {
+    const total = Number(family?.total ?? 0);
+    const active = Number(family?.active ?? 0);
+    if (total > 0 && active === 0) {
       throw unauthorized('Phiên đăng nhập đã kết thúc. Vui lòng đăng nhập lại.');
     }
   }

@@ -308,11 +308,31 @@ test('invalid JSON body is rejected as VALIDATION_ERROR', async () => {
   expectError(res, 400, 'VALIDATION_ERROR', 'invalid json');
 });
 
-test('session: refresh endpoint returns new access token', async () => {
+test('session: refresh endpoint returns new access token that remains valid until logout', async () => {
   const session = await server.devLogin(uniqueEmail('session'));
   const res = await server.api<Session>('POST', '/api/v1/auth/refresh', {
     body: { refreshToken: session.refreshToken },
   });
   const body = expectOk(res, 'session refresh');
   assert.equal(typeof body.accessToken, 'string');
+
+  // Regression guard: rotating a refresh token marks the previous row revoked=1
+  // in the same family_id; the freshly minted access token MUST stay accepted!
+  const meAfterRefresh = await server.api<{ id: string }>('GET', '/api/v1/auth/me', {
+    token: body.accessToken,
+  });
+  assert.equal(meAfterRefresh.status, 200, `refreshed access token rejected: ${meAfterRefresh.text}`);
+
+  // Once the user logs out (revoking all rows in the family), the token MUST be rejected.
+  expectOk(
+    await server.api('POST', '/api/v1/auth/logout', {
+      token: body.accessToken,
+      body: { refreshToken: body.refreshToken },
+    }),
+    'logout after refresh',
+  );
+  const meAfterLogout = await server.api('GET', '/api/v1/auth/me', {
+    token: body.accessToken,
+  });
+  assert.equal(meAfterLogout.status, 401);
 });
