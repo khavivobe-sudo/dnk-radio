@@ -25,7 +25,8 @@ export function createSystemRouter(deps: RouteDeps): Router {
   router.get(
     '/config',
     h(async (_req, res) => {
-      res.json(await getAppConfig(deps.db));
+      const appConfig = await getAppConfig(deps.db);
+      res.json({ ...appConfig, demoTopupEnabled: deps.config.enableDemoTopup });
     }),
   );
 

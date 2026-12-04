@@ -643,32 +643,47 @@ export async function postReactions(
 }
 
 /**
- * Recompute `posts.reaction_counts` + `posts.like_count` from
- * `post_reactions`. `post_likes` is kept as a mirror so `PostDto.likedByMe`
- * (read by every legacy surface) stays truthful: a user has a `post_likes` row
- * exactly while they hold any reaction on that post.
+ * Copy any legacy `post_likes` rows for `postId` into `post_reactions` inside
+ * the active transaction so unified tallies never lose pre-existing likes.
  */
-async function syncReactionTally(db: Db, postId: string): Promise<ReactionCounts> {
-  const rows = await db.all<{ type: string; user_id: string; created_at: number }>(
-    'SELECT type, user_id, created_at FROM post_reactions WHERE post_id = ?',
+async function backfillPostLikesInTx(tx: Db, postId: string): Promise<void> {
+  if (tx.driver === 'postgres') {
+    await tx.run(
+      `INSERT INTO post_reactions (post_id, user_id, type, created_at)
+       SELECT post_id, user_id, 'like', created_at
+         FROM post_likes
+        WHERE post_id = ?
+       ON CONFLICT (post_id, user_id) DO NOTHING`,
+      [postId],
+    );
+  } else {
+    await tx.run(
+      `INSERT OR IGNORE INTO post_reactions (post_id, user_id, type, created_at)
+       SELECT post_id, user_id, 'like', created_at
+         FROM post_likes
+        WHERE post_id = ?`,
+      [postId],
+    );
+  }
+}
+
+/**
+ * Recompute `posts.reaction_counts` + `posts.like_count` from `post_reactions`
+ * strictly inside the caller's write transaction so concurrent reactions never
+ * race and `post_likes` is never wiped.
+ */
+async function syncReactionTallyTx(tx: Db, postId: string): Promise<ReactionCounts> {
+  const rows = await tx.all<{ type: string }>(
+    'SELECT type FROM post_reactions WHERE post_id = ?',
     [postId],
   );
   const counts = countsFromRows(rows);
   const total = Object.values(counts).reduce((sum, n) => sum + n, 0);
-  await db.tx(async (tx) => {
-    await tx.run('UPDATE posts SET reaction_counts = ?, like_count = ? WHERE id = ?', [
-      JSON.stringify(counts),
-      total,
-      postId,
-    ]);
-    await tx.run('DELETE FROM post_likes WHERE post_id = ?', [postId]);
-    for (const row of rows) {
-      await tx.run(
-        'INSERT INTO post_likes (post_id, user_id, created_at) VALUES (?, ?, ?) ON CONFLICT (post_id, user_id) DO NOTHING',
-        [postId, row.user_id, row.created_at],
-      );
-    }
-  });
+  await tx.run('UPDATE posts SET reaction_counts = ?, like_count = ? WHERE id = ?', [
+    JSON.stringify(counts),
+    total,
+    postId,
+  ]);
   return counts;
 }
 
@@ -676,7 +691,9 @@ async function syncReactionTally(db: Db, postId: string): Promise<ReactionCounts
  * `POST /social/posts/:id/reaction` — set/replace my reaction.
  *
  * Switching `like → love` is an UPDATE (one row per user), so the tally can
- * never double count; it is recomputed from scratch afterwards.
+ * never double count; `post_reactions`, `post_likes`, `posts.reaction_counts`,
+ * and `posts.like_count` are kept strictly in sync inside a single immediate
+ * transaction.
  */
 export async function reactToPost(
   db: Db,
@@ -688,19 +705,34 @@ export async function reactToPost(
     throw badRequest(`Cảm xúc phải là một trong: ${REACTION_TYPES.join(', ')}`);
   }
   const post = await loadPostRowForReaction(db, postId);
+  const now = nowMs();
 
-  const existing = await db.one<{ type: string }>('SELECT type FROM post_reactions WHERE post_id = ? AND user_id = ?', [
-    postId,
-    actor.id,
-  ]);
-  const previous = existing && isReactionType(existing.type) ? existing.type : null;
+  const { previous } = await db.tx(
+    async (tx) => {
+      if (tx.driver === 'postgres') {
+        await tx.one('SELECT id FROM posts WHERE id = ? FOR UPDATE', [postId]);
+      }
+      await backfillPostLikesInTx(tx, postId);
+      const existing = await tx.one<{ type: string }>(
+        'SELECT type FROM post_reactions WHERE post_id = ? AND user_id = ?',
+        [postId, actor.id],
+      );
+      const prev = existing && isReactionType(existing.type) ? existing.type : null;
 
-  await db.run(
-    `INSERT INTO post_reactions (post_id, user_id, type, created_at) VALUES (?, ?, ?, ?)
-     ON CONFLICT (post_id, user_id) DO UPDATE SET type = excluded.type, created_at = excluded.created_at`,
-    [postId, actor.id, type, nowMs()],
+      await tx.run(
+        `INSERT INTO post_reactions (post_id, user_id, type, created_at) VALUES (?, ?, ?, ?)
+         ON CONFLICT (post_id, user_id) DO UPDATE SET type = excluded.type, created_at = excluded.created_at`,
+        [postId, actor.id, type, now],
+      );
+      await tx.run(
+        'INSERT INTO post_likes (post_id, user_id, created_at) VALUES (?, ?, ?) ON CONFLICT (post_id, user_id) DO NOTHING',
+        [postId, actor.id, now],
+      );
+      await syncReactionTallyTx(tx, postId);
+      return { previous: prev };
+    },
+    { immediate: true },
   );
-  await syncReactionTally(db, postId);
 
   // A brand-new reaction notifies the author; switching emoji does not spam.
   if (previous === null && post.author_id !== actor.id) {
@@ -725,8 +757,18 @@ export async function unreactToPost(
   postId: string,
 ): Promise<ReactionStateDto> {
   await loadPostRowForReaction(db, postId);
-  await db.run('DELETE FROM post_reactions WHERE post_id = ? AND user_id = ?', [postId, userId]);
-  await syncReactionTally(db, postId);
+  await db.tx(
+    async (tx) => {
+      if (tx.driver === 'postgres') {
+        await tx.one('SELECT id FROM posts WHERE id = ? FOR UPDATE', [postId]);
+      }
+      await backfillPostLikesInTx(tx, postId);
+      await tx.run('DELETE FROM post_reactions WHERE post_id = ? AND user_id = ?', [postId, userId]);
+      await tx.run('DELETE FROM post_likes WHERE post_id = ? AND user_id = ?', [postId, userId]);
+      await syncReactionTallyTx(tx, postId);
+    },
+    { immediate: true },
+  );
   return postReactions(db, userId, postId, {});
 }
 
@@ -757,8 +799,7 @@ export async function loadReactionSummaries(
       unique,
     ),
     db.all<{ post_id: string; c: number }>(
-      `SELECT post_id, COUNT(*) AS c FROM post_shares
-        WHERE post_id IN (${placeholders}) AND channel = 'link' GROUP BY post_id`,
+      `SELECT id AS post_id, COALESCE(share_count, 0) AS c FROM posts WHERE id IN (${placeholders})`,
       unique,
     ),
     viewerId
@@ -847,15 +888,19 @@ export async function sharePostToChannel(
   const resolvedChannel = typeof channel === 'string' && SHARE_CHANNELS.has(channel) ? channel : 'link';
   const shareUrl = `${config.publicBaseUrl}/p/${post.id}`;
   const now = nowMs();
-  await db.tx(async (tx) => {
-    await tx.run(
-      'INSERT INTO post_shares (id, post_id, user_id, channel, conversation_id, created_at) VALUES (?, ?, ?, ?, ?, ?)',
-      [uuid(), post.id, actor.id, resolvedChannel === 'copy' ? 'link' : resolvedChannel, null, now],
-    );
-    await tx.run('UPDATE posts SET share_count = share_count + 1 WHERE id = ?', [post.id]);
-  });
-  const row = await db.one<{ share_count: number }>('SELECT share_count FROM posts WHERE id = ?', [post.id]);
-  return { shareUrl, shareCount: Number(row?.share_count ?? 0), channel: resolvedChannel };
+  const shareCount = await db.tx(
+    async (tx) => {
+      await tx.run(
+        'INSERT INTO post_shares (id, post_id, user_id, channel, conversation_id, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+        [uuid(), post.id, actor.id, resolvedChannel === 'copy' ? 'link' : resolvedChannel, null, now],
+      );
+      await tx.run('UPDATE posts SET share_count = COALESCE(share_count, 0) + 1 WHERE id = ?', [post.id]);
+      const row = await tx.one<{ share_count: number }>('SELECT share_count FROM posts WHERE id = ?', [post.id]);
+      return Number(row?.share_count ?? 0);
+    },
+    { immediate: true },
+  );
+  return { shareUrl, shareCount, channel: resolvedChannel };
 }
 
 // ---------------------------------------------------------------------------

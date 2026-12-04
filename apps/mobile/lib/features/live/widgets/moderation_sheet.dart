@@ -6,6 +6,7 @@ import '../../../core/widgets/brand.dart';
 import '../../../core/widgets/common.dart';
 import '../live_room_controller.dart';
 import 'mic_queue_sheet.dart';
+import 'viewers_sheet.dart' show RoomManagerBadge;
 
 /// DJ moderation panel — the real controls for a live room:
 ///
@@ -218,6 +219,8 @@ class _GuestTile extends StatelessWidget {
     if (user == null) return const SizedBox.shrink();
     final muted = seat.micMuted;
     final isMe = user.id == controller.myId;
+    final isManager = controller.isUserManager(user.id);
+    final canAct = controller.canModerateTarget(user.id);
     return Container(
       margin: const EdgeInsets.only(bottom: 8),
       padding: const EdgeInsets.fromLTRB(10, 8, 6, 8),
@@ -248,9 +251,9 @@ class _GuestTile extends StatelessWidget {
                       const SizedBox(width: 5),
                       const Text('(bạn)', style: TextStyle(fontSize: 10.5, color: DnkColors.textTertiary)),
                     ],
-                    if (user.isAdmin) ...[
+                    if (isManager) ...[
                       const SizedBox(width: 5),
-                      RoleBadge(role: user.role, fontSize: 7),
+                      const RoomManagerBadge(fontSize: 8.5),
                     ],
                   ],
                 ),
@@ -268,31 +271,33 @@ class _GuestTile extends StatelessWidget {
               ],
             ),
           ),
-          IconButton(
-            tooltip: muted ? 'Bật micro' : 'Tắt micro',
-            visualDensity: VisualDensity.compact,
-            onPressed: () => controller.muteUser(user.id, !muted),
-            icon: Icon(
-              muted ? Icons.mic_rounded : Icons.mic_off_rounded,
-              size: 19,
-              color: muted ? DnkColors.success : DnkColors.gold,
+          if (canAct) ...[
+            IconButton(
+              tooltip: muted ? 'Bật micro' : 'Tắt micro',
+              visualDensity: VisualDensity.compact,
+              onPressed: () => controller.muteUser(user.id, !muted),
+              icon: Icon(
+                muted ? Icons.mic_rounded : Icons.mic_off_rounded,
+                size: 19,
+                color: muted ? DnkColors.success : DnkColors.gold,
+              ),
             ),
-          ),
-          IconButton(
-            tooltip: 'Hạ khỏi ghế',
-            visualDensity: VisualDensity.compact,
-            onPressed: () async {
-              final confirmed = await confirmDialog(
-                context,
-                title: 'Hạ ${user.displayName} khỏi ghế?',
-                message: 'Người này sẽ trở lại làm người nghe.',
-                confirmLabel: 'Hạ ghế',
-                destructive: true,
-              );
-              if (confirmed) await controller.removeFromSeat(seat.index);
-            },
-            icon: const Icon(Icons.person_remove_alt_1_rounded, size: 19, color: DnkColors.danger),
-          ),
+            IconButton(
+              tooltip: 'Hạ khỏi ghế',
+              visualDensity: VisualDensity.compact,
+              onPressed: () async {
+                final confirmed = await confirmDialog(
+                  context,
+                  title: 'Hạ ${user.displayName} khỏi ghế?',
+                  message: 'Người này sẽ trở lại làm người nghe.',
+                  confirmLabel: 'Hạ ghế',
+                  destructive: true,
+                );
+                if (confirmed) await controller.removeFromSeat(seat.index);
+              },
+              icon: const Icon(Icons.person_remove_alt_1_rounded, size: 19, color: DnkColors.danger),
+            ),
+          ],
         ],
       ),
     );

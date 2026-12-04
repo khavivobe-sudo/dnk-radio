@@ -11,6 +11,8 @@ import '../../core/theme/app_colors.dart';
 import '../../core/utils/formatters.dart';
 import '../../core/widgets/common.dart';
 import '../settings/report_page.dart';
+import '../social/community_api.dart';
+import '../social/community_models.dart';
 import '../social/poll_widget.dart';
 import '../social/social_v390_models.dart';
 import 'motion.dart';
@@ -127,16 +129,14 @@ class _PostCardState extends State<PostCard>
     widget.onChanged?.call(_post);
     _busyLike = true;
     try {
-      final r = liked
-          ? await context.api.likePost(_post.id)
-          : await context.api.unlikePost(_post.id);
+      final state = liked
+          ? await CommunityApi(context.api).react(_post.id, ReactionKind.like)
+          : await CommunityApi(context.api).unreact(_post.id);
       if (!mounted) return;
-      final serverCount = (r['likeCount'] as num?)?.toInt();
-      final serverLiked = r['liked'] as bool?;
       setState(() {
         _post = _post.copyWith(
-          likeCount: serverCount ?? _post.likeCount,
-          likedByMe: serverLiked ?? liked,
+          likeCount: state.total,
+          likedByMe: state.mine != null,
         );
       });
       widget.onChanged?.call(_post);
@@ -167,7 +167,7 @@ class _PostCardState extends State<PostCard>
   Future<void> _openMenu() async {
     Haptics.tap();
     final actions = <SheetAction>[
-      if (_isMine || (_me?.isAdmin ?? false))
+      if (_isMine)
         SheetAction(
           label: 'Xoá bài viết',
           icon: Icons.delete_outline_rounded,

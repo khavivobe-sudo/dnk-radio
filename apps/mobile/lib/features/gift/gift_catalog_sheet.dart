@@ -1519,7 +1519,7 @@ class _GiftArt extends StatelessWidget {
               width: size * 1.10,
               height: size * 1.10,
               fit: BoxFit.contain,
-              errorBuilder: (_, __, ___) =>
+              errorBuilder: (_, _, _) =>
                   GiftIcon(code: code, size: size, emoji: emoji, glow: glow),
             ),
           ),

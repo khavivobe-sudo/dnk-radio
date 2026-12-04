@@ -99,7 +99,6 @@ class CommunityApi {
     final json = await api.raw(
       'GET',
       '/api/v1/social/reactions',
-      auth: false,
       query: {'postIds': postIds.take(100).join(',')},
     );
     final raw = json['items'];

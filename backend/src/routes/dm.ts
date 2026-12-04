@@ -37,14 +37,14 @@ import { bodyOf, h, param, queryOf, type RouteDeps } from './helpers.ts';
 const createSchema = z.object({ userId: zUuid });
 
 const sendSchema = z.object({
-  type: z.enum(['text', 'image', 'voice', 'sticker']).optional(),
-  text: z.string().max(4000).optional(),
-  mediaUrl: z.string().max(2048).optional(),
-  durationMs: z.number().int().min(0).max(600_000).optional(),
-  replyToId: zUuid.optional(),
-  forwardFromId: zUuid.optional(),
+  type: z.enum(['text', 'image', 'voice', 'sticker']).nullish(),
+  text: z.string().max(4000).nullish(),
+  mediaUrl: z.string().max(2048).nullish(),
+  durationMs: z.number().int().min(0).max(600_000).nullish(),
+  replyToId: zUuid.nullish(),
+  forwardFromId: zUuid.nullish(),
   /** Built-in sticker id (v3.5.0); required when `type: 'sticker'`. */
-  stickerId: z.string().min(1).max(64).optional(),
+  stickerId: z.string().min(1).max(64).nullish(),
 });
 
 const forwardSchema = z.object({
@@ -53,8 +53,8 @@ const forwardSchema = z.object({
 });
 
 const readSchema = z.object({
-  messageId: zUuid.optional(),
-  lastReadMessageId: zUuid.optional(),
+  messageId: zUuid.nullish(),
+  lastReadMessageId: zUuid.nullish(),
 });
 
 const reactSchema = z.object({ emoji: z.string().min(1).max(16) });

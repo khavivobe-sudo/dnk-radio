@@ -50,6 +50,53 @@ class IgApi {
     await api.raw('DELETE', '/api/v1/stories/$storyId');
   }
 
+  /// Author-only "Seen by" list (`GET /stories/:id/viewers`).
+  Future<({List<({User user, DateTime? viewedAt})> items, int total})>
+  storyViewers(String storyId) async {
+    final json = await api.raw('GET', '/api/v1/stories/$storyId/viewers');
+    final raw = json['items'];
+    final items = <({User user, DateTime? viewedAt})>[
+      if (raw is List)
+        for (final item in raw)
+          if (item is Map && User.tryParse(item['user']) != null)
+            (
+              user: User.tryParse(item['user'])!,
+              viewedAt: DateTime.tryParse('${item['viewedAt'] ?? ''}'),
+            ),
+    ];
+    return (
+      items: items,
+      total: (json['total'] as num?)?.toInt() ?? items.length,
+    );
+  }
+
+  // ------------------------------------------------------------ post editing
+  /// Author-only caption edit. Accepts either a bare PostDto or `{post: ...}`.
+  Future<Post?> editPost(String postId, String text) async {
+    final json = await api.raw(
+      'PATCH',
+      '/api/v1/posts/$postId',
+      body: {'text': text},
+    );
+    final raw = json['post'] is Map ? json['post'] : json;
+    if (raw is! Map || raw['id'] == null) return null;
+    return Post.fromJson(raw.map((key, val) => MapEntry('$key', val)));
+  }
+
+  /// Posts that @mention [userId] (the profile's "Được gắn thẻ" tab).
+  Future<({List<Post> items, String? nextCursor})> taggedPosts(
+    String userId, {
+    String? cursor,
+    int limit = 24,
+  }) async {
+    final json = await api.raw(
+      'GET',
+      '/api/v1/social/tags/$userId/posts',
+      query: {'limit': limit, 'cursor': ?cursor},
+    );
+    return _posts(json);
+  }
+
   // ------------------------------------------------------- explore/hashtags
   Future<({List<Post> items, String? nextCursor})> explore({
     String? cursor,
@@ -108,23 +155,6 @@ class IgApi {
 
   Future<void> unsave(String postId) async {
     await api.raw('DELETE', '/api/v1/posts/$postId/save');
-  }
-
-  /// True when [postId] appears in my saved posts (paged scan, best-effort).
-  Future<bool> isPostSaved(String postId) async {
-    String? cursor;
-    for (var page = 0; page < 5; page++) {
-      final json = await api.raw(
-        'GET',
-        '/api/v1/me/saved',
-        query: {'limit': 50, 'cursor': ?cursor},
-      );
-      final parsed = _posts(json);
-      if (parsed.items.any((post) => post.id == postId)) return true;
-      cursor = parsed.nextCursor;
-      if (cursor == null) return false;
-    }
-    return false;
   }
 
   Future<({List<Post> items, String? nextCursor})> savedPosts({

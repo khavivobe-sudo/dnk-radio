@@ -843,7 +843,7 @@ class _StaticFallbackGiftCard extends StatelessWidget {
                         DnkUniverseVectorScene.iconAssetPath,
                         width: 72,
                         height: 72,
-                        errorBuilder: (_, __, ___) => GiftIcon(
+                        errorBuilder: (_, _, _) => GiftIcon(
                           code: event.gift.code,
                           emoji: event.gift.emoji,
                           size: 62,

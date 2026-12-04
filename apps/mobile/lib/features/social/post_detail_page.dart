@@ -18,12 +18,15 @@ import '../common/dnk_ui.dart';
 import '../common/motion.dart';
 import '../profile/user_profile_page.dart';
 import '../settings/report_page.dart';
+import 'comments_sheet.dart';
 import 'community_api.dart';
 import 'community_models.dart';
+import 'decree147_gate.dart';
 import 'ig_api.dart';
 import 'ig_caption.dart';
 import 'ig_events.dart';
 import 'ig_models.dart';
+import 'ig_post_menu.dart';
 import 'ig_routes.dart';
 import 'poll_widget.dart';
 import 'reaction_bar.dart';
@@ -46,10 +49,34 @@ class PostDetailPage extends StatefulWidget {
   State<PostDetailPage> createState() => _PostDetailPageState();
 }
 
-class _PostDetailPageState extends State<PostDetailPage> {
+class _PostDetailPageState extends State<PostDetailPage>
+    with SingleTickerProviderStateMixin {
   final TextEditingController _input = TextEditingController();
   final ScrollController _scroll = ScrollController();
   final FocusNode _composerFocus = FocusNode();
+
+  late final AnimationController _doubleTapHeart = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 700),
+  );
+  late final Animation<double> _heartScale = TweenSequence<double>([
+    TweenSequenceItem(
+      tween: Tween<double>(begin: 0.45, end: 1.2)
+          .chain(CurveTween(curve: Curves.easeOutBack)),
+      weight: 35,
+    ),
+    TweenSequenceItem(tween: ConstantTween<double>(1.0), weight: 35),
+    TweenSequenceItem(
+      tween: Tween<double>(begin: 1.0, end: 1.25)
+          .chain(CurveTween(curve: Curves.easeIn)),
+      weight: 30,
+    ),
+  ]).animate(_doubleTapHeart);
+  late final Animation<double> _heartOpacity = TweenSequence<double>([
+    TweenSequenceItem(tween: Tween<double>(begin: 0, end: 1), weight: 20),
+    TweenSequenceItem(tween: ConstantTween<double>(1), weight: 50),
+    TweenSequenceItem(tween: Tween<double>(begin: 1, end: 0), weight: 30),
+  ]).animate(_doubleTapHeart);
 
   Post? _post;
   List<IgComment> _comments = const [];
@@ -78,6 +105,7 @@ class _PostDetailPageState extends State<PostDetailPage> {
 
   @override
   void dispose() {
+    _doubleTapHeart.dispose();
     _input.dispose();
     _composerFocus.dispose();
     _scroll.dispose();
@@ -93,14 +121,13 @@ class _PostDetailPageState extends State<PostDetailPage> {
       });
     }
     try {
-      final results = await Future.wait<dynamic>([
+      final (loadedPost, page) = await (
         context.api.post(widget.postId),
         IgApi(context.api).comments(widget.postId, limit: 30),
-      ]);
+      ).wait;
       if (!mounted) return;
-      final page = results[1] as ({List<IgComment> items, String? nextCursor});
       setState(() {
-        _post = results[0] as Post;
+        _post = loadedPost;
         _comments = page.items;
         _cursor = page.nextCursor;
         _hasMore = page.nextCursor != null;
@@ -239,6 +266,8 @@ class _PostDetailPageState extends State<PostDetailPage> {
     } on ApiException catch (error) {
       if (!mounted) return;
       setState(() => _sending = false);
+      if (await handleDecree147Error(context, error)) return;
+      if (!mounted) return;
       showSnack(context, error.friendly, isError: true);
     } catch (_) {
       if (!mounted) return;
@@ -329,27 +358,37 @@ class _PostDetailPageState extends State<PostDetailPage> {
     Haptics.tap();
     final me = context.read<AuthState>().user;
     final post = _post;
+    final own = post != null && me != null && post.author.id == me.id;
+    final saved = post?.savedByMe ?? false;
     final actions = <SheetAction>[
-      if (post != null && (post.author.id == me?.id || (me?.isAdmin ?? false)))
+      if (own)
         SheetAction(
-          label: 'Gỡ tờ giấy này',
-          icon: Icons.delete_outline_rounded,
-          danger: true,
-          onTap: _deletePost,
+          label: 'Chỉnh sửa bài viết',
+          icon: Icons.edit_outlined,
+          onTap: _editPost,
         ),
       if (post != null)
         SheetAction(
-          label: 'Lưu / Bỏ lưu bài viết',
-          icon: Icons.bookmark_add_outlined,
+          label: saved ? 'Bỏ lưu bài viết' : 'Lưu bài viết',
+          icon: saved
+              ? Icons.bookmark_remove_outlined
+              : Icons.bookmark_add_outlined,
           onTap: _toggleSave,
         ),
-      if (post != null && (post.author.id == me?.id || (me?.isAdmin ?? false)))
+      if (own)
         SheetAction(
           label: 'Lưu trữ bài viết',
           icon: Icons.inventory_2_outlined,
           onTap: _archivePost,
         ),
-      if (post != null)
+      if (own)
+        SheetAction(
+          label: 'Xoá bài viết',
+          icon: Icons.delete_outline_rounded,
+          danger: true,
+          onTap: _deletePost,
+        ),
+      if (post != null && !own)
         SheetAction(
           label: 'Báo cáo bài viết',
           icon: Icons.flag_outlined,
@@ -363,9 +402,59 @@ class _PostDetailPageState extends State<PostDetailPage> {
     ];
     await DnkBottomSheet.actions(
       context,
-      title: 'Tuỳ chọn tờ giấy',
+      title: 'Tuỳ chọn bài viết',
       actions: actions,
     );
+  }
+
+  Future<void> _editPost() async {
+    final post = _post;
+    if (post == null) return;
+    final updated = await showEditPostDialog(
+      context,
+      postId: post.id,
+      initialText: post.content,
+    );
+    if (updated != null && mounted) {
+      setState(() => _post = updated);
+    }
+  }
+
+  Future<void> _doubleTapLike() async {
+    final post = _post;
+    if (post == null) return;
+    Haptics.heavy();
+    _doubleTapHeart.forward(from: 0);
+    if (_reaction.mine != null) return;
+    final optimistic = _reaction.withReaction(ReactionKind.like);
+    _onReactionChanged(optimistic);
+    try {
+      final server = await CommunityApi(
+        context.api,
+      ).react(post.id, ReactionKind.like);
+      if (mounted) _onReactionChanged(server);
+    } catch (_) {
+      // Best-effort; keep optimistic state.
+    }
+  }
+
+  Future<void> _openCommentsSheet() async {
+    final post = _post;
+    if (post == null) return;
+    final updated = await showCommentsSheet(
+      context,
+      postId: post.id,
+      initialCommentCount: post.commentCount,
+      onCommentCountChanged: (count) {
+        if (!mounted) return;
+        setState(() => _post = _post?.copyWith(commentCount: count));
+      },
+    );
+    if (!mounted) return;
+    if (updated != null && updated != _post?.commentCount) {
+      setState(() => _post = _post?.copyWith(commentCount: updated));
+    }
+    unawaited(_load(silent: true));
   }
 
   Future<void> _deletePost() async {
@@ -391,20 +480,21 @@ class _PostDetailPageState extends State<PostDetailPage> {
   Future<void> _toggleSave() async {
     final post = _post;
     if (post == null) return;
+    final wasSaved = post.savedByMe;
     final api = context.api;
+    setState(() => _post = post.copyWith(savedByMe: !wasSaved));
     try {
-      final saved = await IgApi(api).isPostSaved(post.id);
-      if (!mounted) return;
-      if (saved) {
+      if (wasSaved) {
         await IgApi(api).unsave(post.id);
       } else {
         await IgApi(api).save(post.id);
       }
       IgEvents.instance.savesChanged();
       if (!mounted) return;
-      showSnack(context, saved ? 'Đã bỏ lưu bài viết' : 'Đã lưu bài viết');
+      showSnack(context, wasSaved ? 'Đã bỏ lưu bài viết' : 'Đã lưu bài viết');
     } on ApiException catch (error) {
       if (!mounted) return;
+      setState(() => _post = post);
       showSnack(context, error.friendly, isError: true);
     }
   }
@@ -458,7 +548,7 @@ class _PostDetailPageState extends State<PostDetailPage> {
   bool _canDelete(IgComment comment) {
     final me = context.read<AuthState>().user;
     if (me == null) return false;
-    return me.id == comment.author.id || me.isAdmin;
+    return me.id == comment.author.id;
   }
 
   @override
@@ -580,7 +670,9 @@ class _PostDetailPageState extends State<PostDetailPage> {
                         ),
                         const SizedBox(height: 2),
                         Text(
-                          '@${author.username} · ${timeAgo(post.createdAt)}',
+                          '@${author.username}'
+                          '${post.isEdited ? ' · đã chỉnh sửa' : ''}'
+                          ' · ${timeAgo(post.createdAt)}',
                           style: InkType.caption,
                         ),
                       ],
@@ -608,16 +700,26 @@ class _PostDetailPageState extends State<PostDetailPage> {
             ),
             const SizedBox(height: 18),
             if (post.content.trim().isNotEmpty)
-              IgCaption(
-                text: post.content,
-                style: InkType.body.copyWith(fontSize: 15.5, height: 1.75),
-                hashtagStyle: InkType.body.copyWith(
-                  fontSize: 15.5,
-                  height: 1.75,
-                  color: DnkColors.copper,
-                  fontWeight: FontWeight.w700,
+              GestureDetector(
+                onDoubleTap: _doubleTapLike,
+                child: IgCaption(
+                  text: post.content,
+                  style: InkType.body.copyWith(fontSize: 15.5, height: 1.75),
+                  hashtagStyle: InkType.body.copyWith(
+                    fontSize: 15.5,
+                    height: 1.75,
+                    color: DnkColors.copper,
+                    fontWeight: FontWeight.w700,
+                  ),
+                  mentionStyle: InkType.body.copyWith(
+                    fontSize: 15.5,
+                    height: 1.75,
+                    color: DnkColors.copper,
+                    fontWeight: FontWeight.w600,
+                  ),
+                  onHashtag: (tag) => openHashtag(context, tag),
+                  onMention: (username) => openMention(context, username),
                 ),
-                onHashtag: (tag) => openHashtag(context, tag),
               ),
             if (post.imageUrls.isNotEmpty) ...[
               const SizedBox(height: 16),
@@ -653,10 +755,7 @@ class _PostDetailPageState extends State<PostDetailPage> {
                 _InkMeta(
                   icon: Icons.mode_comment_outlined,
                   label: formatCount(post.commentCount),
-                  onTap: () {
-                    Haptics.tap();
-                    _composerFocus.requestFocus();
-                  },
+                  onTap: _openCommentsSheet,
                 ),
                 const SizedBox(width: 14),
                 _InkMeta(
@@ -804,17 +903,49 @@ class _PostDetailPageState extends State<PostDetailPage> {
 
   Widget _paperImages(BuildContext context, Post post) {
     final urls = post.imageUrls;
-    return SizedBox(
-      height: 244,
-      child: PageView.builder(
-        itemCount: urls.length,
-        itemBuilder: (context, index) => Padding(
-          padding: const EdgeInsets.only(right: 6),
-          child: KenBurnsImage(
-            url: context.api.absoluteUrl(urls[index]),
-            height: 244,
-            radius: BorderRadius.circular(10),
-          ),
+    return GestureDetector(
+      onDoubleTap: _doubleTapLike,
+      child: SizedBox(
+        height: 244,
+        child: Stack(
+          alignment: Alignment.center,
+          children: [
+            PageView.builder(
+              itemCount: urls.length,
+              itemBuilder: (context, index) => Padding(
+                padding: const EdgeInsets.only(right: 6),
+                child: KenBurnsImage(
+                  url: context.api.absoluteUrl(urls[index]),
+                  height: 244,
+                  radius: BorderRadius.circular(10),
+                ),
+              ),
+            ),
+            IgnorePointer(
+              child: AnimatedBuilder(
+                animation: _doubleTapHeart,
+                builder: (context, _) {
+                  if (_doubleTapHeart.isDismissed) {
+                    return const SizedBox.shrink();
+                  }
+                  return Opacity(
+                    opacity: _heartOpacity.value.clamp(0.0, 1.0),
+                    child: Transform.scale(
+                      scale: _heartScale.value,
+                      child: const Icon(
+                        Icons.favorite_rounded,
+                        size: 80,
+                        color: Colors.white,
+                        shadows: [
+                          Shadow(color: Color(0xAAFF4D79), blurRadius: 20),
+                        ],
+                      ),
+                    ),
+                  );
+                },
+              ),
+            ),
+          ],
         ),
       ),
     );

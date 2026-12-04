@@ -358,6 +358,8 @@ export interface RoomDto {
    * that ignores it behaves exactly as before.
    */
   djOnline?: boolean;
+  /** v7.2: user IDs of room managers appointed by the DJ (max 3). */
+  managerIds: string[];
 }
 
 export function mapSeat(row: SeatRow, user: UserPublicDto | null): SeatDto {
@@ -371,7 +373,13 @@ export function mapSeat(row: SeatRow, user: UserPublicDto | null): SeatDto {
   };
 }
 
-export function mapRoom(row: RoomRow, dj: RoomDjDto, seats: SeatDto[], listenerCount: number): RoomDto {
+export function mapRoom(
+  row: RoomRow,
+  dj: RoomDjDto,
+  seats: SeatDto[],
+  listenerCount: number,
+  managerIds: string[] = [],
+): RoomDto {
   return {
     id: row.id,
     title: row.title,
@@ -399,6 +407,7 @@ export function mapRoom(row: RoomRow, dj: RoomDjDto, seats: SeatDto[], listenerC
     // process, a test that seeded rows directly) we fall back to `true` rather
     // than falsely reporting an abandoned room.
     djOnline: row.status === 'live' ? presence.count(row.id) > 0 || presence.isPresent(row.id, row.dj_id) : false,
+    managerIds,
   };
 }
 
@@ -429,6 +438,28 @@ export async function loadSeatsForRooms(db: Db, roomIds: string[]): Promise<Map<
   return out;
 }
 
+export async function loadManagersForRooms(db: Db, roomIds: string[]): Promise<Map<string, string[]>> {
+  const out = new Map<string, string[]>();
+  const unique = uniqueStrings(roomIds);
+  for (const id of unique) out.set(id, []);
+  if (unique.length === 0) return out;
+  const inIds = inClause(unique);
+  try {
+    const rows = await db.all<{ room_id: string; user_id: string }>(
+      `SELECT room_id, user_id FROM room_managers WHERE room_id IN (${inIds.sql}) ORDER BY created_at ASC`,
+      inIds.params,
+    );
+    for (const row of rows) {
+      const list = out.get(row.room_id);
+      if (list) list.push(row.user_id);
+      else out.set(row.room_id, [row.user_id]);
+    }
+  } catch {
+    // Table absent on partial schema fixture — treat as empty.
+  }
+  return out;
+}
+
 /** Batch-load complete Room DTOs (DJ summary, seats, live listener counts). */
 export async function loadRoomDtos(
   db: Db,
@@ -437,9 +468,10 @@ export async function loadRoomDtos(
 ): Promise<RoomDto[]> {
   if (rows.length === 0) return [];
   const roomIds = rows.map((r) => r.id);
-  const [djRows, seatsByRoom] = await Promise.all([
+  const [djRows, seatsByRoom, managersByRoom] = await Promise.all([
     loadUserRows(db, rows.map((r) => r.dj_id)),
     loadSeatsForRooms(db, roomIds),
+    loadManagersForRooms(db, roomIds),
   ]);
   const counts = presence.counts(roomIds);
 
@@ -473,7 +505,15 @@ export async function loadRoomDtos(
         seats.push({ index: i, state: 'empty', user: null, micMuted: false });
       }
     }
-    out.push(mapRoom(row, dj, seats, row.status === 'live' ? (counts.get(row.id) ?? 0) : 0));
+    out.push(
+      mapRoom(
+        row,
+        dj,
+        seats,
+        row.status === 'live' ? (counts.get(row.id) ?? 0) : 0,
+        managersByRoom.get(row.id) ?? [],
+      ),
+    );
   }
   return out;
 }
@@ -975,6 +1015,8 @@ export interface PostRow {
   share_count?: number | null;
   /** v5.1.0 — `public` | `followers`; absent on rows read before the column existed. */
   visibility?: string | null;
+  /** v7.2 — unix-ms when the author last edited the caption. */
+  edited_at?: number | null;
   created_at: number;
 }
 
@@ -989,6 +1031,8 @@ export interface PostDto {
   likedByMe: boolean;
   savedByMe: boolean;
   createdAt: string;
+  /** v7.2 — ISO timestamp when caption was edited, null otherwise. */
+  editedAt: string | null;
   /** v5.1.0 — always present so a client can render the author-facing badge. */
   visibility: PostVisibility;
   /**
@@ -1063,6 +1107,7 @@ export async function loadPostDtos(db: Db, rows: PostRow[], viewerId?: string | 
       likedByMe: liked.has(row.id),
       savedByMe: saved.has(row.id),
       createdAt: iso(row.created_at) as string,
+      editedAt: locked ? null : iso(row.edited_at ?? null),
       visibility,
       isLocked: locked,
     };

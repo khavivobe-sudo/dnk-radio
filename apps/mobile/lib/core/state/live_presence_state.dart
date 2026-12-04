@@ -60,9 +60,20 @@ class LivePresence extends ChangeNotifier {
   /// The highest server timestamp applied per room, so out-of-order frames lose.
   final Map<String, int> _appliedAt = <String, int>{};
 
+  /// Ref-counted peer presence subscriptions (`presence:watch` / `presence:unwatch`).
+  final Map<String, int> _watchCounts = <String, int>{};
+
+  /// Latest online / lastSeenAt status per peer from `presence:state` & `user:presence`.
+  final Map<String, ({bool online, int lastSeenAtMs})> _peerPresence =
+      <String, ({bool online, int lastSeenAtMs})>{};
+
   SocketClient? _socket;
   final List<StreamSubscription<Map<String, dynamic>>> _subs =
       <StreamSubscription<Map<String, dynamic>>>[];
+  StreamSubscription<void>? _authSub;
+
+  /// Max userIds accepted per `presence:watch` frame by the server.
+  static const int maxWatchBatchSize = 100;
 
   /// How long an "ended" marker is kept. Long enough to cover a slow refetch and
   /// a couple of retries; short enough that a room id reused later is shown again.
@@ -94,9 +105,21 @@ class LivePresence extends ChangeNotifier {
     // authoritative per-room liveness, and clearing on it would resurrect the
     // very room the ended event just removed.
     _subs.add(socket.onMap('rooms:changed').listen(_onRoomsChanged));
+    _subs.add(socket.onMap('presence:state').listen(_onPresenceState));
+    _subs.add(socket.onMap('user:presence').listen(_onUserPresence));
+    _authSub = socket.authenticated.listen((_) => _resubscribeWatchedPeers());
+    _resubscribeWatchedPeers();
   }
 
   void detach() {
+    if (_socket != null && _watchCounts.isNotEmpty) {
+      _emitPresenceBatched(
+        'presence:unwatch',
+        _watchCounts.keys.toList(growable: false),
+      );
+    }
+    unawaited(_authSub?.cancel());
+    _authSub = null;
     for (final sub in _subs) {
       unawaited(sub.cancel());
     }
@@ -245,14 +268,96 @@ class LivePresence extends ChangeNotifier {
     if (changed) _bump();
   }
 
+  /// Currently watched peer userIds (ref-count > 0).
+  Set<String> get watchedUserIds => Set<String>.unmodifiable(_watchCounts.keys);
+
+  /// True when [userId] is currently online according to `presence:state` /
+  /// `user:presence`.
+  bool isUserOnline(String userId) => _peerPresence[userId]?.online == true;
+
+  /// Last seen timestamp for [userId], if known.
+  DateTime? userLastSeenAt(String userId) {
+    final ms = _peerPresence[userId]?.lastSeenAtMs ?? 0;
+    if (ms <= 0) return null;
+    return DateTime.fromMillisecondsSinceEpoch(ms);
+  }
+
+  /// Subscribes to online/offline updates for [userIds] (ref-counted).
+  ///
+  /// Only ids transitioning from 0 -> 1 emit `presence:watch` so repeated
+  /// callers never stack redundant subscriptions on the server socket.
+  void watchUsers(Iterable<String> userIds) {
+    final unique = _normalizePeerIds(userIds);
+    if (unique.isEmpty) return;
+    final newlyAdded = <String>[];
+    for (final id in unique) {
+      final prev = _watchCounts[id] ?? 0;
+      _watchCounts[id] = prev + 1;
+      if (prev == 0) newlyAdded.add(id);
+    }
+    if (newlyAdded.isNotEmpty) {
+      _emitPresenceBatched('presence:watch', newlyAdded);
+    }
+  }
+
+  /// Decrements watch ref-counts for [userIds] and emits `presence:unwatch`
+  /// for every id that reaches zero so server socket rooms do not leak.
+  void unwatchUsers(Iterable<String> userIds) {
+    final unique = _normalizePeerIds(userIds);
+    if (unique.isEmpty) return;
+    final toUnwatch = <String>[];
+    for (final id in unique) {
+      final prev = _watchCounts[id];
+      if (prev == null) continue;
+      if (prev <= 1) {
+        _watchCounts.remove(id);
+        toUnwatch.add(id);
+      } else {
+        _watchCounts[id] = prev - 1;
+      }
+    }
+    if (toUnwatch.isNotEmpty) {
+      _emitPresenceBatched('presence:unwatch', toUnwatch);
+    }
+  }
+
+  /// Convenience single-user watch returning an idempotent unsubscribe handle
+  /// safe to call from `State.dispose()`.
+  VoidCallback watchUser(String userId) {
+    final id = userId.trim();
+    if (id.isEmpty || id.length > 64) return () {};
+    watchUsers(<String>[id]);
+    var active = true;
+    return () {
+      if (!active) return;
+      active = false;
+      unwatchUsers(<String>[id]);
+    };
+  }
+
+  /// Releases every active peer presence subscription and emits
+  /// `presence:unwatch` for all watched ids.
+  void unwatchAll() {
+    if (_watchCounts.isEmpty) return;
+    final ids = _watchCounts.keys.toList(growable: false);
+    _watchCounts.clear();
+    _emitPresenceBatched('presence:unwatch', ids);
+  }
+
   /// Wipes everything — logout / account switch. A stale marker from the previous
   /// account must never hide a room from the next one.
   void reset() {
-    final had = _endedAt.isNotEmpty || _liveAt.isNotEmpty || _userRoom.isNotEmpty;
+    unwatchAll();
+    final had =
+        _endedAt.isNotEmpty ||
+        _liveAt.isNotEmpty ||
+        _userRoom.isNotEmpty ||
+        _peerPresence.isNotEmpty;
     _endedAt.clear();
     _liveAt.clear();
     _userRoom.clear();
     _appliedAt.clear();
+    _peerPresence.clear();
     if (had) _bump();
   }
 
@@ -319,6 +424,77 @@ class LivePresence extends ChangeNotifier {
     final roomId = '${payload['roomId'] ?? ''}';
     if (roomId.isEmpty) return;
     markEnded(roomId, serverTimeMs: (payload['serverTimeMs'] as num?)?.toInt());
+  }
+
+  void _onPresenceState(Map<String, dynamic> payload) {
+    final states = payload['states'];
+    if (states is! List) return;
+    var changed = false;
+    for (final raw in states) {
+      if (raw is! Map) continue;
+      final userId = '${raw['userId'] ?? ''}'.trim();
+      if (userId.isEmpty) continue;
+      final online = raw['online'] == true;
+      final lastSeenAt = (raw['lastSeenAt'] as num?)?.toInt() ?? 0;
+      final prev = _peerPresence[userId];
+      if (prev == null ||
+          prev.online != online ||
+          prev.lastSeenAtMs != lastSeenAt) {
+        _peerPresence[userId] = (online: online, lastSeenAtMs: lastSeenAt);
+        changed = true;
+      }
+    }
+    if (changed) _bump();
+  }
+
+  void _onUserPresence(Map<String, dynamic> payload) {
+    final userId = '${payload['userId'] ?? ''}'.trim();
+    if (userId.isEmpty) return;
+    final online = payload['online'] == true;
+    final lastSeenAt =
+        (payload['lastSeenAt'] as num?)?.toInt() ??
+        _peerPresence[userId]?.lastSeenAtMs ??
+        0;
+    final prev = _peerPresence[userId];
+    if (prev != null &&
+        prev.online == online &&
+        prev.lastSeenAtMs == lastSeenAt) {
+      return;
+    }
+    _peerPresence[userId] = (online: online, lastSeenAtMs: lastSeenAt);
+    _bump();
+  }
+
+  void _resubscribeWatchedPeers() {
+    if (_socket == null || _watchCounts.isEmpty) return;
+    _emitPresenceBatched(
+      'presence:watch',
+      _watchCounts.keys.toList(growable: false),
+    );
+  }
+
+  void _emitPresenceBatched(String event, List<String> userIds) {
+    final socket = _socket;
+    if (socket == null || userIds.isEmpty) return;
+    for (var i = 0; i < userIds.length; i += maxWatchBatchSize) {
+      final end = (i + maxWatchBatchSize > userIds.length)
+          ? userIds.length
+          : i + maxWatchBatchSize;
+      socket.emit(event, <String, dynamic>{
+        'userIds': userIds.sublist(i, end),
+      });
+    }
+  }
+
+  static Set<String> _normalizePeerIds(Iterable<String> raw) {
+    final out = <String>{};
+    for (final item in raw) {
+      final trimmed = item.trim();
+      if (trimmed.isNotEmpty && trimmed.length <= 64) {
+        out.add(trimmed);
+      }
+    }
+    return out;
   }
 
   // ------------------------------------------------------------------ internals

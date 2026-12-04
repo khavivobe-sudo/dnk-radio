@@ -2,7 +2,7 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { currentUser, currentUserOrNull } from '../lib/http.ts';
-import { parse } from '../lib/validate.ts';
+import { parse, parsePageQuery } from '../lib/validate.ts';
 import { requireAuth, optionalAuth } from '../middleware/auth.ts';
 import {
   archivePost,
@@ -16,13 +16,20 @@ import {
   unlikeComment,
   unsavePost,
 } from '../services/instagram.ts';
-import { createStory, deleteStory, getStory, storiesFeed, viewStory } from '../services/stories.ts';
+import {
+  createStory,
+  deleteStory,
+  getStory,
+  getStoryViewersForAuthor,
+  storiesFeed,
+  viewStory,
+} from '../services/stories.ts';
 import { bodyOf, h, param, queryOf, type RouteDeps } from './helpers.ts';
 
 const storySchema = z.object({
   mediaUrl: z.string().min(1).max(2048),
-  caption: z.string().max(300).optional(),
-  closeFriendsOnly: z.boolean().optional(),
+  caption: z.string().max(300).nullish(),
+  closeFriendsOnly: z.boolean().nullish(),
 });
 
 export function createInstagramRouter(deps: RouteDeps): Router {
@@ -36,7 +43,7 @@ export function createInstagramRouter(deps: RouteDeps): Router {
     auth,
     h(async (req, res) => {
       const body = parse(storySchema, bodyOf(req));
-      res.json(await createStory(deps.db, currentUser(req), body));
+      res.json(await createStory(deps.db, currentUser(req), body, deps.config));
     }),
   );
 
@@ -45,6 +52,15 @@ export function createInstagramRouter(deps: RouteDeps): Router {
     auth,
     h(async (req, res) => {
       res.json(await storiesFeed(deps.db, currentUser(req)));
+    }),
+  );
+
+  router.get(
+    '/stories/:id/viewers',
+    auth,
+    h(async (req, res) => {
+      const { limit } = parsePageQuery(queryOf(req), 100, 200);
+      res.json(await getStoryViewersForAuthor(deps.db, currentUser(req), param(req, 'id'), limit));
     }),
   );
 
@@ -77,7 +93,7 @@ export function createInstagramRouter(deps: RouteDeps): Router {
     '/explore',
     maybeAuth,
     h(async (req, res) => {
-      res.json(await explore(deps.db, currentUserOrNull(req)?.id ?? null, queryOf(req)));
+      res.json(await explore(deps.db, currentUserOrNull(req)?.id ?? null, queryOf(req), deps.config));
     }),
   );
 

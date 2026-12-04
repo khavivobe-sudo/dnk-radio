@@ -10,13 +10,13 @@
  *     Poke DJ, EXP/Crown Levels, Saved Casts, and AI-Moderated WebP Room Image Comments
  */
 import { createHash, createHmac, randomInt } from 'node:crypto';
-import type { Config } from '../config.ts';
+import { getConfig, type Config } from '../config.ts';
 import type { Db } from '../db/types.ts';
 import { DAY_MS, nowMs } from '../lib/clock.ts';
 import { ApiError, badRequest, conflict, ErrorCodes, forbidden, notFound } from '../lib/errors.ts';
 import { uuid } from '../lib/ids.ts';
 import { loadUserPublic, type UserRow } from '../lib/shapes.ts';
-import { emitBroadcast, emitRoom } from '../realtime/broadcast.ts';
+import { emitBroadcast, emitRoom, enqueueRoomPriority } from '../realtime/broadcast.ts';
 import { createNotification } from './notifications.ts';
 
 export const VOICE_TAGS_14 = [
@@ -159,9 +159,97 @@ export async function assertDecree147Verified(db: Db, userId: string): Promise<v
   }
 }
 
+/**
+ * Enforces Decree 147 on core UGC endpoints (rooms, seats, live chat, posts,
+ * comments, stories) whenever `config.decree147Enforce` is enabled.
+ *
+ * Kept distinct from `assertDecree147Verified` so v6 compliance routes stay
+ * unconditionally gated while production without an SMS gateway (and legacy
+ * unit tests that do not run OTP before every fixture) can opt out safely.
+ */
+export async function assertDecree147ForCoreUgc(
+  db: Db,
+  userId: string,
+  cfg?: Config,
+): Promise<void> {
+  const effective = cfg ?? getConfig();
+  if (!effective.decree147Enforce) return;
+  await assertDecree147Verified(db, userId);
+}
+
 // -----------------------------------------------------------------------------
-// 1. Decree 147 Phone OTP & Guardian Verification
+// 1. Decree 147 Phone OTP & Guardian Verification (with pluggable SMS dispatch)
 // -----------------------------------------------------------------------------
+
+/**
+ * Dispatches a 6-digit Vietnam Decree 147 OTP code via the configured SMS provider.
+ *
+ * - `'none'`: no-op (local dev / test mode returns `devCode` when `otpDevMode` is true)
+ * - `'twilio'`: HTTP Basic POST to Twilio Messages API (`TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_FROM_NUMBER`)
+ * - `'esms'`: POST to Vietnam eSMS gateway (`ESMS_API_KEY`, `ESMS_SECRET_KEY`, optional `ESMS_BRANDNAME`)
+ */
+export async function dispatchVietnamSmsOtp(
+  config: Pick<Config, 'smsProvider'>,
+  phoneE164: string,
+  code: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<{ dispatched: boolean; provider: 'none' | 'twilio' | 'esms' }> {
+  const provider = config.smsProvider;
+  if (provider === 'none') {
+    return { dispatched: false, provider: 'none' };
+  }
+
+  const bodyText = `Ma xac thuc DNK Radio cua ban la: ${code} (hieu luc 5 phut).`;
+
+  if (provider === 'twilio') {
+    const sid = (process.env.TWILIO_ACCOUNT_SID ?? '').trim();
+    const token = (process.env.TWILIO_AUTH_TOKEN ?? '').trim();
+    const from = (process.env.TWILIO_FROM_NUMBER ?? '').trim();
+    if (!sid || !token || !from) {
+      throw new ApiError(503, 'SMS_PROVIDER_UNCONFIGURED', 'Nhà cung cấp SMS Twilio chưa được cấu hình đầy đủ');
+    }
+    const auth = Buffer.from(`${sid}:${token}`).toString('base64');
+    const res = await fetchImpl(`https://api.twilio.com/2010-04-01/Accounts/${encodeURIComponent(sid)}/Messages.json`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Basic ${auth}`,
+        'Content-Type': 'application/x-www-form-urlencoded',
+      },
+      body: new URLSearchParams({ To: phoneE164, From: from, Body: bodyText }).toString(),
+      signal: AbortSignal.timeout(8_000),
+    });
+    if (!res.ok) {
+      throw new ApiError(502, 'SMS_DISPATCH_FAILED', `Không gửi được mã OTP qua Twilio (HTTP ${res.status})`);
+    }
+    return { dispatched: true, provider: 'twilio' };
+  }
+
+  // eSMS Vietnam gateway
+  const apiKey = (process.env.ESMS_API_KEY ?? '').trim();
+  const secretKey = (process.env.ESMS_SECRET_KEY ?? '').trim();
+  const brandname = (process.env.ESMS_BRANDNAME ?? '').trim();
+  if (!apiKey || !secretKey) {
+    throw new ApiError(503, 'SMS_PROVIDER_UNCONFIGURED', 'Nhà cung cấp SMS eSMS chưa được cấu hình đầy đủ');
+  }
+  const res = await fetchImpl('https://rest.esms.vn/MainService.svc/json/SendMultipleMessage_V4_post_json/', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      ApiKey: apiKey,
+      SecretKey: secretKey,
+      Phone: phoneE164,
+      Content: bodyText,
+      SmsType: brandname ? '2' : '8',
+      ...(brandname ? { Brandname: brandname } : {}),
+    }),
+    signal: AbortSignal.timeout(8_000),
+  });
+  if (!res.ok) {
+    throw new ApiError(502, 'SMS_DISPATCH_FAILED', `Không gửi được mã OTP qua eSMS (HTTP ${res.status})`);
+  }
+  return { dispatched: true, provider: 'esms' };
+}
+
 export async function requestVietnamPhoneOtp(
   db: Db,
   config: Config,
@@ -178,6 +266,10 @@ export async function requestVietnamPhoneOtp(
   }
 
   const code = String(randomInt(100_000, 999_999));
+  if (config.smsProvider !== 'none') {
+    await dispatchVietnamSmsOtp(config, phoneE164, code);
+  }
+
   const challengeId = uuid();
   const now = nowMs();
 
@@ -281,6 +373,7 @@ export async function verifyIapAndCreditDiamonds(
     attestationToken: string;
     smallBusiness15Pct?: boolean;
   },
+  cfg?: Config,
 ): Promise<{
   replayed: boolean;
   diamondsCredited: number;
@@ -288,6 +381,20 @@ export async function verifyIapAndCreditDiamonds(
   netRevenueVnd: number;
   storeFeeBps: number;
 }> {
+  const effectiveCfg = cfg ?? getConfig();
+  if (!effectiveCfg.enableDevIap) {
+    const hasStoreCreds =
+      input.store === 'apple_app_store'
+        ? Boolean(process.env.APPLE_IAP_SHARED_SECRET?.trim())
+        : Boolean(process.env.GOOGLE_PLAY_SERVICE_ACCOUNT?.trim());
+    if (!hasStoreCreds) {
+      throw new ApiError(
+        503,
+        'IAP_VERIFICATION_UNCONFIGURED',
+        'Hệ thống xác thực biên lai IAP chưa được cấu hình khoá xác minh Apple/Google.',
+      );
+    }
+  }
   if (input.attestationToken.trim().length < 12) {
     throw forbidden('Thiết bị chưa vượt qua kiểm định Play Integrity / App Attest');
   }
@@ -378,13 +485,23 @@ export async function sendVapPagGiftAtomic(
     idempotencyKey: string;
   },
 ): Promise<{
+  eventId: string;
   replayed: boolean;
   giftCode: string;
+  giftName: string;
+  renderer: string;
+  diamonds: number;
   diamondCost: number;
+  count: number;
+  senderId: string;
+  senderName: string;
+  senderAvatar: string | null;
+  sender: { id: string; displayName: string; avatarUrl: string | null };
   senderDiamondsAfter: number;
   receiverStarsAfter: number;
   baseStars: number;
   teamBonusStars: number;
+  sameTeamBonusApplied: boolean;
   globalMarquee: boolean;
 }> {
   await assertDecree147Verified(db, sender.id);
@@ -397,21 +514,38 @@ export async function sendVapPagGiftAtomic(
   const diamondCost = spec.diamonds * count;
   const now = nowMs();
 
+  const senderObj = {
+    id: sender.id,
+    displayName: sender.display_name,
+    avatarUrl: sender.avatar_url ?? null,
+  };
+
   const txResult = await db.tx(async (tx) => {
-    const prev = await tx.one<{ balance_after: number }>(
-      'SELECT balance_after FROM star_ledger WHERE idempotency_key = ?',
+    const prev = await tx.one<{ txn_id: string; amount: number; balance_after: number }>(
+      'SELECT txn_id, amount, balance_after FROM star_ledger WHERE idempotency_key = ?',
       [input.idempotencyKey],
     );
     if (prev) {
       const sRow = await tx.one<{ diamonds: number }>('SELECT diamonds FROM users WHERE id = ?', [sender.id]);
+      const prevTeamBonus = Math.max(0, Number(prev.amount ?? diamondCost) - diamondCost);
       return {
+        eventId: prev.txn_id,
         replayed: true,
         giftCode: spec.code,
+        giftName: spec.name,
+        renderer: spec.renderer,
+        diamonds: diamondCost,
         diamondCost,
+        count,
+        senderId: sender.id,
+        senderName: sender.display_name,
+        senderAvatar: sender.avatar_url ?? null,
+        sender: senderObj,
         senderDiamondsAfter: Number(sRow?.diamonds ?? 0),
         receiverStarsAfter: Number(prev.balance_after ?? 0),
         baseStars: diamondCost,
-        teamBonusStars: 0,
+        teamBonusStars: prevTeamBonus,
+        sameTeamBonusApplied: prevTeamBonus > 0,
         globalMarquee: spec.globalMarquee,
       };
     }
@@ -483,33 +617,51 @@ export async function sendVapPagGiftAtomic(
     );
 
     return {
+      eventId: txnId,
       replayed: false,
       giftCode: spec.code,
+      giftName: spec.name,
+      renderer: spec.renderer,
+      diamonds: diamondCost,
       diamondCost,
+      count,
+      senderId: sender.id,
+      senderName: sender.display_name,
+      senderAvatar: sender.avatar_url ?? null,
+      sender: senderObj,
       senderDiamondsAfter: nextDiamonds,
       receiverStarsAfter: nextStars,
       baseStars,
       teamBonusStars,
+      sameTeamBonusApplied: teamBonusStars > 0,
       globalMarquee: spec.globalMarquee,
     };
   }, { immediate: true });
 
   if (!txResult.replayed) {
-    emitRoom(input.roomId, 'gift:vap_pag', {
+    const giftPayload = {
+      eventId: txResult.eventId,
       roomId: input.roomId,
       giftCode: spec.code,
+      giftName: spec.name,
       renderer: spec.renderer,
+      durationMs: spec.durationMs,
       vapxPersonalized: spec.vapxPersonalized,
-      sender: {
-        id: sender.id,
-        displayName: sender.display_name,
-        avatarUrl: sender.avatar_url,
-      },
+      globalMarquee: spec.globalMarquee,
+      r2AssetKey: spec.r2AssetPath,
+      senderId: sender.id,
+      senderName: sender.display_name,
+      senderAvatar: sender.avatar_url ?? null,
+      sender: senderObj,
       receiverId: input.receiverId,
       count,
+      diamonds: diamondCost,
       diamondCost,
       teamBonusStars: txResult.teamBonusStars,
-    });
+      sameTeamBonusApplied: txResult.sameTeamBonusApplied,
+    };
+    emitRoom(input.roomId, 'gift:vap_pag', giftPayload);
+    enqueueRoomPriority(input.roomId, 'gift:play', giftPayload);
     if (spec.globalMarquee) {
       emitBroadcast('app:global_gift_marquee', {
         roomId: input.roomId,
@@ -696,6 +848,10 @@ export async function createMoment24h(
   const pub = await loadUserPublic(db, author.id);
   return {
     id,
+    userId: author.id,
+    displayName: pub?.displayName ?? author.display_name,
+    authorName: pub?.displayName ?? author.display_name,
+    avatarUrl: pub?.avatarUrl ?? author.avatar_url ?? null,
     author: pub,
     mediaUrl: input.mediaUrl,
     mediaType: input.mediaType ?? 'webp',
@@ -742,9 +898,14 @@ export async function listMutualFollowMoments24h(
 
   const items: Array<Record<string, unknown>> = [];
   for (const r of rows) {
+    const author = await loadUserPublic(db, r.author_id);
     items.push({
       id: r.id,
-      author: await loadUserPublic(db, r.author_id),
+      userId: r.author_id,
+      displayName: author?.displayName ?? '',
+      authorName: author?.displayName ?? '',
+      avatarUrl: author?.avatarUrl ?? null,
+      author,
       mediaUrl: r.media_url,
       mediaType: r.media_type,
       durationMs: Number(r.duration_ms),
@@ -784,12 +945,19 @@ export async function listFollowingLiveRooms(
 
   const items: Array<Record<string, unknown>> = [];
   for (const r of rows) {
+    const dj = await loadUserPublic(db, r.dj_id);
+    const summary = r.ai_topic_summary || `${r.topic || 'Live Radio'} · Đang phát sóng trực tiếp`;
     items.push({
       roomId: r.room_id,
       directRoute: `/live/room?roomId=${encodeURIComponent(r.room_id)}`,
       title: r.title,
-      aiSummary: r.ai_topic_summary || `${r.topic || 'Live Radio'} · Đang phát sóng trực tiếp`,
-      dj: await loadUserPublic(db, r.dj_id),
+      roomTitle: r.title,
+      aiSummary: summary,
+      aiTopicSummary: summary,
+      userId: r.dj_id,
+      displayName: dj?.displayName ?? '',
+      avatarUrl: dj?.avatarUrl ?? null,
+      dj,
     });
   }
   return { items };

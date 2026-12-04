@@ -19,8 +19,8 @@ import '../../core/models/models.dart';
 ///  GET    /api/v1/rooms/:id/queue                → { items: QueueEntry[] }
 ///  POST   /api/v1/rooms/:id/queue                → { entry, position, items?: QueueEntry[] }
 ///  DELETE /api/v1/rooms/:id/queue                → { ok: true }
-///  POST   /api/v1/rooms/:id/queue/:entryId/approve → { seats?: Seat[], items?: QueueEntry[], seatIndex? }
-///  POST   /api/v1/rooms/:id/queue/:entryId/skip    → { items?: QueueEntry[] }
+///  POST   /api/v1/rooms/queue/:entryId/approve → { seats?: Seat[], items?: QueueEntry[], seatIndex? }
+///  POST   /api/v1/rooms/queue/:entryId/skip    → { items?: QueueEntry[] }
 ///  GET    /api/v1/rooms/:id/moderation           → { chatLocked: bool, listenOnly: bool }
 ///  POST   /api/v1/rooms/:id/moderate             → { chatLocked, listenOnly }
 ///  GET    /api/v1/rooms/schedule                 → { items: ScheduledRoom[] }
@@ -49,27 +49,43 @@ class LiveCategory {
   final String description;
 }
 
-/// Catalogue of live-room categories (also usable by the create-room page via
-/// [RoomCategoryChips] in `widgets/category_chips.dart`).
+/// Unified live-room category/topic catalogue shared by Home, Create Room,
+/// and Schedule editors. Codes are the canonical `<slug>` query params sent to
+/// `GET /api/v1/rooms?topic=<slug>` and saved in `rooms.topic`.
 abstract final class LiveCategories {
   static const List<LiveCategory> all = <LiveCategory>[
-    LiveCategory('nhaccodien', 'Nhạc cổ điển', description: 'Đàn tranh, sáo trúc, nhị…'),
-    LiveCategory('acoustic', 'Acoustic', description: 'Guitar mộc, giọng hát mộc'),
-    LiveCategory('ballad', 'Ballad', description: 'Nhạc trữ tình, chậm rãi'),
-    LiveCategory('chill', 'Chill & Lofi', description: 'Nhạc thư giãn đêm khuya'),
-    LiveCategory('talk', 'Trò chuyện', description: 'Tâm sự, kể chuyện'),
-    LiveCategory('talkshow', 'Talkshow', description: 'Khách mời, chủ đề nóng'),
-    LiveCategory('demnhac', 'Đêm nhạc', description: 'Show nhạc dài buổi tối'),
-    LiveCategory('radio', 'Radio', description: 'Phát thanh, request bài'),
-    LiveCategory('game', 'Game', description: 'Chơi game cùng khán giả'),
+    LiveCategory('tam_su', 'Tâm sự đêm khuya', description: 'Trò chuyện, sẻ chia mỗi tối'),
+    LiveCategory('acoustic', 'Acoustic / Hát live', description: 'Guitar mộc, giọng hát trực tiếp'),
+    LiveCategory('bolero', 'Bolero', description: 'Nhạc vàng, trữ tình sâu lắng'),
+    LiveCategory('nhac_co_phong', 'Nhạc cổ phong', description: 'Đàn tranh, sáo trúc, nhị, cổ điển'),
+    LiveCategory('chua_lanh', 'Chữa lành', description: 'Thư giãn, ASMR, lắng dịu tâm hồn'),
+    LiveCategory('ke_chuyen_ma', 'Kể chuyện ma', description: 'Truyện đêm khuya ly kỳ'),
+    LiveCategory('chill', 'Chill & Lofi', description: 'Nhạc thư giãn nhẹ nhàng'),
+    LiveCategory('hoc_bai', 'Học bài cùng nhau', description: 'Study with me, tập trung'),
+    LiveCategory('lgbt', 'LGBT', description: 'Không gian cởi mở, kết nối'),
     LiveCategory('khac', 'Khác', description: 'Chủ đề tự do'),
   ];
+
+  static const Map<String, String> _legacyAliases = <String, String>{
+    'nhaccodien': 'nhac_co_phong',
+    'nhạc cổ điển': 'nhac_co_phong',
+    'talk': 'tam_su',
+    'talkshow': 'tam_su',
+    'trò chuyện': 'tam_su',
+    'acoustic/hát live': 'acoustic',
+    'ballad': 'bolero',
+    'demnhac': 'acoustic',
+    'đêm nhạc': 'acoustic',
+    'radio': 'chill',
+    'game': 'khac',
+  };
 
   static LiveCategory? byCode(String? code) {
     if (code == null || code.isEmpty) return null;
     final needle = code.toLowerCase().trim();
+    final canonical = _legacyAliases[needle] ?? needle;
     for (final category in all) {
-      if (category.code == needle) return category;
+      if (category.code == canonical) return category;
     }
     // Tolerate a free-text topic: match the Vietnamese label too.
     for (final category in all) {
@@ -157,9 +173,12 @@ class ScheduledRoom {
     this.topic,
     this.category,
     this.coverUrl,
+    this.dj,
     this.status = 'scheduled',
     this.roomId,
     this.maxListeners = 100,
+    this.subscribedByMe = false,
+    this.subscriberCount = 0,
     this.createdAt,
   });
 
@@ -169,14 +188,37 @@ class ScheduledRoom {
   final String? topic;
   final String? category;
   final String? coverUrl;
+  final User? dj;
   final String status; // scheduled | live | cancelled | ended
   final String? roomId;
   final int maxListeners;
+  final bool subscribedByMe;
+  final int subscriberCount;
   final DateTime? createdAt;
 
   bool get isUpcoming => status == 'scheduled' && scheduledAt.isAfter(DateTime.now());
   DateTime get remindAt => scheduledAt.subtract(const Duration(minutes: 15));
   String get categoryLabel => LiveCategories.labelOf(category ?? topic);
+
+  ScheduledRoom copyWith({
+    bool? subscribedByMe,
+    int? subscriberCount,
+  }) =>
+      ScheduledRoom(
+        id: id,
+        title: title,
+        scheduledAt: scheduledAt,
+        topic: topic,
+        category: category,
+        coverUrl: coverUrl,
+        dj: dj,
+        status: status,
+        roomId: roomId,
+        maxListeners: maxListeners,
+        subscribedByMe: subscribedByMe ?? this.subscribedByMe,
+        subscriberCount: subscriberCount ?? this.subscriberCount,
+        createdAt: createdAt,
+      );
 
   factory ScheduledRoom.fromJson(Map<String, dynamic> json) {
     DateTime? at = _dt(json['scheduledAt'] ?? json['startAt'] ?? json['scheduled_at']);
@@ -191,9 +233,12 @@ class ScheduledRoom {
       topic: _sn(json['topic']),
       category: _sn(json['category'] ?? json['categoryCode']),
       coverUrl: _sn(json['coverUrl']),
+      dj: User.tryParse(json['dj'] ?? json['host']),
       status: _s(json['status'], 'scheduled'),
       roomId: _sn(json['roomId']),
       maxListeners: _i(json['maxListeners'], 100),
+      subscribedByMe: _b(json['subscribedByMe']),
+      subscriberCount: _i(json['subscriberCount']),
       createdAt: _dt(json['createdAt']),
     );
   }
@@ -403,12 +448,12 @@ class LiveProApi {
   Future<void> leaveQueue() => _api.raw('DELETE', '/api/v1/rooms/$roomId/queue');
 
   Future<List<QueueEntry>> approveQueueEntry(String entryId) async {
-    final json = await _api.raw('POST', '/api/v1/rooms/$roomId/queue/$entryId/approve', body: const <String, dynamic>{});
+    final json = await _api.raw('POST', '/api/v1/rooms/queue/$entryId/approve', body: const <String, dynamic>{});
     return _withPositions(_list(json).map(QueueEntry.fromJson).toList());
   }
 
   Future<List<QueueEntry>> skipQueueEntry(String entryId) async {
-    final json = await _api.raw('POST', '/api/v1/rooms/$roomId/queue/$entryId/skip', body: const <String, dynamic>{});
+    final json = await _api.raw('POST', '/api/v1/rooms/queue/$entryId/skip', body: const <String, dynamic>{});
     return _withPositions(_list(json).map(QueueEntry.fromJson).toList());
   }
 

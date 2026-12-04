@@ -20,6 +20,7 @@ import '../common/dnk_ui.dart';
 import '../common/motion.dart';
 import '../chat/dm_entry.dart';
 import '../chat/dm_inbox_state.dart';
+import '../live/live_pro_api.dart';
 import '../settings/dnk_drawer.dart';
 import 'arched_window.dart';
 import 'courtyard_presence.dart';
@@ -73,37 +74,26 @@ class _HomePageState extends State<HomePage> {
   Object? _error;
   List<LiveFollow> _following = const [];
   List<Room> _rooms = const [];
-  String _selectedCategory = 'Tất cả';
+  List<ScheduledRoom> _upcoming = const [];
+  final Set<String> _remindingIds = <String>{};
+  String? _selectedTopic; // null = Tất cả; otherwise LiveCategory.code slug
+  String _selectedSort = 'popular'; // popular | new | listeners
   String? _cursor;
   bool _loadingMore = false;
   bool _hasMore = true;
 
-  static const List<String> _lobbyCategories = [
-    'Tất cả',
-    'Tâm sự đêm khuya',
-    'Kể chuyện ma',
-    'Acoustic/Hát live',
-    'LGBT',
-    'Học bài cùng nhau',
+  static const List<({String code, String label})> _sortOptions = [
+    (code: 'popular', label: 'Phổ biến'),
+    (code: 'new', label: 'Mới lên sóng'),
+    (code: 'listeners', label: 'Đông người nghe'),
   ];
 
   List<Room> get _visibleRooms {
     // Hide a room the shared registry has just announced as ended, even if this
-    // widget's last fetch still lists it. The Home list is a snapshot; the
-    // registry is the live truth, and without this filter an ended room stayed on
-    // screen until the next refetch — the owner's complaint.
-    final live = _rooms
+    // widget's last fetch still lists it. Topic & sort filtering happens
+    // server-side via `GET /api/v1/rooms?topic=<slug>&sort=<mode>`.
+    return _rooms
         .where((r) => LivePresence.instance.isRoomLive(r))
-        .toList(growable: false);
-    if (_selectedCategory == 'Tất cả') return live;
-    final needle = _selectedCategory.toLowerCase();
-    return live
-        .where(
-          (r) =>
-              (r.topic ?? '').toLowerCase().contains(needle) ||
-              r.title.toLowerCase().contains(needle) ||
-              r.tags.any((t) => t.toLowerCase().contains(needle)),
-        )
         .toList(growable: false);
   }
 
@@ -190,6 +180,7 @@ class _HomePageState extends State<HomePage> {
   @override
   void dispose() {
     _railRefreshTimer?.cancel();
+    LivePresence.instance.removeListener(_onLivePresenceChanged);
     for (final subscription in _socketSubs) {
       unawaited(subscription.cancel());
     }
@@ -298,12 +289,17 @@ class _HomePageState extends State<HomePage> {
   /// state, so a socket nudge cannot flash a skeleton over a list already shown.
   Future<void> _refreshRooms() async {
     try {
-      final page = await context.api.rooms(limit: 20);
+      final page = await context.api.rooms(
+        limit: 20,
+        topic: _selectedTopic,
+        sort: _selectedSort,
+      );
       if (!mounted) return;
-      // The page is authoritative for the lobby: let the shared registry clear
-      // any stale "ended" marker for a room that is back, and retire the ones the
-      // server no longer lists.
-      LivePresence.instance.reconcile(page.items);
+      // Only reconcile the global ended-room registry on an unfiltered feed so
+      // topic-filtered pages never mark rooms in other topics as ended.
+      if (_selectedTopic == null) {
+        LivePresence.instance.reconcile(page.items);
+      }
       setState(() {
         _rooms = page.items;
         _cursor = page.nextCursor;
@@ -312,6 +308,62 @@ class _HomePageState extends State<HomePage> {
     } catch (error) {
       // A failed refresh keeps the previous list; the next nudge retries.
       debugPrint('lobby room refresh failed: $error');
+    }
+  }
+
+  Future<void> _selectTopic(String? topicCode) async {
+    if (_selectedTopic == topicCode) return;
+    Haptics.tap();
+    setState(() {
+      _selectedTopic = topicCode;
+      _cursor = null;
+      _hasMore = true;
+    });
+    await _refreshRooms();
+  }
+
+  Future<void> _selectSort(String sortCode) async {
+    if (_selectedSort == sortCode) return;
+    Haptics.tap();
+    setState(() {
+      _selectedSort = sortCode;
+      _cursor = null;
+      _hasMore = true;
+    });
+    await _refreshRooms();
+  }
+
+  Future<void> _toggleUpcomingReminder(ScheduledRoom item) async {
+    if (_remindingIds.contains(item.id)) return;
+    Haptics.tap();
+    setState(() => _remindingIds.add(item.id));
+    try {
+      final result = await context.api.toggleScheduleReminder(item.id);
+      if (!mounted) return;
+      setState(() {
+        _upcoming = _upcoming
+            .map(
+              (s) => s.id == item.id
+                  ? s.copyWith(
+                      subscribedByMe: result.subscribed,
+                      subscriberCount: result.subscriberCount,
+                    )
+                  : s,
+            )
+            .toList(growable: false);
+      });
+      showSnack(
+        context,
+        result.subscribed
+            ? 'Đã bật nhắc lịch cho "${item.title}".'
+            : 'Đã huỷ nhắc lịch cho "${item.title}".',
+      );
+    } on ApiException catch (e) {
+      if (mounted) showSnack(context, e.friendly, isError: true);
+    } catch (_) {
+      if (mounted) showSnack(context, 'Không cập nhật được nhắc lịch.', isError: true);
+    } finally {
+      if (mounted) setState(() => _remindingIds.remove(item.id));
     }
   }
 
@@ -337,15 +389,29 @@ class _HomePageState extends State<HomePage> {
     if (!silent) setState(() => _error = null);
     unawaited(_notifications.refresh(silent: true));
     try {
-      final results = await Future.wait<dynamic>([
+      final (following, page, rawUpcoming) = await (
         context.api.followingLive(),
-        context.api.rooms(limit: 20),
-      ]);
+        context.api.rooms(
+          limit: 20,
+          topic: _selectedTopic,
+          sort: _selectedSort,
+        ),
+        context.api
+            .upcomingSchedules(limit: 12)
+            .catchError((_) => const <Map<String, dynamic>>[]),
+      ).wait;
       if (!mounted) return;
-      final page = results[1] as Paged<Room>;
+      if (_selectedTopic == null) {
+        LivePresence.instance.reconcile(page.items);
+      }
+      final upcoming = rawUpcoming
+          .map(ScheduledRoom.fromJson)
+          .where((s) => s.status == 'scheduled')
+          .toList(growable: false);
       setState(() {
-        _following = results[0] as List<LiveFollow>;
+        _following = following;
         _rooms = page.items;
+        _upcoming = upcoming;
         _cursor = page.nextCursor;
         _hasMore = page.hasMore;
         _loading = false;
@@ -370,7 +436,12 @@ class _HomePageState extends State<HomePage> {
     if (_loadingMore || !_hasMore || _cursor == null) return;
     setState(() => _loadingMore = true);
     try {
-      final page = await context.api.rooms(cursor: _cursor, limit: 20);
+      final page = await context.api.rooms(
+        cursor: _cursor,
+        limit: 20,
+        topic: _selectedTopic,
+        sort: _selectedSort,
+      );
       if (!mounted) return;
       setState(() {
         _rooms = [..._rooms, ...page.items];
@@ -498,6 +569,7 @@ class _HomePageState extends State<HomePage> {
                     else ...[
                       const SliverToBoxAdapter(child: SizedBox(height: 4)),
                       _followRail(),
+                      if (_upcoming.isNotEmpty) _upcomingStrip(),
                       _ritualStrip(),
                       _sectionHeader(),
                       _roomList(),
@@ -676,6 +748,40 @@ class _HomePageState extends State<HomePage> {
           ),
         ),
       ],
+    );
+  }
+
+  // --------------------------------------------------------------- upcoming
+  Widget _upcomingStrip() {
+    return SliverToBoxAdapter(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const SectionHeader(
+            title: 'Sắp lên sóng',
+            padding: EdgeInsets.fromLTRB(16, 8, 16, 6),
+          ),
+          SizedBox(
+            height: 112,
+            child: ListView.separated(
+              scrollDirection: Axis.horizontal,
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              itemCount: _upcoming.length,
+              separatorBuilder: (_, _) => const SizedBox(width: 10),
+              itemBuilder: (context, index) {
+                final show = _upcoming[index];
+                final busy = _remindingIds.contains(show.id);
+                return _UpcomingShowCard(
+                  schedule: show,
+                  busy: busy,
+                  onToggleRemind: () => _toggleUpcomingReminder(show),
+                );
+              },
+            ),
+          ),
+          const SizedBox(height: 6),
+        ],
+      ),
     );
   }
 
@@ -991,23 +1097,43 @@ class _HomePageState extends State<HomePage> {
               ),
               const SizedBox(height: 10),
               SizedBox(
-                height: 34,
+                height: 40,
                 child: ListView.separated(
                   scrollDirection: Axis.horizontal,
                   padding: const EdgeInsets.symmetric(horizontal: 16),
-                  itemCount: _lobbyCategories.length,
+                  itemCount: LiveCategories.all.length + 1,
                   separatorBuilder: (_, _) => const SizedBox(width: 8),
                   itemBuilder: (context, index) {
-                    final cat = _lobbyCategories[index];
+                    if (index == 0) {
+                      return FilterPill(
+                        label: 'Tất cả',
+                        selected: _selectedTopic == null,
+                        onTap: () => _selectTopic(null),
+                      );
+                    }
+                    final cat = LiveCategories.all[index - 1];
                     return FilterPill(
-                      label: cat,
-                      selected: _selectedCategory == cat,
-                      onTap: () {
-                        Haptics.tap();
-                        setState(() => _selectedCategory = cat);
-                      },
+                      label: cat.label,
+                      selected: _selectedTopic == cat.code,
+                      onTap: () => _selectTopic(cat.code),
                     );
                   },
+                ),
+              ),
+              const SizedBox(height: 8),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                child: Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    for (final option in _sortOptions)
+                      _SortPill(
+                        label: option.label,
+                        selected: _selectedSort == option.code,
+                        onTap: () => _selectSort(option.code),
+                      ),
+                  ],
                 ),
               ),
               const SizedBox(height: 12),
@@ -1070,13 +1196,16 @@ class _HomePageState extends State<HomePage> {
   Widget _roomList() {
     final visible = _visibleRooms;
     if (visible.isEmpty) {
+      final topicLabel = _selectedTopic == null
+          ? null
+          : LiveCategories.labelOf(_selectedTopic);
       return SliverToBoxAdapter(
         child: EmptyState(
           icon: Icons.podcasts_rounded,
-          title: _rooms.isEmpty ? 'Chưa có phòng Live nào' : 'Chưa có phòng thuộc chủ đề này',
-          message: _rooms.isEmpty
+          title: topicLabel == null ? 'Chưa có phòng Live nào' : 'Chưa có phòng thuộc chủ đề này',
+          message: topicLabel == null
               ? 'Hãy là người mở sóng đầu tiên hôm nay và mời cả nhà cùng nghe.'
-              : 'Thử chọn danh mục khác hoặc tự mở phòng mới cho chủ đề $_selectedCategory.',
+              : 'Thử chọn danh mục khác hoặc tự mở phòng mới cho chủ đề $topicLabel.',
           actionLabel: 'Tạo phòng Live',
           onAction: _openCreateRoom,
         ),
@@ -1159,6 +1288,192 @@ class _HomePageState extends State<HomePage> {
       );
     }
     return const SizedBox(height: 8);
+  }
+}
+
+/// Compact Spoon/Hakuna sort pill (`Phổ biến · Mới lên sóng · Đông người nghe`).
+class _SortPill extends StatelessWidget {
+  const _SortPill({
+    required this.label,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      onTap: onTap,
+      behavior: HitTestBehavior.opaque,
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 160),
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4.5),
+        decoration: BoxDecoration(
+          color: selected
+              ? DnkColors.gold.withValues(alpha: 0.16)
+              : DnkColors.surface2.withValues(alpha: 0.45),
+          borderRadius: BorderRadius.circular(DnkRadius.pill),
+          border: Border.all(
+            color: selected
+                ? DnkColors.gold.withValues(alpha: 0.55)
+                : DnkColors.borderSoft,
+          ),
+        ),
+        child: Text(
+          label,
+          style: TextStyle(
+            fontFamily: 'BeVietnamPro',
+            fontSize: 11,
+            fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+            color: selected ? DnkColors.goldBright : DnkColors.textTertiary,
+            height: 1.1,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Horizontal card in the Home "Sắp lên sóng" strip with "Nhắc tôi" toggle.
+class _UpcomingShowCard extends StatelessWidget {
+  const _UpcomingShowCard({
+    required this.schedule,
+    required this.busy,
+    required this.onToggleRemind,
+  });
+
+  final ScheduledRoom schedule;
+  final bool busy;
+  final VoidCallback onToggleRemind;
+
+  String _timeLabel(DateTime at) {
+    final now = DateTime.now();
+    final hh = at.hour.toString().padLeft(2, '0');
+    final mm = at.minute.toString().padLeft(2, '0');
+    final sameDay = at.year == now.year && at.month == now.month && at.day == now.day;
+    if (sameDay) return '$hh:$mm · Hôm nay';
+    return '$hh:$mm · ${at.day.toString().padLeft(2, '0')}/${at.month.toString().padLeft(2, '0')}';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final dj = schedule.dj;
+    final subscribed = schedule.subscribedByMe;
+    return Container(
+      width: 236,
+      padding: const EdgeInsets.all(11),
+      decoration: BoxDecoration(
+        color: DnkColors.surface2.withValues(alpha: 0.78),
+        borderRadius: BorderRadius.circular(DnkRadius.md),
+        border: Border.all(
+          color: subscribed
+              ? DnkColors.gold.withValues(alpha: 0.48)
+              : DnkColors.borderSoft,
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(Icons.schedule_rounded, size: 12, color: DnkColors.goldBright),
+              const SizedBox(width: 4),
+              Expanded(
+                child: Text(
+                  _timeLabel(schedule.scheduledAt),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontFamily: 'BeVietnamPro',
+                    fontSize: 10.5,
+                    fontWeight: FontWeight.w700,
+                    color: DnkColors.goldBright,
+                  ),
+                ),
+              ),
+              if (schedule.subscriberCount > 0)
+                Text(
+                  '${schedule.subscriberCount} 🔔',
+                  style: const TextStyle(fontSize: 10, color: DnkColors.textTertiary),
+                ),
+            ],
+          ),
+          const SizedBox(height: 5),
+          Text(
+            schedule.title,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(
+              fontFamily: 'BeVietnamPro',
+              fontSize: 13,
+              fontWeight: FontWeight.w700,
+              color: DnkColors.textPrimary,
+            ),
+          ),
+          const Spacer(),
+          Row(
+            children: [
+              if (dj != null) ...[
+                DnkAvatar(imageUrl: dj.avatarUrl, initials: dj.initials, size: 22),
+                const SizedBox(width: 6),
+              ],
+              Expanded(
+                child: Text(
+                  dj?.displayName ?? schedule.categoryLabel,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontSize: 11, color: DnkColors.textSecondary),
+                ),
+              ),
+              const SizedBox(width: 6),
+              GestureDetector(
+                onTap: busy ? null : onToggleRemind,
+                behavior: HitTestBehavior.opaque,
+                child: AnimatedContainer(
+                  duration: const Duration(milliseconds: 160),
+                  padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4.5),
+                  decoration: BoxDecoration(
+                    gradient: subscribed ? null : DnkColors.goldGradient,
+                    color: subscribed ? DnkColors.surface3 : null,
+                    borderRadius: BorderRadius.circular(DnkRadius.pill),
+                    border: Border.all(
+                      color: subscribed
+                          ? DnkColors.gold.withValues(alpha: 0.45)
+                          : Colors.transparent,
+                    ),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        subscribed
+                            ? Icons.notifications_active_rounded
+                            : Icons.notifications_none_rounded,
+                        size: 12,
+                        color: subscribed ? DnkColors.goldBright : DnkColors.textOnGold,
+                      ),
+                      const SizedBox(width: 3),
+                      Text(
+                        subscribed ? 'Đã nhắc' : 'Nhắc tôi',
+                        style: TextStyle(
+                          fontFamily: 'BeVietnamPro',
+                          fontSize: 10.5,
+                          fontWeight: FontWeight.w700,
+                          color: subscribed ? DnkColors.goldBright : DnkColors.textOnGold,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
   }
 }
 

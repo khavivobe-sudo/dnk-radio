@@ -1,5 +1,9 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
+import '../../../core/api/api_client.dart' show RankingUserEntry;
+import '../../../core/app_services.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/utils/formatters.dart';
 import '../../../core/widgets/brand.dart';
@@ -28,10 +32,53 @@ class _GiftLeaderboardSheet extends StatefulWidget {
 }
 
 class _GiftLeaderboardSheetState extends State<_GiftLeaderboardSheet> {
+  int _tab = 0; // 0 = Trong phòng này, 1 = Top Fan của DJ
+  bool _djFansLoading = false;
+  List<RankingUserEntry> _djTopFans = const <RankingUserEntry>[];
+  bool _djFansLoadedOnce = false;
+
   @override
   void initState() {
     super.initState();
     widget.controller.loadGiftLeaderboard();
+  }
+
+  Future<void> _loadDjTopFans() async {
+    final djId = widget.controller.room?.dj?.id ?? '';
+    if (djId.isEmpty || _djFansLoading) return;
+    setState(() => _djFansLoading = true);
+    try {
+      final list = await context.api.userTopFans(djId, limit: 20);
+      if (!mounted) return;
+      setState(() {
+        _djTopFans = list;
+        _djFansLoadedOnce = true;
+        _djFansLoading = false;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _djTopFans = const <RankingUserEntry>[];
+        _djFansLoadedOnce = true;
+        _djFansLoading = false;
+      });
+    }
+  }
+
+  void _selectTab(int next) {
+    if (_tab == next) return;
+    setState(() => _tab = next);
+    if (next == 1 && !_djFansLoadedOnce) {
+      unawaited(_loadDjTopFans());
+    }
+  }
+
+  void _refreshCurrent() {
+    if (_tab == 0) {
+      unawaited(widget.controller.loadGiftLeaderboard());
+    } else {
+      unawaited(_loadDjTopFans());
+    }
   }
 
   @override
@@ -45,6 +92,16 @@ class _GiftLeaderboardSheetState extends State<_GiftLeaderboardSheet> {
           builder: (context, _) {
             final controller = widget.controller;
             final board = controller.giftLeaderboard;
+            final djFansAsSupporters = _djTopFans
+                .map(
+                  (e) => GiftSupporter(
+                    rank: e.rank,
+                    user: e.user,
+                    diamonds: e.diamonds,
+                    count: e.giftCount,
+                  ),
+                )
+                .toList(growable: false);
             return Column(
               mainAxisSize: MainAxisSize.min,
               children: [
@@ -58,7 +115,7 @@ class _GiftLeaderboardSheetState extends State<_GiftLeaderboardSheet> {
                       ),
                       const Spacer(),
                       IconButton(
-                        onPressed: () => controller.loadGiftLeaderboard(),
+                        onPressed: _refreshCurrent,
                         icon: const Icon(Icons.refresh_rounded, size: 19),
                         tooltip: 'Làm mới',
                       ),
@@ -69,58 +126,160 @@ class _GiftLeaderboardSheetState extends State<_GiftLeaderboardSheet> {
                     ],
                   ),
                 ),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 4, 16, 10),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: _SheetTabChip(
+                          label: 'Trong phòng này',
+                          selected: _tab == 0,
+                          onTap: () => _selectTab(0),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: _SheetTabChip(
+                          label: 'Top Fan của DJ',
+                          selected: _tab == 1,
+                          onTap: () => _selectTab(1),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
                 const Divider(height: 1),
                 Flexible(
                   child: SingleChildScrollView(
                     padding: const EdgeInsets.fromLTRB(16, 14, 16, 22),
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        if (!controller.liveProProbed)
-                          const Padding(
-                            padding: EdgeInsets.symmetric(vertical: 30),
-                            child: LoadingView(label: 'Đang tải bảng quà…'),
+                    child: _tab == 0
+                        ? Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              if (!controller.liveProProbed)
+                                const Padding(
+                                  padding: EdgeInsets.symmetric(vertical: 30),
+                                  child: LoadingView(label: 'Đang tải bảng quà…'),
+                                )
+                              else if (!controller.giftLeaderboardAvailable)
+                                _BoardUnavailable(onRetry: () => controller.refreshLivePro())
+                              else if (controller.giftBoardBusy && board.isEmpty)
+                                const Padding(
+                                  padding: EdgeInsets.symmetric(vertical: 30),
+                                  child: LoadingView(label: 'Đang tải bảng quà…'),
+                                )
+                              else if (board.isEmpty)
+                                const EmptyState(
+                                  compact: true,
+                                  icon: Icons.card_giftcard_rounded,
+                                  title: 'Chưa có ai tặng quà',
+                                  message: 'Người tặng quà đầu tiên trong phòng sẽ xuất hiện trên bảng này.',
+                                )
+                              else ...[
+                                _Podium(board: board.take(3).toList()),
+                                const SizedBox(height: 14),
+                                const Align(
+                                  alignment: Alignment.centerLeft,
+                                  child: Text(
+                                    'TOÀN BỘ NGƯỜI TẶNG',
+                                    style: TextStyle(
+                                      fontFamily: 'BeVietnamPro',
+                                      fontSize: 10.5,
+                                      fontWeight: FontWeight.w700,
+                                      letterSpacing: 1.2,
+                                      color: DnkColors.textTertiary,
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(height: 6),
+                                for (final supporter in board) _SupporterRow(entry: supporter),
+                              ],
+                            ],
                           )
-                        else if (!controller.giftLeaderboardAvailable)
-                          _BoardUnavailable(onRetry: () => controller.refreshLivePro())
-                        else if (controller.giftBoardBusy && board.isEmpty)
-                          const Padding(
-                            padding: EdgeInsets.symmetric(vertical: 30),
-                            child: LoadingView(label: 'Đang tải bảng quà…'),
-                          )
-                        else if (board.isEmpty)
-                          const EmptyState(
-                            compact: true,
-                            icon: Icons.card_giftcard_rounded,
-                            title: 'Chưa có ai tặng quà',
-                            message: 'Người tặng quà đầu tiên trong phòng sẽ xuất hiện trên bảng này.',
-                          )
-                        else ...[
-                          _Podium(board: board.take(3).toList()),
-                          const SizedBox(height: 14),
-                          Align(
-                            alignment: Alignment.centerLeft,
-                            child: Text(
-                              'TOÀN BỘ NGƯỜI TẶNG',
-                              style: TextStyle(
-                                fontFamily: 'BeVietnamPro',
-                                fontSize: 10.5,
-                                fontWeight: FontWeight.w700,
-                                letterSpacing: 1.2,
-                                color: DnkColors.textTertiary,
-                              ),
-                            ),
+                        : Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              if (_djFansLoading && djFansAsSupporters.isEmpty)
+                                const Padding(
+                                  padding: EdgeInsets.symmetric(vertical: 30),
+                                  child: LoadingView(label: 'Đang tải Top Fan của DJ…'),
+                                )
+                              else if (djFansAsSupporters.isEmpty)
+                                EmptyState(
+                                  compact: true,
+                                  icon: Icons.favorite_outline_rounded,
+                                  title: 'Chưa có Top Fan',
+                                  message: 'Những người ủng hộ DJ ${controller.djName} nhiều nhất sẽ xuất hiện tại đây.',
+                                )
+                              else ...[
+                                _Podium(board: djFansAsSupporters.take(3).toList()),
+                                const SizedBox(height: 14),
+                                Align(
+                                  alignment: Alignment.centerLeft,
+                                  child: Text(
+                                    'TOP FAN CỦA ${controller.djName.toUpperCase()}',
+                                    style: const TextStyle(
+                                      fontFamily: 'BeVietnamPro',
+                                      fontSize: 10.5,
+                                      fontWeight: FontWeight.w700,
+                                      letterSpacing: 1.2,
+                                      color: DnkColors.textTertiary,
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(height: 6),
+                                for (final supporter in djFansAsSupporters)
+                                  _SupporterRow(entry: supporter),
+                              ],
+                            ],
                           ),
-                          const SizedBox(height: 6),
-                          for (final supporter in board) _SupporterRow(entry: supporter),
-                        ],
-                      ],
-                    ),
                   ),
                 ),
               ],
             );
           },
+        ),
+      ),
+    );
+  }
+}
+
+class _SheetTabChip extends StatelessWidget {
+  const _SheetTabChip({
+    required this.label,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      onTap: onTap,
+      behavior: HitTestBehavior.opaque,
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 160),
+        padding: const EdgeInsets.symmetric(vertical: 8),
+        alignment: Alignment.center,
+        decoration: BoxDecoration(
+          gradient: selected ? DnkColors.goldGradient : null,
+          color: selected ? null : DnkColors.surface2,
+          borderRadius: BorderRadius.circular(DnkRadius.pill),
+          border: Border.all(
+            color: selected ? Colors.transparent : DnkColors.borderSoft,
+          ),
+        ),
+        child: Text(
+          label,
+          style: TextStyle(
+            fontFamily: 'BeVietnamPro',
+            fontSize: 12,
+            fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+            color: selected ? DnkColors.textOnGold : DnkColors.textSecondary,
+          ),
         ),
       ),
     );

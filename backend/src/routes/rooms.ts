@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { currentUser } from '../lib/http.ts';
 import { parse, zUuid } from '../lib/validate.ts';
 import {
+  addRoomManager,
   adminStopRoom,
   createRoom,
   endRoom,
@@ -16,6 +17,7 @@ import {
   leaveRoom,
   listRooms,
   muteUserInRoom,
+  removeRoomManager,
   sendHearts,
   setRoomJoinNotice,
 } from '../services/rooms.ts';
@@ -25,20 +27,20 @@ import { bodyOf, h, param, queryOf, type RouteDeps } from './helpers.ts';
 
 const createRoomSchema = z.object({
   title: z.string().min(1).max(80),
-  topic: z.string().max(60).optional(),
-  coverUrl: z.string().max(500).nullable().optional(),
-  maxListeners: z.number().int().min(2).max(10000).optional(),
-  guestSeatCount: z.number().int().min(3).max(8).optional(),
-  audioMode: z.enum(['speech_mono', 'dj_music_stereo']).optional(),
-  tags: z.array(z.string().max(24)).max(5).optional(),
+  topic: z.string().max(60).nullish(),
+  coverUrl: z.string().max(500).nullish(),
+  maxListeners: z.number().int().min(2).max(10000).nullish(),
+  guestSeatCount: z.number().int().min(3).max(8).nullish(),
+  audioMode: z.enum(['speech_mono', 'dj_music_stereo']).nullish(),
+  tags: z.array(z.string().max(24)).max(5).nullish(),
 });
 
-const endRoomSchema = z.object({ reason: z.string().max(500).optional() }).default({});
+const endRoomSchema = z.object({ reason: z.string().max(500).nullish() }).default({});
 const forceStopSchema = z.object({ reason: z.string().min(1).max(500) });
 const kickSchema = z.object({
   userId: zUuid,
-  ban: z.boolean().optional(),
-  reason: z.string().max(500).optional(),
+  ban: z.boolean().nullish(),
+  reason: z.string().max(500).nullish(),
 });
 const muteSchema = z.object({ userId: zUuid, muted: z.boolean() });
 const noticeSchema = z.object({ announceJoin: z.boolean() });
@@ -70,7 +72,22 @@ export function createRoomsRouter(deps: RouteDeps): Router {
     auth,
     h(async (req, res) => {
       const body = parse(createRoomSchema, bodyOf(req));
-      res.json(await createRoom(deps.db, currentUser(req), body));
+      res.json(
+        await createRoom(
+          deps.db,
+          currentUser(req),
+          {
+            title: body.title,
+            topic: body.topic ?? undefined,
+            coverUrl: body.coverUrl ?? null,
+            maxListeners: body.maxListeners ?? undefined,
+            guestSeatCount: body.guestSeatCount ?? undefined,
+            audioMode: body.audioMode ?? undefined,
+            tags: body.tags ?? undefined,
+          },
+          deps.config,
+        ),
+      );
     }),
   );
 
@@ -103,7 +120,7 @@ export function createRoomsRouter(deps: RouteDeps): Router {
     auth,
     h(async (req, res) => {
       const body = parse(endRoomSchema, bodyOf(req));
-      res.json(await endRoom(deps.db, currentUser(req), param(req, 'id'), body.reason));
+      res.json(await endRoom(deps.db, currentUser(req), param(req, 'id'), body.reason ?? undefined));
     }),
   );
 
@@ -122,7 +139,13 @@ export function createRoomsRouter(deps: RouteDeps): Router {
     auth,
     h(async (req, res) => {
       const body = parse(kickSchema, bodyOf(req));
-      res.json(await kickFromRoom(deps.db, currentUser(req), param(req, 'id'), body));
+      res.json(
+        await kickFromRoom(deps.db, currentUser(req), param(req, 'id'), {
+          userId: body.userId,
+          ban: body.ban ?? false,
+          reason: body.reason ?? null,
+        }),
+      );
     }),
   );
 
@@ -132,6 +155,23 @@ export function createRoomsRouter(deps: RouteDeps): Router {
     h(async (req, res) => {
       const body = parse(muteSchema, bodyOf(req));
       res.json(await muteUserInRoom(deps.db, currentUser(req), param(req, 'id'), body));
+    }),
+  );
+
+  // Room managers (DJ only, max 3 per room).
+  router.post(
+    '/rooms/:id/managers/:userId',
+    auth,
+    h(async (req, res) => {
+      res.json(await addRoomManager(deps.db, currentUser(req), param(req, 'id'), param(req, 'userId')));
+    }),
+  );
+
+  router.delete(
+    '/rooms/:id/managers/:userId',
+    auth,
+    h(async (req, res) => {
+      res.json(await removeRoomManager(deps.db, currentUser(req), param(req, 'id'), param(req, 'userId')));
     }),
   );
 

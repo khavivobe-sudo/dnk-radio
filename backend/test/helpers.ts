@@ -141,6 +141,15 @@ export async function startTestServer(options: StartTestServerOptions = {}): Pro
   process.env.TURN_USERNAME = '';
   process.env.TURN_CREDENTIAL = '';
   process.env.GIFT_LUCK_MODE ??= 'off';
+  // Legacy test suites don't run phone-OTP before every createRoom/createPost;
+  // v6 routes still enforce assertDecree147Verified unconditionally, and v7.2
+  // Decree-147 compliance tests explicitly pass `DECREE147_ENFORCE: 'true'`.
+  process.env.DECREE147_ENFORCE = 'false';
+  process.env.ENABLE_DEMO_TOPUP = 'true';
+  process.env.ENABLE_DEV_IAP = 'true';
+  process.env.SMS_PROVIDER = 'none';
+  process.env.MODERATION_PROVIDER = 'none';
+  process.env.R2_PUBLIC_BASE_URL = '';
 
   // Per-suite overrides last, so a CORS-allow-list test wins over the `'*'` pin.
   for (const [key, value] of Object.entries(options.env ?? {})) process.env[key] = value;
@@ -249,6 +258,30 @@ export function expectError(response: ApiResponse, status: number, code: string,
   const error = (response.body as { error?: { code?: string; message?: string } })?.error;
   assert.ok(error, `${label} expected error envelope, got: ${response.text}`);
   assert.equal(error?.code, code, `${label} expected code ${code}, got ${error?.code}: ${response.text}`);
+}
+
+/** Mark a user as Vietnam-phone verified in tests exercising Decree 147 gates. */
+export async function verifyTestPhone(
+  server: TestServer,
+  token: string,
+  phone = '0901234567',
+  birthYear = 1998,
+): Promise<void> {
+  const req = expectOk<{ challengeId: string; devCode?: string }>(
+    await server.api('POST', '/api/v1/v6/auth/phone-otp/request', {
+      token,
+      body: { phone, birthYear },
+    }),
+    'verifyTestPhone request',
+  );
+  assert.ok(req.devCode, 'expected devCode in test OTP mode');
+  expectOk(
+    await server.api('POST', '/api/v1/v6/auth/phone-otp/verify', {
+      token,
+      body: { challengeId: req.challengeId, code: req.devCode },
+    }),
+    'verifyTestPhone verify',
+  );
 }
 
 /** Small deterministic PNG (also exercises the upload dimension parser). */

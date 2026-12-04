@@ -5,7 +5,13 @@ import { currentUser } from '../lib/http.ts';
 import { parse } from '../lib/validate.ts';
 import { getModeration, setModeration } from '../services/moderation.ts';
 import { approveQueueEntry, joinQueue, leaveQueue, listQueue, skipQueueEntry } from '../services/queue.ts';
-import { cancelSchedule, createSchedule, listSchedule } from '../services/schedule.ts';
+import {
+  cancelSchedule,
+  createSchedule,
+  listSchedule,
+  listUpcomingSchedules,
+  toggleScheduleReminder,
+} from '../services/schedule.ts';
 import { giftLeaderboard, roomHistory } from '../services/roomInsights.ts';
 import {
   controlRoomMusic,
@@ -19,17 +25,20 @@ import { bodyOf, h, param, queryOf, type RouteDeps } from './helpers.ts';
 
 const moderationSchema = z
   .object({
-    chatLocked: z.boolean().optional(),
-    listenOnly: z.boolean().optional(),
+    chatLocked: z.boolean().nullish(),
+    listenOnly: z.boolean().nullish(),
   })
-  .refine((value) => Object.keys(value).length > 0, { message: 'Không có trường nào để cập nhật' });
+  .refine((value) => value.chatLocked != null || value.listenOnly != null, {
+    message: 'Không có trường nào để cập nhật',
+  });
 
 const scheduleSchema = z.object({
   title: z.string().min(1).max(80),
   scheduledAt: z.string().min(10).max(60),
-  topic: z.string().max(60).optional(),
-  category: z.string().max(40).optional(),
-  maxListeners: z.number().int().min(2).max(10000).optional(),
+  topic: z.string().max(60).nullish(),
+  category: z.string().max(40).nullish(),
+  coverUrl: z.string().max(500).nullish(),
+  maxListeners: z.number().int().min(2).max(10000).nullish(),
 });
 
 // ---- v3.5.0: room background music ---------------------------------------
@@ -39,14 +48,14 @@ const scheduleSchema = z.object({
 // live (indeterminate) progress line instead of hiding the controls.
 const musicSetSchema = z.object({
   mediaUrl: z.string().min(1).max(2048),
-  title: z.string().min(1).max(120).optional(),
-  durationMs: z.number().int().min(0).max(4 * 60 * 60 * 1000).optional(),
+  title: z.string().min(1).max(120).nullish(),
+  durationMs: z.number().int().min(0).max(4 * 60 * 60 * 1000).nullish(),
 });
 
 const musicControlSchema = z.object({
   action: z.enum(['play', 'pause', 'resume', 'seek', 'volume']),
-  positionMs: z.number().int().min(0).optional(),
-  volume: z.number().min(0).max(1).optional(),
+  positionMs: z.number().int().min(0).nullish(),
+  volume: z.number().min(0).max(1).nullish(),
 });
 
 export function createLiveExtrasRouter(deps: RouteDeps): Router {
@@ -63,9 +72,20 @@ export function createLiveExtrasRouter(deps: RouteDeps): Router {
   );
 
   router.get(
+    '/rooms/schedule/upcoming',
+    maybeAuth,
+    h(async (req, res) => {
+      const viewer = (req as { user?: { id: string } }).user ?? null;
+      res.json(await listUpcomingSchedules(deps.db, queryOf(req).limit, viewer?.id));
+    }),
+  );
+
+  router.get(
     '/rooms/schedule',
-    h(async (_req, res) => {
-      res.json(await listSchedule(deps.db));
+    maybeAuth,
+    h(async (req, res) => {
+      const viewer = (req as { user?: { id: string } }).user ?? null;
+      res.json(await listSchedule(deps.db, viewer?.id));
     }),
   );
 
@@ -75,6 +95,14 @@ export function createLiveExtrasRouter(deps: RouteDeps): Router {
     h(async (req, res) => {
       const body = parse(scheduleSchema, bodyOf(req));
       res.json(await createSchedule(deps.db, currentUser(req), body));
+    }),
+  );
+
+  router.post(
+    '/rooms/schedule/:id/remind',
+    auth,
+    h(async (req, res) => {
+      res.json(await toggleScheduleReminder(deps.db, currentUser(req), param(req, 'id')));
     }),
   );
 
@@ -146,7 +174,12 @@ export function createLiveExtrasRouter(deps: RouteDeps): Router {
     auth,
     h(async (req, res) => {
       const body = parse(moderationSchema, bodyOf(req));
-      res.json(await setModeration(deps.db, currentUser(req), param(req, 'id'), body));
+      res.json(
+        await setModeration(deps.db, currentUser(req), param(req, 'id'), {
+          chatLocked: body.chatLocked ?? undefined,
+          listenOnly: body.listenOnly ?? undefined,
+        }),
+      );
     }),
   );
 

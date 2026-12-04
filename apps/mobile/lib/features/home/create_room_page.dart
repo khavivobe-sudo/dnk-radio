@@ -1,4 +1,8 @@
+import 'dart:async';
+
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:permission_handler/permission_handler.dart';
 
 import '../../core/api/api_exception.dart';
 import '../../core/app_services.dart';
@@ -7,9 +11,13 @@ import '../../core/theme/app_colors.dart';
 import '../../core/utils/formatters.dart';
 import '../../core/widgets/brand.dart';
 import '../../core/widgets/common.dart';
+import '../../services/audio/live_audio_engine.dart';
 import '../../services/audio/media_engine_adapter.dart';
 import '../common/dnk_ui.dart';
-import '../social/v6_social_retention_widgets.dart';
+import '../live/live_pro_api.dart';
+import '../live/widgets/category_chips.dart';
+import '../live/widgets/mic_test_sheet.dart';
+import '../social/decree147_gate.dart';
 
 /// DJ go-live flow: title, topic, audience cap and a gallery cover upload.
 class CreateRoomPage extends StatefulWidget {
@@ -20,31 +28,19 @@ class CreateRoomPage extends StatefulWidget {
 }
 
 class _CreateRoomPageState extends State<CreateRoomPage> {
-  static const List<String> _topics = [
-    'Tâm sự đêm khuya',
-    'Kể chuyện ma',
-    'Acoustic/Hát live',
-    'LGBT',
-    'Học bài cùng nhau',
-    'Nhạc cổ phong',
-    'Bolero',
-    'Chữa lành',
-  ];
+  /// Realistic P2P WebRTC mesh listener caps until Cloudflare Realtime SFU
+  /// media fan-out is enabled in production (beyond ~100 peers P2P uplink
+  /// saturates mobile bandwidth and CPU).
+  static const List<int> _meshListenerOptions = <int>[20, 50, 100];
 
   final TextEditingController _title = TextEditingController();
-  String? _topic;
+  String _topic = LiveCategories.all.first.code;
   String? _coverUrl;
-  double _maxListeners = 100;
+  int _maxListeners = 100;
   int _guestSeatCount = 8;
   AudioBroadcastMode _audioMode = AudioBroadcastMode.speechMono;
-  bool _unlimited = false;
   bool _submitting = false;
-
-  @override
-  void initState() {
-    super.initState();
-    _topic = _topics.first;
-  }
+  bool _testingMic = false;
 
   @override
   void dispose() {
@@ -57,6 +53,61 @@ class _CreateRoomPageState extends State<CreateRoomPage> {
     final media = await pickAndUploadImage(context, purpose: 'room');
     if (media == null || !mounted) return;
     setState(() => _coverUrl = media.url);
+  }
+
+  Future<void> _testMicrophone() async {
+    if (_testingMic) return;
+    Haptics.tap();
+    setState(() => _testingMic = true);
+    var granted = true;
+    if (!kIsWeb) {
+      try {
+        var status = await Permission.microphone.status;
+        if (!status.isGranted) status = await Permission.microphone.request();
+        granted = status.isGranted;
+      } catch (_) {
+        granted = true;
+      }
+    }
+    if (!mounted) return;
+    final levelCtrl = StreamController<double>.broadcast();
+    final router = AudioDeviceRouter();
+    LiveAudioEngine? previewEngine;
+    var previewStarted = false;
+    try {
+      if (granted) {
+        previewEngine = LiveAudioEngine(context.sock);
+        previewEngine.levelSink = (level) {
+          if (!levelCtrl.isClosed) levelCtrl.add(level);
+        };
+        try {
+          previewStarted = await previewEngine.startMicPreview();
+        } catch (_) {
+          previewStarted = false;
+        }
+      }
+      if (!mounted) return;
+      await showMicTestSheet(
+        context,
+        levelStream: levelCtrl.stream,
+        micPermissionGranted: granted,
+        confirmLabel: 'Sẵn sàng phát sóng',
+        deviceRouter: router,
+      );
+    } finally {
+      if (previewStarted && previewEngine != null) {
+        try {
+          await previewEngine.stopMicPreview();
+        } catch (_) {}
+      }
+      if (previewEngine != null) {
+        try {
+          await previewEngine.dispose();
+        } catch (_) {}
+      }
+      if (!levelCtrl.isClosed) await levelCtrl.close();
+      if (mounted) setState(() => _testingMic = false);
+    }
   }
 
   Future<void> _start() async {
@@ -73,7 +124,7 @@ class _CreateRoomPageState extends State<CreateRoomPage> {
         title: _title.text.trim(),
         topic: _topic,
         coverUrl: _coverUrl,
-        maxListeners: _unlimited ? 5000 : _maxListeners.round(),
+        maxListeners: _maxListeners,
         guestSeatCount: _guestSeatCount,
         audioMode: _audioMode.wireValue,
       );
@@ -85,30 +136,7 @@ class _CreateRoomPageState extends State<CreateRoomPage> {
       );
     } on ApiException catch (e) {
       if (!mounted) return;
-      if (e.statusCode == 403) {
-        final verified = await showModalBottomSheet<bool>(
-          context: context,
-          isScrollControlled: true,
-          backgroundColor: DnkColors.surface,
-          builder: (_) => Decree147PhoneOtpSheet(
-            onRequestOtp: (phone, birthYear, guardianPhone) async {
-              final res = await context.api.requestVietnamPhoneOtp(
-                phone: phone,
-                birthYear: birthYear,
-                guardianPhone: guardianPhone,
-              );
-              return '${res['challengeId'] ?? ''}';
-            },
-            onVerifyOtp: (cid, otp) =>
-                context.api.verifyVietnamPhoneOtp(challengeId: cid, code: otp),
-          ),
-        );
-        if (verified == true && mounted) {
-          setState(() => _submitting = false);
-          await _start();
-          return;
-        }
-      }
+      if (await handleDecree147Error(context, e)) return;
       if (!mounted) return;
       showSnack(context, e.friendly, isError: true);
     } catch (e) {
@@ -153,20 +181,14 @@ class _CreateRoomPageState extends State<CreateRoomPage> {
               ),
               const SizedBox(height: 8),
               const FieldLabel('Chủ đề', required: true),
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: [
-                  for (final topic in _topics)
-                    FilterPill(
-                      label: topic,
-                      selected: _topic == topic,
-                      onTap: () {
-                        Haptics.tap();
-                        setState(() => _topic = topic);
-                      },
-                    ),
-                ],
+              RoomCategoryChips(
+                selected: _topic,
+                allowDeselect: false,
+                onSelected: (cat) {
+                  if (cat == null) return;
+                  Haptics.tap();
+                  setState(() => _topic = cat.code);
+                },
               ),
               const SizedBox(height: 20),
               const FieldLabel('Số ghế khách mời giao lưu (1 DJ + 4..8 ghế)'),
@@ -207,74 +229,34 @@ class _CreateRoomPageState extends State<CreateRoomPage> {
                 },
               ),
               const SizedBox(height: 22),
-              FieldLabel(
-                'Số người nghe tối đa',
-                trailing: Switch(
-                  value: _unlimited,
-                  onChanged: (v) {
-                    Haptics.tap();
-                    setState(() => _unlimited = v);
-                  },
-                  materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                ),
-              ),
-              Container(
-                padding: const EdgeInsets.fromLTRB(14, 12, 14, 6),
-                decoration: BoxDecoration(
-                  color: DnkColors.surface2,
-                  borderRadius: BorderRadius.circular(DnkRadius.md),
-                  border: Border.all(color: DnkColors.borderSoft),
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        Icon(
-                          _unlimited
-                              ? Icons.all_inclusive_rounded
-                              : Icons.groups_2_outlined,
-                          size: 18,
-                          color: DnkColors.gold,
-                        ),
-                        const SizedBox(width: 8),
-                        Text(
-                          _unlimited
-                              ? 'Không giới hạn người nghe'
-                              : '${_maxListeners.round()} người',
-                          style: const TextStyle(
-                            fontFamily: 'BeVietnamPro',
-                            fontSize: 13.5,
-                            fontWeight: FontWeight.w600,
-                            color: DnkColors.textPrimary,
-                          ),
-                        ),
-                      ],
+              const FieldLabel('Số người nghe tối đa'),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  for (final cap in _meshListenerOptions)
+                    FilterPill(
+                      label: '$cap người',
+                      selected: _maxListeners == cap,
+                      onTap: () {
+                        Haptics.tap();
+                        setState(() => _maxListeners = cap);
+                      },
                     ),
-                    if (!_unlimited)
-                      Slider(
-                        value: _maxListeners,
-                        min: 20,
-                        max: 500,
-                        divisions: 24,
-                        label: '${_maxListeners.round()}',
-                        onChanged: (v) => setState(() => _maxListeners = v),
-                      )
-                    else
-                      const Padding(
-                        padding: EdgeInsets.only(top: 8, bottom: 6),
-                        child: Text(
-                          'Phòng sẽ nhận tối đa theo cấu hình máy chủ.',
-                          style: TextStyle(
-                            fontSize: 11,
-                            color: DnkColors.textTertiary,
-                          ),
-                        ),
-                      ),
-                  ],
-                ),
+                ],
               ),
-              const SizedBox(height: 20),
+              const SizedBox(height: 6),
+              const Text(
+                'Giới hạn ổn định âm thanh trực tiếp hiện tại tối đa 100 người nghe mỗi phòng.',
+                style: TextStyle(fontSize: 11, color: DnkColors.textTertiary),
+              ),
+              const SizedBox(height: 18),
+              SecondaryButton(
+                label: _testingMic ? 'Đang mở kiểm tra micro…' : 'Kiểm tra micro',
+                icon: Icons.mic_external_on_rounded,
+                onPressed: _testingMic ? null : _testMicrophone,
+              ),
+              const SizedBox(height: 16),
               Container(
                 padding: const EdgeInsets.all(DnkSpacing.md),
                 decoration: BoxDecoration(

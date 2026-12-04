@@ -1,19 +1,55 @@
-/** VIP membership API (v3): tiers, personal progress, leaderboard. */
+/** VIP membership API (v3) + DJ & Fan Rankings (v7.2). */
 import { Router } from 'express';
 import { z } from 'zod';
 import { currentUser } from '../lib/http.ts';
 import { parse } from '../lib/validate.ts';
-import { requireAuth } from '../middleware/auth.ts';
+import { optionalAuth, requireAuth } from '../middleware/auth.ts';
 import { VIP_TIERS, loadVipProfile, vipLeaderboard, vipProfileFor } from '../services/vip.ts';
-import { h, type RouteDeps } from './helpers.ts';
+import { getDjRankings, getFanRankings, getUserTopFans } from '../services/rankings.ts';
+import { h, param, queryOf, type RouteDeps } from './helpers.ts';
 
 const leaderboardQuery = z.object({
   period: z.enum(['all', 'week', 'month']).optional(),
   limit: z.coerce.number().int().min(1).max(100).optional(),
 });
 
+const rankingsQuery = z.object({
+  period: z.enum(['day', 'week', 'month']).optional(),
+  limit: z.coerce.number().int().min(1).max(100).optional(),
+});
+
 export function createVipRouter(deps: RouteDeps): Router {
   const router = Router();
+  const maybeAuth = optionalAuth(deps.db);
+
+  router.get(
+    '/rankings/djs',
+    maybeAuth,
+    h(async (req, res) => {
+      const query = parse(rankingsQuery, queryOf(req));
+      const viewer = (req as { user?: { id: string } }).user ?? null;
+      res.json(await getDjRankings(deps.db, { period: query.period, limit: query.limit, viewerId: viewer?.id }));
+    }),
+  );
+
+  router.get(
+    '/rankings/fans',
+    maybeAuth,
+    h(async (req, res) => {
+      const query = parse(rankingsQuery, queryOf(req));
+      const viewer = (req as { user?: { id: string } }).user ?? null;
+      res.json(await getFanRankings(deps.db, { period: query.period, limit: query.limit, viewerId: viewer?.id }));
+    }),
+  );
+
+  router.get(
+    '/users/:id/top-fans',
+    maybeAuth,
+    h(async (req, res) => {
+      const viewer = (req as { user?: { id: string } }).user ?? null;
+      res.json(await getUserTopFans(deps.db, param(req, 'id'), { limit: queryOf(req).limit, viewerId: viewer?.id }));
+    }),
+  );
 
   router.get(
     '/vip/tiers',

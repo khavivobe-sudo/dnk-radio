@@ -83,6 +83,7 @@ export function registerAudioLevelHandler(socket: Socket, userId: string): void 
     // Only members actually in the room may publish a level; otherwise any
     // authenticated socket could paint a meter in any room.
     if (!presence.isPresent(roomId, userId)) return;
+    presence.touch(roomId, userId);
 
     if (!allowLevelFrame(socket)) return;
 

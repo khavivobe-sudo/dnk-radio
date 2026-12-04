@@ -107,7 +107,7 @@ export async function listNotifications(
 export async function markNotificationsRead(
   db: Db,
   userId: string,
-  input: { ids?: string[]; all?: boolean },
+  input: { ids?: string[] | null; all?: boolean | null },
 ): Promise<{ ok: true; updated: number }> {
   const now = nowMs();
   if (input.all) {

@@ -1,3 +1,5 @@
+import 'package:flutter/foundation.dart' show kIsWeb;
+
 import '../storage/local_store.dart';
 import 'app_config.dart';
 
@@ -20,8 +22,15 @@ class ServerConfig {
 
   /// `true` when the build is meant to talk to the page's own origin — used for
   /// the hosted web app, where one URL serves the UI + REST + WebSocket.
+  ///
+  /// On Flutter Web, if neither `--dart-define=BASE_API_URL` nor a saved custom
+  /// endpoint was configured, default to same-origin automatically so serving
+  /// the built web bundle from any host/port never breaks against `localhost:8080`.
   static bool get isSameOrigin =>
-      _apiBase.isEmpty || _apiBase == 'same-origin' || _ws == 'same-origin';
+      _apiBase.isEmpty ||
+      _apiBase == 'same-origin' ||
+      _ws == 'same-origin' ||
+      (kIsWeb && !AppConfig.hasExplicitBaseApiUrl && _apiBase == _defaultApi);
 
   /// Origin of the page the app is running in (works on web; on a native build
   /// `Uri.base` is a file:// URI, so we fall back to the configured default).

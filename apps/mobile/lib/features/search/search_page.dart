@@ -111,16 +111,16 @@ class _SearchPageState extends State<SearchPage> {
       final messagesFuture = q.length >= 2
           ? _searchMessages(q)
           : Future<List<_MessageHit>>.value(const []);
-      final results = await Future.wait<dynamic>([
+      final (users, roomPage, messages) = await (
         context.api.searchUsers(q, limit: 20),
         context.api.rooms(q: q, limit: 20),
         messagesFuture,
-      ]);
+      ).wait;
       if (!mounted) return;
       setState(() {
-        _users = results[0] as List<User>;
-        _rooms = (results[1] as Paged<Room>).items;
-        _messages = results[2] as List<_MessageHit>;
+        _users = users;
+        _rooms = roomPage.items;
+        _messages = messages;
         _loading = false;
       });
       unawaited(context.store.addRecentSearch(q));

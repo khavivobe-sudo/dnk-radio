@@ -228,7 +228,7 @@ class FilterPill extends StatelessWidget {
           ),
           decoration: BoxDecoration(
             gradient: selected ? DnkColors.goldGradient : null,
-            color: selected ? null : DnkColors.surface2,
+            color: selected ? DnkColors.gold : DnkColors.surface2,
             borderRadius: BorderRadius.circular(DnkRadius.pill),
             border: Border.all(
               color: selected

@@ -18,7 +18,7 @@ import { requireAuth } from '../middleware/auth.ts';
 import { bodyOf, h, param, type RouteDeps } from './helpers.ts';
 
 const inviteSchema = z.object({ userId: zUuid });
-const acceptSchema = z.object({ userId: zUuid.optional() }).default({});
+const acceptSchema = z.object({ userId: zUuid.nullish() }).default({});
 const micSchema = z.object({ muted: z.boolean() });
 const lockSchema = z.object({ locked: z.boolean() });
 
@@ -30,7 +30,7 @@ export function createSeatsRouter(deps: RouteDeps): Router {
     '/rooms/:id/seats/:index/request',
     auth,
     h(async (req, res) => {
-      res.json(await requestSeat(deps.db, param(req, 'id'), currentUser(req), param(req, 'index')));
+      res.json(await requestSeat(deps.db, param(req, 'id'), currentUser(req), param(req, 'index'), deps.config));
     }),
   );
 
@@ -49,7 +49,14 @@ export function createSeatsRouter(deps: RouteDeps): Router {
     h(async (req, res) => {
       const body = parse(acceptSchema, bodyOf(req));
       res.json(
-        await acceptSeat(deps.db, param(req, 'id'), currentUser(req), param(req, 'index'), body.userId ?? null),
+        await acceptSeat(
+          deps.db,
+          param(req, 'id'),
+          currentUser(req),
+          param(req, 'index'),
+          body.userId ?? null,
+          deps.config,
+        ),
       );
     }),
   );

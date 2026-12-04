@@ -2,7 +2,7 @@
 import type { Db } from '../db/types.ts';
 import type { Config } from '../config.ts';
 import { nowMs } from '../lib/clock.ts';
-import { badRequest, notFound } from '../lib/errors.ts';
+import { badRequest, forbidden, notFound } from '../lib/errors.ts';
 import { uuid } from '../lib/ids.ts';
 import { isAdminRole } from '../lib/roles.ts';
 import {
@@ -101,6 +101,9 @@ export async function topup(
   if (!pkg) throw notFound('Không tìm thấy gói kim cương');
   const method = String(input.method ?? 'demo');
   if (!METHODS.has(method)) throw badRequest('Phương thức thanh toán không hợp lệ');
+  if (method === 'demo' && !config.enableDemoTopup) {
+    throw forbidden('Nạp thử nghiệm (demo) đã bị tắt trên môi trường này', 'DEMO_TOPUP_DISABLED');
+  }
   const key = String(input.idempotencyKey ?? '').trim();
   if (key.length < 3 || key.length > 120) throw badRequest('idempotencyKey là bắt buộc (3-120 ký tự)');
 

@@ -109,6 +109,20 @@ export interface Config {
   communityRankGravity: number;
   /** Per-IP budget for the community grid, requests/minute. */
   rateLimitCommunityFeedRpm: number;
+  /** v7.2: allow free "demo" wallet top-ups (default !isProd; never free in prod). */
+  enableDemoTopup: boolean;
+  /** v7.2: allow unverified dev IAP receipts (default !isProd; prod requires store credentials). */
+  enableDevIap: boolean;
+  /** v7.2: enforce Decree 147 phone OTP on core UGC routes (createRoom/seat/chat/post/comment/story). */
+  decree147Enforce: boolean;
+  /** v7.2: whether production booted without an SMS provider and downgraded decree147Enforce. */
+  decree147DowngradedWarning: boolean;
+  /** v7.2: SMS OTP provider ('none' | 'twilio' | 'esms'). */
+  smsProvider: 'none' | 'twilio' | 'esms';
+  /** v7.2: image upload moderation provider ('none' | 'cloudflare'). */
+  moderationProvider: 'none' | 'cloudflare';
+  /** v7.2: optional Cloudflare R2 public base URL accepted alongside /uploads/. */
+  r2PublicBaseUrl: string;
 }
 
 const LOG_LEVELS: LogLevel[] = ['debug', 'info', 'warn', 'error', 'silent'];
@@ -335,6 +349,41 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     communityRankShares: e.int('COMMUNITY_RANK_SHARES', 4, 0, 100),
     communityRankGravity: e.int('COMMUNITY_RANK_GRAVITY', 150, 100, 400) / 100,
     rateLimitCommunityFeedRpm: e.int('RATE_LIMIT_COMMUNITY_FEED_RPM', 60, 1, 100_000),
+    enableDemoTopup: e.bool('ENABLE_DEMO_TOPUP', !isProd),
+    enableDevIap: e.bool('ENABLE_DEV_IAP', !isProd),
+    ...(() => {
+      const smsRaw = e.str('SMS_PROVIDER', 'none').toLowerCase();
+      const smsProvider: 'none' | 'twilio' | 'esms' =
+        smsRaw === 'twilio' || smsRaw === 'esms' ? smsRaw : 'none';
+      if (!['none', 'twilio', 'esms'].includes(smsRaw)) {
+        e.problems.push(`SMS_PROVIDER must be none|twilio|esms (got "${smsRaw}")`);
+      }
+      const modRaw = e.str('MODERATION_PROVIDER', 'none').toLowerCase();
+      const moderationProvider: 'none' | 'cloudflare' =
+        modRaw === 'cloudflare' ? 'cloudflare' : 'none';
+      if (!['none', 'cloudflare'].includes(modRaw)) {
+        e.problems.push(`MODERATION_PROVIDER must be none|cloudflare (got "${modRaw}")`);
+      }
+      const explicitDecree = env.DECREE147_ENFORCE;
+      let decree147Enforce: boolean;
+      let decree147DowngradedWarning = false;
+      if (explicitDecree !== undefined && explicitDecree.trim() !== '') {
+        decree147Enforce = e.bool('DECREE147_ENFORCE', true);
+      } else if (isProd && smsProvider === 'none') {
+        decree147Enforce = false;
+        decree147DowngradedWarning = true;
+      } else {
+        decree147Enforce = true;
+      }
+      const r2PublicBaseUrl = e.str('R2_PUBLIC_BASE_URL', '').replace(/\/+$/, '');
+      return {
+        smsProvider,
+        moderationProvider,
+        decree147Enforce,
+        decree147DowngradedWarning,
+        r2PublicBaseUrl,
+      };
+    })(),
     serveWebDir: (() => {
       // Explicit override wins; otherwise auto-detect the Flutter web build in apps/mobile/build/web.
       const explicit = e.str('SERVE_WEB_DIR', '');

@@ -157,6 +157,8 @@ export async function notifyMentions(
     author: UserRow;
     postId?: string | null;
     commentId?: string | null;
+    /** Optional allowlist of lowercased usernames (e.g., only newly added mentions on edit). */
+    onlyUsernames?: ReadonlySet<string>;
   },
 ): Promise<{ notified: UserRow[]; mentioned: MentionDto[] }> {
   const usernames = extractMentionUsernames(params.text);
@@ -169,6 +171,7 @@ export async function notifyMentions(
   const notified: UserRow[] = [];
 
   for (const target of candidates) {
+    if (params.onlyUsernames && !params.onlyUsernames.has(target.username.toLowerCase())) continue;
     if (target.id === params.author.id) continue;
     if (Number(target.is_banned ?? 0) !== 0) continue;
 
@@ -309,8 +312,8 @@ export async function sharePost(
     : undefined;
 
   // Send through the real DM pipeline: block/privacy rules, notifications and
-  // the `dm:new` realtime fan-out all apply. `forwardFromId` carries the post id
-  // so clients render a post card (dm.ts resolves a non-message id as a post).
+  // the `dm:new` realtime fan-out all apply. `sharedPostId` (and legacy
+  // `forwardFromId`) carry the post id so clients render a post preview card.
   const sharedTo: PostShareDto[] = [];
   for (const conversationId of conversationIds) {
     const sent = await sendMessage(db, me, conversationId, {
@@ -318,36 +321,32 @@ export async function sharePost(
       text,
       mediaUrl,
       forwardFromId: post.id,
+      sharedPostId: post.id,
     });
     sharedTo.push({ conversationId, message: sent.message });
   }
 
   const now = nowMs();
-  await db.tx(async (tx) => {
-    await tx.run(
-      'INSERT INTO post_shares (id, post_id, user_id, channel, conversation_id, created_at) VALUES (?, ?, ?, ?, ?, ?)',
-      [uuid(), post.id, me.id, 'link', null, now],
-    );
-    for (const target of sharedTo) {
+  const shareCount = await db.tx(
+    async (tx) => {
       await tx.run(
         'INSERT INTO post_shares (id, post_id, user_id, channel, conversation_id, created_at) VALUES (?, ?, ?, ?, ?, ?)',
-        [uuid(), post.id, me.id, 'dm', target.conversationId, now],
+        [uuid(), post.id, me.id, 'link', null, now],
       );
-    }
-  });
-
-  // Defensive legacy sync: only present on very old databases.
-  try {
-    await db.run('UPDATE posts SET share_count = share_count + 1 WHERE id = ?', [post.id]);
-  } catch {
-    // Column does not exist on this schema — post_shares is authoritative.
-  }
-
-  const countRow = await db.one<{ c: number }>(
-    "SELECT COUNT(*) AS c FROM post_shares WHERE post_id = ? AND channel = 'link'",
-    [post.id],
+      for (const target of sharedTo) {
+        await tx.run(
+          'INSERT INTO post_shares (id, post_id, user_id, channel, conversation_id, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+          [uuid(), post.id, me.id, 'dm', target.conversationId, now],
+        );
+      }
+      await tx.run('UPDATE posts SET share_count = COALESCE(share_count, 0) + 1 WHERE id = ?', [post.id]);
+      const row = await tx.one<{ share_count: number }>('SELECT share_count FROM posts WHERE id = ?', [post.id]);
+      return Number(row?.share_count ?? 0);
+    },
+    { immediate: true },
   );
-  return { shareUrl, shareCount: Number(countRow?.c ?? 0), sharedTo };
+
+  return { shareUrl, shareCount, sharedTo };
 }
 
 export type { DmMessageDto };

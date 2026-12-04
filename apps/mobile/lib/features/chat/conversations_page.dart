@@ -7,6 +7,7 @@ import '../../core/app_services.dart';
 import '../../core/router/routes.dart';
 import '../../core/services/realtime_notification_service.dart';
 import '../../core/state/auth_state.dart';
+import '../../core/state/live_presence_state.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/theme/day_phase.dart';
 import '../../core/utils/formatters.dart';
@@ -46,6 +47,7 @@ class _ConversationsPageState extends State<ConversationsPage> {
   final TextEditingController _searchCtrl = TextEditingController();
   String _query = '';
   final Set<String> _pinnedIds = <String>{};
+  final Set<String> _watchedPeerIds = <String>{};
 
   @override
   void initState() {
@@ -57,10 +59,36 @@ class _ConversationsPageState extends State<ConversationsPage> {
       myId: myId,
     );
     _inbox!.addListener(_onChanged);
+    LivePresence.instance.addListener(_onPresenceChanged);
     _unreadSeen = _inbox!.unreadTotal;
+    _syncWatchedPeers(_inbox!.conversations);
     WidgetsBinding.instance.addPostFrameCallback(
       (_) => _inbox?.refresh(silent: true),
     );
+  }
+
+  void _onPresenceChanged() {
+    if (mounted) setState(() {});
+  }
+
+  void _syncWatchedPeers(List<DmConversation> conversations) {
+    final desired = <String>{};
+    for (final c in conversations) {
+      if (c.isGroup) continue;
+      final id = c.otherUser?.id ?? '';
+      if (id.isNotEmpty) desired.add(id);
+      if (desired.length >= 60) break;
+    }
+    final toWatch = desired.difference(_watchedPeerIds);
+    final toUnwatch = _watchedPeerIds.difference(desired);
+    if (toWatch.isNotEmpty) {
+      LivePresence.instance.watchUsers(toWatch);
+      _watchedPeerIds.addAll(toWatch);
+    }
+    if (toUnwatch.isNotEmpty) {
+      LivePresence.instance.unwatchUsers(toUnwatch);
+      _watchedPeerIds.removeAll(toUnwatch);
+    }
   }
 
   void _onChanged() {
@@ -72,14 +100,92 @@ class _ConversationsPageState extends State<ConversationsPage> {
       Haptics.impact();
     }
     _unreadSeen = unread;
+    _syncWatchedPeers(_inbox?.conversations ?? const <DmConversation>[]);
     setState(() {});
   }
 
   @override
   void dispose() {
     _inbox?.removeListener(_onChanged);
+    LivePresence.instance.removeListener(_onPresenceChanged);
+    if (_watchedPeerIds.isNotEmpty) {
+      LivePresence.instance.unwatchUsers(_watchedPeerIds);
+      _watchedPeerIds.clear();
+    }
     _searchCtrl.dispose();
     super.dispose();
+  }
+
+  Future<void> _openGroupManagement(DmConversation conversation) async {
+    Haptics.tap();
+    await Navigator.of(context).push<DmConversation?>(
+      MaterialPageRoute<DmConversation?>(
+        builder: (_) => DmGroupPage(conversation: conversation),
+      ),
+    );
+    if (!mounted) return;
+    await _inbox?.refresh(silent: true);
+  }
+
+  Future<void> _onLongPressConversation(DmConversation c) async {
+    if (!c.isGroup) {
+      _togglePinConversation(c);
+      return;
+    }
+    Haptics.impact();
+    final pinned = _pinnedIds.contains(c.id);
+    await DnkBottomSheet.show<void>(
+      context,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 8, 16, 20),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              c.title,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                fontFamily: 'BeVietnamPro',
+                fontSize: 15,
+                fontWeight: FontWeight.w700,
+                color: DnkColors.textPrimary,
+              ),
+            ),
+            const SizedBox(height: 12),
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: const Icon(
+                Icons.groups_rounded,
+                color: DnkColors.goldBright,
+              ),
+              title: const Text('Quản lý nhóm'),
+              subtitle: const Text(
+                'Đổi tên, thêm hoặc xoá thành viên, rời nhóm',
+                style: TextStyle(fontSize: 11.5, color: DnkColors.textTertiary),
+              ),
+              onTap: () {
+                Navigator.of(context).pop();
+                unawaited(_openGroupManagement(c));
+              },
+            ),
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: Icon(
+                pinned ? Icons.push_pin_outlined : Icons.push_pin_rounded,
+                color: DnkColors.gold,
+              ),
+              title: Text(pinned ? 'Bỏ ghim cuộc trò chuyện' : 'Ghim lên đầu'),
+              onTap: () {
+                Navigator.of(context).pop();
+                _togglePinConversation(c);
+              },
+            ),
+          ],
+        ),
+      ),
+    );
   }
 
   void _togglePinConversation(DmConversation c) {
@@ -362,15 +468,25 @@ class _ConversationsPageState extends State<ConversationsPage> {
                                     index: index % 10,
                                     child: GestureDetector(
                                       onLongPress: () =>
-                                          _togglePinConversation(conversation),
+                                          _onLongPressConversation(conversation),
                                       child: _ConversationRow(
                                         conversation: conversation,
                                         pinned: _pinnedIds.contains(
                                           conversation.id,
                                         ),
                                         typing: inbox.isTyping(conversation.id),
+                                        online: !conversation.isGroup &&
+                                            conversation.otherUser != null &&
+                                            LivePresence.instance.isUserOnline(
+                                              conversation.otherUser!.id,
+                                            ),
                                         onTap: () =>
                                             _openConversation(conversation),
+                                        onManageGroup: conversation.isGroup
+                                            ? () => _openGroupManagement(
+                                                conversation,
+                                              )
+                                            : null,
                                       ),
                                     ),
                                   ),
@@ -570,12 +686,16 @@ class _ConversationRow extends StatelessWidget {
     required this.onTap,
     this.pinned = false,
     this.typing = false,
+    this.online = false,
+    this.onManageGroup,
   });
 
   final DmConversation conversation;
   final VoidCallback onTap;
   final bool pinned;
   final bool typing;
+  final bool online;
+  final VoidCallback? onManageGroup;
 
   @override
   Widget build(BuildContext context) {
@@ -615,6 +735,16 @@ class _ConversationRow extends StatelessWidget {
                             blurRadius: 6,
                           ),
                         ],
+                      ),
+                    )
+                  : online
+                  ? Container(
+                      width: 12,
+                      height: 12,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        color: DnkColors.jade,
+                        border: Border.all(color: palette.ink, width: 1.6),
                       ),
                     )
                   : null,
@@ -740,6 +870,19 @@ class _ConversationRow extends StatelessWidget {
               const SizedBox(height: 7),
               if (unread > 0)
                 UnreadPill(count: unread)
+              else if (onManageGroup != null)
+                GestureDetector(
+                  onTap: onManageGroup,
+                  behavior: HitTestBehavior.opaque,
+                  child: Padding(
+                    padding: const EdgeInsets.all(2),
+                    child: Icon(
+                      Icons.tune_rounded,
+                      size: 15,
+                      color: DnkColors.gold.withValues(alpha: 0.85),
+                    ),
+                  ),
+                )
               else
                 Icon(
                   Icons.done_rounded,

@@ -2,10 +2,12 @@
  * Media uploads: multipart or JSON-base64, stored under /uploads/<yyyy>/<mm>/,
  * served read-only with immutable cache headers.
  */
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import type { Config } from '../config.ts';
-import { badRequest } from '../lib/errors.ts';
+import { getConfig, type Config } from '../config.ts';
+import type { Db } from '../db/types.ts';
+import { nowMs } from '../lib/clock.ts';
+import { ApiError, badRequest, ErrorCodes } from '../lib/errors.ts';
 import { uuid } from '../lib/ids.ts';
 
 export const ALLOWED_MIME: Record<string, string> = {
@@ -30,6 +32,8 @@ export const UPLOAD_PURPOSES = new Set([
   'avatar',
   'cover',
   'post',
+  'story',
+  'comment',
   'chat',
   'report',
   'room',
@@ -227,7 +231,15 @@ export interface SaveUploadInput {
   purpose?: string | null;
 }
 
-export function saveUpload(config: Config, input: SaveUploadInput): SavedUpload {
+interface WrittenUpload {
+  saved: SavedUpload;
+  filePath: string;
+  relativePath: string;
+  mime: string;
+  purpose: string;
+}
+
+function writeUploadFile(config: Config, input: SaveUploadInput): WrittenUpload {
   const { buffer } = input;
   if (!buffer || buffer.length === 0) throw badRequest('Tệp rỗng');
 
@@ -257,13 +269,299 @@ export function saveUpload(config: Config, input: SaveUploadInput): SavedUpload 
   const dir = path.join(config.uploadDir, year, month);
   mkdirSync(dir, { recursive: true });
   const filename = `${uuid()}.${ext}`;
-  writeFileSync(path.join(dir, filename), buffer);
+  const filePath = path.join(dir, filename);
+  writeFileSync(filePath, buffer);
+  const relativePath = `/uploads/${year}/${month}/${filename}`;
   return {
-    url: `${config.publicBaseUrl}/uploads/${year}/${month}/${filename}`,
-    width,
-    height,
-    size: buffer.length,
+    saved: {
+      url: `${config.publicBaseUrl}${relativePath}`,
+      width,
+      height,
+      size: buffer.length,
+    },
+    filePath,
+    relativePath,
+    mime,
+    purpose: purpose ?? (isAudioMime(mime) ? 'music' : 'post'),
   };
+}
+
+export function saveUpload(config: Config, input: SaveUploadInput): SavedUpload {
+  return writeUploadFile(config, input).saved;
+}
+
+function hasPathTraversal(pathname: string): boolean {
+  let decoded = pathname;
+  try {
+    decoded = decodeURIComponent(pathname);
+  } catch {
+    return true;
+  }
+  return decoded.includes('\\') || /(^|\/)\.\.(\/|$)/.test(decoded) || /[\u0000-\u001f\s]/.test(decoded);
+}
+
+/**
+ * v7.2 — Upload-only media validation.
+ *
+ * Accepts only media hosted on our own upload origin (`/uploads/...`,
+ * `${config.publicBaseUrl}/uploads/...`) or the configured Cloudflare R2
+ * public bucket (`${config.r2PublicBaseUrl}/...`). Rejects arbitrary third-party
+ * URLs so stories and posts cannot smuggle unmoderated external hosts or SSRF
+ * beacons.
+ */
+export function assertOwnMediaUrl(
+  rawUrl: unknown,
+  cfg?: Pick<Config, 'publicBaseUrl' | 'r2PublicBaseUrl'>,
+): string {
+  const url = typeof rawUrl === 'string' ? rawUrl.trim() : '';
+  if (url.length < 1 || url.length > 2048 || /[\u0000-\u001f\s]/.test(url)) {
+    throw badRequest('URL media không hợp lệ');
+  }
+  const effective = cfg ?? getConfig();
+
+  // 1. Relative own upload path: `/uploads/...`
+  if (url.startsWith('/uploads/')) {
+    const rest = url.slice('/uploads/'.length);
+    if (rest.length === 0 || rest.startsWith('/') || hasPathTraversal(url)) {
+      throw badRequest('URL media không hợp lệ');
+    }
+    return url;
+  }
+
+  // 2. Absolute URL on our own PUBLIC_BASE_URL (`/uploads/...`) or R2_PUBLIC_BASE_URL.
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    throw badRequest('Chỉ chấp nhận media được tải lên hệ thống DNK Radio');
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw badRequest('Chỉ chấp nhận media được tải lên hệ thống DNK Radio');
+  }
+  if (hasPathTraversal(parsed.pathname)) {
+    throw badRequest('URL media không hợp lệ');
+  }
+
+  const publicBase = effective.publicBaseUrl.replace(/\/+$/, '');
+  if (publicBase) {
+    try {
+      const baseParsed = new URL(publicBase);
+      const basePrefix = `${baseParsed.pathname.replace(/\/+$/, '')}/uploads/`;
+      if (
+        parsed.origin === baseParsed.origin &&
+        parsed.pathname.startsWith(basePrefix) &&
+        parsed.pathname.length > basePrefix.length
+      ) {
+        return url;
+      }
+    } catch {
+      // ignore malformed publicBaseUrl
+    }
+  }
+
+  const r2Base = (effective.r2PublicBaseUrl ?? '').replace(/\/+$/, '');
+  if (r2Base) {
+    try {
+      const r2Parsed = new URL(r2Base);
+      const r2Prefix = `${r2Parsed.pathname.replace(/\/+$/, '')}/`;
+      if (
+        parsed.origin === r2Parsed.origin &&
+        parsed.pathname.startsWith(r2Prefix) &&
+        parsed.pathname.length > r2Prefix.length
+      ) {
+        return url;
+      }
+    } catch {
+      // ignore malformed r2PublicBaseUrl
+    }
+  }
+
+  throw badRequest('Chỉ chấp nhận media được tải lên hệ thống DNK Radio');
+}
+
+const UNSAFE_IMAGE_LABELS = new Set([
+  'nudity',
+  'nsfw',
+  'pornography',
+  'explicit',
+  'gore',
+  'violence',
+  'weapon',
+]);
+
+export interface ImageModerationResult {
+  aiModel: string;
+  nsfwScore: number;
+  toxicityScore: number;
+  verdict: 'allow' | 'block';
+  decree147Clause: string | null;
+}
+
+export interface TestModerationOverrides {
+  verdict?: string | null;
+  nsfwScore?: number | null;
+}
+
+async function runImageModeration(
+  config: Config,
+  buffer: Buffer,
+  testOverrides?: TestModerationOverrides,
+): Promise<ImageModerationResult> {
+  // Test-only rejection hook (strictly disabled outside NODE_ENV === 'test').
+  if (config.env === 'test' && !config.isProd && testOverrides) {
+    const score =
+      typeof testOverrides.nsfwScore === 'number' && Number.isFinite(testOverrides.nsfwScore)
+        ? Math.max(0, Math.min(1, testOverrides.nsfwScore))
+        : null;
+    if (testOverrides.verdict === 'block' || (score !== null && score >= 0.72)) {
+      return {
+        aiModel: 'test-moderation-hook',
+        nsfwScore: score ?? 0.95,
+        toxicityScore: 0,
+        verdict: 'block',
+        decree147Clause: 'Decree147-Art8-ImageSafety',
+      };
+    }
+  }
+
+  if (config.moderationProvider === 'cloudflare') {
+    const accountId = process.env.CF_ACCOUNT_ID?.trim();
+    const apiToken = process.env.CF_API_TOKEN?.trim();
+    const model = process.env.CF_MODERATION_MODEL?.trim() || '@cf/microsoft/resnet-50';
+    if (accountId && apiToken) {
+      try {
+        const res = await fetch(
+          `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(accountId)}/ai/run/${model}`,
+          {
+            method: 'POST',
+            headers: {
+              authorization: `Bearer ${apiToken}`,
+              'content-type': 'application/json',
+            },
+            body: JSON.stringify({ image: Array.from(buffer) }),
+            signal: AbortSignal.timeout(8_000),
+          },
+        );
+        if (res.ok) {
+          const payload = (await res.json()) as {
+            result?: Array<{ label?: string; score?: number }>;
+          };
+          const items = Array.isArray(payload?.result) ? payload.result : [];
+          let maxUnsafe = 0;
+          for (const item of items) {
+            const label = String(item.label ?? '').toLowerCase();
+            const score = Number(item.score ?? 0);
+            if (!Number.isFinite(score)) continue;
+            for (const unsafe of UNSAFE_IMAGE_LABELS) {
+              if (label.includes(unsafe) && score > maxUnsafe) {
+                maxUnsafe = score;
+              }
+            }
+          }
+          const nsfwScore = Number(maxUnsafe.toFixed(4));
+          if (nsfwScore >= 0.72) {
+            return {
+              aiModel: model,
+              nsfwScore,
+              toxicityScore: 0,
+              verdict: 'block',
+              decree147Clause: 'Decree147-Art8-ImageSafety',
+            };
+          }
+          return {
+            aiModel: model,
+            nsfwScore,
+            toxicityScore: 0,
+            verdict: 'allow',
+            decree147Clause: null,
+          };
+        }
+      } catch {
+        // Upstream network hiccup: degrade to allow while logging the fallback model.
+      }
+      return {
+        aiModel: `${model}:fallback`,
+        nsfwScore: 0,
+        toxicityScore: 0,
+        verdict: 'allow',
+        decree147Clause: null,
+      };
+    }
+  }
+
+  return {
+    aiModel: 'none',
+    nsfwScore: 0,
+    toxicityScore: 0,
+    verdict: 'allow',
+    decree147Clause: null,
+  };
+}
+
+export interface SaveAndModerateUploadInput extends SaveUploadInput {
+  authorId: string;
+  testOverrides?: TestModerationOverrides;
+}
+
+/**
+ * v7.2 — Save upload to disk, moderate every image upload (Decree 147),
+ * write a durable `moderation_logs` record, and remove + 422 on rejection.
+ */
+export async function saveAndModerateUpload(
+  db: Db,
+  config: Config,
+  input: SaveAndModerateUploadInput,
+): Promise<SavedUpload> {
+  const written = writeUploadFile(config, input);
+  if (!written.mime.startsWith('image/')) {
+    return written.saved;
+  }
+
+  const decision = await runImageModeration(config, input.buffer, input.testOverrides);
+  const now = nowMs();
+  const logId = uuid();
+  await db.run(
+    `INSERT INTO moderation_logs (
+      id, content_type, content_id, author_id, room_id, ai_model,
+      nsfw_score, toxicity_score, verdict, decree147_clause, action_taken_ms, created_at
+    ) VALUES (?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?)`,
+    [
+      logId,
+      `image_${written.purpose}`,
+      written.relativePath,
+      input.authorId,
+      decision.aiModel,
+      decision.nsfwScore,
+      decision.toxicityScore,
+      decision.verdict,
+      decision.decree147Clause,
+      now,
+      now,
+    ],
+  );
+
+  if (decision.verdict === 'block') {
+    try {
+      unlinkSync(written.filePath);
+    } catch {
+      // File may already be removed; still reject the upload.
+    }
+    throw new ApiError(
+      422,
+      ErrorCodes.VALIDATION_ERROR,
+      'Hình ảnh bị chặn do vi phạm tiêu chuẩn cộng đồng theo Nghị định 147/2024/NĐ-CP.',
+      {
+        moderation: {
+          logId,
+          verdict: 'block',
+          nsfwScore: decision.nsfwScore,
+          decree147Clause: decision.decree147Clause,
+        },
+      },
+    );
+  }
+
+  return written.saved;
 }
 
 /** Resolve a stored upload path safely (prevents traversal). */

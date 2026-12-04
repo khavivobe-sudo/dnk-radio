@@ -55,13 +55,99 @@ class DmApi {
     );
   }
 
-  Future<DmConversation> conversation(String conversationId) async {
+  Future<DmConversation> conversation(
+    String conversationId, {
+    String? myId,
+  }) async {
     final json = await api.raw('GET', '/api/v1/conversations/$conversationId');
     final raw = json['conversation'];
     final map = raw is Map
         ? raw.map((key, value) => MapEntry('$key', value))
         : <String, dynamic>{};
-    return DmConversation.parse(map);
+    return DmConversation.parse(map, myId: myId);
+  }
+
+  // ------------------------------------------------------- group management
+
+  static DmConversation _conversationFrom(Json json, {String? myId}) {
+    final raw = json['conversation'];
+    final map = raw is Map
+        ? raw.map((key, value) => MapEntry('$key', value))
+        : <String, dynamic>{};
+    return DmConversation.parse(map, myId: myId);
+  }
+
+  /// `POST /api/v1/conversations/groups`
+  Future<DmConversation> createGroup({
+    required String title,
+    required List<String> participantIds,
+    String? avatarUrl,
+    String? myId,
+  }) async {
+    final trimmedAvatar = avatarUrl != null && avatarUrl.trim().isNotEmpty
+        ? avatarUrl.trim()
+        : null;
+    final json = await api.raw(
+      'POST',
+      '/api/v1/conversations/groups',
+      body: <String, dynamic>{
+        'title': title.trim(),
+        'participantIds': participantIds,
+        'avatarUrl': ?trimmedAvatar,
+      },
+    );
+    return _conversationFrom(json, myId: myId);
+  }
+
+  /// `PATCH /api/v1/conversations/:id`
+  Future<DmConversation> updateGroup(
+    String conversationId, {
+    String? title,
+    String? avatarUrl,
+    String? myId,
+  }) async {
+    final trimmedTitle = title != null && title.trim().isNotEmpty
+        ? title.trim()
+        : null;
+    final trimmedAvatar = avatarUrl != null && avatarUrl.trim().isNotEmpty
+        ? avatarUrl.trim()
+        : null;
+    final json = await api.raw(
+      'PATCH',
+      '/api/v1/conversations/$conversationId',
+      body: <String, dynamic>{
+        'title': ?trimmedTitle,
+        'avatarUrl': ?trimmedAvatar,
+      },
+    );
+    return _conversationFrom(json, myId: myId);
+  }
+
+  /// `POST /api/v1/conversations/:id/members`
+  Future<DmConversation> addGroupMembers(
+    String conversationId,
+    List<String> userIds, {
+    String? myId,
+  }) async {
+    final json = await api.raw(
+      'POST',
+      '/api/v1/conversations/$conversationId/members',
+      body: <String, dynamic>{'userIds': userIds},
+    );
+    return _conversationFrom(json, myId: myId);
+  }
+
+  /// `DELETE /api/v1/conversations/:id/members/:userId`
+  Future<DmConversation> removeGroupMember(
+    String conversationId,
+    String userId, {
+    String? myId,
+  }) async {
+    final json = await api.raw(
+      'DELETE',
+      '/api/v1/conversations/$conversationId/members/$userId',
+    );
+    return _conversationFrom(json, myId: myId);
   }
 
   Future<({List<DmMessage> items, String? nextCursor})> messages(

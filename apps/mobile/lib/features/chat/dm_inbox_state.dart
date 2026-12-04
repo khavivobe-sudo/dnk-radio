@@ -69,6 +69,74 @@ class DmInboxState extends ChangeNotifier {
   void _bind() {
     _subs.add(socket.onMap('dm:new').listen(_onNewMessage));
     _subs.add(socket.onMap('dm:typing').listen(_onTyping));
+    _subs.add(socket.onMap('conversation:update').listen(_onConversationUpdate));
+  }
+
+  void _onConversationUpdate(Map<String, dynamic> payload) {
+    if (_disposed) return;
+    final raw = payload['conversation'];
+    final map = raw is Map
+        ? raw.map((key, value) => MapEntry('$key', value))
+        : payload;
+    if (map['id'] is! String || (map['id'] as String).isEmpty) return;
+    final incoming = DmConversation.parse(map, myId: myId);
+    if (incoming.id.isEmpty) return;
+    if (incoming.isGroup &&
+        myId != null &&
+        myId!.isNotEmpty &&
+        incoming.participants.isNotEmpty &&
+        !incoming.participants.any((user) => user.id == myId)) {
+      removeConversation(incoming.id);
+      return;
+    }
+    applyConversationUpdate(incoming);
+  }
+
+  /// Merges a fresh conversation DTO (from REST or `conversation:update`) into
+  /// the live list while preserving existing `lastMessage` and `unreadCount`.
+  void applyConversationUpdate(DmConversation incoming) {
+    if (_disposed || incoming.id.isEmpty) return;
+    final index = _conversations.indexWhere((item) => item.id == incoming.id);
+    if (index < 0) {
+      _conversations = [incoming, ..._conversations];
+      notifyListeners();
+      return;
+    }
+    final existing = _conversations[index];
+    final merged = DmConversation(
+      id: existing.id,
+      otherUser: incoming.otherUser ?? existing.otherUser,
+      lastMessage: incoming.lastMessage ?? existing.lastMessage,
+      unreadCount: existing.unreadCount,
+      lastActivityAt: incoming.lastActivityAt ?? existing.lastActivityAt,
+      createdAt: incoming.createdAt ?? existing.createdAt,
+      participants: incoming.participants.isNotEmpty
+          ? incoming.participants
+          : existing.participants,
+      kind: incoming.kind,
+      groupTitle: incoming.groupTitle ?? existing.groupTitle,
+      groupAvatarUrl: incoming.groupAvatarUrl ?? existing.groupAvatarUrl,
+      memberCount: incoming.memberCount > 0
+          ? incoming.memberCount
+          : existing.memberCount,
+      myRole: incoming.myRole,
+    );
+    final next = [..._conversations];
+    next[index] = merged;
+    _conversations = next;
+    notifyListeners();
+  }
+
+  /// Removes a conversation locally (e.g. after leaving a group).
+  void removeConversation(String conversationId) {
+    if (_disposed) return;
+    final before = _conversations.length;
+    final next = _conversations
+        .where((item) => item.id != conversationId)
+        .toList();
+    if (next.length == before) return;
+    _conversations = next;
+    notifyListeners();
   }
 
   void _onTyping(Map<String, dynamic> payload) {

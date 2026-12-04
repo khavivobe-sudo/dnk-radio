@@ -228,6 +228,66 @@ List<DmReaction> dmToggleReaction(List<DmReaction> current, String emoji) {
   return next;
 }
 
+/// Preview of a Community post shared into a DM (`sharedPost`).
+class DmSharedPost {
+  const DmSharedPost({
+    required this.id,
+    this.imageUrl,
+    this.text = '',
+    this.author,
+    this.authorName,
+  });
+
+  final String id;
+  final String? imageUrl;
+  final String text;
+  final User? author;
+  final String? authorName;
+
+  String get displayAuthor {
+    final user = author;
+    if (user != null && user.displayName.trim().isNotEmpty) {
+      return user.displayName.trim();
+    }
+    if (user != null && user.username.trim().isNotEmpty) {
+      return '@${user.username.trim()}';
+    }
+    final fallback = (authorName ?? '').trim();
+    return fallback.isEmpty ? 'Bài viết' : fallback;
+  }
+
+  static DmSharedPost? tryParse(dynamic raw) {
+    if (raw == null) return null;
+    final json = _map(raw);
+    final id = _s(json['id']);
+    if (id.isEmpty) return null;
+    var imageUrl = _text(json['imageUrl']);
+    if (imageUrl.isEmpty && json['imageUrls'] is List) {
+      for (final item in json['imageUrls'] as List) {
+        if (item is String && item.trim().isNotEmpty) {
+          imageUrl = item.trim();
+          break;
+        }
+      }
+    }
+    final rawAuthor = json['author'];
+    final author = rawAuthor is Map ? User.tryParse(rawAuthor) : null;
+    final authorName = rawAuthor is String
+        ? rawAuthor.trim()
+        : _text(json['authorName']);
+    final body = _text(json['text']).isNotEmpty
+        ? _text(json['text'])
+        : _text(json['content']);
+    return DmSharedPost(
+      id: id,
+      imageUrl: imageUrl.isEmpty ? null : imageUrl,
+      text: body,
+      author: author,
+      authorName: authorName.isEmpty ? null : authorName,
+    );
+  }
+}
+
 class DmMessage {
   const DmMessage({
     required this.id,
@@ -252,6 +312,7 @@ class DmMessage {
     this.reactions = const [],
     this.stickerId,
     this.stickerEmoji,
+    this.sharedPost,
   });
 
   final String id;
@@ -302,6 +363,9 @@ class DmMessage {
   /// art still renders something meaningful instead of an empty bubble.
   final String? stickerEmoji;
 
+  /// Optional shared Community post preview (`POST /api/v1/posts/:id/share`).
+  final DmSharedPost? sharedPost;
+
   bool get isImage => type == 'image';
   bool get isVoice => type == 'voice';
   bool get isSticker => type == 'sticker';
@@ -333,6 +397,7 @@ class DmMessage {
     List<DmReaction>? reactions,
     Object? stickerId = _unset,
     Object? stickerEmoji = _unset,
+    Object? sharedPost = _unset,
   }) {
     return DmMessage(
       id: id ?? this.id,
@@ -371,6 +436,9 @@ class DmMessage {
       stickerEmoji: identical(stickerEmoji, _unset)
           ? this.stickerEmoji
           : stickerEmoji as String?,
+      sharedPost: identical(sharedPost, _unset)
+          ? this.sharedPost
+          : sharedPost as DmSharedPost?,
     );
   }
 
@@ -420,6 +488,7 @@ class DmMessage {
           : (_text(sticker['emoji']).isEmpty
                 ? null
                 : _text(sticker['emoji'])),
+      sharedPost: deleted ? null : DmSharedPost.tryParse(json['sharedPost']),
     );
   }
 
@@ -581,6 +650,7 @@ String dmPreview(DmMessage? message) {
     final emoji = (message.stickerEmoji ?? '').trim();
     return emoji.isEmpty ? 'Nhãn dán' : 'Nhãn dán $emoji';
   }
+  if (message.sharedPost != null) return 'Đã chia sẻ một bài viết';
   if (message.text.isNotEmpty) return message.text;
   return 'Tin nhắn';
 }

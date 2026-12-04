@@ -10,6 +10,7 @@ import '../../features/chat/dm_chat_page.dart';
 import '../../features/chat/dm_entry.dart';
 import '../../features/chat/dm_inbox_state.dart';
 import '../../features/chat/dm_models.dart';
+import '../../features/vip/vip_models.dart';
 import '../api/api_client.dart';
 import '../api/socket_client.dart';
 import '../app_services.dart' show AppNav, Haptics;
@@ -36,6 +37,7 @@ class RealtimeAlert {
     this.conversationId,
     this.postId,
     this.senderUserId,
+    this.routeName,
   });
 
   final String id;
@@ -50,6 +52,7 @@ class RealtimeAlert {
   final String? conversationId;
   final String? postId;
   final String? senderUserId;
+  final String? routeName;
 }
 
 /// Native OS bridge (`app.dnkradio/system_notifications`) for Android/iOS
@@ -168,6 +171,7 @@ class RealtimeNotificationService extends ChangeNotifier with WidgetsBindingObse
   int _liveRoomsCount = 0;
   int _unreadNotifCount = 0;
   String? _activeLiveRoomTitle;
+  int? _lastCelebratedVipTier;
 
   final StreamController<RealtimeAlert> _bannerCtrl =
       StreamController<RealtimeAlert>.broadcast();
@@ -203,6 +207,8 @@ class RealtimeNotificationService extends ChangeNotifier with WidgetsBindingObse
     _subs.add(socket.onMap('seat:invited').listen(_onSeatInvited));
     _subs.add(socket.onMap('notification:new').listen(_onNotificationNew));
     _subs.add(socket.onMap('presence:update').listen(_onPresenceUpdate));
+    _subs.add(socket.onMap('vip:update').listen(_onVipUpdate));
+    _subs.add(socket.onMap('vip:upgraded').listen(_onVipUpgraded));
     DmInboxState.instance?.addListener(_onDmInboxChanged);
 
     await _hydratePreferences();
@@ -226,6 +232,7 @@ class RealtimeNotificationService extends ChangeNotifier with WidgetsBindingObse
     _socket = null;
     _myId = null;
     _unreadNotifCount = 0;
+    _lastCelebratedVipTier = null;
   }
 
   void _onDmInboxChanged() {
@@ -483,9 +490,16 @@ class RealtimeNotificationService extends ChangeNotifier with WidgetsBindingObse
     final body = '${raw['body'] ?? ''}';
     final data = raw['data'] is Map ? raw['data'] as Map : const <String, dynamic>{};
     final actor = data['actor'] is Map ? data['actor'] as Map : null;
-    final roomId = data['roomId']?.toString();
-    final postId = data['postId']?.toString();
-    final actorId = actor?['id']?.toString() ?? data['followerId']?.toString();
+    final roomId = _nonEmptyStr(data['roomId']);
+    final conversationId = _nonEmptyStr(data['conversationId']);
+    final postId = _nonEmptyStr(data['postId']) ?? _nonEmptyStr(data['originalPostId']);
+    final actorId =
+        _nonEmptyStr(actor?['id']) ??
+        _nonEmptyStr(data['actorId']) ??
+        _nonEmptyStr(data['userId']) ??
+        _nonEmptyStr(data['followerId']) ??
+        _nonEmptyStr(data['pokerId']) ??
+        _nonEmptyStr(data['djId']);
 
     final alert = RealtimeAlert(
       id: 'notif_$id',
@@ -495,12 +509,15 @@ class RealtimeNotificationService extends ChangeNotifier with WidgetsBindingObse
       at: DateTime.now(),
       avatarUrl: actor?['avatarUrl']?.toString(),
       initials: _initials(actor?['displayName']?.toString() ?? title),
-      actionLabel: (roomId != null && roomId.isNotEmpty)
-          ? 'Vào nghe'
-          : (postId != null && postId.isNotEmpty)
-              ? 'Xem bài'
-              : 'Xem',
+      actionLabel: conversationId != null
+          ? 'Trả lời'
+          : roomId != null
+              ? 'Vào nghe'
+              : postId != null
+                  ? 'Xem bài'
+                  : 'Xem',
       roomId: roomId,
+      conversationId: conversationId,
       postId: postId,
       senderUserId: actorId,
     );
@@ -509,8 +526,64 @@ class RealtimeNotificationService extends ChangeNotifier with WidgetsBindingObse
       osChannel: SystemNotificationBridge.channelSocial,
       osTitle: alert.title,
       osBody: alert.body,
-      deepLink: roomId != null && roomId.isNotEmpty ? 'dnkradio://live/$roomId' : null,
+      deepLink: roomId != null ? 'dnkradio://live/$roomId' : null,
     );
+  }
+
+  void _onVipUpdate(Map<String, dynamic> payload) {
+    final userId = _nonEmptyStr(payload['userId']);
+    if (userId != null && _myId != null && userId != _myId) return;
+    if (payload['upgraded'] != true) return;
+    final tier = _intOf(payload['tier']);
+    if (tier == null || tier <= 0) return;
+    _celebrateVipUpgrade(tier);
+  }
+
+  void _onVipUpgraded(Map<String, dynamic> payload) {
+    final userId = _nonEmptyStr(payload['userId']);
+    if (userId == null || _myId == null || userId != _myId) return;
+    final tier = _intOf(payload['tier']);
+    if (tier == null || tier <= 0) return;
+    _celebrateVipUpgrade(tier);
+  }
+
+  void _celebrateVipUpgrade(int tier) {
+    if (_lastCelebratedVipTier == tier) return;
+    _lastCelebratedVipTier = tier;
+    final style = VipStyles.of(tier);
+    final alert = RealtimeAlert(
+      id: 'vip_upgrade_$tier',
+      kind: RealtimeAlertKind.social,
+      title: 'Chúc mừng thăng hạng VIP ${style.name}!',
+      body: style.perk.isNotEmpty
+          ? 'Ưu đãi mới: ${style.perk}'
+          : 'Huy hiệu và ưu đãi VIP của bạn đã được cập nhật.',
+      at: DateTime.now(),
+      initials: 'V$tier',
+      actionLabel: 'Xem VIP',
+      routeName: Routes.vip,
+    );
+    _dispatch(
+      alert,
+      osChannel: SystemNotificationBridge.channelSocial,
+      osTitle: alert.title,
+      osBody: alert.body,
+    );
+  }
+
+  static String? _nonEmptyStr(dynamic value) {
+    if (value is String) {
+      final trimmed = value.trim();
+      return trimmed.isEmpty ? null : trimmed;
+    }
+    return null;
+  }
+
+  static int? _intOf(dynamic value) {
+    if (value is int) return value;
+    if (value is num) return value.toInt();
+    if (value is String) return int.tryParse(value);
+    return null;
   }
 
   void _onPresenceUpdate(Map<String, dynamic> payload) {
@@ -554,6 +627,10 @@ class RealtimeNotificationService extends ChangeNotifier with WidgetsBindingObse
   Future<void> openAlertTarget(RealtimeAlert alert) async {
     final nav = AppNav.navigatorKey.currentState;
     if (nav == null) return;
+    if (alert.routeName != null && alert.routeName!.isNotEmpty) {
+      unawaited(nav.pushNamed(alert.routeName!));
+      return;
+    }
     if (alert.roomId != null && alert.roomId!.isNotEmpty) {
       // Guarded: the alert may be a few seconds old and the room already over.
               unawaited(AppNav.openLiveRoom(alert.roomId!));

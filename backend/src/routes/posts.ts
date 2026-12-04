@@ -9,6 +9,7 @@ import {
   createPost,
   deleteComment,
   deletePost,
+  editPost,
   feed,
   getPost,
   likePost,
@@ -26,39 +27,52 @@ const createPostSchema = z.object({
   // Optional-with-default so a poll-only post can omit the caption. The
   // "1–2000 chars unless there is a poll" rule is enforced in `createPost`, so
   // an ordinary empty post is still rejected with the same 400 as before.
-  content: z.string().max(2000).optional().default(''),
-  imageUrls: z.array(z.string().max(500)).max(4).optional(),
-  mood: z.enum(['happy', 'sad', 'chill', 'love', 'angry', 'neutral']).optional(),
+  content: z
+    .string()
+    .max(2000)
+    .nullish()
+    .transform((v) => v ?? ''),
+  imageUrls: z.array(z.string().max(500)).max(4).nullish(),
+  mood: z.enum(['happy', 'sad', 'chill', 'love', 'angry', 'neutral']).nullish(),
   // v3.9.0 additive: attach a poll to the new post. Absent → unchanged behaviour.
   poll: z
     .object({
       question: z.string().trim().min(1).max(200),
       options: z.array(z.string().trim().min(1).max(80)).min(2).max(4),
-      durationHours: z.number().int().min(1).max(24 * 14).optional(),
+      durationHours: z.number().int().min(1).max(24 * 14).nullish(),
     })
     .strict()
-    .optional(),
+    .nullish(),
   // v3.9.0 additive: publish into a community the caller is a member of.
   // v7.0 also accepts the human-readable communitySlug, because that is what
   // the client actually holds (a group card carries slug, not an id) — before
   // this the only way to post into a group was to know its internal UUID, and the
   // mobile composer silently posted to the main feed instead.
-  communityId: zUuid.optional().nullable(),
-  communitySlug: z.string().trim().min(1).max(80).optional().nullable(),
+  communityId: zUuid.nullish(),
+  communitySlug: z.string().trim().min(1).max(80).nullish(),
   // v5.1.0 additive: `public` (default) or `followers`. Absent → public, so an
   // old client that never sends the field keeps working unchanged.
-  visibility: z.enum(['public', 'followers']).optional(),
+  visibility: z.enum(['public', 'followers']).nullish(),
 });
+
+const editPostSchema = z
+  .object({
+    text: z.string().max(2000).nullish(),
+    content: z.string().max(2000).nullish(),
+  })
+  .refine((v) => typeof v.text === 'string' || typeof v.content === 'string', {
+    message: 'Thiếu nội dung bài viết (text)',
+  });
 
 const commentSchema = z.object({
   content: z.string().min(1).max(500),
-  parentId: zUuid.optional(),
+  parentId: zUuid.nullish(),
 });
 
 // Contract §5.2: optional fan-out targets. Absent/empty keeps the legacy
 // link-share behaviour (shareUrl + shareCount only).
 const shareSchema = z.object({
-  conversationIds: z.array(zUuid).max(MAX_SHARE_TARGETS).optional(),
+  conversationIds: z.array(zUuid).max(MAX_SHARE_TARGETS).nullish(),
 });
 
 export function createPostsRouter(deps: RouteDeps): Router {
@@ -111,7 +125,16 @@ export function createPostsRouter(deps: RouteDeps): Router {
         if (!community) throw notFound('Không tìm thấy nhóm');
         body.communityId = community.id;
       }
-      res.json(await createPost(deps.db, currentUser(req), body));
+      res.json(await createPost(deps.db, currentUser(req), body, deps.config));
+    }),
+  );
+
+  router.patch(
+    '/posts/:id',
+    auth,
+    h(async (req, res) => {
+      const body = parse(editPostSchema, bodyOf(req));
+      res.json(await editPost(deps.db, currentUser(req), param(req, 'id'), body));
     }),
   );
 
@@ -173,7 +196,7 @@ export function createPostsRouter(deps: RouteDeps): Router {
     auth,
     h(async (req, res) => {
       const body = parse(commentSchema, bodyOf(req));
-      res.json(await createComment(deps.db, currentUser(req), param(req, 'id'), body.content, body.parentId));
+      res.json(await createComment(deps.db, currentUser(req), param(req, 'id'), body.content, body.parentId, deps.config));
     }),
   );
 

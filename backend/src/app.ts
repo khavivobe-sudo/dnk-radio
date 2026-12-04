@@ -436,8 +436,15 @@ export function createApp(deps: CreateAppDeps): Express {
         index: 'index.html',
         fallthrough: true,
         setHeaders: (res, filePath) => {
-          // Never cache the entry points; hash-named assets can be cached hard.
-          if (filePath.endsWith('index.html') || filePath.endsWith('flutter_bootstrap.js')) {
+          // Never cache unhashed entry bundles so deploys take effect immediately.
+          if (
+            filePath.endsWith('index.html') ||
+            filePath.endsWith('flutter_bootstrap.js') ||
+            filePath.endsWith('flutter_service_worker.js') ||
+            filePath.endsWith('main.dart.js') ||
+            filePath.endsWith('boot-config.js') ||
+            filePath.endsWith('version.json')
+          ) {
             res.setHeader('Cache-Control', 'no-cache');
           } else {
             res.setHeader('Cache-Control', 'public, max-age=3600');

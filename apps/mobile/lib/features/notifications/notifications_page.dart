@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../../core/api/api_exception.dart';
 import '../../core/app_services.dart';
 import '../../core/models/models.dart';
+import '../../core/router/routes.dart';
 import '../../core/services/realtime_notification_service.dart';
 import '../../core/state/notifications_state.dart';
 import '../../core/theme/app_colors.dart';
@@ -15,6 +16,124 @@ import '../chat/dm_entry.dart';
 import '../common/dnk_ui.dart';
 import '../common/motion.dart';
 import '../profile/user_profile_page.dart';
+import '../settings/account_sheets.dart';
+import '../social/post_detail_page.dart';
+
+/// Destination resolved when tapping a notification row.
+enum NotificationDestinationKind {
+  dm,
+  liveRoom,
+  post,
+  userProfile,
+  scheduleReminder,
+  securitySessions,
+  details,
+}
+
+/// Target screen/sheet resolved for an [AppNotification].
+class NotificationDestination {
+  const NotificationDestination({required this.kind, this.id});
+
+  final NotificationDestinationKind kind;
+  final String? id;
+}
+
+/// Pure, crash-free routing resolver covering every backend notification type:
+/// `dm`, `room_live`, `seat_request`, `gift`, `queue_approved`, `like`,
+/// `comment`, `reply`, `mention`, `repost`, `poll_vote`, `community_post`,
+/// `follow`, `poke_dj`, `schedule_reminder`, `login`, `report`, `warning`, etc.
+NotificationDestination resolveNotificationDestination(
+  AppNotification notification,
+) {
+  final data = notification.data;
+  final type = notification.type.trim().toLowerCase();
+
+  String? str(dynamic value) {
+    if (value is String) {
+      final trimmed = value.trim();
+      return trimmed.isEmpty ? null : trimmed;
+    }
+    return null;
+  }
+
+  String? actorIdOf() {
+    final actor = data['actor'];
+    if (actor is Map) return str(actor['id']) ?? str(actor['userId']);
+    return null;
+  }
+
+  final conversationId = str(data['conversationId']);
+  final roomId = str(data['roomId']);
+  final postId = str(data['postId']) ?? str(data['originalPostId']);
+  final userId =
+      str(data['userId']) ??
+      str(data['actorId']) ??
+      str(data['followerId']) ??
+      str(data['pokerId']) ??
+      str(data['djId']) ??
+      str(data['senderId']) ??
+      actorIdOf();
+
+  // 1. Direct message notifications always jump to their DM conversation.
+  if (conversationId != null) {
+    return NotificationDestination(
+      kind: NotificationDestinationKind.dm,
+      id: conversationId,
+    );
+  }
+
+  // 2. Live room notifications (room_live, seat_request, gift, queue_approved).
+  if (roomId != null) {
+    return NotificationDestination(
+      kind: NotificationDestinationKind.liveRoom,
+      id: roomId,
+    );
+  }
+
+  // 3. Post/comment interactions (like, comment, reply, mention, repost, poll_vote)
+  //    MUST check `postId` before `actorId`, because these payloads carry both.
+  if (postId != null) {
+    return NotificationDestination(
+      kind: NotificationDestinationKind.post,
+      id: postId,
+    );
+  }
+
+  // 4. Broadcast schedule reminders (no live room yet).
+  if (type == 'schedule_reminder') {
+    final scheduleId = str(data['scheduleId']);
+    if (userId != null) {
+      return NotificationDestination(
+        kind: NotificationDestinationKind.userProfile,
+        id: userId,
+      );
+    }
+    return NotificationDestination(
+      kind: NotificationDestinationKind.scheduleReminder,
+      id: scheduleId,
+    );
+  }
+
+  // 5. New-device login alerts open active session management.
+  if (type == 'login') {
+    return const NotificationDestination(
+      kind: NotificationDestinationKind.securitySessions,
+    );
+  }
+
+  // 6. Follow, poke_dj, mention without postId, or any actor-backed alert.
+  if (userId != null) {
+    return NotificationDestination(
+      kind: NotificationDestinationKind.userProfile,
+      id: userId,
+    );
+  }
+
+  // 7. System / report / warning fallback — always show details cleanly.
+  return const NotificationDestination(
+    kind: NotificationDestinationKind.details,
+  );
+}
 
 /// Realtime notification inbox.
 ///
@@ -88,6 +207,13 @@ class _NotificationsPageState extends State<NotificationsPage> {
     } on ApiException catch (error) {
       if (!mounted) return;
       showSnack(context, error.friendly, isError: true);
+    } catch (_) {
+      if (!mounted) return;
+      showSnack(
+        context,
+        'Không thể đánh dấu tất cả là đã đọc lúc này.',
+        isError: true,
+      );
     }
   }
 
@@ -96,39 +222,168 @@ class _NotificationsPageState extends State<NotificationsPage> {
     await _notifications.markRead(notification);
     if (!mounted) return;
 
-    final data = notification.data;
-    final conversationId = _stringOf(data['conversationId']);
-    if (conversationId != null && mounted) {
-      await openDmWithConversationId(context, conversationId);
-      return;
+    final dest = resolveNotificationDestination(notification);
+    switch (dest.kind) {
+      case NotificationDestinationKind.dm:
+        if (dest.id != null) {
+          await openDmWithConversationId(context, dest.id!);
+        }
+        return;
+      case NotificationDestinationKind.liveRoom:
+        if (dest.id != null) {
+          await AppNav.openLiveRoom(dest.id!);
+        }
+        return;
+      case NotificationDestinationKind.post:
+        if (dest.id != null) {
+          await Navigator.of(context).push(
+            MaterialPageRoute<void>(
+              builder: (_) => PostDetailPage(postId: dest.id!),
+            ),
+          );
+        }
+        return;
+      case NotificationDestinationKind.userProfile:
+        if (dest.id != null) {
+          await Navigator.of(context).push(
+            MaterialPageRoute<void>(
+              builder: (_) => UserProfilePage(userId: dest.id!),
+            ),
+          );
+        }
+        return;
+      case NotificationDestinationKind.scheduleReminder:
+        await _showScheduleReminderSheet(notification);
+        return;
+      case NotificationDestinationKind.securitySessions:
+        await DnkBottomSheet.show<void>(
+          context,
+          child: const ActiveSessionsSheet(),
+        );
+        return;
+      case NotificationDestinationKind.details:
+        await _showNotificationDetailSheet(notification);
+        return;
     }
-    final roomId = _stringOf(data['roomId']);
-    if (roomId != null) {
-      await AppNav.openLiveRoom(roomId);
-      return;
-    }
-    final userId =
-        _stringOf(data['userId']) ??
-        _stringOf(data['actorId']) ??
-        _actorId(data);
-    if (userId != null && mounted) {
-      await Navigator.of(context).push(
-        MaterialPageRoute<void>(
-          builder: (_) => UserProfilePage(userId: userId),
+  }
+
+  Future<void> _showScheduleReminderSheet(AppNotification notification) async {
+    final title = notification.title.isNotEmpty
+        ? notification.title
+        : 'Nhắc lịch phát sóng';
+    final scheduledTitle = notification.data['title'] is String
+        ? (notification.data['title'] as String).trim()
+        : '';
+    await DnkBottomSheet.show<void>(
+      context,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(20, 10, 20, 24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                const Icon(
+                  Icons.event_available_rounded,
+                  size: 20,
+                  color: DnkColors.goldBright,
+                ),
+                const SizedBox(width: 9),
+                Expanded(
+                  child: Text(
+                    title,
+                    style: const TextStyle(
+                      fontFamily: 'BeVietnamPro',
+                      fontSize: 15.5,
+                      fontWeight: FontWeight.w700,
+                      color: DnkColors.textPrimary,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 10),
+            Text(
+              notification.body.isNotEmpty
+                  ? notification.body
+                  : (scheduledTitle.isNotEmpty
+                        ? scheduledTitle
+                        : 'Đã đến giờ chuẩn bị lên sóng trên DNK Radio.'),
+              style: const TextStyle(
+                fontSize: 13,
+                height: 1.45,
+                color: DnkColors.textSecondary,
+              ),
+            ),
+            const SizedBox(height: 18),
+            PrimaryButton(
+              label: 'Mở phòng Live ngay',
+              icon: Icons.podcasts_rounded,
+              onPressed: () {
+                Navigator.of(context).pop();
+                AppNav.push(Routes.createRoom);
+              },
+            ),
+            const SizedBox(height: 8),
+            SecondaryButton(
+              label: 'Đóng',
+              onPressed: () => Navigator.of(context).pop(),
+            ),
+          ],
         ),
-      );
-    }
+      ),
+    );
   }
 
-  static String? _actorId(Map<String, dynamic> data) {
-    final actor = data['actor'];
-    if (actor is Map) return _stringOf(actor['id']);
-    return null;
-  }
-
-  static String? _stringOf(dynamic value) {
-    if (value is String && value.trim().isNotEmpty) return value.trim();
-    return null;
+  Future<void> _showNotificationDetailSheet(
+    AppNotification notification,
+  ) async {
+    await DnkBottomSheet.show<void>(
+      context,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(20, 10, 20, 24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              notification.title.isNotEmpty ? notification.title : 'Thông báo',
+              style: const TextStyle(
+                fontFamily: 'BeVietnamPro',
+                fontSize: 15.5,
+                fontWeight: FontWeight.w700,
+                color: DnkColors.textPrimary,
+              ),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              timeAgo(notification.createdAt),
+              style: const TextStyle(
+                fontSize: 11,
+                color: DnkColors.textTertiary,
+              ),
+            ),
+            if (notification.body.isNotEmpty) ...[
+              const SizedBox(height: 12),
+              Text(
+                notification.body,
+                style: const TextStyle(
+                  fontSize: 13,
+                  height: 1.5,
+                  color: DnkColors.textSecondary,
+                ),
+              ),
+            ],
+            const SizedBox(height: 18),
+            SecondaryButton(
+              label: 'Đóng',
+              onPressed: () => Navigator.of(context).pop(),
+            ),
+          ],
+        ),
+      ),
+    );
   }
 
   @override
@@ -161,7 +416,10 @@ class _NotificationsPageState extends State<NotificationsPage> {
                           color: DnkColors.gold,
                         ),
                       )
-                    : const Text('Đọc tất cả', style: TextStyle(fontSize: 12)),
+                    : const Text(
+                        'Đánh dấu đã đọc',
+                        style: TextStyle(fontSize: 12),
+                      ),
               ),
             ),
         ],
@@ -376,12 +634,19 @@ class _SystemNotificationControlsCard extends StatelessWidget {
   'follow' => (icon: Icons.person_add_alt_1_rounded, color: DnkColors.gold),
   'like' => (icon: Icons.favorite_rounded, color: DnkColors.heart),
   'comment' => (icon: Icons.mode_comment_rounded, color: DnkColors.moon),
+  'reply' => (icon: Icons.reply_rounded, color: DnkColors.moon),
+  'mention' => (icon: Icons.alternate_email_rounded, color: DnkColors.goldBright),
+  'repost' => (icon: Icons.repeat_rounded, color: DnkColors.jade),
+  'poll_vote' => (icon: Icons.poll_outlined, color: DnkColors.gold),
+  'community_post' => (icon: Icons.forum_rounded, color: DnkColors.gold),
   'room_live' => (icon: Icons.podcasts_rounded, color: DnkColors.live),
+  'schedule_reminder' => (icon: Icons.event_available_rounded, color: DnkColors.goldBright),
+  'poke_dj' => (icon: Icons.waving_hand_rounded, color: DnkColors.goldBright),
   'gift' => (icon: Icons.card_giftcard_rounded, color: DnkColors.lotus),
-  'seat_request' => (icon: Icons.mic_rounded, color: DnkColors.jade),
+  'seat_request' || 'queue_approved' => (icon: Icons.mic_rounded, color: DnkColors.jade),
+  'login' => (icon: Icons.security_rounded, color: DnkColors.warning),
   'report' => (icon: Icons.flag_rounded, color: DnkColors.warning),
   'warning' => (icon: Icons.warning_amber_rounded, color: DnkColors.danger),
-  'admin' => (icon: Icons.campaign_rounded, color: DnkColors.danger),
   'dm' => (icon: Icons.chat_bubble_rounded, color: DnkColors.goldBright),
   _ => (icon: Icons.notifications_rounded, color: DnkColors.gold),
 };
@@ -411,7 +676,7 @@ class _NotificationTile extends StatelessWidget {
   Widget build(BuildContext context) {
     final visual = _visualFor(notification.type);
     final isWarning =
-        notification.type == 'warning' || notification.type == 'admin';
+        notification.type == 'warning' || notification.type == 'login';
     final actor = _actorOf(notification);
     final title = notification.title.isEmpty ? 'Thông báo' : notification.title;
     final unread = !notification.read;
@@ -508,11 +773,7 @@ class _NotificationTile extends StatelessWidget {
   }
 
   static bool _hasDestination(AppNotification notification) {
-    final data = notification.data;
-    return data['roomId'] is String ||
-        data['userId'] is String ||
-        data['actorId'] is String ||
-        data['postId'] is String ||
-        data['conversationId'] is String;
+    final dest = resolveNotificationDestination(notification);
+    return dest.kind != NotificationDestinationKind.details;
   }
 }

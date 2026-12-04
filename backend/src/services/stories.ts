@@ -3,14 +3,17 @@
  * profile is viewable; `viewers` are never exposed publicly — the super-admin-only
  * endpoint `GET /insights/story-viewers/:id` reads `story_views`.
  */
+import type { Config } from '../config.ts';
 import type { Db } from '../db/types.ts';
 import { iso, nowMs } from '../lib/clock.ts';
-import { badRequest, forbidden, notFound } from '../lib/errors.ts';
+import { forbidden, notFound } from '../lib/errors.ts';
 import { uuid } from '../lib/ids.ts';
-import { isAdmin, isGhostUser } from '../lib/roles.ts';
+import { isAdmin, isGhostUser, isSuperadmin } from '../lib/roles.ts';
 import { loadUserPublic, loadUserPublics, type UserPublicDto, type UserRow } from '../lib/shapes.ts';
 import { emitUser } from '../realtime/broadcast.ts';
+import { assertOwnMediaUrl } from './media.ts';
 import { canViewProfile } from './privacy.ts';
+import { assertDecree147ForCoreUgc } from './v6SuperApp.ts';
 
 export const STORY_TTL_MS = 24 * 60 * 60_000;
 
@@ -36,17 +39,15 @@ interface StoryRow {
   created_at: number;
 }
 
-const MEDIA_URL_RE = /^(https?:\/\/|\/uploads\/)/;
-
 async function mapStories(db: Db, rows: StoryRow[], viewerId?: string | null): Promise<StoryDto[]> {
   if (rows.length === 0) return [];
   const authors = await loadUserPublics(db, rows.map((row) => row.author_id), viewerId);
   let seen = new Set<string>();
   if (viewerId) {
-    const ids = rows.map((row) => `'${row.id}'`).join(',');
+    const placeholders = rows.map(() => '?').join(',');
     const viewed = await db.all<{ story_id: string }>(
-      `SELECT story_id FROM story_views WHERE viewer_id = ? AND story_id IN (${ids})`,
-      [viewerId],
+      `SELECT story_id FROM story_views WHERE viewer_id = ? AND story_id IN (${placeholders})`,
+      [viewerId, ...rows.map((row) => row.id)],
     );
     seen = new Set(viewed.map((row) => row.story_id));
   }
@@ -90,10 +91,10 @@ export async function createStory(
   db: Db,
   author: UserRow,
   input: { mediaUrl?: unknown; caption?: unknown; closeFriendsOnly?: unknown },
+  cfg?: Config,
 ): Promise<{ story: StoryDto }> {
-  const mediaUrl = typeof input.mediaUrl === 'string' ? input.mediaUrl.trim() : '';
-  if (mediaUrl.length < 1 || mediaUrl.length > 2048) throw badRequest('mediaUrl không hợp lệ');
-  if (!MEDIA_URL_RE.test(mediaUrl)) throw badRequest('mediaUrl phải là URL http(s) hoặc /uploads/…');
+  await assertDecree147ForCoreUgc(db, author.id, cfg);
+  const mediaUrl = assertOwnMediaUrl(input.mediaUrl, cfg);
   const caption = typeof input.caption === 'string' ? input.caption.trim().slice(0, 300) : '';
   const closeFriendsOnly = input.closeFriendsOnly === true;
   const id = uuid();
@@ -175,9 +176,51 @@ export async function viewStory(
 export async function deleteStory(db: Db, actor: UserRow, storyId: string): Promise<{ ok: true }> {
   const row = await db.one<StoryRow>('SELECT * FROM stories WHERE id = ? AND deleted = 0', [storyId]);
   if (!row) throw notFound('Không tìm thấy tin');
-  if (row.author_id !== actor.id && !isAdmin(actor)) throw forbidden('Bạn không thể xoá tin này');
+  // Mobile social routes are strictly author-only (platform takedowns belong to adminPortal).
+  if (row.author_id !== actor.id) throw forbidden('Bạn không thể xoá tin này');
   await db.run('UPDATE stories SET deleted = 1 WHERE id = ?', [storyId]);
   return { ok: true };
+}
+
+/**
+ * Author-only (or super-admin) "Seen by" list (`GET /api/v1/stories/:id/viewers`).
+ * Never exposed on public story cards (`GET /stories/feed` or `GET /stories/:id`).
+ */
+export async function getStoryViewersForAuthor(
+  db: Db,
+  actor: UserRow,
+  storyId: string,
+  limit = 100,
+): Promise<{ items: Array<{ user: UserPublicDto; viewedAt: string }>; total: number }> {
+  const story = await db.one<StoryRow>('SELECT * FROM stories WHERE id = ? AND deleted = 0', [storyId]);
+  if (!story) throw notFound('Không tìm thấy tin');
+  if (story.author_id !== actor.id && !isSuperadmin(actor)) {
+    throw forbidden('Chỉ tác giả tin mới có thể xem danh sách người đã xem');
+  }
+  const safeLimit = Math.min(200, Math.max(1, Math.floor(limit)));
+  const rows = await db.all<{ viewer_id: string; viewed_at: number }>(
+    'SELECT viewer_id, viewed_at FROM story_views WHERE story_id = ? ORDER BY viewed_at DESC LIMIT ?',
+    [storyId, safeLimit],
+  );
+  const totalRow = await db.one<{ c: number }>('SELECT COUNT(*) AS c FROM story_views WHERE story_id = ?', [storyId]);
+  const users =
+    rows.length > 0
+      ? await loadUserPublics(
+          db,
+          rows.map((row) => row.viewer_id),
+          actor.id,
+        )
+      : new Map<string, UserPublicDto>();
+  const items: Array<{ user: UserPublicDto; viewedAt: string }> = [];
+  for (const row of rows) {
+    const user = users.get(row.viewer_id);
+    if (!user) continue;
+    items.push({ user, viewedAt: iso(row.viewed_at) as string });
+  }
+  return {
+    items,
+    total: Number(totalRow?.c ?? items.length),
+  };
 }
 
 /** Super-admin-only insight: who viewed a story. Never exposed in public shapes. */

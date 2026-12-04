@@ -18,13 +18,168 @@ import '../../core/widgets/delight.dart';
 import '../common/dnk_ui.dart';
 import '../legal/disclaimer_page.dart';
 import '../live/live_room_controller.dart';
+import '../social/v6_social_retention_widgets.dart' show Decree147PhoneOtpSheet;
+import 'account_api.dart';
+import 'account_sheets.dart';
 import 'appearance_page.dart';
 import 'blocked_users_page.dart';
 import 'feedback_page.dart';
 
-/// App preferences, privacy, admin-only tools and app information.
-class SettingsPage extends StatelessWidget {
+/// App preferences, account security, privacy, data rights and app information.
+class SettingsPage extends StatefulWidget {
   const SettingsPage({super.key});
+
+  @override
+  State<SettingsPage> createState() => _SettingsPageState();
+}
+
+class _SettingsPageState extends State<SettingsPage> {
+  ComplianceStatus? _compliance;
+  TwoFactorStatus? _twoFactor;
+  bool _loadingCompliance = false;
+  bool _loadingTwoFactor = false;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) => _loadAccountMeta());
+  }
+
+  Future<void> _loadAccountMeta() async {
+    if (!mounted) return;
+    final auth = context.read<AuthState>();
+    if (!auth.isLoggedIn) return;
+    setState(() {
+      _loadingCompliance = _compliance == null;
+      _loadingTwoFactor = _twoFactor == null;
+    });
+    await Future.wait<void>([
+      _refreshCompliance(),
+      _refreshTwoFactor(),
+    ]);
+  }
+
+  Future<void> _refreshCompliance() async {
+    try {
+      final status = await context.api.getComplianceStatus();
+      if (!mounted) return;
+      setState(() {
+        _compliance = status;
+        _loadingCompliance = false;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _loadingCompliance = false);
+    }
+  }
+
+  Future<void> _refreshTwoFactor() async {
+    try {
+      final status = await context.api.twoFactorStatus();
+      if (!mounted) return;
+      setState(() {
+        _twoFactor = status;
+        _loadingTwoFactor = false;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _loadingTwoFactor = false);
+    }
+  }
+
+  Future<void> _openDecree147PhoneOtp() async {
+    final api = context.api;
+    final verified = await showModalBottomSheet<bool>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: DnkColors.surface,
+      builder: (_) => Decree147PhoneOtpSheet(
+        onRequestOtp: (phone, birthYear, guardianPhone) async {
+          final res = await api.requestVietnamPhoneOtp(
+            phone: phone,
+            birthYear: birthYear,
+            guardianPhone: guardianPhone,
+          );
+          return '${res['challengeId'] ?? ''}';
+        },
+        onVerifyOtp: (cid, otp) =>
+            api.verifyVietnamPhoneOtp(challengeId: cid, code: otp),
+      ),
+    );
+    if (verified == true && mounted) {
+      showSnack(context, 'Đã xác thực số điện thoại thành công.');
+      await _refreshCompliance();
+    }
+  }
+
+  Future<void> _openTwoFactor() async {
+    final changed = await DnkBottomSheet.show<bool>(
+      context,
+      child: TwoFactorSettingsSheet(initialStatus: _twoFactor),
+    );
+    if (changed == true && mounted) {
+      await _refreshTwoFactor();
+    }
+  }
+
+  Future<void> _openActiveSessions() async {
+    await DnkBottomSheet.show<void>(
+      context,
+      child: const ActiveSessionsSheet(),
+    );
+  }
+
+  Future<void> _openPrivacySettings() async {
+    await DnkBottomSheet.show<void>(
+      context,
+      child: const PrivacySettingsSheet(),
+    );
+  }
+
+  Future<void> _openDataExport() async {
+    await DnkBottomSheet.show<void>(
+      context,
+      child: const DataExportSheet(),
+    );
+  }
+
+  Future<void> _openDeleteAccount() async {
+    await DnkBottomSheet.show<void>(
+      context,
+      child: const DeleteAccountSheet(),
+    );
+  }
+
+  String _complianceSubtitle() {
+    if (_loadingCompliance && _compliance == null) {
+      return 'Đang kiểm tra trạng thái xác thực…';
+    }
+    final status = _compliance;
+    if (status == null) {
+      return 'Chưa xác thực — Nghị định 147';
+    }
+    if (status.isFullyVerified) {
+      final phone = status.maskedPhone;
+      return phone.isNotEmpty
+          ? 'Đã xác thực SĐT ($phone)'
+          : 'Đã xác thực SĐT';
+    }
+    if (status.phoneVerified && status.isMinorUnder16 && !status.guardianVerified) {
+      return 'Cần xác thực SĐT người giám hộ — Nghị định 147';
+    }
+    return 'Chưa xác thực — Nghị định 147';
+  }
+
+  String _twoFactorSubtitle() {
+    if (_loadingTwoFactor && _twoFactor == null) {
+      return 'Đang kiểm tra trạng thái bảo mật…';
+    }
+    final status = _twoFactor;
+    if (status?.enabled == true) {
+      return 'Đang bật · Còn ${status!.recoveryCodesRemaining} mã khôi phục';
+    }
+    return 'Chưa bật · Bảo vệ đăng nhập bằng mã OTP email';
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -46,11 +201,11 @@ class SettingsPage extends StatelessWidget {
           _appCard(palette),
           const SizedBox(height: 6),
           _section(
-            title: 'm thanh',
+            title: 'Âm thanh',
             children: [
               _switchRow(
                 icon: Icons.volume_up_outlined,
-                title: 'm thanh ứng dụng',
+                title: 'Âm thanh ứng dụng',
                 subtitle: 'Nhạc nền không gian rất nhẹ, chuông chuyển cổng và âm phòng Live',
                 value: settings.soundEnabled,
                 onChanged: (v) {
@@ -69,8 +224,8 @@ class SettingsPage extends StatelessWidget {
                   showSnack(
                     context,
                     settings.soundEnabled
-                        ? 'm thanh không gian đang phát rất nhẹ.'
-                        : 'm thanh đang tắt — bật "m thanh ứng dụng" để nghe.',
+                        ? 'Âm thanh không gian đang phát rất nhẹ.'
+                        : 'Âm thanh đang tắt — bật "Âm thanh ứng dụng" để nghe.',
                   );
                 },
               ),
@@ -172,9 +327,61 @@ class SettingsPage extends StatelessWidget {
             ],
           ),
           _dayPhaseSection(context, dayState, palette),
+          if (auth.isLoggedIn)
+            _section(
+              title: 'Tài khoản & Bảo mật',
+              children: [
+                _navRow(
+                  context,
+                  icon: Icons.phone_android_rounded,
+                  title: 'Xác thực số điện thoại',
+                  subtitle: _complianceSubtitle(),
+                  trailing: _statusChip(
+                    verified: _compliance?.isFullyVerified == true,
+                    verifiedLabel: 'Đã xác thực',
+                    unverifiedLabel: 'Chưa xác thực',
+                  ),
+                  onTap: _openDecree147PhoneOtp,
+                ),
+                _navRow(
+                  context,
+                  icon: Icons.verified_user_outlined,
+                  title: 'Bảo mật 2 lớp (2FA)',
+                  subtitle: _twoFactorSubtitle(),
+                  trailing: _statusChip(
+                    verified: _twoFactor?.enabled == true,
+                    verifiedLabel: 'Đang bật',
+                    unverifiedLabel: 'Đang tắt',
+                  ),
+                  onTap: _openTwoFactor,
+                ),
+                _navRow(
+                  context,
+                  icon: Icons.devices_rounded,
+                  title: 'Phiên đăng nhập đang hoạt động',
+                  subtitle: 'Xem và thu hồi các thiết bị đã đăng nhập',
+                  onTap: _openActiveSessions,
+                ),
+                _navRow(
+                  context,
+                  icon: Icons.key_rounded,
+                  title: 'Đổi mật khẩu tài khoản',
+                  subtitle: 'Cập nhật mật khẩu đăng nhập của bạn',
+                  onTap: () => _openChangePassword(context),
+                ),
+              ],
+            ),
           _section(
-            title: 'Quyền riêng tư',
+            title: 'Quyền riêng tư & Dữ liệu',
             children: [
+              if (auth.isLoggedIn)
+                _navRow(
+                  context,
+                  icon: Icons.privacy_tip_outlined,
+                  title: 'Quyền riêng tư',
+                  subtitle: 'Hồ sơ, tin nhắn, lời mời mic và trạng thái hoạt động',
+                  onTap: _openPrivacySettings,
+                ),
               _navRow(
                 context,
                 icon: Icons.person_off_outlined,
@@ -186,14 +393,24 @@ class SettingsPage extends StatelessWidget {
                   ),
                 ),
               ),
-              if (auth.isLoggedIn)
+              if (auth.isLoggedIn) ...[
                 _navRow(
                   context,
-                  icon: Icons.key_rounded,
-                  title: 'Đổi mật khẩu tài khoản',
-                  subtitle: 'Cập nhật mật khẩu đăng nhập của bạn',
-                  onTap: () => _openChangePassword(context),
+                  icon: Icons.download_for_offline_outlined,
+                  title: 'Tải dữ liệu của tôi',
+                  subtitle: 'Xem và sao chép bản xuất JSON dữ liệu tài khoản',
+                  onTap: _openDataExport,
                 ),
+                _navRow(
+                  context,
+                  icon: Icons.delete_forever_outlined,
+                  iconColor: DnkColors.danger,
+                  titleColor: DnkColors.danger,
+                  title: 'Xoá tài khoản',
+                  subtitle: 'Xoá vĩnh viễn và ẩn danh dữ liệu tài khoản của bạn',
+                  onTap: _openDeleteAccount,
+                ),
+              ],
             ],
           ),
           _section(
@@ -306,7 +523,7 @@ class SettingsPage extends StatelessWidget {
               ),
               const SizedBox(height: 2),
               const Text(
-                'm thanh trực tiếp · Kết nối thật',
+                'Âm thanh trực tiếp · Kết nối thật',
                 style: TextStyle(fontSize: 11, color: DnkColors.textTertiary),
               ),
             ],
@@ -585,6 +802,42 @@ class SettingsPage extends StatelessWidget {
     );
   }
 
+  Widget _statusChip({
+    required bool verified,
+    required String verifiedLabel,
+    required String unverifiedLabel,
+  }) {
+    final color = verified ? DnkColors.jade : DnkColors.warning;
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+          decoration: BoxDecoration(
+            color: color.withValues(alpha: 0.14),
+            borderRadius: BorderRadius.circular(DnkRadius.pill),
+            border: Border.all(color: color.withValues(alpha: 0.42)),
+          ),
+          child: Text(
+            verified ? verifiedLabel : unverifiedLabel,
+            style: TextStyle(
+              fontFamily: 'BeVietnamPro',
+              fontSize: 9.5,
+              fontWeight: FontWeight.w700,
+              color: color,
+            ),
+          ),
+        ),
+        const SizedBox(width: 4),
+        const Icon(
+          Icons.chevron_right_rounded,
+          size: 19,
+          color: DnkColors.textTertiary,
+        ),
+      ],
+    );
+  }
+
   Widget _navRow(
     BuildContext context, {
     required IconData icon,
@@ -592,6 +845,8 @@ class SettingsPage extends StatelessWidget {
     String? subtitle,
     Widget? trailing,
     VoidCallback? onTap,
+    Color iconColor = DnkColors.gold,
+    Color titleColor = DnkColors.textPrimary,
   }) {
     return InkWell(
       onTap: onTap == null
@@ -604,7 +859,7 @@ class SettingsPage extends StatelessWidget {
         padding: const EdgeInsets.fromLTRB(14, 12, 12, 12),
         child: Row(
           children: [
-            Icon(icon, size: 19, color: DnkColors.gold),
+            Icon(icon, size: 19, color: iconColor),
             const SizedBox(width: 11),
             Expanded(
               child: Column(
@@ -612,11 +867,11 @@ class SettingsPage extends StatelessWidget {
                 children: [
                   Text(
                     title,
-                    style: const TextStyle(
+                    style: TextStyle(
                       fontFamily: 'BeVietnamPro',
                       fontSize: 13.5,
                       fontWeight: FontWeight.w500,
-                      color: DnkColors.textPrimary,
+                      color: titleColor,
                     ),
                   ),
                   if (subtitle != null) ...[

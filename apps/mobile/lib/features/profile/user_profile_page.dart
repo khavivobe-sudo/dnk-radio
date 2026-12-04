@@ -4,7 +4,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
-import '../../core/api/api_client.dart';
 import '../../core/api/api_exception.dart';
 import '../../core/app_services.dart';
 import '../../core/models/models.dart';
@@ -20,8 +19,9 @@ import '../../core/widgets/skeletons.dart';
 import '../chat/dm_entry.dart';
 import '../../core/widgets/premium_motion.dart';
 import '../common/dnk_ui.dart';
-import '../common/motion.dart';
 import '../settings/report_page.dart';
+import '../social/decree147_gate.dart';
+import '../social/ig_api.dart';
 import '../social/post_detail_page.dart';
 import '../social/v6_social_retention_widgets.dart';
 import 'edit_profile_page.dart';
@@ -72,8 +72,10 @@ class UserProfilePage extends StatefulWidget {
   State<UserProfilePage> createState() => _UserProfilePageState();
 }
 
-class _UserProfilePageState extends State<UserProfilePage> {
+class _UserProfilePageState extends State<UserProfilePage>
+    with SingleTickerProviderStateMixin {
   final ScrollController _scroll = ScrollController();
+  late final TabController _tabs = TabController(length: 2, vsync: this);
 
   User? _user;
   bool _following = false;
@@ -82,6 +84,9 @@ class _UserProfilePageState extends State<UserProfilePage> {
   int _followingCount = 0;
   int _postsCount = 0;
   List<Post> _posts = const [];
+  List<Post> _taggedPosts = const [];
+  bool _taggedLoaded = false;
+  bool _loadingTagged = false;
   Map<String, int> _voiceTallies = const {};
   List<Map<String, dynamic>> _fanboard = const [];
   List<Map<String, dynamic>> _casts = const [];
@@ -98,11 +103,23 @@ class _UserProfilePageState extends State<UserProfilePage> {
   void initState() {
     super.initState();
     _scroll.addListener(_onScroll);
+    _tabs.addListener(_onTabChanged);
     WidgetsBinding.instance.addPostFrameCallback((_) => _load());
+  }
+
+  void _onTabChanged() {
+    if (!mounted) return;
+    setState(() {});
+    if (_tabs.index == 1 && !_taggedLoaded && !_loadingTagged) {
+      unawaited(_loadTagged());
+    }
   }
 
   @override
   void dispose() {
+    _tabs
+      ..removeListener(_onTabChanged)
+      ..dispose();
     _scroll
       ..removeListener(_onScroll)
       ..dispose();
@@ -112,8 +129,30 @@ class _UserProfilePageState extends State<UserProfilePage> {
   void _onScroll() {
     if (!_scroll.hasClients) return;
     final pos = _scroll.position;
-    if (pos.pixels > pos.maxScrollExtent - 420 && !_loadingMore && _hasMore) {
+    if (_tabs.index == 0 &&
+        pos.pixels > pos.maxScrollExtent - 420 &&
+        !_loadingMore &&
+        _hasMore) {
       _loadMorePosts();
+    }
+  }
+
+  Future<void> _loadTagged() async {
+    setState(() => _loadingTagged = true);
+    try {
+      final page = await IgApi(context.api).taggedPosts(widget.userId, limit: 24);
+      if (!mounted) return;
+      setState(() {
+        _taggedPosts = page.items;
+        _taggedLoaded = true;
+        _loadingTagged = false;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _taggedLoaded = true;
+        _loadingTagged = false;
+      });
     }
   }
 
@@ -126,13 +165,11 @@ class _UserProfilePageState extends State<UserProfilePage> {
       });
     }
     try {
-      final results = await Future.wait<dynamic>([
+      final (view, page) = await (
         context.api.userProfile(widget.userId),
         context.api.userPosts(widget.userId, limit: 24),
-      ]);
+      ).wait;
       if (!mounted) return;
-      final view = results[0] as UserProfileView;
-      final page = results[1] as Paged<Post>;
       setState(() {
         _user = view.user;
         _following = view.isFollowing;
@@ -388,26 +425,8 @@ class _UserProfilePageState extends State<UserProfilePage> {
       unawaited(_loadV6ProfileExtras());
     } on ApiException catch (e) {
       if (!mounted) return;
-      if (e.statusCode == 403) {
-        await showModalBottomSheet<bool>(
-          context: context,
-          isScrollControlled: true,
-          backgroundColor: DnkColors.surface,
-          builder: (_) => Decree147PhoneOtpSheet(
-            onRequestOtp: (phone, birthYear, guardianPhone) async {
-              final res = await context.api.requestVietnamPhoneOtp(
-                phone: phone,
-                birthYear: birthYear,
-                guardianPhone: guardianPhone,
-              );
-              return '${res['challengeId'] ?? ''}';
-            },
-            onVerifyOtp: (cid, otp) =>
-                context.api.verifyVietnamPhoneOtp(challengeId: cid, code: otp),
-          ),
-        );
-        return;
-      }
+      if (await handleDecree147Error(context, e)) return;
+      if (!mounted) return;
       showSnack(context, e.friendly, isError: true);
     }
   }
@@ -472,51 +491,9 @@ class _UserProfilePageState extends State<UserProfilePage> {
                     ),
                   ),
                   SliverToBoxAdapter(child: _identity(user)),
-                  if (_posts.isEmpty)
-                    SliverToBoxAdapter(
-                      child: EmptyState(
-                        icon: Icons.photo_library_outlined,
-                        title: 'Chưa có bài viết nào',
-                        message: _isMe
-                            ? 'Bạn chưa chia sẻ khoảnh khắc nào.'
-                            : (_following
-                                  ? 'Người dùng này chưa chia sẻ khoảnh khắc nào.'
-                                  : 'Người dùng này chưa chia sẻ khoảnh khắc nào. '
-                                        'Theo dõi để nhận thông báo khi họ đăng bài mới.'),
-                        actionLabel: _isMe || _following ? null : 'Theo dõi',
-                        onAction: _isMe || _following ? null : _toggleFollow,
-                        compact: true,
-                      ),
-                    )
-                  else
-                    SliverPadding(
-                      padding: const EdgeInsets.fromLTRB(
-                        DnkSpacing.lg,
-                        2,
-                        DnkSpacing.lg,
-                        0,
-                      ),
-                      sliver: SliverGrid(
-                        gridDelegate:
-                            const SliverGridDelegateWithFixedCrossAxisCount(
-                              crossAxisCount: 3,
-                              mainAxisSpacing: 3,
-                              crossAxisSpacing: 3,
-                              childAspectRatio: 1,
-                            ),
-                        delegate: SliverChildBuilderDelegate((context, index) {
-                          final post = _posts[index];
-                          return FadeSlideIn(
-                            index: index % 9,
-                            child: PostTile(
-                              post: post,
-                              onTap: () => _openPost(post),
-                            ),
-                          );
-                        }, childCount: _posts.length),
-                      ),
-                    ),
-                  if (_loadingMore)
+                  SliverToBoxAdapter(child: _userTabBar()),
+                  ..._activeTabSlivers(),
+                  if (_tabs.index == 0 && _loadingMore)
                     const SliverToBoxAdapter(
                       child: Padding(
                         padding: EdgeInsets.symmetric(vertical: 18),
@@ -540,8 +517,111 @@ class _UserProfilePageState extends State<UserProfilePage> {
     );
   }
 
+  Widget _userTabBar() {
+    return Container(
+      margin: const EdgeInsets.only(top: 12),
+      decoration: const BoxDecoration(
+        border: Border(
+          top: BorderSide(color: DnkColors.borderSoft),
+          bottom: BorderSide(color: DnkColors.borderSoft),
+        ),
+      ),
+      child: TabBar(
+        controller: _tabs,
+        indicatorColor: DnkColors.goldBright,
+        indicatorWeight: 2,
+        labelColor: DnkColors.goldBright,
+        unselectedLabelColor: DnkColors.textTertiary,
+        labelStyle: const TextStyle(
+          fontFamily: 'BeVietnamPro',
+          fontSize: 12,
+          fontWeight: FontWeight.w700,
+        ),
+        tabs: const [
+          Tab(icon: Icon(Icons.grid_on_rounded, size: 18), text: 'Bài viết'),
+          Tab(
+            icon: Icon(Icons.person_pin_outlined, size: 18),
+            text: 'Được gắn thẻ',
+          ),
+        ],
+      ),
+    );
+  }
+
+  List<Widget> _activeTabSlivers() {
+    if (_tabs.index == 0) {
+      if (_posts.isEmpty) {
+        return [
+          SliverToBoxAdapter(
+            child: EmptyState(
+              icon: Icons.photo_library_outlined,
+              title: 'Chưa có bài viết nào',
+              message: _isMe
+                  ? 'Bạn chưa chia sẻ khoảnh khắc nào.'
+                  : (_following
+                        ? 'Người dùng này chưa chia sẻ khoảnh khắc nào.'
+                        : 'Người dùng này chưa chia sẻ khoảnh khắc nào. '
+                              'Theo dõi để nhận thông báo khi họ đăng bài mới.'),
+              actionLabel: _isMe || _following ? null : 'Theo dõi',
+              onAction: _isMe || _following ? null : _toggleFollow,
+              compact: true,
+            ),
+          ),
+        ];
+      }
+      return [_squareGrid(_posts)];
+    }
+
+    if (_loadingTagged) {
+      return const [
+        SliverToBoxAdapter(
+          child: Padding(
+            padding: EdgeInsets.fromLTRB(DnkSpacing.lg, 10, DnkSpacing.lg, 24),
+            child: SkeletonPhotoGrid(count: 6),
+          ),
+        ),
+      ];
+    }
+    if (_taggedPosts.isEmpty) {
+      return const [
+        SliverToBoxAdapter(
+          child: Padding(
+            padding: EdgeInsets.symmetric(vertical: 28, horizontal: 20),
+            child: EmptyState(
+              icon: Icons.person_pin_outlined,
+              title: 'Chưa có bài viết được gắn thẻ',
+              message: 'Chưa có bài viết nào nhắc tên người dùng này.',
+              compact: true,
+            ),
+          ),
+        ),
+      ];
+    }
+    return [_squareGrid(_taggedPosts)];
+  }
+
+  Widget _squareGrid(List<Post> posts) {
+    return SliverPadding(
+      padding: const EdgeInsets.fromLTRB(2, 2, 2, 0),
+      sliver: SliverGrid(
+        gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+          crossAxisCount: 3,
+          mainAxisSpacing: 2,
+          crossAxisSpacing: 2,
+          childAspectRatio: 1,
+        ),
+        delegate: SliverChildBuilderDelegate((context, index) {
+          final post = posts[index];
+          return PostTile(
+            post: post,
+            onTap: () => _openPost(post),
+          );
+        }, childCount: posts.length),
+      ),
+    );
+  }
+
   Widget _identity(User user) {
-    final auth = context.watch<AuthState>();
     return DnkRise(
       offset: 16,
       duration: const Duration(milliseconds: 420),
@@ -678,7 +758,6 @@ class _UserProfilePageState extends State<UserProfilePage> {
                           onPressed: _toggleFollow,
                         ),
                 ),
-                if (!auth.isAdmin) const SizedBox(width: 0),
                 const SizedBox(width: 8),
                 GestureDetector(
                   onTap: () => openDmWithUser(
@@ -794,16 +873,6 @@ class _UserProfilePageState extends State<UserProfilePage> {
                 subtitle: Text('${cast['summaryAi'] ?? ''}', maxLines: 1, overflow: TextOverflow.ellipsis),
               ),
           ],
-          SectionHeader(
-            title: 'Bài viết',
-            subtitle: '$_postsCount khoảnh khắc',
-            padding: const EdgeInsets.fromLTRB(
-              0,
-              DnkSpacing.lg,
-              0,
-              DnkSpacing.sm,
-            ),
-          ),
         ],
       ),
       ),

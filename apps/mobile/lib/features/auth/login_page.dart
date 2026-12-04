@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart' show kDebugMode;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
@@ -37,10 +38,9 @@ enum _AuthMode { login, register }
 
 /// Brand entry screen — the arched window of DNK Radio.
 ///
-/// Exactly two ways in: Google, or email/username + password. Super-admins are
-/// not special-cased in the UI; they sign in through the same form with their
-/// username. The server address and all admin/test shortcuts are gone — the
-/// server sheet is still reachable by holding the version string for 2.5s.
+/// Exactly two ways in: Google, or email/username + password (plus an inline
+/// 6-digit email-OTP step whenever two-factor authentication is enabled).
+/// The server settings sheet is reachable by holding the version string for 2.5s.
 class LoginPage extends StatefulWidget {
   const LoginPage({super.key});
 
@@ -53,11 +53,13 @@ class _LoginPageState extends State<LoginPage> with SingleTickerProviderStateMix
   final TextEditingController _displayName = TextEditingController();
   final TextEditingController _password = TextEditingController();
   final TextEditingController _confirm = TextEditingController();
+  final TextEditingController _otp = TextEditingController();
 
   final FocusNode _identifierFocus = FocusNode();
   final FocusNode _displayNameFocus = FocusNode();
   final FocusNode _passwordFocus = FocusNode();
   final FocusNode _confirmFocus = FocusNode();
+  final FocusNode _otpFocus = FocusNode();
 
   late final AnimationController _portal = AnimationController(
     vsync: this,
@@ -69,6 +71,10 @@ class _LoginPageState extends State<LoginPage> with SingleTickerProviderStateMix
   bool _obscureConfirm = true;
   bool _googleLoading = false;
   bool _submitting = false;
+  bool _useRecoveryCode = false;
+  Pending2faChallenge? _challenge2fa;
+  int _otpRemainingSec = 0;
+  Timer? _otpCountdown;
   String? _formError;
   Map<String, String> _fieldErrors = const <String, String>{};
   Timer? _versionHold;
@@ -95,15 +101,18 @@ class _LoginPageState extends State<LoginPage> with SingleTickerProviderStateMix
   @override
   void dispose() {
     _versionHold?.cancel();
+    _otpCountdown?.cancel();
     _portal.dispose();
     _identifier.dispose();
     _displayName.dispose();
     _password.dispose();
     _confirm.dispose();
+    _otp.dispose();
     _identifierFocus.dispose();
     _displayNameFocus.dispose();
     _passwordFocus.dispose();
     _confirmFocus.dispose();
+    _otpFocus.dispose();
     super.dispose();
   }
 
@@ -123,6 +132,9 @@ class _LoginPageState extends State<LoginPage> with SingleTickerProviderStateMix
       AmbientSound.instance.wake();
       SuccessBurst.show(context, message: 'Chào mừng trở lại!');
       AppNav.root(Routes.shell);
+    } on TwoFactorRequiredException catch (e) {
+      if (!mounted) return;
+      _enter2faStep(e.challenge);
     } on ApiException catch (e) {
       if (!mounted) return;
       if (e.code == 'GOOGLE_CANCELED') {
@@ -246,6 +258,9 @@ class _LoginPageState extends State<LoginPage> with SingleTickerProviderStateMix
         message: register ? 'Tài khoản đã sẵn sàng!' : 'Chào mừng trở lại!',
       );
       AppNav.root(Routes.shell);
+    } on TwoFactorRequiredException catch (e) {
+      if (!mounted) return;
+      _enter2faStep(e.challenge);
     } on ApiException catch (e) {
       if (!mounted) return;
       final mapped = <String, String>{};
@@ -275,6 +290,121 @@ class _LoginPageState extends State<LoginPage> with SingleTickerProviderStateMix
     } finally {
       if (mounted && _submitting) setState(() => _submitting = false);
     }
+  }
+
+  void _enter2faStep(Pending2faChallenge challenge) {
+    _otpCountdown?.cancel();
+    _otp.clear();
+    setState(() {
+      _submitting = false;
+      _challenge2fa = challenge;
+      _useRecoveryCode = false;
+      _otpRemainingSec = challenge.expiresInSec.clamp(0, 3600);
+      _formError = null;
+      _fieldErrors = const <String, String>{};
+    });
+    _otpCountdown = Timer.periodic(const Duration(seconds: 1), (timer) {
+      if (!mounted) {
+        timer.cancel();
+        return;
+      }
+      if (_otpRemainingSec <= 1) {
+        timer.cancel();
+        setState(() => _otpRemainingSec = 0);
+      } else {
+        setState(() => _otpRemainingSec--);
+      }
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _otpFocus.requestFocus();
+    });
+  }
+
+  void _cancel2faStep() {
+    Haptics.tap();
+    _otpCountdown?.cancel();
+    _otpCountdown = null;
+    _otp.clear();
+    context.read<AuthState>().clearPending2fa();
+    setState(() {
+      _challenge2fa = null;
+      _otpRemainingSec = 0;
+      _useRecoveryCode = false;
+      _formError = null;
+      _fieldErrors = const <String, String>{};
+    });
+  }
+
+  Future<void> _submit2fa() async {
+    final challenge = _challenge2fa;
+    if (_submitting || challenge == null) return;
+    FocusScope.of(context).unfocus();
+
+    final code = _otp.text.trim();
+    if (!_useRecoveryCode && !RegExp(r'^\d{6}$').hasMatch(code)) {
+      Haptics.impact();
+      setState(() {
+        _fieldErrors = const {'otp': 'Vui lòng nhập đủ 6 chữ số của mã OTP.'};
+        _formError = null;
+      });
+      return;
+    }
+    if (_useRecoveryCode && code.length < 4) {
+      Haptics.impact();
+      setState(() {
+        _fieldErrors = const {'otp': 'Vui lòng nhập mã khôi phục hợp lệ.'};
+        _formError = null;
+      });
+      return;
+    }
+
+    Haptics.impact();
+    setState(() {
+      _submitting = true;
+      _formError = null;
+      _fieldErrors = const <String, String>{};
+    });
+
+    final auth = context.read<AuthState>();
+    try {
+      await auth.verifyTwoFactor(
+        challengeId: challenge.challengeId,
+        code: code,
+      );
+      if (!mounted) return;
+      _otpCountdown?.cancel();
+      TextInput.finishAutofillContext();
+      Haptics.heavy();
+      AmbientSound.instance.wake();
+      SuccessBurst.show(context, message: 'Chào mừng trở lại!');
+      AppNav.root(Routes.shell);
+    } on ApiException catch (e) {
+      if (!mounted) return;
+      final message = _friendlyAuthError(e);
+      setState(() {
+        _submitting = false;
+        _formError = message;
+      });
+      showSnack(context, message, isError: true);
+    } catch (e) {
+      if (!mounted) return;
+      const message = 'Không thể xác thực mã 2FA lúc này. Vui lòng thử lại.';
+      setState(() {
+        _submitting = false;
+        _formError = message;
+      });
+      showSnack(context, message, isError: true);
+      debugPrint('2fa verify failed: $e');
+    } finally {
+      if (mounted && _submitting) setState(() => _submitting = false);
+    }
+  }
+
+  static String _formatCountdown(int seconds) {
+    final safe = seconds < 0 ? 0 : seconds;
+    final m = (safe ~/ 60).toString().padLeft(2, '0');
+    final s = (safe % 60).toString().padLeft(2, '0');
+    return '$m:$s';
   }
 
   /// Vietnamese, inline-friendly message for auth failures.
@@ -373,20 +503,23 @@ class _LoginPageState extends State<LoginPage> with SingleTickerProviderStateMix
                       SizedBox(height: compact ? 2 : 4),
                       FadeSlideIn(index: 1, child: _wordmark(compact)),
                       SizedBox(height: compact ? 12 : 16),
-                      FadeSlideIn(index: 2, child: _googleButton(auth)),
-                      SizedBox(height: compact ? 10 : 13),
-                      FadeSlideIn(index: 3, child: _orDivider()),
-                      SizedBox(height: compact ? 10 : 13),
-                      FadeSlideIn(
-                        index: 4,
-                        child: _AuthModeToggle(
-                          register: _mode == _AuthMode.register,
-                          onChanged: (value) =>
-                              _setMode(value ? _AuthMode.register : _AuthMode.login),
+                      if (_challenge2fa == null) ...[
+                        FadeSlideIn(index: 2, child: _googleButton(auth)),
+                        SizedBox(height: compact ? 10 : 13),
+                        FadeSlideIn(index: 3, child: _orDivider()),
+                        SizedBox(height: compact ? 10 : 13),
+                        FadeSlideIn(
+                          index: 4,
+                          child: _AuthModeToggle(
+                            register: _mode == _AuthMode.register,
+                            onChanged: (value) =>
+                                _setMode(value ? _AuthMode.register : _AuthMode.login),
+                          ),
                         ),
-                      ),
-                      SizedBox(height: compact ? 8 : 10),
-                      FadeSlideIn(index: 5, child: _formCard(auth)),
+                        SizedBox(height: compact ? 8 : 10),
+                        FadeSlideIn(index: 5, child: _formCard(auth)),
+                      ] else
+                        FadeSlideIn(index: 2, child: _twoFactorCard(auth, _challenge2fa!)),
                       SizedBox(height: compact ? 12 : 16),
                       FadeSlideIn(index: 6, child: _footer()),
                     ],
@@ -520,6 +653,224 @@ class _LoginPageState extends State<LoginPage> with SingleTickerProviderStateMix
         ),
         const Expanded(child: GoldHairline(opacity: 0.30)),
       ],
+    );
+  }
+
+  Widget _twoFactorCard(AuthState auth, Pending2faChallenge challenge) {
+    final busy = _submitting || auth.busy;
+    final expired = _otpRemainingSec <= 0;
+    return AnimatedGradientBorder(
+      borderRadius: BorderRadius.circular(DnkRadius.lg),
+      strokeWidth: 1.2,
+      child: Container(
+        decoration: BoxDecoration(
+          color: DnkColors.surface2.withValues(alpha: 0.80),
+          borderRadius: BorderRadius.circular(DnkRadius.lg),
+        ),
+        padding: const EdgeInsets.fromLTRB(16, 18, 16, 16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                Container(
+                  width: 38,
+                  height: 38,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: DnkColors.gold.withValues(alpha: 0.14),
+                    border: Border.all(
+                      color: DnkColors.gold.withValues(alpha: 0.45),
+                    ),
+                  ),
+                  child: const Icon(
+                    Icons.verified_user_outlined,
+                    size: 19,
+                    color: DnkColors.goldBright,
+                  ),
+                ),
+                const SizedBox(width: 11),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text(
+                        'Xác thực 2 lớp (2FA)',
+                        style: TextStyle(
+                          fontFamily: 'BeVietnamPro',
+                          fontSize: 15,
+                          fontWeight: FontWeight.w700,
+                          color: DnkColors.textPrimary,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        'Đã gửi mã tới ${challenge.maskedEmail}',
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontFamily: 'BeVietnamPro',
+                          fontSize: 11.5,
+                          color: DnkColors.textSecondary,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                  decoration: BoxDecoration(
+                    color: (expired ? DnkColors.danger : DnkColors.gold)
+                        .withValues(alpha: 0.14),
+                    borderRadius: BorderRadius.circular(DnkRadius.pill),
+                    border: Border.all(
+                      color: (expired ? DnkColors.danger : DnkColors.gold)
+                          .withValues(alpha: 0.4),
+                    ),
+                  ),
+                  child: Text(
+                    expired ? 'Hết hạn' : _formatCountdown(_otpRemainingSec),
+                    style: TextStyle(
+                      fontFamily: 'BeVietnamPro',
+                      fontSize: 11,
+                      fontWeight: FontWeight.w700,
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                      color: expired ? DnkColors.danger : DnkColors.goldBright,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            if (kDebugMode && (challenge.devCode ?? '').isNotEmpty) ...[
+              const SizedBox(height: 12),
+              GestureDetector(
+                onTap: () {
+                  _otp.text = challenge.devCode!;
+                  setState(() {
+                    _useRecoveryCode = false;
+                    _fieldErrors = const <String, String>{};
+                  });
+                },
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 8),
+                  decoration: BoxDecoration(
+                    color: DnkColors.gold.withValues(alpha: 0.10),
+                    borderRadius: BorderRadius.circular(DnkRadius.sm),
+                    border: Border.all(
+                      color: DnkColors.gold.withValues(alpha: 0.35),
+                    ),
+                  ),
+                  child: Row(
+                    children: [
+                      const Icon(
+                        Icons.developer_mode_rounded,
+                        size: 15,
+                        color: DnkColors.goldBright,
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          'Debug OTP: ${challenge.devCode} (chạm để điền)',
+                          style: const TextStyle(
+                            fontFamily: 'BeVietnamPro',
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w600,
+                            color: DnkColors.goldBright,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+            const SizedBox(height: 14),
+            _AuthField(
+              controller: _otp,
+              focusNode: _otpFocus,
+              label: _useRecoveryCode ? 'Mã khôi phục' : 'Mã OTP 6 chữ số',
+              hint: _useRecoveryCode ? 'XXXX-XXXX' : '000000',
+              icon: _useRecoveryCode
+                  ? Icons.vpn_key_outlined
+                  : Icons.pin_outlined,
+              keyboardType: _useRecoveryCode
+                  ? TextInputType.text
+                  : TextInputType.number,
+              textCapitalization: _useRecoveryCode
+                  ? TextCapitalization.characters
+                  : TextCapitalization.none,
+              textInputAction: TextInputAction.done,
+              autofillHints: const [AutofillHints.oneTimeCode],
+              errorText: _fieldErrors['otp'],
+              enabled: !busy,
+              onSubmitted: (_) => _submit2fa(),
+            ),
+            const SizedBox(height: 6),
+            Align(
+              alignment: Alignment.centerRight,
+              child: TextButton(
+                onPressed: busy
+                    ? null
+                    : () {
+                        Haptics.tap();
+                        _otp.clear();
+                        setState(() {
+                          _useRecoveryCode = !_useRecoveryCode;
+                          _fieldErrors = const <String, String>{};
+                          _formError = null;
+                        });
+                      },
+                style: TextButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                  foregroundColor: DnkColors.gold,
+                ),
+                child: Text(
+                  _useRecoveryCode
+                      ? 'Dùng mã OTP 6 số qua email'
+                      : 'Dùng mã khôi phục 2FA',
+                  style: const TextStyle(
+                    fontFamily: 'BeVietnamPro',
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+            ),
+            if (expired)
+              const Padding(
+                padding: EdgeInsets.only(top: 6),
+                child: _ErrorBanner(
+                  message:
+                      'Mã xác thực đã hết hạn. Quay lại đăng nhập để yêu cầu mã mới.',
+                ),
+              )
+            else if (_formError != null)
+              Padding(
+                padding: const EdgeInsets.only(top: 6),
+                child: _ErrorBanner(message: _formError!),
+              ),
+            const SizedBox(height: 14),
+            BreathingCta(
+              enabled: !busy && !expired,
+              child: _SubmitButton(
+                label: 'Xác nhận & Đăng nhập',
+                icon: Icons.verified_rounded,
+                loading: _submitting,
+                onPressed: (busy || expired) ? null : _submit2fa,
+              ),
+            ),
+            const SizedBox(height: 8),
+            TextButton.icon(
+              onPressed: busy ? null : _cancel2faStep,
+              icon: const Icon(Icons.arrow_back_rounded, size: 16),
+              label: const Text('Quay lại đăng nhập'),
+              style: TextButton.styleFrom(
+                foregroundColor: DnkColors.textSecondary,
+              ),
+            ),
+          ],
+        ),
+      ),
     );
   }
 

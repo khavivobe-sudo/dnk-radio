@@ -294,6 +294,7 @@ class Room {
     this.announceJoin = true,
     this.expiresAtMs,
     this.djOnline = true,
+    this.managerIds = const [],
   });
 
   final String id;
@@ -328,6 +329,12 @@ class Room {
   /// this defaults to true — i.e. the old behaviour, exactly.
   final bool djOnline;
 
+  /// User IDs of room managers appointed by the DJ (v7.2, max 3).
+  final List<String> managerIds;
+
+  bool isManager(String? userId) =>
+      userId != null && userId.isNotEmpty && managerIds.contains(userId);
+
   bool get isLive => status == 'live';
 
   /// `live` **and** the DJ is actually present right now.
@@ -354,6 +361,7 @@ class Room {
         // Absent ⇒ true: an older backend never sent the field, and defaulting to
         // false would hide every room on a server that predates v7.0.0.
         djOnline: j['djOnline'] != false,
+        managerIds: _strings(j['managerIds']),
       );
 }
 
@@ -705,6 +713,8 @@ class Post {
     this.createdAt,
     this.visibility = 'public',
     this.isLocked = false,
+    this.savedByMe = false,
+    this.editedAt,
   });
 
   final String id;
@@ -726,7 +736,14 @@ class Post {
   /// the only thing a locked card has to render.
   final bool isLocked;
 
+  /// Per-viewer flag: the post is in my saved shelf (server `PostDto.savedByMe`).
+  final bool savedByMe;
+
+  /// Set when the author edited the caption (`PATCH /posts/:id`).
+  final DateTime? editedAt;
+
   bool get isFollowersOnly => visibility == 'followers';
+  bool get isEdited => editedAt != null;
 
   factory Post.fromJson(Map<String, dynamic> j) => Post(
         id: _s(j['id']),
@@ -740,6 +757,8 @@ class Post {
         createdAt: _dt(j['createdAt']),
         visibility: _s(j['visibility'], 'public'),
         isLocked: _b(j['isLocked']),
+        savedByMe: _b(j['savedByMe']),
+        editedAt: _dt(j['editedAt']),
       );
 
   Post copyWith({
@@ -748,10 +767,13 @@ class Post {
     int? commentCount,
     String? visibility,
     bool? isLocked,
+    bool? savedByMe,
+    String? content,
+    DateTime? editedAt,
   }) => Post(
         id: id,
         author: author,
-        content: content,
+        content: content ?? this.content,
         mood: mood,
         imageUrls: imageUrls,
         likeCount: likeCount ?? this.likeCount,
@@ -760,6 +782,8 @@ class Post {
         createdAt: createdAt,
         visibility: visibility ?? this.visibility,
         isLocked: isLocked ?? this.isLocked,
+        savedByMe: savedByMe ?? this.savedByMe,
+        editedAt: editedAt ?? this.editedAt,
       );
 }
 

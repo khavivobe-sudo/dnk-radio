@@ -3,7 +3,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { currentUser } from '../lib/http.ts';
 import { parse } from '../lib/validate.ts';
-import { getOrder, getWallet, listPackages, listTransactions, topup } from '../services/wallet.ts';
+import { WALLET_PACKAGES, getOrder, getWallet, listPackages, listTransactions, topup } from '../services/wallet.ts';
 import { requireAuth } from '../middleware/auth.ts';
 import { bodyOf, h, param, queryOf, type RouteDeps } from './helpers.ts';
 
@@ -35,6 +35,13 @@ export function createWalletRouter(deps: RouteDeps): Router {
 
   router.get('/wallet/packages', (_req, res) => {
     res.json(listPackages());
+  });
+
+  router.get('/wallet/topup-options', (_req, res) => {
+    res.json({
+      demoTopupEnabled: deps.config.enableDemoTopup,
+      packages: WALLET_PACKAGES,
+    });
   });
 
   router.post(

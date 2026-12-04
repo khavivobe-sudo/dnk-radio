@@ -21,7 +21,7 @@ import 'live_music_controller.dart' show LiveMusicController, RoomMusicState, fo
 /// big button: pick a file → it uploads → the whole room hears it, synchronised.
 ///
 /// What each role sees:
-///  * **DJ/admin** — pick a track, then a player bar with play/pause, seek,
+///  * **DJ** — pick a track, then a player bar with play/pause, seek,
 ///    room volume and stop;
 ///  * **listener** — `Đang phát: <tên>`, a personal volume slider and a local
 ///    on/off switch (their own device only — never the room's).
@@ -326,7 +326,7 @@ class _MusicSheetState extends State<_MusicSheet> {
   @override
   Widget build(BuildContext context) {
     final controller = widget.controller;
-    final isDj = controller.isDj || controller.isAdmin;
+    final isDj = controller.isDj;
     return SafeArea(
       top: false,
       child: ConstrainedBox(

@@ -23,6 +23,8 @@ export interface PresenceEntry {
   hidden: boolean;
   joinedAt: number;
   lastSeenAt: number;
+  /** Active Socket.IO socket IDs currently joined to this room for this user. */
+  socketIds: Set<string>;
   /** Live hardware mic state last reported via `rtc:announce` (`null` = not announced yet). */
   liveMicOn: boolean | null;
   /** Monotonic sequence bumped when a speaker acquires/re-announces a live mic track. */
@@ -40,6 +42,74 @@ export interface PresenceDelta {
 
 const FINALIZE_GRACE_MS = 30_000;
 const STALE_TTL_MS = 15 * 60_000;
+export const DEFAULT_SEAT_DISCONNECT_GRACE_MS = 25_000;
+
+/** Configurable Wi-Fi → 4G reconnect grace period before freeing a disconnected guest's seat. */
+export function getSeatDisconnectGraceMs(): number {
+  const raw = process.env.SEAT_DISCONNECT_GRACE_MS;
+  if (raw !== undefined && raw.trim() !== '') {
+    const parsed = Number(raw);
+    if (Number.isFinite(parsed) && parsed >= 0) return Math.floor(parsed);
+  }
+  return DEFAULT_SEAT_DISCONNECT_GRACE_MS;
+}
+
+const seatDisconnectTimers = new Map<string, NodeJS.Timeout>();
+
+function seatGraceKey(roomId: string, userId: string): string {
+  return `${roomId}\u0000${userId}`;
+}
+
+/** Schedules seat cleanup after the disconnect grace period unless cancelled by a rejoin. */
+export function scheduleSeatDisconnectGrace(
+  roomId: string,
+  userId: string,
+  onExpire: () => Promise<void> | void,
+  delayMs = getSeatDisconnectGraceMs(),
+): void {
+  const key = seatGraceKey(roomId, userId);
+  const existing = seatDisconnectTimers.get(key);
+  if (existing) clearTimeout(existing);
+  const timer = setTimeout(() => {
+    seatDisconnectTimers.delete(key);
+    void Promise.resolve(onExpire()).catch((err) => {
+      logger.warn('seat_disconnect_grace_expire_failed', {
+        roomId,
+        userId,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    });
+  }, Math.max(0, delayMs));
+  timer.unref?.();
+  seatDisconnectTimers.set(key, timer);
+}
+
+/** Cancels a pending disconnect grace timer when a guest reconnects, leaves, or is removed. */
+export function cancelSeatDisconnectGrace(roomId: string, userId: string): boolean {
+  const key = seatGraceKey(roomId, userId);
+  const timer = seatDisconnectTimers.get(key);
+  if (!timer) return false;
+  clearTimeout(timer);
+  seatDisconnectTimers.delete(key);
+  return true;
+}
+
+/** Cancels all pending seat disconnect grace timers for a room (room ended / reaped). */
+export function clearRoomSeatDisconnectTimers(roomId: string): void {
+  const prefix = `${roomId}\u0000`;
+  for (const [key, timer] of seatDisconnectTimers) {
+    if (key.startsWith(prefix)) {
+      clearTimeout(timer);
+      seatDisconnectTimers.delete(key);
+    }
+  }
+}
+
+/** Cancels all pending seat disconnect grace timers across every room (shutdown / tests). */
+export function clearAllSeatDisconnectTimers(): void {
+  for (const timer of seatDisconnectTimers.values()) clearTimeout(timer);
+  seatDisconnectTimers.clear();
+}
 
 export class PresenceStore {
   private readonly rooms = new Map<string, Map<string, PresenceEntry>>();
@@ -52,7 +122,11 @@ export class PresenceStore {
     this.sweeper.unref?.();
   }
 
-  add(roomId: string, userId: string, opts: { ghost?: boolean; hidden?: boolean } = {}): PresenceDelta {
+  add(
+    roomId: string,
+    userId: string,
+    opts: { ghost?: boolean; hidden?: boolean; socketId?: string } = {},
+  ): PresenceDelta {
     let room = this.rooms.get(roomId);
     if (!room) {
       room = new Map();
@@ -60,38 +134,76 @@ export class PresenceStore {
     }
     const existing = room.get(userId);
     const now = Date.now();
+    const ghost = Boolean(opts.ghost);
+    const hidden = Boolean(opts.hidden);
+    let added = false;
     if (existing) {
       existing.lastSeenAt = now;
       // A user who toggles ghost mode is reflected on next join; keep the
       // explicit ghost flag authoritative for this presence.
-      existing.ghost = Boolean(opts.ghost);
-      existing.hidden = Boolean(opts.hidden);
+      const visibilityChanged = existing.ghost !== ghost || existing.hidden !== hidden;
+      existing.ghost = ghost;
+      existing.hidden = hidden;
+      if (opts.socketId) existing.socketIds.add(opts.socketId);
+      added = visibilityChanged;
     } else {
       room.set(userId, {
         userId,
-        ghost: Boolean(opts.ghost),
-        hidden: Boolean(opts.hidden),
+        ghost,
+        hidden,
         joinedAt: now,
         lastSeenAt: now,
+        socketIds: new Set(opts.socketId ? [opts.socketId] : []),
         liveMicOn: null,
         micSeq: 0,
       });
+      added = true;
     }
     const timer = this.finalizeTimers.get(roomId);
     if (timer) {
       clearTimeout(timer);
       this.finalizeTimers.delete(roomId);
     }
-    return { added: true, removed: false, count: this.count(roomId) };
+    return { added, removed: false, count: this.count(roomId) };
   }
 
-  remove(roomId: string, userId: string): PresenceDelta {
+  /**
+   * Removes presence for `(roomId, userId)`.
+   *
+   * When `socketId` is provided (socket disconnect), only that socket is
+   * detached — the user stays present until their LAST socket in the room
+   * disconnects (Wi-Fi → 4G handover / multi-tab safe). Omit `socketId` for
+   * explicit leaves or kicks that evict the user regardless of sockets.
+   */
+  remove(roomId: string, userId: string, socketId?: string): PresenceDelta {
     const room = this.rooms.get(roomId);
     if (!room) return { added: false, removed: false, count: 0 };
+    const entry = room.get(userId);
+    if (!entry) return { added: false, removed: false, count: this.count(roomId) };
+    if (socketId !== undefined) {
+      entry.socketIds.delete(socketId);
+      if (entry.socketIds.size > 0) {
+        return { added: false, removed: false, count: this.count(roomId) };
+      }
+    }
     const removed = room.delete(userId);
     const count = this.count(roomId);
     if (count === 0) this.scheduleFinalize(roomId);
     return { added: false, removed, count };
+  }
+
+  /** Number of active sockets tracked for `(roomId, userId)`. */
+  userSocketCount(roomId: string, userId: string): number {
+    return this.rooms.get(roomId)?.get(userId)?.socketIds.size ?? 0;
+  }
+
+  /** Total active sockets tracked across all entries in `roomId`. */
+  activeSocketCount(roomId: string): number {
+    const room = this.rooms.get(roomId);
+    if (!room) return 0;
+    let total = 0;
+    for (const entry of room.values()) total += entry.socketIds.size;
+    return total;
   }
 
   isPresent(roomId: string, userId: string): boolean {
@@ -184,6 +296,7 @@ export class PresenceStore {
 
   /** Clear presence for a room immediately (room ended / force stopped). */
   clear(roomId: string): string[] {
+    clearRoomSeatDisconnectTimers(roomId);
     const room = this.rooms.get(roomId);
     if (!room) return [];
     const ids = [...room.keys()];
@@ -227,7 +340,9 @@ export class PresenceStore {
     const cutoff = Date.now() - STALE_TTL_MS;
     for (const [roomId, room] of this.rooms) {
       for (const [userId, entry] of room) {
-        if (entry.lastSeenAt < cutoff) room.delete(userId);
+        // Connected sockets remain present until disconnect; only stale REST-only
+        // entries with no active sockets are evicted by the 15-minute sweep.
+        if (entry.lastSeenAt < cutoff && entry.socketIds.size === 0) room.delete(userId);
       }
       if (room.size === 0) this.rooms.delete(roomId);
     }
@@ -235,6 +350,7 @@ export class PresenceStore {
 
   /** Test seam. */
   reset(): void {
+    clearAllSeatDisconnectTimers();
     for (const timer of this.finalizeTimers.values()) clearTimeout(timer);
     this.finalizeTimers.clear();
     this.rooms.clear();

@@ -7,6 +7,7 @@ import type { Config } from '../config.ts';
 import { DAY_MS, iso, nowMs } from '../lib/clock.ts';
 import {
   badRequest,
+  conflict,
   forbidden,
   notFound,
   roomEnded,
@@ -29,11 +30,22 @@ import {
   type UserPublicDto,
   type UserRow,
 } from '../lib/shapes.ts';
-import { decodeCursor, parsePageQuery } from '../lib/validate.ts';
+import { decodeCursor, encodeCursor, parsePageQuery } from '../lib/validate.ts';
 import { paginateScore } from '../lib/paging.ts';
-import { presence } from '../realtime/presence.ts';
+import { cancelSeatDisconnectGrace, presence } from '../realtime/presence.ts';
 import { forgetRoomMember, noteRoomMember } from './giftPipeline/validation.ts';
-import { emitBroadcast, emitRoom, emitRoomExcept, emitUser } from '../realtime/broadcast.ts';
+import {
+  clearRoomBatcher,
+  emitBroadcast,
+  emitRoom,
+  emitRoomExcept,
+  emitUser,
+  enqueueRoomHearts,
+  enqueueRoomPriority,
+  roomChannel,
+  userChannel,
+} from '../realtime/broadcast.ts';
+import { getIo } from '../realtime/io.ts';
 import {
   emitLiveEnded,
   emitLiveStarted,
@@ -43,11 +55,14 @@ import {
   rememberRoomEnded,
 } from '../realtime/liveLifecycle.ts';
 import { createJoinMessage, createSystemMessage, listRoomMessages, recentMessages } from './chat.ts';
-import { createEphemeralMessage, ephemeralDto, pushEphemeral } from './liveChat.ts';
+import { clearEphemeralRoom, createEphemeralMessage, ephemeralDto, pushEphemeral } from './liveChat.ts';
 import { actorOf, createNotification, followerIds } from './notifications.ts';
+import { activateMatchingScheduleForRoom } from './schedule.ts';
+import { assertDecree147ForCoreUgc } from './v6SuperApp.ts';
 import { DJ_OFFLINE_AFTER_MS, ROOM_MAX_DURATION_MS } from '../jobs/roomReaper.ts';
 
 export const ROOM_SEAT_COUNT = 3;
+export const MAX_ROOM_MANAGERS = 3;
 
 export interface LeaderboardItem {
   rank: number;
@@ -117,6 +132,95 @@ export async function assertRoomDJ(db: Db, roomId: string, user: { id: string })
   return row;
 }
 
+/** True when `userId` is currently appointed as a room manager for `roomId`. */
+export async function isRoomManager(db: Db, roomId: string, userId: string): Promise<boolean> {
+  try {
+    const row = await db.one('SELECT 1 AS x FROM room_managers WHERE room_id = ? AND user_id = ?', [roomId, userId]);
+    return Boolean(row);
+  } catch {
+    return false;
+  }
+}
+
+/** True when `actor` is either the room DJ or one of the room's appointed managers. */
+export async function canModerateRoom(db: Db, room: RoomRow, actor: { id: string }): Promise<boolean> {
+  if (room.dj_id === actor.id) return true;
+  return isRoomManager(db, room.id, actor.id);
+}
+
+/**
+ * Enforces moderation hierarchy: room managers cannot kick, mute, remove, or
+ * host-mute the DJ or another room manager (403).
+ */
+export async function assertCanTargetModeration(
+  db: Db,
+  room: RoomRow,
+  actor: { id: string },
+  targetUserId: string,
+): Promise<void> {
+  if (room.dj_id === actor.id) return;
+  if (targetUserId === room.dj_id) {
+    throw forbidden('Quản trị phòng không thể thao tác lên DJ chủ phòng');
+  }
+  if (await isRoomManager(db, room.id, targetUserId)) {
+    throw forbidden('Quản trị phòng không thể thao tác lên quản trị phòng khác');
+  }
+}
+
+/** POST /api/v1/rooms/:id/managers/:userId — DJ only, max 3 managers per room. */
+export async function addRoomManager(
+  db: Db,
+  dj: UserRow,
+  roomId: string,
+  targetUserId: string,
+): Promise<{ managerIds: string[] }> {
+  const row = await getRoomRowOrThrow(db, roomId);
+  assertRoomLive(row);
+  if (row.dj_id !== dj.id) throw forbidden('Chỉ DJ chủ phòng mới có thể bổ nhiệm quản trị phòng');
+  if (targetUserId === row.dj_id) throw badRequest('DJ đã là chủ phòng');
+  const target = await db.one<{ id: string }>('SELECT id FROM users WHERE id = ? AND deleted_at IS NULL', [targetUserId]);
+  if (!target) throw notFound('Không tìm thấy người dùng');
+  const banned = await db.one('SELECT 1 AS x FROM role_bans WHERE room_id = ? AND user_id = ?', [roomId, targetUserId]);
+  if (banned) throw forbidden('Người dùng đang bị chặn khỏi phòng này');
+
+  const now = nowMs();
+  await db.tx(async (tx) => {
+    const existing = await tx.all<{ user_id: string }>(
+      'SELECT user_id FROM room_managers WHERE room_id = ? ORDER BY created_at ASC',
+      [roomId],
+    );
+    if (existing.some((m) => m.user_id === targetUserId)) return;
+    if (existing.length >= MAX_ROOM_MANAGERS) {
+      throw conflict(`Mỗi phòng chỉ có tối đa ${MAX_ROOM_MANAGERS} quản trị phòng`);
+    }
+    await tx.run(
+      'INSERT INTO room_managers (room_id, user_id, granted_by, created_at) VALUES (?, ?, ?, ?) ON CONFLICT (room_id, user_id) DO NOTHING',
+      [roomId, targetUserId, dj.id, now],
+    );
+  }, { immediate: true });
+
+  const room = await loadRoomDto(db, row, dj.id);
+  emitRoom(roomId, 'room:update', { room });
+  enqueueRoomPriority(roomId, 'dj:managers_update', { roomId, managerIds: room.managerIds });
+  return { managerIds: room.managerIds };
+}
+
+/** DELETE /api/v1/rooms/:id/managers/:userId — DJ only. */
+export async function removeRoomManager(
+  db: Db,
+  dj: UserRow,
+  roomId: string,
+  targetUserId: string,
+): Promise<{ managerIds: string[] }> {
+  const row = await getRoomRowOrThrow(db, roomId);
+  if (row.dj_id !== dj.id) throw forbidden('Chỉ DJ chủ phòng mới có thể gỡ quản trị phòng');
+  await db.run('DELETE FROM room_managers WHERE room_id = ? AND user_id = ?', [roomId, targetUserId]);
+  const room = await loadRoomDto(db, row, dj.id);
+  emitRoom(roomId, 'room:update', { room });
+  enqueueRoomPriority(roomId, 'dj:managers_update', { roomId, managerIds: room.managerIds });
+  return { managerIds: room.managerIds };
+}
+
 // ---------------------------------------------------------------------------
 // Broadcast helpers
 // ---------------------------------------------------------------------------
@@ -141,9 +245,43 @@ export async function emitSeatUpdate(
   reason: string,
   actorId: string | null,
   viewerId?: string | null,
+  changedSeatIndex?: number | null,
 ): Promise<SeatDto[]> {
-  const seats = await loadSeatDtos(db, roomId, viewerId);
-  emitRoom(roomId, 'seat:update', { roomId, seats, reason, actorId });
+  const [seats, verRow] = await Promise.all([
+    loadSeatDtos(db, roomId, viewerId),
+    db.one<{ seat_version: number | null }>('SELECT seat_version FROM rooms WHERE id = ?', [roomId]).catch(() => null),
+  ]);
+  const seatVersion = Number(verRow?.seat_version ?? 1);
+  emitRoom(roomId, 'seat:update', { roomId, seats, seatVersion, reason, actorId });
+
+  // Lane 0 (zero-drop) micro-batch entry matching `MicroBatchRoomDecoder`'s GuestSeatSnapshot.
+  const targetSeat =
+    typeof changedSeatIndex === 'number' && seats[changedSeatIndex]
+      ? seats[changedSeatIndex]
+      : actorId
+        ? seats.find((s) => s.user?.id === actorId) ?? seats[0]
+        : seats[0];
+  enqueueRoomPriority(roomId, 'seat:update', {
+    roomId,
+    seatVersion,
+    reason,
+    actorId,
+    seats,
+    ...(targetSeat
+      ? {
+          seat: {
+            index: targetSeat.index,
+            status: targetSeat.locked && targetSeat.state === 'empty' ? 'locked' : targetSeat.state,
+            userId: targetSeat.user?.id ?? null,
+            displayName: targetSeat.user?.displayName ?? null,
+            avatarUrl: targetSeat.user?.avatarUrl ?? null,
+            micMuted: Boolean(targetSeat.micMuted),
+            hostMuted: Boolean(targetSeat.hostMuted),
+          },
+        }
+      : {}),
+  });
+
   // v3.4.0 — a compact `room:toast` alongside the full seat payload so the client
   // can show "X đã lên ghế" without diffing two seat arrays. The reason strings
   // are the seat-service vocabulary (`request`/`accept`/`invite`/`leave`/`remove`).
@@ -268,7 +406,9 @@ export async function announcePresenceJoin(
 ): Promise<AnnounceResult> {
   const ghost = isGhostUser(user);
   const hidden = room.dj_id === user.id;
-  const delta = presence.add(room.id, user.id, { ghost, hidden });
+  // User reconnected before seat disconnect grace expired → cancel grace timer!
+  cancelSeatDisconnectGrace(room.id, user.id);
+  const delta = presence.add(room.id, user.id, { ghost, hidden, socketId: opts.socketId });
   // The gift pipeline reads this mirror before it charges anything: a gift to
   // somebody who is not in the room is rejected in BƯỚC 0, before a lock is
   // taken. Kept in step here rather than in the socket handler so the REST join
@@ -478,6 +618,24 @@ async function endRoomInternal(
     return fresh?.ended_at ?? now;
   }
   presence.clear(row.id);
+  clearEphemeralRoom(row.id);
+  clearRoomBatcher(row.id);
+  await db
+    .run(
+      "UPDATE seats SET state = 'empty', user_id = NULL, mic_muted = 0, host_muted = 0, last_heartbeat_at = NULL, updated_at = ? WHERE room_id = ?",
+      [now, row.id],
+    )
+    .catch(() => undefined);
+  await db.run('DELETE FROM seat_invites WHERE room_id = ?', [row.id]).catch(() => undefined);
+  const musicDel = await db.run('DELETE FROM room_music WHERE room_id = ?', [row.id]).catch(() => ({ changes: 0 }));
+  if (musicDel.changes > 0) {
+    emitRoom(row.id, 'room:music_stop', {
+      roomId: row.id,
+      reason: 'dj_gone',
+      byUserId: row.dj_id,
+      serverTimeMs: now,
+    });
+  }
   const endMessage =
     message ??
     (reason === 'admin_stop'
@@ -552,7 +710,9 @@ async function fanOutRoomStarted(db: Db, user: UserRow, room: RoomDto): Promise<
   }
 }
 
-export async function createRoom(db: Db, user: UserRow, input: CreateRoomInput): Promise<RoomDto> {  const title = (input.title ?? '').trim();
+export async function createRoom(db: Db, user: UserRow, input: CreateRoomInput, cfg?: Config): Promise<RoomDto> {
+  await assertDecree147ForCoreUgc(db, user.id, cfg);
+  const title = (input.title ?? '').trim();
   if (title.length < 1 || title.length > 80) throw badRequest('Tiêu đề phòng phải từ 1-80 ký tự');
   const topic = (input.topic ?? '').trim().slice(0, 60);
   const coverUrl = input.coverUrl ? String(input.coverUrl).slice(0, 500) : null;
@@ -599,6 +759,7 @@ export async function createRoom(db: Db, user: UserRow, input: CreateRoomInput):
   forgetRoomEnded(roomId);
   scheduleLeaderboardBroadcast(db);
   await fanOutRoomStarted(db, user, room);
+  await activateMatchingScheduleForRoom(db, user, room).catch(() => null);
   return room;
 }
 
@@ -708,17 +869,23 @@ export async function leaveRoom(db: Db, user: UserRow, roomId: string): Promise<
   if (!row) return { ok: true };
   const ghost = isGhostUser(user);
   const isDj = row.dj_id === user.id;
-  // Free any occupied or requested seat held by this user.
-  const seat = await db.one<SeatRow>(
-    "SELECT * FROM seats WHERE room_id = ? AND user_id = ? AND state IN ('occupied', 'requested')",
-    [roomId, user.id],
-  );
-  if (seat) {
-    await db.run(
-      "UPDATE seats SET state = 'empty', user_id = NULL, mic_muted = 0, host_muted = 0, updated_at = ? WHERE room_id = ? AND seat_index = ?",
-      [nowMs(), roomId, seat.seat_index],
+  cancelSeatDisconnectGrace(roomId, user.id);
+  // Free any occupied or requested seat held by this user atomically.
+  const seat = await db.tx(async (tx) => {
+    const found = await tx.one<SeatRow>(
+      "SELECT * FROM seats WHERE room_id = ? AND user_id = ? AND state IN ('occupied', 'requested')",
+      [roomId, user.id],
     );
-    await emitSeatUpdate(db, roomId, seat.state === 'occupied' ? 'leave' : 'cancel', user.id);
+    if (!found) return null;
+    await tx.run(
+      "UPDATE seats SET state = 'empty', user_id = NULL, mic_muted = 0, host_muted = 0, last_heartbeat_at = NULL, updated_at = ? WHERE room_id = ? AND seat_index = ?",
+      [nowMs(), roomId, found.seat_index],
+    );
+    await tx.run('UPDATE rooms SET seat_version = COALESCE(seat_version, 1) + 1 WHERE id = ?', [roomId]);
+    return found;
+  }, { immediate: true });
+  if (seat) {
+    await emitSeatUpdate(db, roomId, seat.state === 'occupied' ? 'leave' : 'cancel', user.id, null, seat.seat_index);
   }
   const delta = presence.remove(roomId, user.id);
   forgetRoomMember(roomId, user.id);
@@ -827,73 +994,120 @@ export async function adminStopRoom(
 
 export async function kickFromRoom(
   db: Db,
-  dj: UserRow,
+  actor: UserRow,
   roomId: string,
-  input: { userId: string; ban?: boolean; reason?: string },
+  input: { userId: string; ban?: boolean; reason?: string | null },
 ): Promise<{ ok: true }> {
   const row = await getRoomRowOrThrow(db, roomId);
-  if (row.dj_id !== dj.id) throw forbidden('Chỉ DJ của phòng mới có thể mời người khác ra khỏi phòng');
+  if (!(await canModerateRoom(db, row, actor))) {
+    throw forbidden('Chỉ DJ hoặc quản trị phòng mới có thể mời người khác ra khỏi phòng');
+  }
+  await assertCanTargetModeration(db, row, actor, input.userId);
   if (input.userId === row.dj_id) throw badRequest('Không thể mời DJ ra khỏi phòng');
   const target = await db.one<UserRow>('SELECT * FROM users WHERE id = ?', [input.userId]);
   if (!target) throw notFound('Không tìm thấy người dùng');
-  if (input.ban) {
-    await db.run(
-      'INSERT INTO role_bans (room_id, user_id, reason, created_at) VALUES (?, ?, ?, ?) ON CONFLICT (room_id, user_id) DO NOTHING',
-      [roomId, input.userId, input.reason ?? null, nowMs()],
+
+  const ban = Boolean(input.ban);
+  const reason = input.reason ?? null;
+  cancelSeatDisconnectGrace(roomId, input.userId);
+
+  const freedSeat = await db.tx(async (tx) => {
+    const now = nowMs();
+    if (ban) {
+      await tx.run(
+        'INSERT INTO role_bans (room_id, user_id, reason, created_at) VALUES (?, ?, ?, ?) ON CONFLICT (room_id, user_id) DO NOTHING',
+        [roomId, input.userId, reason, now],
+      );
+    }
+    const seat = await tx.one<SeatRow>(
+      "SELECT * FROM seats WHERE room_id = ? AND user_id = ? AND state IN ('occupied', 'requested')",
+      [roomId, input.userId],
+    );
+    if (seat) {
+      await tx.run(
+        "UPDATE seats SET state = 'empty', user_id = NULL, mic_muted = 0, host_muted = 0, last_heartbeat_at = NULL, updated_at = ? WHERE room_id = ? AND seat_index = ?",
+        [now, roomId, seat.seat_index],
+      );
+      await tx.run('UPDATE rooms SET seat_version = COALESCE(seat_version, 1) + 1 WHERE id = ?', [roomId]);
+      await tx.run(
+        "UPDATE room_queue SET status = 'left', updated_at = ? WHERE room_id = ? AND user_id = ? AND status IN ('waiting', 'approved')",
+        [now, roomId, input.userId],
+      );
+      return seat;
+    }
+    return null;
+  }, { immediate: true });
+
+  if (freedSeat) {
+    await emitSeatUpdate(
+      db,
+      roomId,
+      freedSeat.state === 'occupied' ? 'remove' : 'cancel',
+      input.userId,
+      null,
+      freedSeat.seat_index,
     );
   }
-  const seat = await db.one<SeatRow>('SELECT * FROM seats WHERE room_id = ? AND user_id = ?', [roomId, input.userId]);
-  if (seat && (seat.state === 'occupied' || seat.state === 'requested')) {
-    await db.run(
-      "UPDATE seats SET state = 'empty', user_id = NULL, mic_muted = 0, host_muted = 0, updated_at = ? WHERE room_id = ? AND seat_index = ?",
-      [nowMs(), roomId, seat.seat_index],
-    );
-    await emitSeatUpdate(db, roomId, seat.state === 'occupied' ? 'remove' : 'cancel', input.userId);
+
+  // Evict all of the kicked user's sockets from the room channel immediately.
+  const io = getIo();
+  if (io) {
+    try {
+      const userSockets = await io.in(userChannel(input.userId)).fetchSockets();
+      for (const s of userSockets) {
+        (s.data?.rooms as Set<string> | undefined)?.delete(roomId);
+      }
+    } catch {
+      // best effort
+    }
+    io.in(userChannel(input.userId)).socketsLeave(roomChannel(roomId));
   }
+
   const delta = presence.remove(roomId, input.userId);
+  forgetRoomMember(roomId, input.userId);
   if (delta.removed) {
     emitRoom(roomId, 'room:viewer_leave', { roomId, userId: input.userId, count: delta.count });
+  }
+  if (delta.removed || freedSeat) {
     await emitRtcPeers(db, roomId);
   }
-  emitUser(input.userId, 'room:kicked', { roomId, reason: input.reason ?? null, by: { id: dj.id, username: dj.username } });
+
+  emitUser(input.userId, 'room:kicked', {
+    roomId,
+    reason,
+    by: actor.id,
+    banned: ban,
+  });
   return { ok: true };
 }
 
 export async function muteUserInRoom(
   db: Db,
-  dj: UserRow,
+  actor: UserRow,
   roomId: string,
   input: { userId: string; muted: boolean },
 ): Promise<{ ok: true }> {
   const row = await getRoomRowOrThrow(db, roomId);
-  if (row.dj_id !== dj.id) throw forbidden('Chỉ DJ của phòng mới có thể tắt tiếng');
+  if (!(await canModerateRoom(db, row, actor))) {
+    throw forbidden('Chỉ DJ hoặc quản trị phòng mới có thể tắt tiếng chat');
+  }
+  await assertCanTargetModeration(db, row, actor, input.userId);
+  if (input.userId === row.dj_id) throw badRequest('Không thể tắt tiếng DJ của phòng');
   const target = await db.one('SELECT id FROM users WHERE id = ?', [input.userId]);
   if (!target) throw notFound('Không tìm thấy người dùng');
+
+  // Chat-mute is strictly decoupled from seat mic-mute: unmuting chat must NEVER
+  // flip `seats.mic_muted = 0` on a seated guest (use `setSeatHostMute` for mic).
   if (input.muted) {
     await db.run(
       'INSERT INTO room_mutes (room_id, user_id, muted_by, created_at) VALUES (?, ?, ?, ?) ON CONFLICT (room_id, user_id) DO NOTHING',
-      [roomId, input.userId, dj.id, nowMs()],
+      [roomId, input.userId, actor.id, nowMs()],
     );
   } else {
     await db.run('DELETE FROM room_mutes WHERE room_id = ? AND user_id = ?', [roomId, input.userId]);
   }
-  const seat = await db.one<SeatRow>("SELECT * FROM seats WHERE room_id = ? AND user_id = ? AND state = 'occupied'", [
-    roomId,
-    input.userId,
-  ]);
-  if (seat) {
-    await db.run('UPDATE seats SET mic_muted = ?, updated_at = ? WHERE room_id = ? AND seat_index = ?', [
-      input.muted ? 1 : 0,
-      nowMs(),
-      roomId,
-      seat.seat_index,
-    ]);
-    presence.setLiveMic(roomId, input.userId, !input.muted);
-    await emitSeatUpdate(db, roomId, 'mic', input.userId);
-    await emitRtcPeers(db, roomId);
-  }
   emitUser(input.userId, 'admin:warning', {
-    message: input.muted ? 'Bạn đã bị tắt tiếng bởi DJ' : 'Bạn đã được bật tiếng trở lại',
+    message: input.muted ? 'Bạn đã bị tắt chat trong phòng' : 'Bạn đã được mở chat trở lại',
     roomId,
     at: iso(nowMs()),
   });
@@ -935,6 +1149,7 @@ export async function sendHearts(
   // leaderboard. A room whose DJ is gone is off the air, so a heart from a ghost
   // viewer must not rank it.
   assertRoomOnAir(row, user.id);
+  presence.touch(roomId, user.id);
   const result = await db.tx(async (tx) => {
     await tx.run('UPDATE rooms SET like_total = like_total + ?, score = like_total + gift_diamond_total + ? WHERE id = ?', [
       count,
@@ -948,7 +1163,7 @@ export async function sendHearts(
     return { likeTotal: Number(fresh?.like_total ?? 0), score: Number(fresh?.score ?? 0) };
   });
   emitRoom(roomId, 'heart:update', { roomId, likeTotal: result.likeTotal, score: result.score, byUserId: user.id });
-  emitRoom(roomId, 'room:update', { room: await loadRoomDto(db, await getRoomRowOrThrow(db, roomId)) });
+  enqueueRoomHearts(roomId, count, result.likeTotal);
   scheduleLeaderboardBroadcast(db);
   return result;
 }
@@ -999,6 +1214,36 @@ export async function getViewers(
 // Lists & leaderboard
 // ---------------------------------------------------------------------------
 
+function normalizeTopicSlug(raw: string): string {
+  return raw
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/g, 'd')
+    .replace(/Đ/g, 'd')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+}
+
+function matchesTopicFilter(row: RoomRow, topicLower: string, topicSlug: string): boolean {
+  const rowTopic = (row.topic ?? '').trim();
+  if (rowTopic.toLowerCase() === topicLower) return true;
+  if (topicSlug && normalizeTopicSlug(rowTopic) === topicSlug) return true;
+  try {
+    const tags = JSON.parse(row.tags || '[]') as unknown;
+    if (Array.isArray(tags)) {
+      for (const t of tags) {
+        if (typeof t !== 'string') continue;
+        if (t.trim().toLowerCase() === topicLower) return true;
+        if (topicSlug && normalizeTopicSlug(t) === topicSlug) return true;
+      }
+    }
+  } catch {
+    // ignore invalid json tags
+  }
+  return false;
+}
+
 export async function listRooms(
   db: Db,
   query: Record<string, unknown>,
@@ -1006,14 +1251,11 @@ export async function listRooms(
 ): Promise<{ items: RoomDto[]; nextCursor: string | null }> {
   const { limit, cursor: rawCursor } = parsePageQuery(query);
   const cursor = decodeCursor(rawCursor);
-  // Hide orphan rooms: a live row whose DJ account no longer exists (deleted
-  // seed/test account) has no name or avatar and used to crash old clients.
-  //
-  // v3.4.0 — also hide "ghost" rooms: a room whose DJ stopped proving presence
-  // more than 2 minutes ago. This is the read-side half of the fix for the
-  // abandoned-room problem (the write-side half is `jobs/roomReaper.ts`, which
-  // ends them for good). A NULL heartbeat means the row predates the column,
-  // i.e. it is one of the abandoned rooms this filter exists to hide.
+  const sortRaw = typeof query.sort === 'string' ? query.sort.trim().toLowerCase() : 'popular';
+  const sort: 'popular' | 'new' | 'listeners' =
+    sortRaw === 'new' ? 'new' : sortRaw === 'listeners' ? 'listeners' : 'popular';
+
+  // Hide orphan rooms and ghost rooms whose DJ stopped proving presence > 2 min ago.
   const heartbeatCutoff = nowMs() - DJ_OFFLINE_AFTER_MS;
   const conditions: string[] = [
     "status = 'live'",
@@ -1027,20 +1269,95 @@ export async function listRooms(
     conditions.push('(LOWER(title) LIKE ? OR LOWER(topic) LIKE ?)');
     params.push(`%${q.toLowerCase()}%`, `%${q.toLowerCase()}%`);
   }
-  const topic = typeof query.topic === 'string' ? query.topic.trim() : '';
-  if (topic) {
-    conditions.push('LOWER(topic) = ?');
-    params.push(topic.toLowerCase());
+  const rawTopic = typeof query.topic === 'string' ? query.topic.trim() : '';
+  const topicLower = rawTopic.toLowerCase();
+  const topicSlug = normalizeTopicSlug(rawTopic);
+  const hasTopicFilter = Boolean(rawTopic) && topicLower !== 'all' && topicSlug !== 'all' && topicSlug !== 'tat-ca';
+
+  // Fast SQL path when no JS topic normalization and no in-memory listener sort is required.
+  if (!hasTopicFilter && sort === 'popular') {
+    if (cursor) {
+      conditions.push('(score < ? OR (score = ? AND id < ?))');
+      params.push(cursor.k, cursor.k, cursor.id);
+    }
+    const rows = await db.all<RoomRow>(
+      `SELECT * FROM rooms WHERE ${conditions.join(' AND ')} ORDER BY score DESC, id DESC LIMIT ?`,
+      [...params, limit + 1],
+    );
+    const { items: pageRows, nextCursor } = paginateScore(rows, limit);
+    return { items: await loadRoomDtos(db, pageRows, viewerId), nextCursor };
   }
-  if (cursor) {
-    conditions.push('(score < ? OR (score = ? AND id < ?))');
-    params.push(cursor.k, cursor.k, cursor.id);
+
+  if (!hasTopicFilter && sort === 'new') {
+    if (cursor) {
+      conditions.push('(started_at < ? OR (started_at = ? AND id < ?))');
+      params.push(cursor.k, cursor.k, cursor.id);
+    }
+    const rows = await db.all<RoomRow>(
+      `SELECT * FROM rooms WHERE ${conditions.join(' AND ')} ORDER BY started_at DESC, id DESC LIMIT ?`,
+      [...params, limit + 1],
+    );
+    const hasMore = rows.length > limit;
+    const pageRows = hasMore ? rows.slice(0, limit) : rows;
+    const last = pageRows[pageRows.length - 1];
+    const nextCursor = hasMore && last ? encodeCursor({ k: Number(last.started_at), id: last.id }) : null;
+    return { items: await loadRoomDtos(db, pageRows, viewerId), nextCursor };
   }
-  const rows = await db.all<RoomRow>(
-    `SELECT * FROM rooms WHERE ${conditions.join(' AND ')} ORDER BY score DESC, id DESC LIMIT ?`,
-    [...params, limit + 1],
+
+  // Normalized topic filter and/or in-memory listener count sort.
+  const allRows = await db.all<RoomRow>(
+    `SELECT * FROM rooms WHERE ${conditions.join(' AND ')} ORDER BY score DESC, started_at DESC, id DESC LIMIT 500`,
+    params,
   );
-  const { items: pageRows, nextCursor } = paginateScore(rows, limit);
+  let filtered = hasTopicFilter
+    ? allRows.filter((row) => matchesTopicFilter(row, topicLower, topicSlug))
+    : allRows;
+
+  if (sort === 'new') {
+    filtered.sort((a, b) => Number(b.started_at) - Number(a.started_at) || (b.id < a.id ? -1 : b.id > a.id ? 1 : 0));
+    if (cursor) {
+      filtered = filtered.filter(
+        (r) => Number(r.started_at) < cursor.k || (Number(r.started_at) === cursor.k && r.id < cursor.id),
+      );
+    }
+    const hasMore = filtered.length > limit;
+    const pageRows = hasMore ? filtered.slice(0, limit) : filtered;
+    const last = pageRows[pageRows.length - 1];
+    const nextCursor = hasMore && last ? encodeCursor({ k: Number(last.started_at), id: last.id }) : null;
+    return { items: await loadRoomDtos(db, pageRows, viewerId), nextCursor };
+  }
+
+  if (sort === 'listeners') {
+    const counts = presence.counts(filtered.map((r) => r.id));
+    filtered.sort((a, b) => {
+      const ca = counts.get(a.id) ?? 0;
+      const cb = counts.get(b.id) ?? 0;
+      if (cb !== ca) return cb - ca;
+      const sa = Number(a.score);
+      const sb = Number(b.score);
+      if (sb !== sa) return sb - sa;
+      return b.id < a.id ? -1 : b.id > a.id ? 1 : 0;
+    });
+    if (cursor) {
+      filtered = filtered.filter((r) => {
+        const c = counts.get(r.id) ?? 0;
+        return c < cursor.k || (c === cursor.k && r.id < cursor.id);
+      });
+    }
+    const hasMore = filtered.length > limit;
+    const pageRows = hasMore ? filtered.slice(0, limit) : filtered;
+    const last = pageRows[pageRows.length - 1];
+    const nextCursor = hasMore && last ? encodeCursor({ k: counts.get(last.id) ?? 0, id: last.id }) : null;
+    return { items: await loadRoomDtos(db, pageRows, viewerId), nextCursor };
+  }
+
+  // sort === 'popular' with topic filter
+  if (cursor) {
+    filtered = filtered.filter(
+      (r) => Number(r.score) < cursor.k || (Number(r.score) === cursor.k && r.id < cursor.id),
+    );
+  }
+  const { items: pageRows, nextCursor } = paginateScore(filtered, limit);
   return { items: await loadRoomDtos(db, pageRows, viewerId), nextCursor };
 }
 

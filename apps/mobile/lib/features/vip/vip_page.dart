@@ -1,8 +1,12 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
 
 import '../../core/api/api_exception.dart';
 import '../../core/app_services.dart';
 import '../../core/router/routes.dart';
+import '../../core/state/auth_state.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/widgets/common.dart';
 import 'vip_api.dart';
@@ -36,15 +40,66 @@ class _VipPageState extends State<VipPage> with SingleTickerProviderStateMixin {
   String _period = 'all';
   List<VipLeaderboardEntry> _leaders = const [];
   bool _leadersLoading = false;
+  final List<StreamSubscription<Map<String, dynamic>>> _subs = [];
 
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) => _load());
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      _bindVipSocket();
+      unawaited(_load());
+    });
+  }
+
+  void _bindVipSocket() {
+    final sock = context.sock;
+    _subs.add(sock.onMap('vip:update').listen(_onVipUpdate));
+    _subs.add(sock.onMap('vip:upgraded').listen(_onVipUpgraded));
+  }
+
+  void _onVipUpdate(Map<String, dynamic> payload) {
+    if (!mounted) return;
+    final myId = context.read<AuthState>().user?.id ?? '';
+    final userId = '${payload['userId'] ?? ''}'.trim();
+    if (userId.isNotEmpty && myId.isNotEmpty && userId != myId) return;
+
+    final rawProfile = payload['profile'];
+    if (rawProfile is Map && _snapshot != null) {
+      final map = rawProfile.map((k, v) => MapEntry('$k', v));
+      final nextProfile = VipProfile.fromJson(map);
+      setState(() {
+        _snapshot = VipSnapshot(
+          profile: nextProfile,
+          tiers: _snapshot!.tiers,
+          history: _snapshot!.history,
+        );
+      });
+    }
+    if (payload['upgraded'] == true || _snapshot == null) {
+      unawaited(_load());
+    } else {
+      unawaited(_loadLeaders());
+    }
+  }
+
+  void _onVipUpgraded(Map<String, dynamic> payload) {
+    if (!mounted) return;
+    final myId = context.read<AuthState>().user?.id ?? '';
+    final userId = '${payload['userId'] ?? ''}'.trim();
+    if (myId.isNotEmpty && userId == myId) {
+      unawaited(_load());
+    } else {
+      unawaited(_loadLeaders());
+    }
   }
 
   @override
   void dispose() {
+    for (final sub in _subs) {
+      unawaited(sub.cancel());
+    }
+    _subs.clear();
     _tabs.dispose();
     super.dispose();
   }

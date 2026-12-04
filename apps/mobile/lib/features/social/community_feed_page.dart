@@ -11,6 +11,8 @@ import '../../core/utils/formatters.dart';
 import '../../core/widgets/common.dart';
 import '../../core/widgets/skeletons.dart';
 import '../common/ui.dart';
+import 'community_api.dart';
+import 'community_models.dart';
 import 'post_detail_page.dart';
 
 /// **Khám phá cộng đồng** — the public discovery grid.
@@ -124,16 +126,23 @@ class _CommunityFeedPageState extends State<CommunityFeedPage> {
     final wasLiked = post.likedByMe;
     final next = post.copyWith(
       likedByMe: !wasLiked,
-      likeCount: post.likeCount + (wasLiked ? -1 : 1),
+      likeCount: (post.likeCount + (wasLiked ? -1 : 1)).clamp(0, 1 << 30),
     );
     setState(() => _replace(next));
     if (!wasLiked) Haptics.tap();
     try {
-      if (wasLiked) {
-        await context.api.unlikePost(post.id);
-      } else {
-        await context.api.likePost(post.id);
-      }
+      final state = wasLiked
+          ? await CommunityApi(context.api).unreact(post.id)
+          : await CommunityApi(context.api).react(post.id, ReactionKind.like);
+      if (!mounted) return;
+      setState(
+        () => _replace(
+          next.copyWith(
+            likedByMe: state.mine != null,
+            likeCount: state.total,
+          ),
+        ),
+      );
     } catch (_) {
       if (!mounted) return;
       setState(() => _replace(post));

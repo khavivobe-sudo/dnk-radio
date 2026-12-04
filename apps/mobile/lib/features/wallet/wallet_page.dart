@@ -57,18 +57,18 @@ class _WalletPageState extends State<WalletPage>
       });
     }
     try {
-      final results = await Future.wait<dynamic>([
+      final (wallet, packages, page, dual) = await (
         context.api.wallet(),
         context.api.topupPackages(),
         context.api.transactions(limit: 30),
-        context.api.fetchDualLedgerSummary().catchError((_) => <String, dynamic>{}),
-      ]);
+        context.api
+            .fetchDualLedgerSummary()
+            .catchError((_) => <String, dynamic>{}),
+      ).wait;
       if (!mounted) return;
-      final page = results[2] as Paged<Transaction>;
-      final dual = results[3] as Map<String, dynamic>;
       setState(() {
-        _wallet = results[0] as WalletInfo;
-        _packages = results[1] as List<TopupPackage>;
+        _wallet = wallet;
+        _packages = packages;
         _transactions = page.items;
         _dualLedger = dual.isEmpty ? _dualLedger : dual;
         _cursor = page.nextCursor;

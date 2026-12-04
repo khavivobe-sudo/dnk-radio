@@ -27,9 +27,14 @@ typedef Json = Map<String, dynamic>;
 ///  * clock sync (`/time`);
 ///  * uniform error translation into [ApiException].
 class ApiClient {
-  ApiClient({String? baseUrl, required this.store, ClockSync? clock})
-    : _baseUrl = baseUrl ?? ServerConfig.apiBaseUrl,
-      clock = clock ?? ClockSync();
+  ApiClient({
+    String? baseUrl,
+    required this.store,
+    ClockSync? clock,
+    http.Client? httpClient,
+  }) : _baseUrl = baseUrl ?? ServerConfig.apiBaseUrl,
+       clock = clock ?? ClockSync(),
+       _http = httpClient ?? http.Client();
 
   String _baseUrl;
 
@@ -48,7 +53,7 @@ class ApiClient {
 
   final LocalStore store;
   final ClockSync clock;
-  final http.Client _http = http.Client();
+  final http.Client _http;
 
   String? _access;
   String? _refresh;
@@ -566,7 +571,7 @@ class ApiClient {
       auth: false,
       body: {
         'email': email,
-        'displayName': displayName,
+        'displayName': ?displayName,
         'deviceId': store.deviceId,
         'fingerprint': store.deviceId,
         'platform': platform,
@@ -758,16 +763,167 @@ class ApiClient {
     int limit = 20,
     String? q,
     String? topic,
+    String? sort,
   }) async {
     final r = _asJson(
       await _send(
         'GET',
         '/api/v1/rooms',
         auth: true,
-        query: {'cursor': cursor, 'limit': limit, 'q': q, 'topic': topic},
+        query: {
+          'cursor': ?cursor,
+          'limit': limit,
+          'q': ?q,
+          'topic': ?topic,
+          'sort': ?sort,
+        },
       ),
     );
     return Paged.fromJson(r, (m) => Room.fromJson(m));
+  }
+
+  /// Appoints [userId] as a room manager (max 3 per room, DJ-only).
+  /// Returns the updated manager ID list, or `null` when the server returns 404.
+  Future<List<String>?> appointRoomManager(String roomId, String userId) async {
+    try {
+      final r = _asJson(
+        await _send('POST', '/api/v1/rooms/$roomId/managers/$userId'),
+      );
+      final ids = r['managerIds'];
+      if (ids is List) return ids.map((e) => '$e').toList(growable: false);
+      return const <String>[];
+    } on ApiException catch (e) {
+      if (e.statusCode == 404 || e.code == 'NOT_FOUND') return null;
+      rethrow;
+    }
+  }
+
+  /// Removes [userId] from room managers (DJ-only).
+  /// Returns the updated manager ID list, or `null` when the server returns 404.
+  Future<List<String>?> removeRoomManager(String roomId, String userId) async {
+    try {
+      final r = _asJson(
+        await _send('DELETE', '/api/v1/rooms/$roomId/managers/$userId'),
+      );
+      final ids = r['managerIds'];
+      if (ids is List) return ids.map((e) => '$e').toList(growable: false);
+      return const <String>[];
+    } on ApiException catch (e) {
+      if (e.statusCode == 404 || e.code == 'NOT_FOUND') return null;
+      rethrow;
+    }
+  }
+
+  /// Public upcoming scheduled shows for the Home "Sắp lên sóng" rail.
+  /// Degrades cleanly to an empty list on 404.
+  Future<List<Json>> upcomingSchedules({int limit = 12}) async {
+    try {
+      final r = _asJson(
+        await _send(
+          'GET',
+          '/api/v1/rooms/schedule/upcoming',
+          query: {'limit': limit},
+        ),
+      );
+      return _list(r, 'items').map(_asJson).toList();
+    } on ApiException catch (e) {
+      if (e.statusCode == 404 || e.code == 'NOT_FOUND') return const <Json>[];
+      rethrow;
+    }
+  }
+
+  /// Toggles "Nhắc tôi" reminder subscription on a scheduled show.
+  Future<({bool subscribed, int subscriberCount})> toggleScheduleReminder(
+    String scheduleId,
+  ) async {
+    final r = _asJson(
+      await _send('POST', '/api/v1/rooms/schedule/$scheduleId/remind'),
+    );
+    return (
+      subscribed: r['subscribed'] == true,
+      subscriberCount: (r['subscriberCount'] as num?)?.toInt() ?? 0,
+    );
+  }
+
+  /// Top DJs ranked by gifts received (`day` | `week` | `month`).
+  /// Degrades cleanly to an empty list on 404.
+  Future<List<RankingUserEntry>> djRankings({
+    String period = 'week',
+    int limit = 30,
+  }) async {
+    try {
+      final r = _asJson(
+        await _send(
+          'GET',
+          '/api/v1/rankings/djs',
+          query: {'period': period, 'limit': limit},
+        ),
+      );
+      final items = _list(r, 'items');
+      return <RankingUserEntry>[
+        for (var i = 0; i < items.length; i++)
+          RankingUserEntry.fromJson(_asJson(items[i]), fallbackRank: i + 1),
+      ];
+    } on ApiException catch (e) {
+      if (e.statusCode == 404 || e.code == 'NOT_FOUND') {
+        return const <RankingUserEntry>[];
+      }
+      rethrow;
+    }
+  }
+
+  /// Top fans ranked by gifts sent (`day` | `week` | `month`).
+  /// Degrades cleanly to an empty list on 404.
+  Future<List<RankingUserEntry>> fanRankings({
+    String period = 'week',
+    int limit = 30,
+  }) async {
+    try {
+      final r = _asJson(
+        await _send(
+          'GET',
+          '/api/v1/rankings/fans',
+          query: {'period': period, 'limit': limit},
+        ),
+      );
+      final items = _list(r, 'items');
+      return <RankingUserEntry>[
+        for (var i = 0; i < items.length; i++)
+          RankingUserEntry.fromJson(_asJson(items[i]), fallbackRank: i + 1),
+      ];
+    } on ApiException catch (e) {
+      if (e.statusCode == 404 || e.code == 'NOT_FOUND') {
+        return const <RankingUserEntry>[];
+      }
+      rethrow;
+    }
+  }
+
+  /// Top fans of a specific DJ (`GET /api/v1/users/:id/top-fans`).
+  /// Degrades cleanly to an empty list on 404.
+  Future<List<RankingUserEntry>> userTopFans(
+    String userId, {
+    int limit = 20,
+  }) async {
+    try {
+      final r = _asJson(
+        await _send(
+          'GET',
+          '/api/v1/users/$userId/top-fans',
+          query: {'limit': limit},
+        ),
+      );
+      final items = _list(r, 'items');
+      return <RankingUserEntry>[
+        for (var i = 0; i < items.length; i++)
+          RankingUserEntry.fromJson(_asJson(items[i]), fallbackRank: i + 1),
+      ];
+    } on ApiException catch (e) {
+      if (e.statusCode == 404 || e.code == 'NOT_FOUND') {
+        return const <RankingUserEntry>[];
+      }
+      rethrow;
+    }
   }
 
   Future<List<LeaderboardEntry>> leaderboard({
@@ -820,7 +976,7 @@ class ApiClient {
   Future<void> leaveRoom(String id) => _send('POST', '/api/v1/rooms/$id/leave');
 
   Future<void> endRoom(String id, {String? reason}) =>
-      _send('POST', '/api/v1/rooms/$id/end', body: {'reason': reason});
+      _send('POST', '/api/v1/rooms/$id/end', body: {'reason': ?reason});
 
   Future<void> kickFromRoom(
     String id, {
@@ -830,7 +986,7 @@ class ApiClient {
   }) => _send(
     'POST',
     '/api/v1/rooms/$id/kick',
-    body: {'userId': userId, 'ban': ban, 'reason': reason},
+    body: {'userId': userId, 'ban': ban, 'reason': ?reason},
   );
 
   Future<void> muteUserInRoom(
@@ -1034,6 +1190,23 @@ class ApiClient {
     ).map((e) => TopupPackage.fromJson(_asJson(e))).toList();
   }
 
+  /// Fetches wallet top-up options (including `demoTopupEnabled`).
+  /// Falls back to `/api/v1/config` when `/wallet/topup-options` is 404.
+  Future<Json> walletTopupOptions() async {
+    try {
+      return _asJson(await _send('GET', '/api/v1/wallet/topup-options'));
+    } on ApiException catch (e) {
+      if (e.statusCode == 404 || e.code == 'NOT_FOUND') {
+        try {
+          return await appConfig();
+        } catch (_) {
+          return const <String, dynamic>{};
+        }
+      }
+      rethrow;
+    }
+  }
+
   Future<TopupResult> topup({
     required String packageId,
     required String method,
@@ -1215,6 +1388,25 @@ class ApiClient {
 
   Future<void> deletePost(String id) => _send('DELETE', '/api/v1/posts/$id');
 
+  /// Author-only caption edit (`PATCH /posts/:id {text}`) → the updated post.
+  Future<Post> editPost(String id, String text) async => Post.fromJson(
+    _asJson(
+      await _send('PATCH', '/api/v1/posts/$id', body: {'text': text}),
+    ),
+  );
+
+  /// Real DM fan-out of a post (`POST /posts/:id/share {conversationIds}`).
+  Future<Json> sharePostToConversations(
+    String postId,
+    List<String> conversationIds,
+  ) async => _asJson(
+    await _send(
+      'POST',
+      '/api/v1/posts/$postId/share',
+      body: {'conversationIds': conversationIds},
+    ),
+  );
+
   Future<Json> likePost(String id) async =>
       _asJson(await _send('POST', '/api/v1/posts/$id/like'));
   Future<Json> unlikePost(String id) async =>
@@ -1263,7 +1455,6 @@ class ApiClient {
     await _send(
       'GET',
       '/api/v1/social/discover',
-      auth: false,
       query: {'limit': limit},
     ),
   );
@@ -1276,7 +1467,6 @@ class ApiClient {
     await _send(
       'GET',
       '/api/v1/social/trending',
-      auth: false,
       query: {'window': window, 'limit': limit},
     ),
   );
@@ -1323,7 +1513,6 @@ class ApiClient {
     await _send(
       'GET',
       '/api/v1/social/people-nearby',
-      auth: false,
       query: {'limit': limit},
     ),
   );
@@ -1345,7 +1534,6 @@ class ApiClient {
     await _send(
       'GET',
       '/api/v1/social/posts/$postId/reactions',
-      auth: false,
     ),
   );
 
@@ -1369,7 +1557,6 @@ class ApiClient {
     await _send(
       'GET',
       '/api/v1/social/leaderboard',
-      auth: false,
       query: {'period': period, 'limit': limit},
     ),
   );
@@ -1390,8 +1577,8 @@ class ApiClient {
           'targetType': targetType,
           'targetId': targetId,
           'reason': reason,
-          'description': description,
-          'screenshotUrl': screenshotUrl,
+          'description': ?description,
+          'screenshotUrl': ?screenshotUrl,
         },
       ),
     );
@@ -1409,8 +1596,8 @@ class ApiClient {
     body: {
       'subject': subject,
       'content': content,
-      'contact': contact,
-      'screenshotUrl': screenshotUrl,
+      'contact': ?contact,
+      'screenshotUrl': ?screenshotUrl,
     },
   );
 
@@ -1432,7 +1619,7 @@ class ApiClient {
       _send(
         'POST',
         '/api/v1/notifications/read',
-        body: {'ids': ids, 'all': all},
+        body: {'ids': ?ids, 'all': all},
       );
 
   // =========================================================== room host & v6 super-app
@@ -1759,6 +1946,11 @@ class AuthResult {
     required this.refreshToken,
     required this.expiresIn,
     required this.user,
+    this.requires2fa = false,
+    this.challengeId,
+    this.maskedEmail,
+    this.expiresInSec,
+    this.devCode,
   });
 
   final String accessToken;
@@ -1766,11 +1958,23 @@ class AuthResult {
   final int expiresIn;
   final User user;
 
+  /// True when `/auth/login` paused on email-OTP 2FA instead of issuing tokens.
+  final bool requires2fa;
+  final String? challengeId;
+  final String? maskedEmail;
+  final int? expiresInSec;
+  final String? devCode;
+
   factory AuthResult.fromJson(Json j) => AuthResult(
     accessToken: (j['accessToken'] as String?) ?? '',
     refreshToken: (j['refreshToken'] as String?) ?? '',
     expiresIn: (j['expiresIn'] as num?)?.toInt() ?? 900,
     user: User.fromJson(_m(j['user'])),
+    requires2fa: j['requires2fa'] == true,
+    challengeId: j['challengeId'] as String?,
+    maskedEmail: j['maskedEmail'] as String?,
+    expiresInSec: (j['expiresInSec'] as num?)?.toInt(),
+    devCode: j['devCode'] as String?,
   );
 }
 
@@ -1860,6 +2064,34 @@ class UserProfileView {
     followingCount: (j['followingCount'] as num?)?.toInt() ?? 0,
     postsCount: (j['postsCount'] as num?)?.toInt() ?? 0,
   );
+}
+
+class RankingUserEntry {
+  const RankingUserEntry({
+    required this.rank,
+    required this.user,
+    this.diamonds = 0,
+    this.giftCount = 0,
+  });
+
+  final int rank;
+  final User user;
+  final int diamonds;
+  final int giftCount;
+
+  factory RankingUserEntry.fromJson(Json j, {int fallbackRank = 0}) =>
+      RankingUserEntry(
+        rank: (j['rank'] as num?)?.toInt() ?? fallbackRank,
+        user: User.fromJson(_m(j['user'] ?? j['sender'])),
+        diamonds:
+            (j['diamonds'] as num?)?.toInt() ??
+            (j['totalDiamonds'] as num?)?.toInt() ??
+            0,
+        giftCount:
+            (j['giftCount'] as num?)?.toInt() ??
+            (j['count'] as num?)?.toInt() ??
+            0,
+      );
 }
 
 Map<String, dynamic> _m(dynamic v) {

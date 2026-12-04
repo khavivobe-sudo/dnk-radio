@@ -113,7 +113,7 @@ class _ChatRow extends StatelessWidget {
         fontFamily: 'BeVietnamPro',
         fontSize: 12.5,
         fontWeight: FontWeight.w700,
-        color: color ?? (user?.isAdmin == true ? DnkColors.gold : DnkColors.moon),
+        color: color ?? DnkColors.moon,
         height: 1.35,
       ),
     );
@@ -153,7 +153,7 @@ class _ChatRow extends StatelessWidget {
                 fontFamily: 'BeVietnamPro',
                 fontSize: 12.5,
                 fontWeight: FontWeight.w700,
-                color: message.user?.isAdmin == true ? DnkColors.gold : DnkColors.moon,
+                color: DnkColors.moon,
               ),
             ),
             TextSpan(

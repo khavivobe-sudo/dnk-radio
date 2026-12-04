@@ -238,10 +238,6 @@ class SeatView extends StatelessWidget {
             height: 1.2,
           ),
         ),
-        if (seat.isOccupied && seat.user != null && seat.user!.isAdmin) ...[
-          const SizedBox(height: 2),
-          RoleBadge(role: seat.user!.role, fontSize: 7),
-        ],
       ],
     );
   }

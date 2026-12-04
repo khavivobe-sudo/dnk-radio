@@ -9,15 +9,26 @@ import type { Db } from '../db/types.ts';
 import { nowMs } from '../lib/clock.ts';
 import { logger } from '../lib/logger.ts';
 import { RateLimiter } from '../lib/rateLimit.ts';
-import { loadRoomDto, loadUserPrivate, type ChatMessageDto, type UserRow } from '../lib/shapes.ts';
+import { findRoom, loadRoomDto, loadUserPrivate, type ChatMessageDto, type UserRow } from '../lib/shapes.ts';
 import { isAdmin, isGhostUser } from '../lib/roles.ts';
 import { loadUserForToken } from '../middleware/auth.ts';
-import { presence } from './presence.ts';
+import { cancelSeatDisconnectGrace, presence, scheduleSeatDisconnectGrace } from './presence.ts';
 import { registerAudioLevelHandler } from './audioLevel.ts';
 import { sanitiseRequestId, trackSocketConnection } from '../middleware/observability.ts';
 import { uuid } from '../lib/ids.ts';
 import { isUserOnline, markUserOffline, markUserOnline, presenceChannel } from './userPresence.ts';
-import { ADMINS_CHANNEL, emitBroadcast, emitRoom, emitUser, roomChannel, userChannel } from './broadcast.ts';
+import {
+  ADMINS_CHANNEL,
+  clearAllRoomBatchers,
+  emitBroadcast,
+  emitRoom,
+  emitRoomExcept,
+  emitUser,
+  enqueueRoomChat,
+  enqueueRoomReaction,
+  roomChannel,
+  userChannel,
+} from './broadcast.ts';
 import {
   announcePresenceJoin,
   assertRoomOnAir,
@@ -25,11 +36,15 @@ import {
   emitRtcPeers,
   emitSeatUpdate,
   getRoomRowOrThrow,
+  isRoomManager,
   leaveRoom,
   refreshPresentDjHeartbeats,
   sendHearts,
   touchDjHeartbeat,
 } from '../services/rooms.ts';
+import { assertDecree147ForCoreUgc } from '../services/v6SuperApp.ts';
+import { registerJob } from '../jobs/scheduler.ts';
+import { sweepStaleSeats } from '../jobs/roomReaper.ts';
 import { createMessage, recentMessages } from '../services/chat.ts';
 import { forgetRoomMember } from '../services/giftPipeline/validation.ts';
 import {
@@ -65,6 +80,7 @@ export function stopRealtimeTickers(): void {
     clearInterval(scheduleTicker);
     scheduleTicker = null;
   }
+  clearAllRoomBatchers();
 }
 
 function startPresenceTicker(io: Server, db: Db, config: Config): void {
@@ -100,19 +116,25 @@ function startScheduleTicker(db: Db, config: Config): void {
   scheduleTicker.unref?.();
 }
 
-function fail(socket: Socket, code: string, message: string): void {
+function fail(socket: Socket, code: string, message: string, details?: unknown): void {
   // v3.9.0: socket errors carry the same correlation id the client sees on REST
   // responses, so a failed action can be traced to a log line. The id is stamped
   // on the socket at connection time (see the connection handler).
   const correlationId = (socket.data as { requestId?: string }).requestId ?? null;
-  socket.emit('error', { code, message, requestId: correlationId });
+  socket.emit('error', {
+    code,
+    message,
+    ...(details !== undefined ? { details } : {}),
+    requestId: correlationId,
+  });
 }
 
-function toErrorPayload(err: unknown): { code: string; message: string } {
-  const anyErr = err as { code?: string; status?: number; message?: string };
+function toErrorPayload(err: unknown): { code: string; message: string; details?: unknown } {
+  const anyErr = err as { code?: string; status?: number; message?: string; details?: unknown };
   return {
     code: typeof anyErr?.code === 'string' && anyErr.code !== 'INTERNAL' ? anyErr.code : 'INTERNAL',
     message: anyErr?.message ?? 'Lỗi không xác định',
+    ...(anyErr?.details !== undefined ? { details: anyErr.details } : {}),
   };
 }
 
@@ -124,6 +146,14 @@ export function registerRealtimeHandlers(io: Server, deps: { db: Db; config: Con
   const { db } = deps;
   startPresenceTicker(io, db, deps.config);
   startScheduleTicker(db, deps.config);
+  registerJob({
+    name: 'seat_reaper',
+    intervalMs: 15_000,
+    timeoutMs: 10_000,
+    run: async () => {
+      await sweepStaleSeats(db);
+    },
+  });
 
   // ---- chat flood guard (v3.6 perf) ---------------------------------------
   // `chat:send` had no limit at all: a client could emit thousands of messages
@@ -270,6 +300,11 @@ export function registerRealtimeHandlers(io: Server, deps: { db: Db; config: Con
           // the DJ's app is gone, and a device holding a stale room id must not
           // be able to subscribe to it.
           assertRoomOnAir(room, user.id);
+          const banned = await db.one('SELECT 1 AS x FROM role_bans WHERE room_id = ? AND user_id = ?', [roomId, user.id]);
+          if (banned) {
+            fail(socket, 'FORBIDDEN', 'Bạn đã bị chặn khỏi phòng này');
+            return;
+          }
           await announcePresenceJoin(db, room, user, { socketId: socket.id });
           socket.join(roomChannel(roomId));
           joinedRooms().add(roomId);
@@ -279,9 +314,18 @@ export function registerRealtimeHandlers(io: Server, deps: { db: Db; config: Con
           await emitRtcPeers(db, roomId);
         } catch (err) {
           const payloadErr = toErrorPayload(err);
-          fail(socket, payloadErr.code, payloadErr.message);
+          fail(socket, payloadErr.code, payloadErr.message, payloadErr.details);
         }
       })();
+    });
+
+    // v7.2: client keepalive ping while in a room so quiet connected users never time out.
+    socket.on('room:ping', (payload: unknown) => {
+      const roomId = asString((payload as { roomId?: unknown })?.roomId);
+      if (!roomId) return;
+      if (!presence.isPresent(roomId, user.id)) return;
+      presence.touch(roomId, user.id);
+      void touchDjHeartbeat(db, roomId, user.id);
     });
 
     socket.on('room:leave', (payload: unknown) => {
@@ -379,7 +423,19 @@ export function registerRealtimeHandlers(io: Server, deps: { db: Db; config: Con
           }
           const room = await getRoomRowOrThrow(db, roomId);
           assertRoomOnAir(room, user.id);
-          if ((await isChatLocked(db, roomId)) && user.id !== room.dj_id && !isAdmin(user)) {
+          const banned = await db.one('SELECT 1 AS x FROM role_bans WHERE room_id = ? AND user_id = ?', [roomId, user.id]);
+          if (banned) {
+            fail(socket, 'FORBIDDEN', 'Bạn đã bị chặn khỏi phòng này');
+            if (typeof ack === 'function') ack({ error: { code: 'FORBIDDEN', message: 'Bạn đã bị chặn khỏi phòng này' } });
+            return;
+          }
+          await assertDecree147ForCoreUgc(db, user.id, deps.config);
+          if (
+            (await isChatLocked(db, roomId)) &&
+            user.id !== room.dj_id &&
+            !isAdmin(user) &&
+            !(await isRoomManager(db, roomId, user.id))
+          ) {
             fail(socket, 'CHAT_LOCKED', 'DJ đã tạm khoá trò chuyện trong phòng');
             if (typeof ack === 'function') {
               ack({ error: { code: 'CHAT_LOCKED', message: 'DJ đã tạm khoá trò chuyện trong phòng' } });
@@ -392,7 +448,7 @@ export function registerRealtimeHandlers(io: Server, deps: { db: Db; config: Con
             if (typeof ack === 'function') ack({ error: { code: 'FORBIDDEN', message: 'Bạn đã bị tắt tiếng trong phòng này' } });
             return;
           }
-          if (!(await canSendRoomMessage(db, user, room.room_dj_id ?? room.dj_id))) {
+          if (!(await canSendRoomMessage(db, user, (room as typeof room & { room_dj_id?: string }).room_dj_id ?? room.dj_id))) {
             fail(socket, 'FORBIDDEN', 'Người dẫn phòng đã giới hạn người được nhắn tin');
             if (typeof ack === 'function') {
               ack({ error: { code: 'FORBIDDEN', message: 'Người dẫn phòng đã giới hạn người được nhắn tin' } });
@@ -403,6 +459,8 @@ export function registerRealtimeHandlers(io: Server, deps: { db: Db; config: Con
             await announcePresenceJoin(db, room, user, { socketId: socket.id });
             socket.join(roomChannel(roomId));
             joinedRooms().add(roomId);
+          } else {
+            presence.touch(roomId, user.id);
           }
           // v3.4.0 — ephemeral chat: validate + broadcast, never persist.
           // The row is kept in a small per-room ring buffer so a client that
@@ -428,12 +486,28 @@ export function registerRealtimeHandlers(io: Server, deps: { db: Db; config: Con
             if (giftRow) giftDefs.set(giftRow.code, { code: giftRow.code, name: giftRow.name });
           }
           const message: ChatMessageDto = ephemeralDto(row, authorOf(user), giftDefs, null);
-          emitRoom(roomId, 'chat:message', { message });
+          const { accepted } = enqueueRoomChat(roomId, {
+            id: message.id,
+            userId: user.id,
+            displayName: user.display_name || user.username,
+            kind: type === 'image' ? 'image_webp' : type,
+            text: message.text ?? '',
+            imageUrl: message.imageUrl ?? null,
+            crownTier: Number((user as UserRow & { crown_tier?: number }).crown_tier ?? 0),
+            teamBadge: null,
+            isHostOrSpeaker: user.id === room.dj_id,
+            ts: Number(row.created_at),
+          });
+          // Individual `chat:message` stays emitted for backward-compat / immediate delivery
+          // within the Lane-1 20-line/250ms budget; mobile dedupes `room:batch` by `message.id`.
+          if (accepted) {
+            emitRoom(roomId, 'chat:message', { message });
+          }
           if (typeof ack === 'function') ack({ clientMsgId, message });
           else socket.emit('chat:ack', { clientMsgId, message });
         } catch (err) {
           const payloadErr = toErrorPayload(err);
-          fail(socket, payloadErr.code, payloadErr.message);
+          fail(socket, payloadErr.code, payloadErr.message, payloadErr.details);
           if (typeof ack === 'function') ack({ error: payloadErr });
         }
       })();
@@ -448,11 +522,12 @@ export function registerRealtimeHandlers(io: Server, deps: { db: Db; config: Con
             fail(socket, 'VALIDATION_ERROR', 'roomId là bắt buộc');
             return;
           }
+          presence.touch(roomId, user.id);
           await sendHearts(db, user, roomId, Number.isFinite(count) ? Math.floor(count) : 1);
           if (typeof payload?.ack === 'function') payload.ack({ ok: true });
         } catch (err) {
           const payloadErr = toErrorPayload(err);
-          fail(socket, payloadErr.code, payloadErr.message);
+          fail(socket, payloadErr.code, payloadErr.message, payloadErr.details);
         }
       })();
     });
@@ -482,16 +557,19 @@ export function registerRealtimeHandlers(io: Server, deps: { db: Db; config: Con
       // Only members who are actually in the room may react — otherwise any
       // authenticated socket could paint emoji in any room.
       if (!presence.isPresent(roomId, user.id)) return;
+      presence.touch(roomId, user.id);
 
       const count = Number(payload?.count ?? 1);
+      const clampedCount = Number.isFinite(count) ? Math.max(1, Math.min(5, Math.floor(count))) : 1;
       emitRoomExcept(roomId, [socket.id], 'room:reaction', {
         roomId,
         userId: user.id,
         displayName: user.display_name || user.username,
         emoji,
-        count: Number.isFinite(count) ? Math.max(1, Math.min(5, Math.floor(count))) : 1,
+        count: clampedCount,
         serverTimeMs: nowMs,
       });
+      enqueueRoomReaction(roomId, emoji, clampedCount);
     });
 
     socket.on('rtc:announce', (payload: any) => {
@@ -661,36 +739,84 @@ export function registerRealtimeHandlers(io: Server, deps: { db: Db; config: Con
       }
     });
 
-    // --- disconnect: clean presence immediately, persist seat state after ---
+    // --- disconnect: multi-socket presence + 25s Wi-Fi→4G guest seat grace ---
     socket.on('disconnecting', () => {
       const ghost = isGhostUser(user);
       const closingRooms = [...joinedRooms()];
       for (const roomId of closingRooms) {
-        const delta = presence.remove(roomId, user.id);
+        const delta = presence.remove(roomId, user.id, socket.id);
+        if (!delta.removed) continue;
         forgetRoomMember(roomId, user.id);
-        if (delta.removed && !ghost) {
+        if (!ghost) {
           emitRoom(roomId, 'room:viewer_leave', { roomId, userId: user.id, count: delta.count });
         }
-        if (delta.removed) {
-          void (async () => {
-            try {
-              const seat = await db.one<{ seat_index: number; state: string }>(
-                "SELECT seat_index, state FROM seats WHERE room_id = ? AND user_id = ? AND state IN ('occupied', 'requested')",
-                [roomId, user.id],
-              );
-              if (seat) {
-                await db.run(
-                  "UPDATE seats SET state = 'empty', user_id = NULL, mic_muted = 0, host_muted = 0, updated_at = ? WHERE room_id = ? AND seat_index = ?",
-                  [nowMs(), roomId, seat.seat_index],
+        void (async () => {
+          try {
+            // 1. Pending seat requests clear immediately so stale requests don't block seats.
+            const reqSeat = await db.one<{ seat_index: number }>(
+              "SELECT seat_index FROM seats WHERE room_id = ? AND user_id = ? AND state = 'requested'",
+              [roomId, user.id],
+            );
+            if (reqSeat) {
+              await db.tx(async (tx) => {
+                await tx.run(
+                  "UPDATE seats SET state = 'empty', user_id = NULL, mic_muted = 0, host_muted = 0, last_heartbeat_at = NULL, updated_at = ? WHERE room_id = ? AND seat_index = ? AND state = 'requested' AND user_id = ?",
+                  [nowMs(), roomId, reqSeat.seat_index, user.id],
                 );
-                await emitSeatUpdate(db, roomId, seat.state === 'occupied' ? 'leave' : 'cancel', user.id);
-              }
-              await emitRtcPeers(db, roomId);
-            } catch (err) {
-              logger.warn('socket_disconnect_cleanup_failed', { roomId, error: (err as Error).message });
+                await tx.run('UPDATE rooms SET seat_version = COALESCE(seat_version, 1) + 1 WHERE id = ?', [roomId]);
+              }, { immediate: true });
+              await emitSeatUpdate(db, roomId, 'cancel', user.id, null, reqSeat.seat_index);
             }
-          })();
-        }
+
+            // 2. Occupied guest seats get a 25s Wi-Fi→4G reconnect grace timer instead
+            //    of immediate eviction; if the room already ended, clean up right away.
+            const occSeat = await db.one<{ seat_index: number }>(
+              "SELECT seat_index FROM seats WHERE room_id = ? AND user_id = ? AND state = 'occupied'",
+              [roomId, user.id],
+            );
+            if (occSeat) {
+              const roomRow = await findRoom(db, roomId);
+              if (!roomRow || roomRow.status !== 'live') {
+                cancelSeatDisconnectGrace(roomId, user.id);
+                await db.run(
+                  "UPDATE seats SET state = 'empty', user_id = NULL, mic_muted = 0, host_muted = 0, last_heartbeat_at = NULL, updated_at = ? WHERE room_id = ? AND seat_index = ?",
+                  [nowMs(), roomId, occSeat.seat_index],
+                );
+              } else {
+                scheduleSeatDisconnectGrace(roomId, user.id, async () => {
+                  if (presence.isPresent(roomId, user.id)) return;
+                  const freshRoom = await findRoom(db, roomId);
+                  if (!freshRoom || freshRoom.status !== 'live') return;
+                  const freedIdx = await db.tx(async (tx) => {
+                    const seatNow = await tx.one<{ seat_index: number }>(
+                      "SELECT seat_index FROM seats WHERE room_id = ? AND user_id = ? AND state = 'occupied'",
+                      [roomId, user.id],
+                    );
+                    if (!seatNow) return null;
+                    await tx.run(
+                      "UPDATE seats SET state = 'empty', user_id = NULL, mic_muted = 0, host_muted = 0, last_heartbeat_at = NULL, updated_at = ? WHERE room_id = ? AND seat_index = ? AND user_id = ? AND state = 'occupied'",
+                      [nowMs(), roomId, seatNow.seat_index, user.id],
+                    );
+                    await tx.run('UPDATE rooms SET seat_version = COALESCE(seat_version, 1) + 1 WHERE id = ?', [roomId]);
+                    await tx.run(
+                      "UPDATE room_queue SET status = 'left', updated_at = ? WHERE room_id = ? AND user_id = ? AND status = 'approved'",
+                      [nowMs(), roomId, user.id],
+                    );
+                    return seatNow.seat_index;
+                  }, { immediate: true });
+                  if (freedIdx !== null) {
+                    await emitSeatUpdate(db, roomId, 'leave', user.id, null, freedIdx);
+                    await emitRtcPeers(db, roomId);
+                  }
+                });
+              }
+            }
+
+            await emitRtcPeers(db, roomId);
+          } catch (err) {
+            logger.warn('socket_disconnect_cleanup_failed', { roomId, error: (err as Error).message });
+          }
+        })();
       }
       // Remember the rooms for the `disconnect` handler below: by then the room
       // set has been cleared, and music cleanup must only run for the user's

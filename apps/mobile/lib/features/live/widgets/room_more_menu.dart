@@ -2,7 +2,6 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 
 import '../../../core/app_services.dart';
 import '../../../core/platform/live_pip.dart';
@@ -19,16 +18,14 @@ import 'mic_queue_sheet.dart';
 import 'moderation_sheet.dart';
 import 'quick_profile_sheet.dart';
 import 'room_history_sheet.dart';
+import 'room_share_sheet.dart';
 import 'schedule_sheet.dart';
 import 'viewers_sheet.dart';
 
 /// The `...` overflow menu of the live room.
 ///
-/// It is also the entry point of the admin moderation toolkit:
-/// super admins get the red **“Dừng Live Vi Phạm”** action (confirm + reason →
-/// `POST /rooms/:id/admin-stop`) and the ghost-mode switch
-/// (`POST /admin/ghost-mode` via `AuthState.setGhostMode`). Ghost admins are
-/// excluded from viewer lists server-side, so this UI never announces them.
+/// Moderation controls are strictly scoped to the Room Host (DJ) and
+/// DJ-appointed Room Managers (`controller.canModerate`).
 Future<void> showRoomMoreMenu(BuildContext context, {required LiveRoomController controller}) {
   return DnkBottomSheet.show<void>(
     context,
@@ -122,7 +119,7 @@ class _RoomMoreMenuSheetState extends State<_RoomMoreMenuSheet> {
         ),
       );
     }
-    if (_c.isDj && _c.queueWaitingCount > 0) {
+    if (_c.canModerate && _c.queueWaitingCount > 0) {
       return Container(
         padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
         decoration: const BoxDecoration(color: DnkColors.live, shape: BoxShape.circle),
@@ -138,6 +135,7 @@ class _RoomMoreMenuSheetState extends State<_RoomMoreMenuSheet> {
   @override
   Widget build(BuildContext context) {
     final isDj = _c.isDj;
+    final canModerate = _c.canModerate;
     final requests = _c.pendingRequestCount;
     return SafeArea(
       top: false,
@@ -167,7 +165,7 @@ class _RoomMoreMenuSheetState extends State<_RoomMoreMenuSheet> {
               ),
               onTap: () => _closeThen(() => showViewersSheet(context, controller: _c)),
             ),
-            if (isDj)
+            if (canModerate)
               _ActionTile(
                 icon: Icons.how_to_reg_rounded,
                 label: 'Yêu cầu lên ghế',
@@ -210,10 +208,7 @@ class _RoomMoreMenuSheetState extends State<_RoomMoreMenuSheet> {
             _ActionTile(
               icon: Icons.ios_share_rounded,
               label: 'Chia sẻ phòng',
-              onTap: () => _closeThen(() async {
-                await Clipboard.setData(ClipboardData(text: 'dnkradio://live/${_c.roomId}'));
-                AppNav.snack('Đã sao chép liên kết phòng Live.');
-              }),
+              onTap: () => _closeThen(() => showRoomShareSheet(context, controller: _c)),
             ),
             // Output routing. A radio room defaults to the loudspeaker; a
             // listener in a quiet room can move it to the earpiece without
@@ -243,9 +238,9 @@ class _RoomMoreMenuSheetState extends State<_RoomMoreMenuSheet> {
               trailing: _queueBadge(),
               onTap: () => _closeThen(() => showMicQueueSheet(context, controller: _c)),
             ),
-            if (isDj)
+            if (canModerate)
               _ActionTile(
-                icon: Icons.admin_panel_settings_outlined,
+                icon: Icons.shield_outlined,
                 label: 'Quản lý phòng',
                 trailing: (_c.isChatLocked || _c.isListenOnly)
                     ? const Icon(Icons.lock_rounded, size: 16, color: DnkColors.gold)
@@ -314,12 +309,6 @@ class _RoomMoreMenuSheetState extends State<_RoomMoreMenuSheet> {
                   : null,
               onTap: () => _closeThen(() => _openSleepTimerSheet(context, _c)),
             ),
-            if (isDj)
-              _ActionTile(
-                icon: Icons.podcasts_rounded,
-                label: 'Lưu buổi phát thành Cast phát lại',
-                onTap: () => _closeThen(_c.saveCurrentRoomCast),
-              ),
             _ActionTile(
               icon: Icons.history_rounded,
               label: 'Lịch sử phòng',

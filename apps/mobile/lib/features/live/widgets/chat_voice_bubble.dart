@@ -135,7 +135,7 @@ class LiveVoicePlayback {
   }
 
   Future<void> stop() async {
-    if (playingMessageId.value == null) return;
+    if (playingMessageId.value == null && _player == null) return;
     playingMessageId.value = null;
     position.value = Duration.zero;
     try {
@@ -145,11 +145,45 @@ class LiveVoicePlayback {
     }
   }
 
+  /// Stops playback and disposes the underlying native [AudioPlayer] while
+  /// keeping the [ValueNotifier]s alive until [dispose] (so unmounting widgets
+  /// can still cleanly detach their listeners).
+  Future<void> releasePlayer() async {
+    playingMessageId.value = null;
+    position.value = Duration.zero;
+    duration.value = null;
+    loading.value = false;
+    final completeSub = _completeSub;
+    final positionSub = _positionSub;
+    final durationSub = _durationSub;
+    final player = _player;
+    _completeSub = null;
+    _positionSub = null;
+    _durationSub = null;
+    _player = null;
+    await completeSub?.cancel();
+    await positionSub?.cancel();
+    await durationSub?.cancel();
+    if (player != null) {
+      try {
+        await player.stop();
+      } catch (_) {}
+      try {
+        await player.dispose();
+      } catch (_) {}
+    }
+  }
+
   void dispose() {
     unawaited(_completeSub?.cancel());
     unawaited(_positionSub?.cancel());
     unawaited(_durationSub?.cancel());
-    unawaited(_player?.dispose());
+    final player = _player;
+    _player = null;
+    if (player != null) {
+      unawaited(player.stop().catchError((Object _) {}));
+      unawaited(player.dispose().catchError((Object _) {}));
+    }
     playingMessageId.dispose();
     position.dispose();
     duration.dispose();

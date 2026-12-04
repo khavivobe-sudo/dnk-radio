@@ -6,6 +6,8 @@ build/
 .idea/
 releases/*.zip
 releases/*.apk
+releases/**/*.zip
+releases/**/*.apk
 apps/mobile/build/
 apps/mobile/.dart_tool/
 __pycache__/

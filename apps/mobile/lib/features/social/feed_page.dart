@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:provider/provider.dart';
 
 import '../../core/api/api_exception.dart';
@@ -25,6 +26,7 @@ import 'activity_page.dart';
 import 'community_api.dart';
 import 'community_models.dart';
 import 'create_post_page.dart';
+import 'decree147_gate.dart';
 import 'discover_page.dart';
 import 'feed_super_widgets.dart';
 import 'ig_caption.dart';
@@ -149,26 +151,36 @@ class _FeedPageState extends State<FeedPage> {
       setState(() {
         _followingLiveDjs = [
           for (final item in liveRaw)
-            if ('${item['roomId'] ?? ''}'.isNotEmpty)
-              LiveFollowedDjItem(
-                roomId: '${item['roomId']}',
-                userId: '${item['userId'] ?? ''}',
-                displayName: '${item['displayName'] ?? 'DJ'}',
-                avatarUrl: item['avatarUrl']?.toString(),
-                roomTitle: '${item['roomTitle'] ?? ''}',
-                aiTopicSummary: '${item['aiTopicSummary'] ?? ''}',
-              ),
+            if ('${item['roomId'] ?? item['id'] ?? ''}'.isNotEmpty)
+              (() {
+                final dj = item['dj'] is Map ? item['dj'] as Map : null;
+                return LiveFollowedDjItem(
+                  roomId: '${item['roomId'] ?? item['id']}',
+                  userId: '${dj?['id'] ?? item['userId'] ?? ''}',
+                  displayName:
+                      '${dj?['displayName'] ?? item['displayName'] ?? 'DJ'}',
+                  avatarUrl: (dj?['avatarUrl'] ?? item['avatarUrl'])
+                      ?.toString(),
+                  roomTitle: '${item['title'] ?? item['roomTitle'] ?? ''}',
+                  aiTopicSummary:
+                      '${item['aiSummary'] ?? item['aiTopicSummary'] ?? ''}',
+                );
+              })(),
         ];
         _moments24h = [
           for (final m in momentsRaw)
-            Moment24hItem(
-              id: '${m['id'] ?? ''}',
-              authorName: '${m['authorName'] ?? m['displayName'] ?? 'Bạn bè'}',
-              caption: '${m['caption'] ?? ''}',
-              mediaUrl: '${m['mediaUrl'] ?? ''}',
-              mediaType: '${m['mediaType'] ?? 'webp'}',
-              expiresAtMs: (m['expiresAt'] as num?)?.toInt() ?? 0,
-            ),
+            (() {
+              final author = m['author'] is Map ? m['author'] as Map : null;
+              return Moment24hItem(
+                id: '${m['id'] ?? ''}',
+                authorName:
+                    '${author?['displayName'] ?? author?['username'] ?? m['authorName'] ?? m['displayName'] ?? 'Bạn bè'}',
+                caption: '${m['caption'] ?? ''}',
+                mediaUrl: '${m['mediaUrl'] ?? ''}',
+                mediaType: '${m['mediaType'] ?? 'webp'}',
+                expiresAtMs: (m['expiresAt'] as num?)?.toInt() ?? 0,
+              );
+            })(),
         ];
       });
     } catch (_) {
@@ -179,40 +191,92 @@ class _FeedPageState extends State<FeedPage> {
   Future<void> _openCreateMoment24h() async {
     Haptics.tap();
     final captionCtrl = TextEditingController();
-    String mediaType = 'webp';
+    Uint8List? pickedBytes;
+    String pickedMime = 'image/jpeg';
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDialogState) => AlertDialog(
           backgroundColor: DnkColors.surface2,
           title: const Text('Thả trôi khoảnh khắc 24 giờ'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              const Text(
-                'Chỉ hiển thị riêng tư cho bạn bè đã Follow 2 chiều với bạn và tự động tan biến sau 24 giờ.',
-                style: TextStyle(fontSize: 12, color: DnkColors.textTertiary),
-              ),
-              const SizedBox(height: 12),
-              SegmentedButton<String>(
-                segments: const [
-                  ButtonSegment(value: 'webp', label: Text('Ảnh nhanh')),
-                  ButtonSegment(value: 'voice', label: Text('Tâm sự giọng nói')),
-                ],
-                selected: <String>{mediaType},
-                onSelectionChanged: (s) => setDialogState(() => mediaType = s.first),
-              ),
-              const SizedBox(height: 10),
-              TextField(
-                controller: captionCtrl,
-                maxLength: 160,
-                maxLines: 3,
-                decoration: const InputDecoration(
-                  hintText: 'Viết đôi dòng gửi bạn thân đêm nay...',
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                const Text(
+                  'Chỉ hiển thị riêng tư cho bạn bè đã Follow 2 chiều với bạn và tự động tan biến sau 24 giờ.',
+                  style: TextStyle(fontSize: 12, color: DnkColors.textTertiary),
                 ),
-              ),
-            ],
+                const SizedBox(height: 12),
+                GestureDetector(
+                  onTap: () async {
+                    try {
+                      final file = await ImagePicker().pickImage(
+                        source: ImageSource.gallery,
+                        maxWidth: 1280,
+                        imageQuality: 85,
+                        requestFullMetadata: false,
+                      );
+                      if (file == null) return;
+                      final bytes = await file.readAsBytes();
+                      final lower = file.name.toLowerCase();
+                      final mime = file.mimeType?.isNotEmpty == true
+                          ? file.mimeType!
+                          : (lower.endsWith('.png')
+                                ? 'image/png'
+                                : (lower.endsWith('.webp')
+                                      ? 'image/webp'
+                                      : 'image/jpeg'));
+                      setDialogState(() {
+                        pickedBytes = Uint8List.fromList(bytes);
+                        pickedMime = mime;
+                      });
+                    } catch (_) {
+                      // Ignore picker cancel/failure.
+                    }
+                  },
+                  child: Container(
+                    height: 132,
+                    decoration: BoxDecoration(
+                      color: DnkColors.surface,
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: DnkColors.borderSoft),
+                    ),
+                    clipBehavior: Clip.antiAlias,
+                    child: pickedBytes != null
+                        ? Image.memory(pickedBytes!, fit: BoxFit.cover)
+                        : const Column(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              Icon(
+                                Icons.add_photo_alternate_outlined,
+                                color: DnkColors.gold,
+                                size: 28,
+                              ),
+                              SizedBox(height: 6),
+                              Text(
+                                'Chọn ảnh khoảnh khắc',
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  color: DnkColors.textSecondary,
+                                ),
+                              ),
+                            ],
+                          ),
+                  ),
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: captionCtrl,
+                  maxLength: 160,
+                  maxLines: 3,
+                  decoration: const InputDecoration(
+                    hintText: 'Viết đôi dòng gửi bạn thân đêm nay...',
+                  ),
+                ),
+              ],
+            ),
           ),
           actions: [
             TextButton(
@@ -220,7 +284,9 @@ class _FeedPageState extends State<FeedPage> {
               child: const Text('Huỷ'),
             ),
             ElevatedButton(
-              onPressed: () => Navigator.of(ctx).pop(true),
+              onPressed: pickedBytes == null
+                  ? null
+                  : () => Navigator.of(ctx).pop(true),
               child: const Text('Thả trôi'),
             ),
           ],
@@ -229,13 +295,19 @@ class _FeedPageState extends State<FeedPage> {
     );
     final text = captionCtrl.text.trim();
     captionCtrl.dispose();
-    if (confirmed != true || !mounted) return;
+    if (confirmed != true || pickedBytes == null || !mounted) return;
 
     try {
+      final uploaded = await context.api.uploadImage(
+        bytes: pickedBytes!,
+        mimeType: pickedMime,
+        purpose: 'post',
+      );
+      if (!mounted) return;
       await context.api.createMoment24h(
-        mediaUrl: 'https://cdn.dnkradio.vn/moments-24h/moment-${DateTime.now().millisecondsSinceEpoch}.$mediaType',
-        mediaType: mediaType,
-        durationMs: mediaType == 'voice' ? 12000 : 0,
+        mediaUrl: uploaded.url,
+        mediaType: 'webp',
+        durationMs: 0,
         caption: text.isEmpty ? 'Khoảnh khắc đêm khuya ✨' : text,
       );
       if (!mounted) return;
@@ -243,30 +315,12 @@ class _FeedPageState extends State<FeedPage> {
       unawaited(_loadV6Rails());
     } on ApiException catch (e) {
       if (!mounted) return;
-      if (e.statusCode == 403) {
-        final verified = await showModalBottomSheet<bool>(
-          context: context,
-          isScrollControlled: true,
-          backgroundColor: DnkColors.surface,
-          builder: (_) => Decree147PhoneOtpSheet(
-            onRequestOtp: (phone, birthYear, guardianPhone) async {
-              final res = await context.api.requestVietnamPhoneOtp(
-                phone: phone,
-                birthYear: birthYear,
-                guardianPhone: guardianPhone,
-              );
-              return '${res['challengeId'] ?? ''}';
-            },
-            onVerifyOtp: (cid, otp) =>
-                context.api.verifyVietnamPhoneOtp(challengeId: cid, code: otp),
-          ),
-        );
-        if (verified == true && mounted) {
-          showSnack(context, 'Đã xác thực SĐT Việt Nam! Bạn có thể thả trôi khoảnh khắc.');
-        }
-        return;
-      }
+      if (await handleDecree147Error(context, e)) return;
+      if (!mounted) return;
       showSnack(context, e.friendly, isError: true);
+    } catch (_) {
+      if (!mounted) return;
+      showSnack(context, 'Không tải được khoảnh khắc 24h.', isError: true);
     }
   }
 
@@ -1025,7 +1079,13 @@ class _DriftPostCardState extends State<_DriftPostCard>
   Future<void> _openMenu() async {
     Haptics.tap();
     final actions = <SheetAction>[
-      if (_isMine || (_me?.isAdmin ?? false))
+      if (_isMine)
+        SheetAction(
+          label: 'Chỉnh sửa bài viết',
+          icon: Icons.edit_outlined,
+          onTap: _editPost,
+        ),
+      if (_isMine)
         SheetAction(
           label: 'Gỡ tờ giấy này',
           icon: Icons.delete_outline_rounded,
@@ -1055,6 +1115,18 @@ class _DriftPostCardState extends State<_DriftPostCard>
       title: 'Tuỳ chọn tờ giấy',
       actions: actions,
     );
+  }
+
+  Future<void> _editPost() async {
+    final updated = await showEditPostDialog(
+      context,
+      postId: _post.id,
+      initialText: _post.content,
+    );
+    if (updated != null && mounted) {
+      setState(() => _post = updated);
+      widget.onChanged(updated);
+    }
   }
 
   Future<void> _deletePost() async {
@@ -1114,9 +1186,14 @@ class _DriftPostCardState extends State<_DriftPostCard>
                 onDoubleTap: _doubleTapHeart,
                 onLongPress: () => showIgPostMenu(
                   context,
-                  postId: _post.id,
-                  authorId: author.id,
-                  authorName: author.displayName,
+                  post: _post,
+                  savedByMe: widget.saved,
+                  onEdited: (updated) {
+                    if (!mounted) return;
+                    setState(() => _post = updated);
+                    widget.onChanged(updated);
+                  },
+                  onDeleted: () => widget.onDeleted(_post.id),
                 ),
                 child: PaperSurface(
                   seed: _post.id.hashCode,

@@ -182,10 +182,10 @@ void isoOrNull;
 void loadUserRows;
 
 export interface DeleteAccountInput {
-  password?: string;
+  password?: string | null;
   confirmPhrase?: string;
   ip?: string;
-  userAgent?: string;
+  userAgent?: string | null;
 }
 
 /** DELETE /api/v1/me/delete — verify credentials, then soft-delete + anonymise. */
@@ -232,6 +232,11 @@ export async function deleteAccount(
     await tx.run('DELETE FROM follows WHERE follower_id = ? OR following_id = ?', [user.id, user.id]);
     await tx.run('DELETE FROM blocks WHERE blocker_id = ? OR blocked_id = ?', [user.id, user.id]);
     await tx.run('DELETE FROM post_likes WHERE user_id = ?', [user.id]);
+    await tx.run('DELETE FROM post_reactions WHERE user_id = ?', [user.id]);
+    await tx.run('DELETE FROM post_saves WHERE user_id = ?', [user.id]);
+    await tx.run('DELETE FROM saved_items WHERE user_id = ?', [user.id]);
+    await tx.run('DELETE FROM saved_collections WHERE user_id = ?', [user.id]);
+    await tx.run('UPDATE stories SET deleted = 1 WHERE author_id = ?', [user.id]);
     await tx.run('UPDATE posts SET deleted = 1 WHERE author_id = ?', [user.id]);
     await tx.run('UPDATE comments SET deleted = 1 WHERE author_id = ?', [user.id]);
     await tx.run('UPDATE messages SET user_id = NULL WHERE user_id = ?', [user.id]);

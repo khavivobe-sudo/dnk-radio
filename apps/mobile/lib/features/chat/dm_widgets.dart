@@ -14,6 +14,8 @@ import '../../core/widgets/motion_kit.dart';
 import '../../core/widgets/premium_list.dart';
 import '../../core/widgets/premium_motion.dart';
 import '../common/dnk_ui.dart';
+import '../common/ui.dart';
+import '../social/post_detail_page.dart';
 import '../social/stream_scene.dart' show StreamPalette;
 import 'dm_api.dart';
 import 'dm_models.dart';
@@ -48,6 +50,21 @@ class DmTextBubble extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final sharedPost = message.sharedPost;
+    if (sharedPost != null) {
+      return DmBubbleGesture(
+        onLongPress: onLongPress,
+        child: _DmSharedPostCard(
+          post: sharedPost,
+          message: message,
+          mine: mine,
+          peerRead: peerRead,
+          highlighted: highlighted,
+          onReplyTap: onReplyTap,
+        ),
+      );
+    }
+
     final liveMatch = _liveLinkRe.firstMatch(message.text);
     final invitedRoomId = liveMatch?.group(1);
 
@@ -126,6 +143,157 @@ class DmTextBubble extends StatelessWidget {
           ],
         ),
       ),
+    );
+  }
+}
+
+/// Instagram-style shared post preview card rendered inside a DM bubble when
+/// `message.sharedPost != null`. Tapping opens [PostDetailPage].
+class _DmSharedPostCard extends StatelessWidget {
+  const _DmSharedPostCard({
+    required this.post,
+    required this.message,
+    required this.mine,
+    required this.peerRead,
+    required this.highlighted,
+    this.onReplyTap,
+  });
+
+  final DmSharedPost post;
+  final DmMessage message;
+  final bool mine;
+  final bool peerRead;
+  final bool highlighted;
+  final VoidCallback? onReplyTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final hasImage = (post.imageUrl ?? '').trim().isNotEmpty;
+    final caption = post.text.trim();
+    final author = post.author;
+    return Column(
+      crossAxisAlignment: mine
+          ? CrossAxisAlignment.end
+          : CrossAxisAlignment.start,
+      children: [
+        if (message.replyTo != null)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 5),
+            child: DmReplyQuote(
+              reply: message.replyTo!,
+              mine: mine,
+              onPaper: true,
+              onTap: onReplyTap,
+            ),
+          ),
+        GestureDetector(
+          onTap: () {
+            Haptics.tap();
+            Navigator.of(context).push(
+              MaterialPageRoute<void>(
+                builder: (_) => PostDetailPage(postId: post.id),
+              ),
+            );
+          },
+          child: Container(
+            width: 244,
+            decoration: BoxDecoration(
+              color: DnkColors.surface2,
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(
+                color: highlighted
+                    ? DnkColors.goldBright
+                    : DnkColors.gold.withValues(alpha: 0.32),
+                width: highlighted ? 1.8 : 1,
+              ),
+            ),
+            clipBehavior: Clip.antiAlias,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                // Author header
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(10, 9, 10, 8),
+                  child: Row(
+                    children: [
+                      DnkAvatar(
+                        imageUrl: context.api.absoluteUrl(author?.avatarUrl),
+                        initials: author?.initials ??
+                            (post.displayAuthor.isNotEmpty
+                                ? post.displayAuthor.characters
+                                      .take(1)
+                                      .toString()
+                                      .toUpperCase()
+                                : 'B'),
+                        size: 24,
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          post.displayAuthor,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            fontFamily: 'BeVietnamPro',
+                            fontSize: 12,
+                            fontWeight: FontWeight.w700,
+                            color: DnkColors.textPrimary,
+                          ),
+                        ),
+                      ),
+                      const Icon(
+                        Icons.chevron_right_rounded,
+                        size: 16,
+                        color: DnkColors.textTertiary,
+                      ),
+                    ],
+                  ),
+                ),
+                if (hasImage)
+                  AspectRatio(
+                    aspectRatio: 4 / 3,
+                    child: RemoteImage(
+                      url: post.imageUrl,
+                      fit: BoxFit.cover,
+                      fallbackIcon: Icons.auto_awesome_rounded,
+                    ),
+                  ),
+                if (caption.isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(11, 8, 11, 10),
+                    child: Text(
+                      caption,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontFamily: 'BeVietnamPro',
+                        fontSize: 12,
+                        height: 1.4,
+                        color: DnkColors.textSecondary,
+                      ),
+                    ),
+                  )
+                else if (!hasImage)
+                  const Padding(
+                    padding: EdgeInsets.fromLTRB(11, 4, 11, 10),
+                    child: Text(
+                      'Xem bài viết đã chia sẻ',
+                      style: TextStyle(
+                        fontFamily: 'BeVietnamPro',
+                        fontSize: 12,
+                        color: DnkColors.goldBright,
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.only(top: 3, right: 2),
+          child: _BubbleMeta(message: message, mine: mine, peerRead: peerRead),
+        ),
+      ],
     );
   }
 }

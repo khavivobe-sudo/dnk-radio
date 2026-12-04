@@ -13,7 +13,7 @@ import { iso, nowMs } from '../lib/clock.ts';
 import { badRequest, badRequestCode, forbidden, notFound } from '../lib/errors.ts';
 import { uuid } from '../lib/ids.ts';
 import { decodeCursor, encodeCursor, parsePageQuery } from '../lib/validate.ts';
-import { loadUserPublic, loadUserPublics, type UserPublicDto, type UserRow } from '../lib/shapes.ts';
+import { loadUserPublic, loadUserPublics, loadUserRows, type PostRow, type UserPublicDto, type UserRow } from '../lib/shapes.ts';
 import { emitUser } from '../realtime/broadcast.ts';
 import { actorOf, createNotification } from './notifications.ts';
 import { canDirectMessage } from './privacy.ts';
@@ -52,6 +52,20 @@ export interface DmReactionDto {
   mine: boolean;
 }
 
+export interface DmSharedPostAuthorDto {
+  id: string;
+  username: string;
+  displayName: string;
+  avatarUrl: string | null;
+}
+
+export interface DmSharedPostPreviewDto {
+  id: string;
+  imageUrl: string | null;
+  text: string;
+  author: DmSharedPostAuthorDto | null;
+}
+
 export interface DmMessageDto {
   id: string;
   conversationId: string;
@@ -75,6 +89,9 @@ export interface DmMessageDto {
   stickerId: string | null;
   /** Resolved catalog entry, so the client never ships the catalog itself. */
   sticker: { id: string; name: string; emoji: string } | null;
+  // ---- v7.2 additive: shared post preview ----
+  sharedPostId: string | null;
+  sharedPost: DmSharedPostPreviewDto | null;
 }
 
 export interface ConversationDto {
@@ -129,6 +146,7 @@ interface DmMessageRow {
   deleted_at?: number | null;
   edited_at?: number | null;
   sticker_id?: string | null;
+  shared_post_id?: string | null;
 }
 
 // "recipient is viewing this conversation" — set by the socket `dm:open` /
@@ -200,7 +218,99 @@ function mapMessage(row: DmMessageRow, sender: DmSenderDto | null): DmMessageDto
     sticker: stickerId
       ? { id: stickerId, name: stickerDef?.name ?? stickerId, emoji: stickerDef?.emoji ?? '🙂' }
       : null,
+    sharedPostId: deleted ? null : (row.shared_post_id ?? null),
+    sharedPost: null,
   };
+}
+
+function firstPostImageUrl(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return null;
+    const first = parsed.find((u): u is string => typeof u === 'string' && u.trim().length > 0);
+    return first ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Batch-load `sharedPost` previews for a batch of DM messages (no N+1).
+ *
+ * Enforces post deletion, archive, and `visibility = 'followers'` checks for
+ * [viewerId] so a deleted, archived, or locked post never leaks into DM history.
+ */
+async function attachSharedPosts(db: Db, messages: DmMessageDto[], viewerId: string): Promise<void> {
+  const postIds = [
+    ...new Set(
+      messages
+        .filter((m) => !m.deletedAt && typeof m.sharedPostId === 'string' && m.sharedPostId.length > 0)
+        .map((m) => m.sharedPostId as string),
+    ),
+  ];
+  if (postIds.length === 0) return;
+
+  const placeholders = postIds.map(() => '?').join(', ');
+  const postRows = await db.all<PostRow>(
+    `SELECT * FROM posts WHERE id IN (${placeholders}) AND deleted = 0 AND archived_at IS NULL`,
+    postIds,
+  );
+  if (postRows.length === 0) return;
+
+  // Check follow edges for any `followers`-only posts in one batch query.
+  const followerOnlyAuthors = [
+    ...new Set(
+      postRows
+        .filter((p) => p.visibility === 'followers' && p.author_id !== viewerId)
+        .map((p) => p.author_id),
+    ),
+  ];
+  const followed = new Set<string>();
+  if (followerOnlyAuthors.length > 0) {
+    const fPlaceholders = followerOnlyAuthors.map(() => '?').join(', ');
+    const fRows = await db.all<{ following_id: string }>(
+      `SELECT following_id FROM follows WHERE follower_id = ? AND following_id IN (${fPlaceholders})`,
+      [viewerId, ...followerOnlyAuthors],
+    );
+    for (const row of fRows) followed.add(row.following_id);
+  }
+
+  const visiblePosts = postRows.filter(
+    (p) => p.visibility !== 'followers' || p.author_id === viewerId || followed.has(p.author_id),
+  );
+  if (visiblePosts.length === 0) return;
+
+  const authorRows = await loadUserRows(
+    db,
+    visiblePosts.map((p) => p.author_id),
+  );
+  const previewById = new Map<string, DmSharedPostPreviewDto>();
+  for (const post of visiblePosts) {
+    const authorRow = authorRows.get(post.author_id);
+    const snippet = (post.content ?? '').replace(/\s+/g, ' ').trim();
+    previewById.set(post.id, {
+      id: post.id,
+      imageUrl: firstPostImageUrl(post.image_urls),
+      text: snippet.length > 200 ? `${snippet.slice(0, 200)}…` : snippet,
+      author: authorRow
+        ? {
+            id: authorRow.id,
+            username: authorRow.username,
+            displayName: authorRow.display_name || authorRow.username,
+            avatarUrl: authorRow.avatar_url ?? null,
+          }
+        : null,
+    });
+  }
+
+  for (const message of messages) {
+    if (message.deletedAt || !message.sharedPostId) {
+      message.sharedPost = null;
+      continue;
+    }
+    message.sharedPost = previewById.get(message.sharedPostId) ?? null;
+  }
 }
 
 /** Fill the `replyTo` preview for a batch of messages (one query per call). */
@@ -293,6 +403,7 @@ async function enrichMessages(db: Db, messages: DmMessageDto[], viewerId: string
   }
   await attachReplyPreviews(db, messages);
   await attachPinsAndReactions(db, messages, viewerId);
+  await attachSharedPosts(db, messages, viewerId);
   return messages;
 }
 
@@ -501,6 +612,8 @@ export async function sendMessage(
     forwardFromId?: unknown;
     /** Built-in sticker id (v3.5.0); only meaningful with `type: 'sticker'`. */
     stickerId?: unknown;
+    /** Shared post id (v7.2); stored on `dm_messages.shared_post_id`. */
+    sharedPostId?: unknown;
   },
 ): Promise<{ message: DmMessageDto }> {
   const { isGroup } = await assertParticipant(db, conversationId, me.id);
@@ -526,6 +639,8 @@ export async function sendMessage(
   // ---- forward: copy the source message content (contract §2.2) ----
   const forwardFrom = typeof input.forwardFromId === 'string' ? input.forwardFromId.trim() : '';
   let forwardedFromId: string | null = null;
+  const rawSharedPostId = typeof input.sharedPostId === 'string' ? input.sharedPostId.trim() : '';
+  let sharedPostId: string | null = rawSharedPostId.length > 0 ? rawSharedPostId : null;
   let type: DmMessageType =
     input.type === 'image'
       ? 'image'
@@ -561,6 +676,7 @@ export async function sendMessage(
       mediaUrl = source.media_url ?? '';
       durationMs = Number(source.duration_ms ?? 0);
       stickerId = source.sticker_id ?? '';
+      if (!sharedPostId && source.shared_post_id) sharedPostId = source.shared_post_id;
     } else {
       // Not a DM message — treat it as a shared post (contract §5.2). The share
       // keeps the caller's own text/media and only records the origin id, so the
@@ -569,6 +685,7 @@ export async function sendMessage(
       const post = await db.one<{ id: string }>('SELECT id FROM posts WHERE id = ?', [forwardFrom]);
       if (!post) throw notFound('Không tìm thấy nội dung để chuyển tiếp', 'MESSAGE_NOT_FOUND');
       forwardedFromId = post.id;
+      sharedPostId = post.id;
     }
   }
 
@@ -614,8 +731,8 @@ export async function sendMessage(
   await db.tx(async (tx) => {
     await tx.run(
       `INSERT INTO dm_messages
-         (id, conversation_id, sender_id, type, text, media_url, duration_ms, created_at, reply_to_id, forwarded_from_id, sticker_id)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         (id, conversation_id, sender_id, type, text, media_url, duration_ms, created_at, reply_to_id, forwarded_from_id, sticker_id, shared_post_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         messageId,
         conversationId,
@@ -628,6 +745,7 @@ export async function sendMessage(
         replyToId || null,
         forwardedFromId,
         stickerId || null,
+        sharedPostId,
       ],
     );
     await tx.run('UPDATE conversations SET last_message_id = ?, last_message_at = ?, updated_at = ? WHERE id = ?', [
@@ -642,8 +760,15 @@ export async function sendMessage(
   await enrichMessages(db, [dto], me.id);
 
   // Every participant gets dm:new (sender included → multi-device sync).
+  // Re-evaluate sharedPost visibility per recipient if a followers-only post was shared.
   for (const participant of participants) {
-    emitUser(participant.user_id, 'dm:new', { conversationId, message: dto });
+    let payloadMessage = dto;
+    if (participant.user_id !== me.id && dto.sharedPostId) {
+      const cloned: DmMessageDto = { ...dto, sharedPost: null };
+      await attachSharedPosts(db, [cloned], participant.user_id);
+      payloadMessage = cloned;
+    }
+    emitUser(participant.user_id, 'dm:new', { conversationId, message: payloadMessage });
   }
   markDmActive(me.id, conversationId);
 

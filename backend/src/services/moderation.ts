@@ -4,8 +4,8 @@ import { iso, nowMs } from '../lib/clock.ts';
 import { forbidden } from '../lib/errors.ts';
 import { isAdmin } from '../lib/roles.ts';
 import type { RoomRow, UserRow } from '../lib/shapes.ts';
-import { emitRoom } from '../realtime/broadcast.ts';
-import { assertRoomLive, getRoomRowOrThrow } from './rooms.ts';
+import { emitRoom, enqueueRoomPriority } from '../realtime/broadcast.ts';
+import { assertRoomLive, canModerateRoom, getRoomRowOrThrow } from './rooms.ts';
 
 export interface ModerationDto {
   chatLocked: boolean;
@@ -47,9 +47,9 @@ export async function isListenOnly(db: Db, roomId: string): Promise<boolean> {
   return Number(row?.listen_only ?? 0) === 1;
 }
 
-export function assertCanModerate(room: RoomRow, actor: UserRow): void {
-  if (room.dj_id !== actor.id && !isAdmin(actor)) {
-    throw forbidden('Chỉ DJ của phòng hoặc quản trị viên mới có thể kiểm duyệt phòng');
+export async function assertCanModerate(db: Db, room: RoomRow, actor: UserRow): Promise<void> {
+  if (!(await canModerateRoom(db, room, actor)) && !isAdmin(actor)) {
+    throw forbidden('Chỉ DJ, quản trị phòng hoặc quản trị viên mới có thể kiểm duyệt phòng');
   }
 }
 
@@ -61,7 +61,7 @@ export async function setModeration(
 ): Promise<ModerationDto> {
   const room = await getRoomRowOrThrow(db, roomId);
   assertRoomLive(room);
-  assertCanModerate(room, actor);
+  await assertCanModerate(db, room, actor);
   const before = await getModeration(db, roomId);
   const next: ModerationDto = {
     chatLocked: patch.chatLocked ?? before.chatLocked,
@@ -80,6 +80,8 @@ export async function setModeration(
     [roomId, next.chatLocked ? 1 : 0, next.listenOnly ? 1 : 0, actor.id, now],
   );
   const dto = { ...next, updatedAt: iso(now) };
-  emitRoom(roomId, 'moderation:update', { roomId, chatLocked: dto.chatLocked, listenOnly: dto.listenOnly });
+  const payload = { roomId, chatLocked: dto.chatLocked, listenOnly: dto.listenOnly };
+  emitRoom(roomId, 'moderation:update', payload);
+  enqueueRoomPriority(roomId, 'moderation:update', payload);
   return dto;
 }

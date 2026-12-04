@@ -10,6 +10,7 @@ import '../../../core/widgets/common.dart';
 import '../../chat/dm_entry.dart';
 import '../live_room_controller.dart';
 import 'live_badge.dart';
+import 'viewers_sheet.dart' show RoomManagerBadge;
 
 /// Quick profile peek from the live room.
 ///
@@ -82,10 +83,14 @@ class _QuickProfileSheetState extends State<_QuickProfileSheet> {
   @override
   Widget build(BuildContext context) {
     final user = widget.user;
-    final isMe = user.id == widget.controller.myId;
+    final controller = widget.controller;
+    final isMe = user.id == controller.myId;
+    final isManager = controller.isUserManager(user.id);
+    final canModerateThis = widget.canModerate && controller.canModerateTarget(user.id);
+    final canToggleManager = controller.isDj && !isMe && !controller.isUserDj(user.id);
     return SafeArea(
       top: false,
-      child: Padding(
+      child: SingleChildScrollView(
         padding: const EdgeInsets.fromLTRB(22, 6, 22, 22),
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -137,9 +142,9 @@ class _QuickProfileSheetState extends State<_QuickProfileSheet> {
                     ),
                   ),
                 ),
-                if (user.isAdmin) ...[
+                if (isManager) ...[
                   const SizedBox(width: 6),
-                  RoleBadge(role: user.role, fontSize: 8.5),
+                  const RoomManagerBadge(fontSize: 10),
                 ],
               ],
             ),
@@ -301,7 +306,29 @@ class _QuickProfileSheetState extends State<_QuickProfileSheet> {
                 onPressed: _openProfile,
               ),
             ),
-            if (widget.canModerate || !isMe) ...[
+            if (canToggleManager) ...[
+              const SizedBox(height: 10),
+              SizedBox(
+                width: double.infinity,
+                child: SecondaryButton(
+                  label: isManager
+                      ? 'Gỡ quyền Quản lý phòng'
+                      : (controller.managerIds.length >= 3
+                          ? 'Đã đủ 3/3 Quản lý phòng'
+                          : 'Chỉ định làm Quản lý phòng (${controller.managerIds.length}/3)'),
+                  icon: isManager ? Icons.remove_moderator_outlined : Icons.shield_outlined,
+                  onPressed: (!isManager && controller.managerIds.length >= 3)
+                      ? null
+                      : () async {
+                          final ok = isManager
+                              ? await controller.removeManager(user.id)
+                              : await controller.appointManager(user.id);
+                          if (ok && mounted) setState(() {});
+                        },
+                ),
+              ),
+            ],
+            if (canModerateThis || !isMe) ...[
               const SizedBox(height: 4),
               TextButton.icon(
                 onPressed: () {
@@ -318,7 +345,7 @@ class _QuickProfileSheetState extends State<_QuickProfileSheet> {
                 ),
               ),
             ],
-            if (widget.canModerate && !isMe) _moderation(context),
+            if (canModerateThis) _moderation(context),
           ],
         ),
       ),

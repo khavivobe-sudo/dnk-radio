@@ -55,7 +55,7 @@ class _MicQueueSheetState extends State<_MicQueueSheet> {
     final controller = widget.controller;
     final empty = controller.seats.where((s) => s.isEmpty).toList();
     if (empty.isEmpty) {
-      showSnack(context, 'Cả 3 ghế đều đã có người.', isError: true);
+      showSnack(context, 'Tất cả ghế khách đều đã có người.', isError: true);
       return;
     }
     Navigator.of(context).pop();
@@ -72,7 +72,7 @@ class _MicQueueSheetState extends State<_MicQueueSheet> {
           animation: widget.controller,
           builder: (context, _) {
             final controller = widget.controller;
-            final isDj = controller.isDj;
+            final canManageQueue = controller.canModerate;
             final myEntry = controller.myQueueEntry;
             return Column(
               mainAxisSize: MainAxisSize.min,
@@ -116,7 +116,7 @@ class _MicQueueSheetState extends State<_MicQueueSheet> {
                 const Divider(height: 1),
                 if (!controller.queueAvailable)
                   _UnavailablePanel(onDirectRequest: _requestSeatFallback, onRetry: () => _ensureQueueSupport(controller))
-                else if (!isDj)
+                else if (!canManageQueue)
                   _ListenerPanel(controller: controller, myEntry: myEntry)
                 else
                   _DjPanel(controller: controller),
@@ -450,8 +450,6 @@ class _DjPanel extends StatelessWidget {
                               overflow: TextOverflow.ellipsis,
                               style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
                             ),
-                            if (entry.user.isAdmin)
-                              RoleBadge(role: entry.user.role, fontSize: 7),
                           ],
                         ),
                       ),

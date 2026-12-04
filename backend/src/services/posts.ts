@@ -1,8 +1,8 @@
 /** Social feed, posts, likes and comments. */
+import type { Config } from '../config.ts';
 import type { Db } from '../db/types.ts';
 import { nowMs } from '../lib/clock.ts';
 import { forbidden, notFound } from '../lib/errors.ts';
-import { isAdmin } from '../lib/roles.ts';
 import { flag, loadCommentDtos, loadPostDtos, type CommentDto, type CommentRow, type PostDto, type PostRow, type UserRow } from '../lib/shapes.ts';
 import { badRequest } from '../lib/errors.ts';
 import { decodeCursor, parsePageQuery } from '../lib/validate.ts';
@@ -10,9 +10,12 @@ import { descCursorClause, paginateChatDesc, paginateDesc } from '../lib/paging.
 import { uuid } from '../lib/ids.ts';
 import { actorOf, createNotification } from './notifications.ts';
 import { extractHashtags } from './instagram.ts';
-import { attachCommentMentions, attachPostMentions, notifyMentions } from './mentions.ts';
+import { attachCommentMentions, attachPostMentions, extractMentionUsernames, notifyMentions } from './mentions.ts';
+import { assertOwnMediaUrl } from './media.ts';
 import { assertCanPostInCommunity, incrementCommunityPostCount } from './socialCommunities.ts';
+import { reactToPost, unreactToPost } from './socialDiscovery.ts';
 import { createPoll, normalizeCreatePoll, attachPolls } from './socialPolls.ts';
+import { assertDecree147ForCoreUgc } from './v6SuperApp.ts';
 
 const MOODS = new Set(['happy', 'sad', 'chill', 'love', 'angry', 'neutral']);
 
@@ -36,7 +39,26 @@ export async function feed(
   // the body. Locked rows are therefore *included* here on purpose.
   if (filter === 'following') {
     conditions.push('(p.author_id = ? OR p.author_id IN (SELECT following_id FROM follows WHERE follower_id = ?))');
-    params.push(viewerId, viewerId);
+    conditions.push('p.author_id NOT IN (SELECT blocked_id FROM blocks WHERE blocker_id = ?)');
+    conditions.push('p.author_id NOT IN (SELECT blocker_id FROM blocks WHERE blocked_id = ?)');
+    conditions.push(
+      `(p.community_id IS NULL OR NOT EXISTS (
+          SELECT 1 FROM communities c
+           WHERE c.id = p.community_id
+             AND c.is_public = 0
+             AND c.owner_id <> ?
+             AND NOT EXISTS (
+               SELECT 1 FROM community_members cm WHERE cm.community_id = c.id AND cm.user_id = ?
+             )
+        ))`,
+    );
+    conditions.push(
+      `(p.author_id = ? OR NOT EXISTS (
+          SELECT 1 FROM community_moderation_queue cmq
+           WHERE cmq.post_id = p.id AND cmq.status IN ('pending', 'rejected')
+        ))`,
+    );
+    params.push(viewerId, viewerId, viewerId, viewerId, viewerId, viewerId, viewerId);
   }
   if (cursor) {
     conditions.push('(p.created_at < ? OR (p.created_at = ? AND p.id < ?))');
@@ -47,7 +69,11 @@ export async function feed(
     [...params, limit + 1],
   );
   const { items, nextCursor } = paginateDesc(rows, limit);
-  const dtos = (await attachPostMentions(db, await loadPostDtos(db, items, viewerId))) as PostDto[];
+  let dtos = (await attachPostMentions(db, await loadPostDtos(db, items, viewerId))) as PostDto[];
+  // Following grid/feed must never surface empty locked shells.
+  if (filter === 'following') {
+    dtos = dtos.filter((dto) => !dto.isLocked);
+  }
   // v3.9.0 additive: the feed card renders a poll when the post has one. One
   // extra batched query per page, and the `poll` key only appears when present.
   await attachPolls(db, dtos, viewerId);
@@ -56,8 +82,8 @@ export async function feed(
 
 export interface CreatePostInput {
   content: string;
-  imageUrls?: string[];
-  mood?: string;
+  imageUrls?: string[] | null;
+  mood?: string | null;
   /**
    * v3.9.0 additive: attach a poll to the new post. Shape
    * `{ question, options: string[], durationHours? }`; validated + written by
@@ -92,7 +118,13 @@ export async function listUserPosts(
   return { items: await attachPostMentions(db, await loadPostDtos(db, items, viewerId)), nextCursor };
 }
 
-export async function createPost(db: Db, author: UserRow, input: CreatePostInput): Promise<PostDto> {
+export async function createPost(
+  db: Db,
+  author: UserRow,
+  input: CreatePostInput,
+  cfg?: Config,
+): Promise<PostDto> {
+  await assertDecree147ForCoreUgc(db, author.id, cfg);
   const content = (input.content ?? '').trim();
   // A poll-only post is legitimate: the question is the content. When a poll is
   // attached the caption may be empty, but the poll itself is then required to
@@ -100,9 +132,10 @@ export async function createPost(db: Db, author: UserRow, input: CreatePostInput
   const hasPoll = input.poll !== undefined && input.poll !== null;
   if (content.length === 0 && !hasPoll) throw badRequest('Nội dung bài viết phải từ 1-2000 ký tự');
   if (content.length > 2000) throw badRequest('Nội dung bài viết phải từ 1-2000 ký tự');
-  const imageUrls = Array.isArray(input.imageUrls)
-    ? input.imageUrls.filter((url): url is string => typeof url === 'string' && url.length > 0).slice(0, 4)
+  const rawImageUrls = Array.isArray(input.imageUrls)
+    ? input.imageUrls.filter((url): url is string => typeof url === 'string' && url.trim().length > 0).slice(0, 4)
     : [];
+  const imageUrls = rawImageUrls.map((url) => assertOwnMediaUrl(url, cfg));
   const mood = input.mood && MOODS.has(input.mood) ? input.mood : 'neutral';
   // v5.1.0: an unknown/absent value degrades to `public` rather than throwing —
   // visibility is a distribution choice, not a payload the user can get "wrong".
@@ -182,58 +215,80 @@ export async function getPost(db: Db, postId: string, viewerId: string): Promise
   return hydrated;
 }
 
+export async function editPost(
+  db: Db,
+  actor: UserRow,
+  postId: string,
+  input: { text?: string | null; content?: string | null },
+): Promise<PostDto> {
+  const row = await db.one<PostRow>('SELECT * FROM posts WHERE id = ? AND deleted = 0', [postId]);
+  if (!row) throw notFound('Không tìm thấy bài viết');
+  if (row.author_id !== actor.id) throw forbidden('Chỉ tác giả mới có thể chỉnh sửa bài viết này');
+
+  const rawText = input.text ?? input.content;
+  if (typeof rawText !== 'string') throw badRequest('Thiếu nội dung bài viết');
+  const nextContent = rawText.trim();
+  const poll = await db.one<{ post_id: string }>('SELECT post_id FROM post_polls WHERE post_id = ?', [postId]);
+  if (nextContent.length === 0 && !poll) throw badRequest('Nội dung bài viết phải từ 1-2000 ký tự');
+  if (nextContent.length > 2000) throw badRequest('Nội dung bài viết phải từ 1-2000 ký tự');
+
+  const oldMentions = new Set(extractMentionUsernames(row.content ?? ''));
+  const nextTags = extractHashtags(nextContent);
+  const now = nowMs();
+
+  await db.tx(
+    async (tx) => {
+      await tx.run('UPDATE posts SET content = ?, edited_at = ? WHERE id = ?', [nextContent, now, postId]);
+      await tx.run('DELETE FROM post_hashtags WHERE post_id = ?', [postId]);
+      for (const tag of nextTags) {
+        await tx.run(
+          'INSERT INTO post_hashtags (post_id, tag) VALUES (?, ?) ON CONFLICT (post_id, tag) DO NOTHING',
+          [postId, tag],
+        );
+      }
+    },
+    { immediate: true },
+  );
+
+  // Notify only newly added @mentions so editing a typo does not re-notify earlier recipients.
+  const addedMentions = new Set(
+    extractMentionUsernames(nextContent).filter((username) => !oldMentions.has(username)),
+  );
+  if (addedMentions.size > 0) {
+    await notifyMentions(db, {
+      text: nextContent,
+      author: actor,
+      postId,
+      onlyUsernames: addedMentions,
+    });
+  }
+
+  const fresh = await db.one<PostRow>('SELECT * FROM posts WHERE id = ?', [postId]);
+  const [dto] = await loadPostDtos(db, [fresh!], actor.id);
+  const updated = (await attachPostMentions(db, [dto]))[0]!;
+  await attachPolls(db, [updated], actor.id);
+  return updated;
+}
+
 export async function deletePost(db: Db, actor: UserRow, postId: string): Promise<{ ok: true }> {
   const row = await db.one<PostRow>('SELECT * FROM posts WHERE id = ? AND deleted = 0', [postId]);
   if (!row) throw notFound('Không tìm thấy bài viết');
-  if (row.author_id !== actor.id && !isAdmin(actor)) throw forbidden('Bạn không thể xoá bài viết này');
+  // Mobile social routes are strictly author-only (platform takedowns belong to adminPortal).
+  if (row.author_id !== actor.id) throw forbidden('Bạn không thể xoá bài viết này');
   await db.run('UPDATE posts SET deleted = 1 WHERE id = ?', [postId]);
   return { ok: true };
 }
 
 export async function likePost(db: Db, userId: string, postId: string): Promise<{ liked: true; likeCount: number }> {
-  const post = await db.one<PostRow>('SELECT * FROM posts WHERE id = ? AND deleted = 0', [postId]);
-  if (!post) throw notFound('Không tìm thấy bài viết');
-  const result = await db.tx(async (tx) => {
-    const inserted = await tx.run(
-      'INSERT INTO post_likes (post_id, user_id, created_at) VALUES (?, ?, ?) ON CONFLICT (post_id, user_id) DO NOTHING',
-      [postId, userId, nowMs()],
-    );
-    if (inserted.changes > 0) {
-      await tx.run('UPDATE posts SET like_count = like_count + 1 WHERE id = ?', [postId]);
-    }
-    const fresh = await tx.one<{ like_count: number }>('SELECT like_count FROM posts WHERE id = ?', [postId]);
-    return { likeCount: Number(fresh?.like_count ?? 0), inserted: inserted.changes > 0 };
-  });
-  if (result.inserted && post.author_id !== userId) {
-    const liker = await db.one<UserRow>('SELECT * FROM users WHERE id = ?', [userId]);
-    const actor = liker ? actorOf(liker) : null;
-    await createNotification(db, {
-      userId: post.author_id,
-      type: 'like',
-      title: `${actor?.displayName ?? 'Ai đó'} đã thích bài viết của bạn`,
-      body: excerpt(post.content),
-      data: { postId },
-      actor,
-    });
-  }
-  return { liked: true, likeCount: result.likeCount };
+  const actor = await db.one<UserRow>('SELECT * FROM users WHERE id = ?', [userId]);
+  if (!actor) throw notFound('Không tìm thấy người dùng');
+  const state = await reactToPost(db, actor, postId, 'like');
+  return { liked: true, likeCount: state.likeCount };
 }
 
 export async function unlikePost(db: Db, userId: string, postId: string): Promise<{ liked: false; likeCount: number }> {
-  const post = await db.one<PostRow>('SELECT id FROM posts WHERE id = ? AND deleted = 0', [postId]);
-  if (!post) throw notFound('Không tìm thấy bài viết');
-  const likeCount = await db.tx(async (tx) => {
-    const deleted = await tx.run('DELETE FROM post_likes WHERE post_id = ? AND user_id = ?', [postId, userId]);
-    if (deleted.changes > 0) {
-      await tx.run(
-        'UPDATE posts SET like_count = CASE WHEN like_count > 0 THEN like_count - 1 ELSE 0 END WHERE id = ?',
-        [postId],
-      );
-    }
-    const fresh = await tx.one<{ like_count: number }>('SELECT like_count FROM posts WHERE id = ?', [postId]);
-    return Number(fresh?.like_count ?? 0);
-  });
-  return { liked: false, likeCount };
+  const state = await unreactToPost(db, userId, postId);
+  return { liked: false, likeCount: state.likeCount };
 }
 
 export async function listComments(
@@ -284,7 +339,9 @@ export async function createComment(
   postId: string,
   content: string,
   parentId?: string | null,
+  cfg?: Config,
 ): Promise<CommentDto> {
+  await assertDecree147ForCoreUgc(db, user.id, cfg);
   const post = await db.one<PostRow>('SELECT * FROM posts WHERE id = ? AND deleted = 0', [postId]);
   if (!post) throw notFound('Không tìm thấy bài viết');
   // v5.1.0: commenting is reading. Someone who cannot see the body must not be
@@ -340,7 +397,8 @@ export async function createComment(
 export async function deleteComment(db: Db, actor: UserRow, commentId: string): Promise<{ ok: true }> {
   const row = await db.one<CommentRow>('SELECT * FROM comments WHERE id = ? AND deleted = 0', [commentId]);
   if (!row) throw notFound('Không tìm thấy bình luận');
-  if (row.author_id !== actor.id && !isAdmin(actor)) throw forbidden('Bạn không thể xoá bình luận này');
+  // Mobile social routes are strictly author-only (platform takedowns belong to adminPortal).
+  if (row.author_id !== actor.id) throw forbidden('Bạn không thể xoá bình luận này');
   await db.tx(async (tx) => {
     await tx.run('UPDATE comments SET deleted = 1 WHERE id = ?', [commentId]);
     // 1-level replies are removed with their parent (count adjusted accordingly).

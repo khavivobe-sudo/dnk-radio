@@ -31,6 +31,15 @@ async function main(): Promise<void> {
   const runtime = await createRuntime();
   const { config, server } = runtime;
 
+  if (config.decree147DowngradedWarning) {
+    logger.warn('decree147_enforcement_downgraded', {
+      message:
+        'WARNING: Decree 147 core UGC enforcement (DECREE147_ENFORCE) was auto-disabled in production because SMS_PROVIDER=none. Configure SMS_PROVIDER (twilio|esms) and set DECREE147_ENFORCE=true before public launch.',
+      smsProvider: config.smsProvider,
+      decree147Enforce: config.decree147Enforce,
+    });
+  }
+
   await new Promise<void>((resolve, reject) => {
     server.once('error', reject);
     server.listen(config.port, config.host, () => {

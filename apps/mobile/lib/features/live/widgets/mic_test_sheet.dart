@@ -32,6 +32,7 @@ Future<bool?> showMicTestSheet(
   required Stream<double> levelStream,
   bool micPermissionGranted = true,
   String? seatLabel,
+  String? confirmLabel,
   AudioDeviceRouter? deviceRouter,
 }) {
   return showModalBottomSheet<bool>(
@@ -45,6 +46,7 @@ Future<bool?> showMicTestSheet(
       levelStream: levelStream,
       micPermissionGranted: micPermissionGranted,
       seatLabel: seatLabel,
+      confirmLabel: confirmLabel,
       deviceRouter: deviceRouter,
     ),
   );
@@ -57,6 +59,7 @@ class MicTestSheet extends StatefulWidget {
     required this.levelStream,
     this.micPermissionGranted = true,
     this.seatLabel,
+    this.confirmLabel,
     this.analyzer = const MicHealthAnalyzer(),
     this.sampleDuration = kMicTestSampleDuration,
     this.onConfirmed,
@@ -71,6 +74,9 @@ class MicTestSheet extends StatefulWidget {
 
   /// e.g. "ghế 2" — shown in the CTA copy so the user knows what they accept.
   final String? seatLabel;
+
+  /// Optional custom confirm CTA label (e.g. "Sẵn sàng phát sóng" on Create Room).
+  final String? confirmLabel;
 
   final MicHealthAnalyzer analyzer;
   final Duration sampleDuration;
@@ -411,7 +417,8 @@ class _MicTestSheetState extends State<MicTestSheet> {
                               ? 'Đang kiểm tra…'
                               : (health.verdict.blocksSeatRequest
                                     ? 'Không thể tiếp tục'
-                                    : 'Tiếp tục${widget.seatLabel == null ? ' lên ghế' : ' lên ${widget.seatLabel}'}'),
+                                    : (widget.confirmLabel ??
+                                        'Tiếp tục${widget.seatLabel == null ? ' lên ghế' : ' lên ${widget.seatLabel}'}')),
                           style: TextStyle(
                             fontFamily: 'BeVietnamPro',
                             fontSize: 13.5,

@@ -50,7 +50,7 @@ export interface CreateReportInput {
   targetType: string;
   targetId: string;
   reason: string;
-  description?: string;
+  description?: string | null;
   screenshotUrl?: string | null;
 }
 
@@ -107,7 +107,7 @@ export async function createReport(
 export async function createFeedback(
   db: Db,
   user: UserRow,
-  input: { subject: string; content: string; contact?: string; screenshotUrl?: string },
+  input: { subject: string; content: string; contact?: string | null; screenshotUrl?: string | null },
 ): Promise<{ ok: true }> {
   const subject = String(input.subject ?? '').trim();
   const content = String(input.content ?? '').trim();

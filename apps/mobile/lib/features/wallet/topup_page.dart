@@ -27,16 +27,17 @@ class TopupPage extends StatefulWidget {
 class _TopupPageState extends State<TopupPage> {
   List<TopupPackage> _packages = const [];
   String? _selectedId;
-  String _method = 'demo';
+  bool _demoTopupEnabled = false;
+  String _method = 'vnpay';
   bool _loading = true;
   bool _submitting = false;
   Object? _error;
 
   static const Map<String, ({String label, String sub, IconData icon})>
-  _methods = {
+  _allMethods = {
     'demo': (
-      label: 'Ví DNK',
-      sub: 'Cộng kim cương ngay lập tức',
+      label: 'Ví DNK (Thử nghiệm)',
+      sub: 'Cộng kim cương ngay (chỉ môi trường thử nghiệm)',
       icon: Icons.bolt_rounded,
     ),
     'vnpay': (
@@ -49,6 +50,11 @@ class _TopupPageState extends State<TopupPage> {
       sub: 'Thanh toán qua ví MoMo',
       icon: Icons.wallet_rounded,
     ),
+  };
+
+  Map<String, ({String label, String sub, IconData icon})> get _methods => {
+    for (final entry in _allMethods.entries)
+      if (entry.key != 'demo' || _demoTopupEnabled) entry.key: entry.value,
   };
 
   @override
@@ -64,10 +70,20 @@ class _TopupPageState extends State<TopupPage> {
       _error = null;
     });
     try {
-      final packages = await context.api.topupPackages();
+      final (packages, options) = await (
+        context.api.topupPackages(),
+        context.api
+            .walletTopupOptions()
+            .catchError((_) => const <String, dynamic>{}),
+      ).wait;
       if (!mounted) return;
+      final demoEnabled = options['demoTopupEnabled'] == true;
       setState(() {
         _packages = packages;
+        _demoTopupEnabled = demoEnabled;
+        if (!demoEnabled && _method == 'demo') {
+          _method = 'vnpay';
+        }
         _selectedId =
             widget.packageId != null &&
                 packages.any((p) => p.id == widget.packageId)
@@ -177,6 +193,14 @@ class _TopupPageState extends State<TopupPage> {
       showSnack(context, 'Vui lòng chọn một gói kim cương.', isError: true);
       return;
     }
+    if (_method == 'demo' && !_demoTopupEnabled) {
+      showSnack(
+        context,
+        'Thanh toán qua cửa hàng ứng dụng đang được hoàn thiện.',
+        isError: true,
+      );
+      return;
+    }
     if (_submitting) return;
     Haptics.impact();
     setState(() => _submitting = true);
@@ -197,6 +221,18 @@ class _TopupPageState extends State<TopupPage> {
       if (navigator.mounted) navigator.pop(true);
     } on ApiException catch (e) {
       if (!mounted) return;
+      if (e.code == 'DEMO_TOPUP_DISABLED') {
+        setState(() {
+          _demoTopupEnabled = false;
+          if (_method == 'demo') _method = 'vnpay';
+        });
+        showSnack(
+          context,
+          'Thanh toán qua cửa hàng ứng dụng đang được hoàn thiện.',
+          isError: true,
+        );
+        return;
+      }
       showSnack(context, e.friendly, isError: true);
     } catch (e) {
       if (!mounted) return;
@@ -463,6 +499,40 @@ class _TopupPageState extends State<TopupPage> {
                     },
                   ),
                 const SizedBox(height: 20),
+                if (!_demoTopupEnabled) ...[
+                  Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: DnkColors.surface2,
+                      borderRadius: BorderRadius.circular(DnkRadius.md),
+                      border: Border.all(
+                        color: DnkColors.gold.withValues(alpha: 0.35),
+                      ),
+                    ),
+                    child: const Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Icon(
+                          Icons.info_outline_rounded,
+                          size: 18,
+                          color: DnkColors.goldBright,
+                        ),
+                        SizedBox(width: 10),
+                        Expanded(
+                          child: Text(
+                            'Thanh toán qua cửa hàng ứng dụng đang được hoàn thiện. Bạn có thể chọn cổng thanh toán trực tuyến bên dưới hoặc quay lại sau.',
+                            style: TextStyle(
+                              fontSize: 12,
+                              height: 1.45,
+                              color: DnkColors.textSecondary,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                ],
                 const FieldLabel('Phương thức thanh toán'),
                 Material(
                   color: DnkColors.surface2,
@@ -482,7 +552,7 @@ class _TopupPageState extends State<TopupPage> {
                       child: Row(
                         children: [
                           Icon(
-                            _methods[_method]!.icon,
+                            (_methods[_method] ?? _methods.values.first).icon,
                             size: 19,
                             color: DnkColors.gold,
                           ),
@@ -492,7 +562,7 @@ class _TopupPageState extends State<TopupPage> {
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
                                 Text(
-                                  _methods[_method]!.label,
+                                  (_methods[_method] ?? _methods.values.first).label,
                                   style: const TextStyle(
                                     fontFamily: 'BeVietnamPro',
                                     fontSize: 13.5,
@@ -502,7 +572,7 @@ class _TopupPageState extends State<TopupPage> {
                                 ),
                                 const SizedBox(height: 1),
                                 Text(
-                                  _methods[_method]!.sub,
+                                  (_methods[_method] ?? _methods.values.first).sub,
                                   style: const TextStyle(
                                     fontSize: 10.5,
                                     color: DnkColors.textTertiary,

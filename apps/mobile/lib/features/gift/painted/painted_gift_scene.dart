@@ -215,7 +215,7 @@ class _PaintedGiftPlayerState extends State<PaintedGiftPlayer>
                               width: 60,
                               height: 60,
                               fit: BoxFit.contain,
-                              errorBuilder: (_, __, ___) =>
+                              errorBuilder: (_, _, _) =>
                                   const SizedBox.shrink(),
                             ),
                           ),

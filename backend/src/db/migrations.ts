@@ -8,7 +8,7 @@
 import type { DbDriver } from '../config.ts';
 import type { Db } from './types.ts';
 
-export const SCHEMA_VERSION = '2026-11-30-v7-001';
+export const SCHEMA_VERSION = '2026-12-04-v72-001';
 
 function tableTypes(driver: DbDriver): { BIG: string } {
   return { BIG: driver === 'postgres' ? 'BIGINT' : 'INTEGER' };
@@ -1013,6 +1013,25 @@ export function ddlStatements(driver: DbDriver): string[] {
       last_notified_at ${BIG} NOT NULL DEFAULT 0,
       PRIMARY KEY (community_id, user_id)
     )`,
+
+    // ---- v7.2: room managers (Spoon/Hakuna co-host moderators, max 3/room) ---
+    `CREATE TABLE IF NOT EXISTS room_managers (
+      room_id    TEXT NOT NULL,
+      user_id    TEXT NOT NULL,
+      granted_by TEXT NOT NULL,
+      created_at ${BIG} NOT NULL,
+      PRIMARY KEY (room_id, user_id)
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_room_managers_room ON room_managers (room_id)`,
+
+    // ---- v7.2: listener subscriptions to scheduled shows ("Nhắc tôi") --------
+    `CREATE TABLE IF NOT EXISTS room_schedule_reminders (
+      schedule_id TEXT NOT NULL,
+      user_id     TEXT NOT NULL,
+      created_at  ${BIG} NOT NULL,
+      PRIMARY KEY (schedule_id, user_id)
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_room_schedule_reminders_user ON room_schedule_reminders (user_id)`,
   ];
 }
 
@@ -1173,6 +1192,12 @@ const ADDITIVE_COLUMNS: AdditiveColumn[] = [
   // `repost_count` is the cheap read path for the ranking; `posts.repost_of_id`
   // remains the source of truth for the repost *graph*.
   { table: 'posts', column: 'repost_count', sqlite: 'INTEGER NOT NULL DEFAULT 0', postgres: 'INTEGER NOT NULL DEFAULT 0' },
+  // ---- v7.2: post edits, shared posts in DM, schedule cover/room link, seat invite expiry
+  { table: 'posts', column: 'edited_at', sqlite: 'BIGINT', postgres: 'BIGINT' },
+  { table: 'dm_messages', column: 'shared_post_id', sqlite: 'TEXT', postgres: 'TEXT' },
+  { table: 'room_schedule', column: 'cover_url', sqlite: 'TEXT', postgres: 'TEXT' },
+  { table: 'room_schedule', column: 'room_id', sqlite: 'TEXT', postgres: 'TEXT' },
+  { table: 'seat_invites', column: 'expires_at', sqlite: 'BIGINT', postgres: 'BIGINT' },
 ];
 
 async function tableColumns(db: Db, table: string): Promise<Set<string>> {
@@ -1256,6 +1281,32 @@ async function backfillCommunityActivity(db: Db): Promise<void> {
   }
 }
 
+/**
+ * Idempotent v7.2 backfill: copy any legacy `post_likes` rows that are not yet
+ * in `post_reactions` as `'like'`, so unifying the two like systems never drops
+ * pre-existing likes.
+ */
+async function backfillPostReactionsFromLikes(db: Db): Promise<void> {
+  try {
+    if (db.driver === 'postgres') {
+      await db.run(
+        `INSERT INTO post_reactions (post_id, user_id, type, created_at)
+         SELECT post_id, user_id, 'like', created_at
+           FROM post_likes
+         ON CONFLICT (post_id, user_id) DO NOTHING`,
+      );
+    } else {
+      await db.run(
+        `INSERT OR IGNORE INTO post_reactions (post_id, user_id, type, created_at)
+         SELECT post_id, user_id, 'like', created_at
+           FROM post_likes`,
+      );
+    }
+  } catch {
+    // Partial schema during legacy test fixtures — safe to skip.
+  }
+}
+
 async function applyPostColumnIndexes(db: Db): Promise<string[]> {
   const applied: string[] = [];
   for (const sql of POST_COLUMN_INDEXES) {
@@ -1288,6 +1339,7 @@ export async function runMigrations(db: Db): Promise<MigrationResult> {
   if (columnsAdded.includes('communities.last_activity_at')) {
     await backfillCommunityActivity(db);
   }
+  await backfillPostReactionsFromLikes(db);
 
   const existing = await db.one<{ version: string }>('SELECT version FROM schema_migrations WHERE version = ?', [
     SCHEMA_VERSION,

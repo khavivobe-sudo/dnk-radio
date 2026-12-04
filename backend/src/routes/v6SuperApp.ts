@@ -33,8 +33,36 @@ import {
   VOICE_TAGS_14,
   voteVoiceTag,
 } from '../services/v6SuperApp.ts';
-import { emitRoom } from '../realtime/broadcast.ts';
+import { emitRoom, enqueueRoomPriority } from '../realtime/broadcast.ts';
+import { presence } from '../realtime/presence.ts';
+import { forbidden, rateLimited } from '../lib/errors.ts';
+import { assertRoomLive, getRoomRowOrThrow, isRoomManager } from '../services/rooms.ts';
 import { bodyOf, h, param, type RouteDeps } from './helpers.ts';
+
+interface WordChainBucket {
+  tokens: number;
+  at: number;
+}
+const WORD_CHAIN_BURST = 5;
+const WORD_CHAIN_REFILL_PER_SEC = 0.5;
+const wordChainBuckets = new Map<string, WordChainBucket>();
+
+function consumeWordChainToken(roomId: string, userId: string): { allowed: boolean; retryAfterSec: number } {
+  const key = `${roomId}\u0000${userId}`;
+  const now = Date.now();
+  const bucket = wordChainBuckets.get(key) ?? { tokens: WORD_CHAIN_BURST, at: now };
+  const elapsedSec = Math.max(0, (now - bucket.at) / 1000);
+  bucket.at = now;
+  bucket.tokens = Math.min(WORD_CHAIN_BURST, bucket.tokens + elapsedSec * WORD_CHAIN_REFILL_PER_SEC);
+  if (bucket.tokens < 1) {
+    wordChainBuckets.set(key, bucket);
+    return { allowed: false, retryAfterSec: Math.max(1, Math.ceil((1 - bucket.tokens) / WORD_CHAIN_REFILL_PER_SEC)) };
+  }
+  bucket.tokens -= 1;
+  wordChainBuckets.set(key, bucket);
+  if (wordChainBuckets.size > 10_000) wordChainBuckets.clear();
+  return { allowed: true, retryAfterSec: 0 };
+}
 
 const phoneOtpReqSchema = z.object({
   phone: z.string().min(9).max(20),
@@ -153,7 +181,7 @@ export function createV6SuperAppRouter(deps: RouteDeps): Router {
     auth,
     h(async (req, res) => {
       const body = parse(iapVerifySchema, bodyOf(req));
-      res.json(await verifyIapAndCreditDiamonds(deps.db, currentUser(req), body));
+      res.json(await verifyIapAndCreditDiamonds(deps.db, currentUser(req), body, deps.config));
     }),
   );
 
@@ -317,7 +345,33 @@ export function createV6SuperAppRouter(deps: RouteDeps): Router {
       const schema = z.object({ fxCode: z.string().min(2).max(40) });
       const body = parse(schema, bodyOf(req));
       const u = currentUser(req);
-      emitRoom(param(req, 'id'), 'soundboard:fx', { fxCode: body.fxCode, djId: u.id });
+      const roomId = param(req, 'id');
+      const room = await getRoomRowOrThrow(deps.db, roomId);
+      assertRoomLive(room);
+      const banned = await deps.db.one('SELECT 1 AS x FROM role_bans WHERE room_id = ? AND user_id = ?', [
+        roomId,
+        u.id,
+      ]);
+      if (banned) throw forbidden('Bạn đã bị chặn khỏi phòng này');
+
+      const isHost = room.dj_id === u.id;
+      const isMgr = isHost ? false : await isRoomManager(deps.db, roomId, u.id);
+      const isSeated =
+        isHost || isMgr
+          ? false
+          : Boolean(
+              await deps.db.one(
+                "SELECT 1 AS x FROM seats WHERE room_id = ? AND user_id = ? AND state = 'occupied'",
+                [roomId, u.id],
+              ),
+            );
+      if (!isHost && !isMgr && !isSeated) {
+        throw forbidden('Chỉ DJ, quản trị phòng hoặc khách đang ngồi ghế mới được phát hiệu ứng Soundboard');
+      }
+
+      const payload = { roomId, fxCode: body.fxCode, djId: u.id };
+      emitRoom(roomId, 'soundboard:fx', payload);
+      enqueueRoomPriority(roomId, 'soundboard:fx', payload);
       res.json({ ok: true, fxCode: body.fxCode });
     }),
   );
@@ -329,18 +383,51 @@ export function createV6SuperAppRouter(deps: RouteDeps): Router {
       const schema = z.object({ phrase: z.string().min(3).max(60) });
       const body = parse(schema, bodyOf(req));
       const u = currentUser(req);
+      const roomId = param(req, 'id');
+      const room = await getRoomRowOrThrow(deps.db, roomId);
+      assertRoomLive(room);
+      const banned = await deps.db.one('SELECT 1 AS x FROM role_bans WHERE room_id = ? AND user_id = ?', [
+        roomId,
+        u.id,
+      ]);
+      if (banned) throw forbidden('Bạn đã bị chặn khỏi phòng này');
+
+      const isHost = room.dj_id === u.id;
+      const isMgr = isHost ? false : await isRoomManager(deps.db, roomId, u.id);
+      const isSeated =
+        isHost || isMgr
+          ? false
+          : Boolean(
+              await deps.db.one(
+                "SELECT 1 AS x FROM seats WHERE room_id = ? AND user_id = ? AND state = 'occupied'",
+                [roomId, u.id],
+              ),
+            );
+      const isPresent = isHost || isMgr || isSeated || presence.isPresent(roomId, u.id);
+      if (!isPresent) {
+        throw forbidden('Bạn cần vào phòng trước khi tham gia trò chơi Nối từ');
+      }
+
       const words = body.phrase.trim().split(/\s+/);
       if (words.length !== 2) {
         res.status(400).json({ error: { code: 'VALIDATION', message: 'Cụm từ nối chữ phải gồm đúng 2 tiếng' } });
         return;
       }
+
+      const rate = consumeWordChainToken(roomId, u.id);
+      if (!rate.allowed) {
+        throw rateLimited(rate.retryAfterSec);
+      }
+
+      presence.touch(roomId, u.id);
       const payload = {
+        roomId,
         phrase: body.phrase.trim(),
         userId: u.id,
         displayName: u.display_name,
         ts: Date.now(),
       };
-      emitRoom(param(req, 'id'), 'minigame:word_chain', payload);
+      emitRoom(roomId, 'minigame:word_chain', payload);
       res.json(payload);
     }),
   );

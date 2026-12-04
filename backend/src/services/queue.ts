@@ -14,7 +14,7 @@ import {
 import { emitRoom, emitUser } from '../realtime/broadcast.ts';
 import { createNotification } from './notifications.ts';
 import { isListenOnly } from './moderation.ts';
-import { assertRoomLive, emitRtcPeers, getRoomRowOrThrow } from './rooms.ts';
+import { assertRoomLive, canModerateRoom, emitRtcPeers, emitSeatUpdate, getRoomRowOrThrow } from './rooms.ts';
 
 export interface QueueEntryDto {
   id: string;
@@ -125,9 +125,9 @@ async function loadEntry(db: Db, entryId: string): Promise<{ entry: QueueRow; ro
   return { entry, room };
 }
 
-function assertCanManageQueue(room: RoomRow, actor: UserRow): void {
-  if (room.dj_id !== actor.id && !isAdmin(actor)) {
-    throw forbidden('Chỉ DJ của phòng hoặc quản trị viên mới có thể duyệt hàng đợi');
+async function assertCanManageQueue(db: Db, room: RoomRow, actor: UserRow): Promise<void> {
+  if (!(await canModerateRoom(db, room, actor)) && !isAdmin(actor)) {
+    throw forbidden('Chỉ DJ, quản trị phòng hoặc quản trị viên mới có thể duyệt hàng đợi');
   }
 }
 
@@ -138,28 +138,30 @@ export async function approveQueueEntry(
 ): Promise<{ items: QueueEntryDto[]; seatIndex: number; userId: string }> {
   const { entry, room } = await loadEntry(db, entryId);
   assertRoomLive(room);
-  assertCanManageQueue(room, actor);
-  if (entry.status !== 'waiting') throw conflict('Lượt này không còn trong hàng đợi');
-  const freeSeat = await db.one<{ seat_index: number }>(
-    "SELECT seat_index FROM seats WHERE room_id = ? AND state = 'empty' AND COALESCE(seat_locked, 0) = 0 ORDER BY seat_index ASC LIMIT 1",
-    [room.id],
-  );
-  if (!freeSeat) throw conflict('Không còn ghế trống');
-  const seatIndex = Number(freeSeat.seat_index);
-  const now = nowMs();
-  await db.tx(async (tx) => {
-    await tx.run(
-      "UPDATE seats SET state = 'occupied', user_id = ?, mic_muted = 0, updated_at = ? WHERE room_id = ? AND seat_index = ?",
-      [entry.user_id, now, room.id, seatIndex],
+  await assertCanManageQueue(db, room, actor);
+  const seatIndex = await db.tx(async (tx) => {
+    const freshEntry = await tx.one<QueueRow>('SELECT * FROM room_queue WHERE id = ?', [entryId]);
+    if (!freshEntry || freshEntry.status !== 'waiting') throw conflict('Lượt này không còn trong hàng đợi');
+    const freeSeat = await tx.one<{ seat_index: number }>(
+      "SELECT seat_index FROM seats WHERE room_id = ? AND state = 'empty' AND COALESCE(seat_locked, 0) = 0 ORDER BY seat_index ASC LIMIT 1",
+      [room.id],
     );
+    if (!freeSeat) throw conflict('Không còn ghế trống');
+    const idx = Number(freeSeat.seat_index);
+    const now = nowMs();
+    await tx.run(
+      "UPDATE seats SET state = 'occupied', user_id = ?, mic_muted = 0, host_muted = 0, last_heartbeat_at = NULL, updated_at = ? WHERE room_id = ? AND seat_index = ?",
+      [entry.user_id, now, room.id, idx],
+    );
+    await tx.run('UPDATE rooms SET seat_version = COALESCE(seat_version, 1) + 1 WHERE id = ?', [room.id]);
     await tx.run("UPDATE room_queue SET status = 'approved', seat_index = ?, updated_at = ? WHERE id = ?", [
-      seatIndex,
+      idx,
       now,
       entry.id,
     ]);
-  });
-  const seats = await loadSeatDtos(db, room.id);
-  emitRoom(room.id, 'seat:update', { roomId: room.id, seats, reason: 'queue_approved', actorId: actor.id });
+    return idx;
+  }, { immediate: true });
+  await emitSeatUpdate(db, room.id, 'queue_approved', entry.user_id, null, seatIndex);
   const payload = { roomId: room.id, userId: entry.user_id, seatIndex };
   emitRoom(room.id, 'queue:approved', payload);
   emitUser(entry.user_id, 'queue:approved', payload);
@@ -183,7 +185,7 @@ export async function skipQueueEntry(
 ): Promise<{ items: QueueEntryDto[]; userId: string }> {
   const { entry, room } = await loadEntry(db, entryId);
   assertRoomLive(room);
-  assertCanManageQueue(room, actor);
+  await assertCanManageQueue(db, room, actor);
   if (entry.status !== 'waiting') throw conflict('Lượt này không còn trong hàng đợi');
   await db.run("UPDATE room_queue SET status = 'skipped', updated_at = ? WHERE id = ?", [nowMs(), entry.id]);
   const payload = { roomId: room.id, userId: entry.user_id };

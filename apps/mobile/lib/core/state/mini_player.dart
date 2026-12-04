@@ -94,6 +94,7 @@ class MiniPlayerState extends ChangeNotifier {
     Future<void>(() async {
       try {
         await leaving?.leaveRoom();
+        await leaving?.disposeSession();
       } catch (_) {
         // A dead room's leave call may 410 — that is success for our purposes.
       } finally {
@@ -130,13 +131,29 @@ class MiniPlayerState extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Detaches [session] from the mini-player bar without disposing it (used
+  /// when a room ends/kicks while the full room page is still showing its exit
+  /// dialog; the page disposes the controller on unmount).
+  void detach(LiveAudioSession session) {
+    if (!identical(_session, session)) return;
+    _session = null;
+    _expanded = false;
+    session.removeListener(_onSessionChanged);
+    notifyListeners();
+  }
+
   Future<void> leaveRoom() async {
     final s = _session;
     _session = null;
     _expanded = false;
     s?.removeListener(_onSessionChanged);
     notifyListeners();
-    await s?.leaveRoom();
+    if (s == null) return;
+    try {
+      await s.leaveRoom();
+    } finally {
+      await s.disposeSession();
+    }
   }
 
   void _onSessionChanged() => notifyListeners();

@@ -89,9 +89,9 @@ export async function getMe(db: Db, userId: string) {
 }
 
 export interface UpdateProfileInput {
-  displayName?: string;
-  username?: string;
-  bio?: string;
+  displayName?: string | null;
+  username?: string | null;
+  bio?: string | null;
   avatarUrl?: string | null;
   coverUrl?: string | null;
 }
@@ -101,13 +101,13 @@ export async function updateProfile(db: Db, userId: string, input: UpdateProfile
   const updates: string[] = [];
   const params: Array<string | number | null> = [];
 
-  if (input.displayName !== undefined) {
+  if (input.displayName !== undefined && input.displayName !== null) {
     const displayName = input.displayName.trim();
     if (displayName.length < 1 || displayName.length > 40) throw badRequest('Tên hiển thị phải từ 1-40 ký tự');
     updates.push('display_name = ?');
     params.push(displayName);
   }
-  if (input.username !== undefined) {
+  if (input.username !== undefined && input.username !== null) {
     const username = assertUsername(input.username);
     if (username !== row.username) {
       const taken = await db.one('SELECT id FROM users WHERE username = ? AND id <> ?', [username, userId]);
@@ -116,7 +116,7 @@ export async function updateProfile(db: Db, userId: string, input: UpdateProfile
       params.push(username);
     }
   }
-  if (input.bio !== undefined) {
+  if (input.bio !== undefined && input.bio !== null) {
     if (input.bio.length > 200) throw badRequest('Tiểu sử tối đa 200 ký tự');
     updates.push('bio = ?');
     params.push(input.bio);

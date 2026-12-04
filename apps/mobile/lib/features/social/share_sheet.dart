@@ -1,19 +1,24 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:provider/provider.dart';
 
 import '../../core/api/api_exception.dart';
 import '../../core/app_services.dart';
 import '../../core/models/models.dart';
+import '../../core/state/auth_state.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/widgets/common.dart';
+import '../chat/dm_api.dart';
+import '../chat/dm_models.dart';
 import '../common/motion.dart';
 import 'community_api.dart';
 
 /// The share sheet every post surface opens.
 ///
-/// Channels map 1:1 to the backend `channel` values (`link`, `dm`, `feed`,
-/// `story`) so the counter stays meaningful: only `link` increments
-/// `share_count`, while the rest are recorded as their own audit rows.
+/// Features real Instagram-style Share-to-DM (loads recent 1:1 conversations,
+/// lets the user filter and multi-select recipients, and calls
+/// `POST /api/v1/posts/:id/share {conversationIds}`) plus link copy and
+/// feed/story share channels.
 ///
 /// Returns the new share count when the user actually shared, `null` otherwise.
 Future<int?> showShareSheet(
@@ -39,12 +44,99 @@ class _ShareSheet extends StatefulWidget {
 }
 
 class _ShareSheetState extends State<_ShareSheet> {
+  final TextEditingController _filterCtrl = TextEditingController();
+  List<DmConversation> _conversations = const [];
+  final Set<String> _selectedIds = <String>{};
+  bool _loadingConvos = true;
   bool _busy = false;
+  String _query = '';
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) => _loadConversations());
+  }
+
+  @override
+  void dispose() {
+    _filterCtrl.dispose();
+    super.dispose();
+  }
 
   String get _url {
     final explicit = (widget.shareUrl ?? '').trim();
     if (explicit.isNotEmpty) return explicit;
     return 'https://dnkradio.app/post/${widget.post.id}';
+  }
+
+  Future<void> _loadConversations() async {
+    final myId = context.read<AuthState>().user?.id;
+    if (myId == null || myId.isEmpty) {
+      if (mounted) setState(() => _loadingConvos = false);
+      return;
+    }
+    try {
+      final all = await DmApi(context.api).conversations(myId: myId);
+      if (!mounted) return;
+      // Backend `/posts/:id/share` fans out into 1:1 direct conversations.
+      setState(() {
+        _conversations = all
+            .where((c) => !c.isGroup)
+            .toList(growable: false);
+        _loadingConvos = false;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _loadingConvos = false);
+    }
+  }
+
+  List<DmConversation> get _filteredConversations {
+    final needle = _query.trim().toLowerCase();
+    if (needle.isEmpty) return _conversations;
+    return _conversations.where((c) {
+      final hay = '${c.title} ${c.otherUser?.username ?? ''}'.toLowerCase();
+      return hay.contains(needle);
+    }).toList(growable: false);
+  }
+
+  void _toggleRecipient(String conversationId) {
+    Haptics.tap();
+    setState(() {
+      if (!_selectedIds.remove(conversationId)) {
+        _selectedIds.add(conversationId);
+      }
+    });
+  }
+
+  Future<void> _sendToSelectedDms() async {
+    if (_busy || _selectedIds.isEmpty) return;
+    setState(() => _busy = true);
+    try {
+      final ids = _selectedIds.toList(growable: false);
+      final json = await context.api.sharePostToConversations(
+        widget.post.id,
+        ids,
+      );
+      final shareCount = (json['shareCount'] as num?)?.toInt() ?? ids.length;
+      if (!mounted) return;
+      Haptics.impact();
+      showSnack(
+        context,
+        ids.length == 1
+            ? 'Đã gửi bài viết qua tin nhắn'
+            : 'Đã gửi bài viết tới ${ids.length} cuộc trò chuyện',
+      );
+      Navigator.of(context).pop(shareCount);
+    } on ApiException catch (error) {
+      if (!mounted) return;
+      setState(() => _busy = false);
+      showSnack(context, error.friendly, isError: true);
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _busy = false);
+      showSnack(context, 'Không gửi được bài viết, thử lại nhé.', isError: true);
+    }
   }
 
   Future<void> _share(String channel) async {
@@ -54,9 +146,9 @@ class _ShareSheetState extends State<_ShareSheet> {
       final result = await CommunityApi(
         context.api,
       ).share(widget.post.id, channel: channel);
-      // Always put the link on the clipboard: on every platform this is the
-      // one action that works without extra permissions.
-      await Clipboard.setData(ClipboardData(text: result.url.isEmpty ? _url : result.url));
+      await Clipboard.setData(
+        ClipboardData(text: result.url.isEmpty ? _url : result.url),
+      );
       if (!mounted) return;
       Haptics.impact();
       Navigator.of(context).pop(result.count);
@@ -83,10 +175,13 @@ class _ShareSheetState extends State<_ShareSheet> {
   Widget build(BuildContext context) {
     final post = widget.post;
     final excerpt = post.content.replaceAll(RegExp(r'\s+'), ' ').trim();
+    final filtered = _filteredConversations;
+    final bottomInset = MediaQuery.viewInsetsOf(context).bottom;
+
     return SafeArea(
       top: false,
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(18, 10, 18, 18),
+      child: SingleChildScrollView(
+        padding: EdgeInsets.fromLTRB(18, 10, 18, 18 + bottomInset),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -105,7 +200,7 @@ class _ShareSheetState extends State<_ShareSheet> {
             Row(
               children: [
                 const Icon(
-                  Icons.ios_share_rounded,
+                  Icons.send_rounded,
                   size: 17,
                   color: DnkColors.gold,
                 ),
@@ -138,7 +233,10 @@ class _ShareSheetState extends State<_ShareSheet> {
             if (excerpt.isNotEmpty) ...[
               const SizedBox(height: 10),
               Container(
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 9,
+                ),
                 decoration: BoxDecoration(
                   borderRadius: BorderRadius.circular(DnkRadius.sm),
                   color: DnkColors.surface2,
@@ -150,22 +248,182 @@ class _ShareSheetState extends State<_ShareSheet> {
                   overflow: TextOverflow.ellipsis,
                   style: const TextStyle(
                     fontSize: 12,
-                    height: 1.5,
+                    height: 1.45,
                     color: DnkColors.textSecondary,
                   ),
                 ),
               ),
             ],
-            const SizedBox(height: 18),
+            const SizedBox(height: 14),
+            // Real Share-to-DM recipient picker
+            TextField(
+              controller: _filterCtrl,
+              onChanged: (v) => setState(() => _query = v),
+              style: const TextStyle(
+                fontFamily: 'BeVietnamPro',
+                fontSize: 13,
+                color: DnkColors.textPrimary,
+              ),
+              decoration: InputDecoration(
+                hintText: 'Tìm cuộc trò chuyện để gửi…',
+                hintStyle: const TextStyle(
+                  fontSize: 12.5,
+                  color: DnkColors.textTertiary,
+                ),
+                prefixIcon: const Icon(
+                  Icons.search_rounded,
+                  size: 18,
+                  color: DnkColors.textTertiary,
+                ),
+                isDense: true,
+                filled: true,
+                fillColor: DnkColors.surface2,
+                contentPadding: const EdgeInsets.symmetric(vertical: 10),
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(DnkRadius.pill),
+                  borderSide: const BorderSide(color: DnkColors.borderSoft),
+                ),
+                enabledBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(DnkRadius.pill),
+                  borderSide: const BorderSide(color: DnkColors.borderSoft),
+                ),
+                focusedBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(DnkRadius.pill),
+                  borderSide: const BorderSide(color: DnkColors.gold),
+                ),
+              ),
+            ),
+            const SizedBox(height: 12),
+            if (_loadingConvos)
+              const Padding(
+                padding: EdgeInsets.symmetric(vertical: 16),
+                child: Center(
+                  child: SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      color: DnkColors.gold,
+                    ),
+                  ),
+                ),
+              )
+            else if (filtered.isEmpty)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 12),
+                child: Text(
+                  _conversations.isEmpty
+                      ? 'Chưa có cuộc trò chuyện 1:1 nào gần đây.'
+                      : 'Không tìm thấy người nhận khớp "$_query".',
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(
+                    fontFamily: 'BeVietnamPro',
+                    fontSize: 12,
+                    color: DnkColors.textTertiary,
+                  ),
+                ),
+              )
+            else
+              SizedBox(
+                height: 92,
+                child: ListView.separated(
+                  scrollDirection: Axis.horizontal,
+                  physics: const BouncingScrollPhysics(),
+                  itemCount: filtered.length,
+                  separatorBuilder: (_, _) => const SizedBox(width: 12),
+                  itemBuilder: (context, index) {
+                    final convo = filtered[index];
+                    final selected = _selectedIds.contains(convo.id);
+                    return GestureDetector(
+                      onTap: _busy ? null : () => _toggleRecipient(convo.id),
+                      behavior: HitTestBehavior.opaque,
+                      child: SizedBox(
+                        width: 68,
+                        child: Column(
+                          children: [
+                            Stack(
+                              clipBehavior: Clip.none,
+                              children: [
+                                Container(
+                                  padding: const EdgeInsets.all(2.5),
+                                  decoration: BoxDecoration(
+                                    shape: BoxShape.circle,
+                                    border: Border.all(
+                                      color: selected
+                                          ? DnkColors.goldBright
+                                          : DnkColors.borderSoft,
+                                      width: selected ? 2.2 : 1,
+                                    ),
+                                  ),
+                                  child: DnkAvatar(
+                                    imageUrl: context.api.absoluteUrl(
+                                      convo.avatarUrl,
+                                    ),
+                                    initials: convo.initials,
+                                    size: 50,
+                                  ),
+                                ),
+                                if (selected)
+                                  Positioned(
+                                    right: -1,
+                                    bottom: -1,
+                                    child: Container(
+                                      width: 20,
+                                      height: 20,
+                                      decoration: BoxDecoration(
+                                        shape: BoxShape.circle,
+                                        color: DnkColors.goldBright,
+                                        border: Border.all(
+                                          color: DnkColors.surface,
+                                          width: 2,
+                                        ),
+                                      ),
+                                      child: const Icon(
+                                        Icons.check_rounded,
+                                        size: 12,
+                                        color: DnkColors.textOnGold,
+                                      ),
+                                    ),
+                                  ),
+                              ],
+                            ),
+                            const SizedBox(height: 6),
+                            Text(
+                              convo.title,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              textAlign: TextAlign.center,
+                              style: TextStyle(
+                                fontFamily: 'BeVietnamPro',
+                                fontSize: 10.5,
+                                fontWeight: selected
+                                    ? FontWeight.w700
+                                    : FontWeight.w500,
+                                color: selected
+                                    ? DnkColors.goldBright
+                                    : DnkColors.textSecondary,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    );
+                  },
+                ),
+              ),
+            if (_selectedIds.isNotEmpty) ...[
+              const SizedBox(height: 10),
+              PrimaryButton(
+                label: 'Gửi (${_selectedIds.length})',
+                icon: Icons.send_rounded,
+                loading: _busy,
+                onPressed: _busy ? null : _sendToSelectedDms,
+              ),
+            ],
+            const SizedBox(height: 16),
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceEvenly,
               children: [
-                _ShareTarget(
-                  icon: Icons.chat_bubble_outline_rounded,
-                  label: 'Tin nhắn',
-                  tint: DnkColors.jade,
-                  onTap: _busy ? null : () => _share('dm'),
-                ),
                 _ShareTarget(
                   icon: Icons.link_rounded,
                   label: 'Sao chép',
@@ -234,19 +492,6 @@ class _ShareSheetState extends State<_ShareSheet> {
                 ],
               ),
             ),
-            if (_busy) ...[
-              const SizedBox(height: 14),
-              const Center(
-                child: SizedBox(
-                  width: 18,
-                  height: 18,
-                  child: CircularProgressIndicator(
-                    strokeWidth: 2,
-                    color: DnkColors.gold,
-                  ),
-                ),
-              ),
-            ],
           ],
         ),
       ),

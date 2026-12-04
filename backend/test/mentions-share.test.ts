@@ -12,7 +12,7 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { io as ioClient, type Socket } from 'socket.io-client';
-import { expectError, expectOk, startTestServer, uniqueEmail, type Session, type TestServer } from './helpers.ts';
+import { expectError, expectOk, startTestServer, tinyPngBase64, uniqueEmail, type Session, type TestServer } from './helpers.ts';
 
 let server: TestServer;
 let author: Session;
@@ -328,12 +328,20 @@ test('share with conversationIds delivers real DM messages that the peer can rea
   );
   const conversationId = String(conversation.conversation.id);
 
+  const uploaded = expectOk<{ url: string }>(
+    await server.api('POST', '/api/v1/media', {
+      token: author.accessToken,
+      body: { dataBase64: tinyPngBase64(), mimeType: 'image/png', purpose: 'post' },
+    }),
+    'upload post cover',
+  );
+
   const shareable = expectOk(
     await server.api<any>('POST', '/api/v1/posts', {
       token: author.accessToken,
       body: {
         content: 'Bài hát hay nhất đêm nay, nghe cùng mình nhé!',
-        imageUrls: ['https://cdn.dnk.test/posts/cover.png'],
+        imageUrls: [uploaded.url],
       },
     }),
     'post with image',
@@ -353,7 +361,7 @@ test('share with conversationIds delivers real DM messages that the peer can rea
   assert.equal(message.conversationId, conversationId);
   assert.equal(message.senderId, author.user.id);
   assert.equal(message.forwardedFromId, shareable.id, 'forwardedFromId carries the post id');
-  assert.equal(message.mediaUrl, 'https://cdn.dnk.test/posts/cover.png', 'first post image is attached');
+  assert.equal(message.mediaUrl, uploaded.url, 'first post image is attached');
   assert.ok(message.text.includes(shared.shareUrl), `share text must include the url: ${message.text}`);
   assert.ok(message.text.includes('Bài hát hay nhất đêm nay'), 'share text carries the caption');
   assert.equal(shared.shareCount, 1, 'shareCount still +1 per call, not +number of targets');

@@ -6,6 +6,7 @@ import '../api/api_client.dart';
 import '../api/api_exception.dart';
 import '../api/socket_client.dart';
 import '../models/models.dart';
+import '../services/realtime_notification_service.dart';
 import 'notification_mapper.dart';
 
 /// Session-wide, realtime notification inbox.
@@ -183,7 +184,7 @@ class NotificationsState extends ChangeNotifier with WidgetsBindingObserver {
     }
   }
 
-  /// Marks everything read; throws [ApiException] so the screen can surface it.
+  /// Marks everything read; throws on failure so the screen can surface it.
   Future<void> markAllRead() async {
     if (_disposed || _marking) return;
     _marking = true;
@@ -193,7 +194,8 @@ class NotificationsState extends ChangeNotifier with WidgetsBindingObserver {
     notifyListeners();
     try {
       await api.markNotificationsRead(all: true);
-    } on ApiException {
+      RealtimeNotificationService.instance.clearUnreadNotifications();
+    } catch (_) {
       if (!_disposed) {
         _items = previous;
         _unread = _items.where((item) => !item.read).length;

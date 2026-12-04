@@ -9,7 +9,9 @@ import 'package:permission_handler/permission_handler.dart';
 import 'package:provider/provider.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 
-import '../../core/app_services.dart';import '../../core/models/models.dart';
+import '../../core/api/api_exception.dart';
+import '../../core/app_services.dart';
+import '../../core/models/models.dart';
 import '../../core/platform/live_pip.dart';
 import '../../core/router/routes.dart';
 import '../../core/state/app_settings.dart';
@@ -23,6 +25,7 @@ import '../../core/widgets/premium_motion.dart';
 import '../../features/gift/gift_exports.dart';
 import '../chat/dm_entry.dart';
 import '../chat/dm_recorder.dart';
+import '../social/decree147_gate.dart';
 import '../../services/audio/live_audio_engine.dart' show AudioEngineState;
 import '../../services/audio/media_engine_adapter.dart'
     show MicInputSelectorSheet;
@@ -46,6 +49,7 @@ import 'widgets/quick_action_bar.dart';
 import 'widgets/quick_profile_sheet.dart';
 import 'widgets/room_history_sheet.dart';
 import 'widgets/room_more_menu.dart';
+import 'widgets/room_share_sheet.dart';
 import 'widgets/live_atmosphere.dart';
 import 'widgets/room_themes.dart';
 import 'widgets/schedule_sheet.dart';
@@ -104,6 +108,11 @@ class _LiveRoomViewState extends State<_LiveRoomView> {
   /// a synced room setting (a listener sees their own default).
   RoomTheme _roomTheme = RoomTheme.moonPalace;
   StreamSubscription<ScheduledRoom>? _scheduleReminderSub;
+  StreamSubscription<ApiException>? _decree147Sub;
+  bool _decree147SheetOpen = false;
+  bool? _djFollowing;
+  String? _djFollowTrackedId;
+  bool _djFollowBusy = false;
   VoiceRecorder? _voiceRecorder;
   Timer? _recordTimer;
   int _recordSeconds = 0;
@@ -159,14 +168,15 @@ class _LiveRoomViewState extends State<_LiveRoomView> {
         // Re-opening from the mini-player: reuse the live session (audio keeps
         // playing, no re-join, no gap).
         controller = existing;
-        controller.setRouteOpen(true);
       } else {
         controller = await LiveRoomController.open(context, widget.args);
       }
       if (!mounted) return;
       _controller = controller;
+      controller.attachPage();
       controller.addListener(_onControllerChanged);
       _endedHandled = controller.isEnded;
+      _syncDjFollowState(controller.room?.dj);
       setState(() => _booting = false);
       _watchMusic(controller);
       // Decode the gift sound assets before the first gift can arrive.
@@ -178,6 +188,17 @@ class _LiveRoomViewState extends State<_LiveRoomView> {
       _scheduleReminderSub?.cancel();
       _scheduleReminderSub = controller.scheduleReminders.listen((schedule) {
         if (mounted) unawaited(showScheduleReminder(context, schedule));
+      });
+      // Decree 147 phone-OTP gate triggered by chat / seat / image / gift errors.
+      _decree147Sub?.cancel();
+      _decree147Sub = controller.decree147Required.listen((err) {
+        if (!mounted || _decree147SheetOpen) return;
+        _decree147SheetOpen = true;
+        unawaited(
+          handleDecree147Error(context, err).whenComplete(() {
+            _decree147SheetOpen = false;
+          }),
+        );
       });
       _maybeShowInvite();
       _maybeShowPermissionSheet();
@@ -206,6 +227,36 @@ class _LiveRoomViewState extends State<_LiveRoomView> {
     await showMusicSheet(context, controller: controller);
   }
 
+  void _syncDjFollowState(User? dj) {
+    if (dj == null || dj.id.isEmpty) return;
+    if (_djFollowTrackedId != dj.id) {
+      _djFollowTrackedId = dj.id;
+      _djFollowing = dj.isFollowing;
+    }
+  }
+
+  Future<void> _toggleFollowDj(User dj) async {
+    if (_djFollowBusy) return;
+    final currentlyFollowing = _djFollowing ?? dj.isFollowing;
+    setState(() => _djFollowBusy = true);
+    Haptics.tap();
+    try {
+      final nowFollowing = currentlyFollowing
+          ? !(await context.api.unfollow(dj.id))
+          : await context.api.follow(dj.id);
+      if (!mounted) return;
+      setState(() {
+        _djFollowing = currentlyFollowing ? !nowFollowing : nowFollowing;
+      });
+    } on ApiException catch (e) {
+      if (mounted) showSnack(context, e.friendly, isError: true);
+    } catch (_) {
+      if (mounted) showSnack(context, 'Không cập nhật được theo dõi.', isError: true);
+    } finally {
+      if (mounted) setState(() => _djFollowBusy = false);
+    }
+  }
+
   @override
   void dispose() {
     // Never leave auto-PiP armed after the room closes: the next home swipe from
@@ -213,6 +264,7 @@ class _LiveRoomViewState extends State<_LiveRoomView> {
     unawaited(LivePip.instance.arm(enabled: false));
     unawaited(_disableWakelock());
     unawaited(_scheduleReminderSub?.cancel());
+    unawaited(_decree147Sub?.cancel());
     _recordTimer?.cancel();
     if (_recording) unawaited(_voiceRecorder?.cancel() ?? Future<void>.value());
     _chatController.dispose();
@@ -220,9 +272,9 @@ class _LiveRoomViewState extends State<_LiveRoomView> {
     unawaited(_musicSub?.cancel());
     _musicSub = null;
     final controller = _controller;
-    if (controller != null) {
+    if (controller != null && !controller.isClosed) {
       controller.removeListener(_onControllerChanged);
-      if (!controller.isEnded && !controller.isClosed) controller.setRouteOpen(false);
+      controller.detachPage();
     }
     super.dispose();
   }
@@ -230,6 +282,7 @@ class _LiveRoomViewState extends State<_LiveRoomView> {
   void _onControllerChanged() {
     final controller = _controller;
     if (controller == null) return;
+    _syncDjFollowState(controller.room?.dj);
     if (controller.isEnded && !_endedHandled) {
       _endedHandled = true;
       WidgetsBinding.instance.addPostFrameCallback((_) => _handleEnded(controller));
@@ -248,11 +301,16 @@ class _LiveRoomViewState extends State<_LiveRoomView> {
       await _exitToShell();
       return;
     }
-    final title = controller.endedByAdmin ? 'Live đã bị dừng' : 'Live đã kết thúc';
+    final kicked = controller.wasKicked;
+    final title = kicked
+        ? 'Bạn đã bị mời ra khỏi phòng'
+        : (controller.endedByAdmin ? 'Live đã bị dừng' : 'Live đã kết thúc');
     final message = controller.endMessage ??
-        (controller.endedByAdmin
-            ? 'Ban quản trị đã dừng phòng Live này.'
-            : 'DJ đã kết thúc phòng Live. Hẹn gặp bạn ở phòng tiếp theo!');
+        (kicked
+            ? 'Bạn đã bị mời ra khỏi phòng Live này.'
+            : (controller.endedByAdmin
+                ? 'Ban quản trị đã dừng phòng Live này.'
+                : 'DJ đã kết thúc phòng Live. Hẹn gặp bạn ở phòng tiếp theo!'));
     await showDialog<void>(
       context: context,
       barrierDismissible: false,
@@ -263,8 +321,10 @@ class _LiveRoomViewState extends State<_LiveRoomView> {
           side: const BorderSide(color: DnkColors.border),
         ),
         icon: Icon(
-          controller.endedByAdmin ? Icons.gavel_rounded : Icons.logout_rounded,
-          color: controller.endedByAdmin ? DnkColors.danger : DnkColors.gold,
+          kicked
+              ? (controller.kickedBanned ? Icons.block_rounded : Icons.person_off_rounded)
+              : (controller.endedByAdmin ? Icons.gavel_rounded : Icons.logout_rounded),
+          color: (kicked || controller.endedByAdmin) ? DnkColors.danger : DnkColors.gold,
           size: 30,
         ),
         title: Text(title),
@@ -278,18 +338,20 @@ class _LiveRoomViewState extends State<_LiveRoomView> {
       ),
     );
     if (!mounted) return;
-    // LIVE-PRO: show the real ended-room recap (title, DJ, duration, peak,
-    // likes, diamonds) when the record is available — never fabricated.
-    try {
-      for (var i = 0; i < 6 && controller.lastRecap == null; i++) {
-        await Future<void>.delayed(const Duration(milliseconds: 300));
-        if (!mounted) return;
+    if (!kicked) {
+      // LIVE-PRO: show the real ended-room recap (title, DJ, duration, peak,
+      // likes, diamonds) when the record is available — never fabricated.
+      try {
+        for (var i = 0; i < 6 && controller.lastRecap == null; i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 300));
+          if (!mounted) return;
+        }
+        if (mounted && controller.lastRecap != null) {
+          await showRoomRecapSheet(context, controller: controller);
+        }
+      } catch (e) {
+        debugPrint('LiveRoomPage recap failed: $e');
       }
-      if (mounted && controller.lastRecap != null) {
-        await showRoomRecapSheet(context, controller: controller);
-      }
-    } catch (e) {
-      debugPrint('LiveRoomPage recap failed: $e');
     }
     if (!mounted) return;
     await _leaveSession(controller);
@@ -436,7 +498,7 @@ class _LiveRoomViewState extends State<_LiveRoomView> {
 
   void _maybeShowSeatSheet() {
     final controller = _controller;
-    if (controller == null || !controller.isDj || _seatSheetOpen) return;
+    if (controller == null || !controller.canModerate || _seatSheetOpen) return;
     if (controller.pendingSeatRequests.isEmpty) return;
     _seatSheetOpen = true;
     WidgetsBinding.instance.addPostFrameCallback((_) async {
@@ -456,12 +518,12 @@ class _LiveRoomViewState extends State<_LiveRoomView> {
         user: user,
         controller: controller,
         seatIndex: seat.index,
-        canModerate: controller.isDj,
+        canModerate: controller.canModerateTarget(user.id),
       );
       return;
     }
     if (seat.isRequested) {
-      if (controller.isDj) {
+      if (controller.canModerate) {
         showSeatRequestsSheet(context, controller: controller);
       } else {
         showSnack(context, 'Yêu cầu lên ghế của bạn đang chờ DJ duyệt.');
@@ -470,7 +532,7 @@ class _LiveRoomViewState extends State<_LiveRoomView> {
     }
     // Locked seat.
     if (seat.isLocked) {
-      if (controller.isDj) {
+      if (controller.canModerate) {
         _onSeatLongPress(seat);
       } else {
         showSnack(context, 'Ghế #${seat.index + 1} đang được DJ tạm khoá.');
@@ -522,7 +584,7 @@ class _LiveRoomViewState extends State<_LiveRoomView> {
     final controller = _controller!;
     final user = seat.user;
     if (user == null) {
-      if (!controller.isDj) return;
+      if (!controller.canModerate) return;
       DnkBottomSheet.actions(
         context,
         title: 'Quản lý ghế #${seat.index + 1}',
@@ -543,6 +605,7 @@ class _LiveRoomViewState extends State<_LiveRoomView> {
       return;
     }
     final mine = user.id == controller.myId;
+    final canModThis = controller.canModerateTarget(user.id);
     final actions = <SheetAction>[
       SheetAction(
         label: 'Xem hồ sơ',
@@ -552,7 +615,7 @@ class _LiveRoomViewState extends State<_LiveRoomView> {
           user: user,
           controller: controller,
           seatIndex: seat.index,
-          canModerate: controller.isDj,
+          canModerate: canModThis,
         ),
       ),
       if (!mine)
@@ -561,15 +624,13 @@ class _LiveRoomViewState extends State<_LiveRoomView> {
           icon: Icons.chat_bubble_outline_rounded,
           onTap: () => openDmWithUser(context, userId: user.id, displayName: user.displayName),
         ),
-      if (controller.isDj && seat.isOccupied) ...[
+      if (canModThis && seat.isOccupied) ...[
         SheetAction(
           label: seat.hostMuted
               ? 'Mở khoá micro khách (Host Unmute)'
               : 'Tạm tắt micro khách (Host Mute)',
           icon: seat.hostMuted ? Icons.mic_rounded : Icons.voice_over_off_rounded,
-          onTap: () => user.id == controller.myId
-              ? controller.toggleSeatMic(seat.index, !seat.micMuted)
-              : controller.toggleSeatHostMute(seat.index, !seat.hostMuted),
+          onTap: () => controller.toggleSeatHostMute(seat.index, !seat.hostMuted),
         ),
         SheetAction(
           label: 'Mời xuống ghế',
@@ -1219,7 +1280,7 @@ class _LiveRoomViewState extends State<_LiveRoomView> {
                   QuickAction(
                     icon: Icons.ios_share_rounded,
                     label: 'Chia sẻ phòng',
-                    onPressed: () => showRoomMoreMenu(context, controller: controller),
+                    onPressed: () => showRoomShareSheet(context, controller: controller),
                   ),
                   QuickAction(
                     icon: Icons.music_note_rounded,
@@ -1229,7 +1290,7 @@ class _LiveRoomViewState extends State<_LiveRoomView> {
                   QuickAction(
                     icon: Icons.queue_music_rounded,
                     label: 'Hàng chờ mic',
-                    badge: controller.isDj ? controller.queueWaitingCount : controller.myQueuePosition,
+                    badge: controller.canModerate ? controller.queueWaitingCount : controller.myQueuePosition,
                     onPressed: () => showMicQueueSheet(context, controller: controller),
                   ),
                   if (controller.isDj)
@@ -1455,9 +1516,13 @@ class _LiveRoomViewState extends State<_LiveRoomView> {
                         ),
                       ),
                     ),
-                    if (dj?.isAdmin == true) ...[
-                      const SizedBox(width: 5),
-                      RoleBadge(role: dj!.role, fontSize: 7.5),
+                    if (dj != null && !controller.isDj && dj.id != controller.myId) ...[
+                      const SizedBox(width: 6),
+                      _HeaderFollowPill(
+                        following: _djFollowing ?? dj.isFollowing,
+                        busy: _djFollowBusy,
+                        onTap: () => _toggleFollowDj(dj),
+                      ),
                     ],
                   ],
                 ),
@@ -1468,7 +1533,7 @@ class _LiveRoomViewState extends State<_LiveRoomView> {
                       child: Text(
                         (controller.room?.topic ?? '').trim().isEmpty
                             ? controller.title
-                            : '${controller.title} · ${controller.room!.topic}',
+                            : '${controller.title} · ${LiveCategories.labelOf(controller.room!.topic)}',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: const TextStyle(
@@ -1498,7 +1563,7 @@ class _LiveRoomViewState extends State<_LiveRoomView> {
                           context,
                           user: user,
                           controller: controller,
-                          canModerate: controller.isDj,
+                          canModerate: controller.canModerateTarget(user.id),
                         ),
                       ),
                     ),
@@ -1599,10 +1664,6 @@ class _LiveRoomViewState extends State<_LiveRoomView> {
                   color: DnkColors.textPrimary,
                 ),
               ),
-              if (dj?.isAdmin == true) ...[
-                const SizedBox(width: 6),
-                RoleBadge(role: dj!.role, fontSize: 8.5),
-              ],
             ],
           ),
           const SizedBox(height: 6),
@@ -1754,7 +1815,7 @@ class _LiveRoomViewState extends State<_LiveRoomView> {
             ),
           ],
           const SizedBox(height: 14),
-          if (controller.isDj && controller.queueWaitingCount > 0) ...[
+          if (controller.canModerate && controller.queueWaitingCount > 0) ...[
             GestureDetector(
               onTap: () => showMicQueueSheet(context, controller: controller),
               behavior: HitTestBehavior.opaque,
@@ -1772,7 +1833,7 @@ class _LiveRoomViewState extends State<_LiveRoomView> {
               ),
             ),
             const SizedBox(height: 8),
-          ] else if (!controller.isDj && controller.isInQueue) ...[
+          ] else if (!controller.canModerate && controller.isInQueue) ...[
             GestureDetector(
               onTap: () => showMicQueueSheet(context, controller: controller),
               behavior: HitTestBehavior.opaque,
@@ -1829,7 +1890,7 @@ class _LiveRoomViewState extends State<_LiveRoomView> {
           context,
           user: user,
           controller: controller,
-          canModerate: controller.isDj,
+          canModerate: controller.canModerateTarget(user.id),
         ),
         onLongPressUser: (user) => openDmWithUser(context, userId: user.id, displayName: user.displayName),
       ),
@@ -2327,6 +2388,51 @@ class _LiveRoomViewState extends State<_LiveRoomView> {
             style: const TextStyle(fontSize: 10.5, color: DnkColors.textTertiary),
           ),
         ],
+      ),
+    );
+  }
+}
+
+/// Compact Spoon/Hakuna-style follow pill next to the DJ name in the room header.
+class _HeaderFollowPill extends StatelessWidget {
+  const _HeaderFollowPill({
+    required this.following,
+    required this.busy,
+    required this.onTap,
+  });
+
+  final bool following;
+  final bool busy;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      onTap: busy ? null : onTap,
+      behavior: HitTestBehavior.opaque,
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 160),
+        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+        decoration: BoxDecoration(
+          gradient: following ? null : DnkColors.goldGradient,
+          color: following ? DnkColors.ink.withValues(alpha: 0.5) : null,
+          borderRadius: BorderRadius.circular(DnkRadius.pill),
+          border: Border.all(
+            color: following
+                ? DnkColors.gold.withValues(alpha: 0.45)
+                : Colors.transparent,
+          ),
+        ),
+        child: Text(
+          following ? 'Đang theo dõi' : '+ Theo dõi',
+          style: TextStyle(
+            fontFamily: 'BeVietnamPro',
+            fontSize: 9.5,
+            fontWeight: FontWeight.w700,
+            color: following ? DnkColors.goldBright : DnkColors.textOnGold,
+            height: 1.1,
+          ),
+        ),
       ),
     );
   }

@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:google_sign_in/google_sign_in.dart';
 
+import '../../features/settings/account_api.dart';
 import '../api/api_client.dart';
 import '../api/api_exception.dart';
 import '../api/socket_client.dart';
@@ -12,6 +13,10 @@ import '../config/app_config.dart';
 import '../models/models.dart';
 import '../storage/local_store.dart';
 import 'app_settings.dart';
+import 'live_presence_state.dart';
+
+export '../../features/settings/account_api.dart'
+    show Pending2faChallenge, TwoFactorRequiredException;
 
 /// The current session: identity, tokens, realtime connection and auth flows.
 ///
@@ -25,24 +30,29 @@ class AuthState extends ChangeNotifier {
     required this.settings,
   }) {
     api.onAuthLost = _onAuthLost;
+    _socketSubs.add(socket.onMap('vip:update').listen(_onVipUpdate));
+    _socketSubs.add(socket.onMap('vip:upgraded').listen(_onVipUpgraded));
   }
 
   final ApiClient api;
   final SocketClient socket;
   final LocalStore store;
   final AppSettings settings;
+  final List<StreamSubscription<Map<String, dynamic>>> _socketSubs = [];
 
   /// Runs before the session is torn down — lets the app stop a live audio
   /// session (WebRTC + foreground service) before the token/socket disappears.
   Future<void> Function()? onBeforeLogout;
 
   User? _user;
+  Pending2faChallenge? _pending2fa;
   bool _initialized = false;
   bool _busy = false;
   String? _error;
   bool _bootstrappedFromCache = false;
 
   User? get user => _user;
+  Pending2faChallenge? get pending2fa => _pending2fa;
   bool get initialized => _initialized;
   bool get busy => _busy;
   String? get error => _error;
@@ -50,6 +60,12 @@ class AuthState extends ChangeNotifier {
   bool get isAdmin => _user?.isAdmin ?? false;
   bool get isSuperAdmin => _user?.isSuperAdmin ?? false;
   bool get ghostMode => _user?.ghostMode ?? false;
+
+  void clearPending2fa() {
+    if (_pending2fa == null) return;
+    _pending2fa = null;
+    notifyListeners();
+  }
 
   String get platformName {
     if (kIsWeb) return 'web';
@@ -230,6 +246,10 @@ class AuthState extends ChangeNotifier {
   }
 
   /// Email or username + password sign-in.
+  ///
+  /// When the account has email-OTP 2FA enabled, stores [pending2fa] without
+  /// applying an empty session and throws [TwoFactorRequiredException] so the
+  /// login screen can transition to the 6-digit OTP step.
   Future<void> loginWithPassword({
     required String identifier,
     required String password,
@@ -239,6 +259,61 @@ class AuthState extends ChangeNotifier {
         identifier: identifier.trim(),
         password: password,
       );
+      if (res.requires2fa) {
+        final challengeId = (res.challengeId ?? '').trim();
+        if (challengeId.isEmpty) {
+          throw ApiException(
+            code: 'OTP_INVALID',
+            message: 'Không nhận được phiên xác thực 2FA. Vui lòng thử lại.',
+          );
+        }
+        final challenge = Pending2faChallenge(
+          challengeId: challengeId,
+          maskedEmail: (res.maskedEmail ?? '').trim().isNotEmpty
+              ? res.maskedEmail!.trim()
+              : 'email đã đăng ký',
+          expiresInSec: res.expiresInSec ?? 300,
+          devCode: res.devCode,
+        );
+        _pending2fa = challenge;
+        notifyListeners();
+        throw TwoFactorRequiredException(challenge);
+      }
+      if (res.accessToken.isEmpty) {
+        throw ApiException(
+          code: 'INVALID_SESSION',
+          message: 'Phiên đăng nhập không hợp lệ. Vui lòng thử lại.',
+        );
+      }
+      _pending2fa = null;
+      await _applyAuth(res);
+    });
+  }
+
+  /// Completes step 2 of a 2FA password login (`POST /api/v1/auth/2fa/verify`).
+  Future<void> verifyTwoFactor({
+    required String code,
+    String? challengeId,
+  }) async {
+    await _run(() async {
+      final cid = (challengeId ?? _pending2fa?.challengeId ?? '').trim();
+      if (cid.isEmpty) {
+        throw ApiException(
+          code: 'OTP_INVALID',
+          message: 'Phiên xác thực 2FA đã hết hạn. Vui lòng đăng nhập lại.',
+        );
+      }
+      final res = await api.verifyTwoFactorLogin(
+        challengeId: cid,
+        code: code.trim(),
+      );
+      if (res.accessToken.isEmpty) {
+        throw ApiException(
+          code: 'INVALID_SESSION',
+          message: 'Phiên đăng nhập không hợp lệ. Vui lòng thử lại.',
+        );
+      }
+      _pending2fa = null;
       await _applyAuth(res);
     });
   }
@@ -305,11 +380,39 @@ class AuthState extends ChangeNotifier {
       // ignore
     } finally {
       await _googleSignOut();
+      LivePresence.instance.reset();
       _user = null;
+      _pending2fa = null;
       _busy = false;
       _initialized = true;
       notifyListeners();
     }
+  }
+
+  /// Tears down local session state cleanly after `DELETE /api/v1/me/delete`
+  /// without calling `/auth/logout` on an already-deleted account.
+  Future<void> completeAccountDeleted() async {
+    _busy = true;
+    notifyListeners();
+    try {
+      await onBeforeLogout?.call();
+    } catch (_) {
+      // never block sign-out on audio teardown
+    }
+    try {
+      await socket.disposeAsync();
+    } catch (_) {
+      // ignore
+    }
+    api.clearSession();
+    await store.clearSession();
+    await _googleSignOut();
+    LivePresence.instance.reset();
+    _user = null;
+    _pending2fa = null;
+    _busy = false;
+    _initialized = true;
+    notifyListeners();
   }
 
   /// Drops the Google account from the plugin's cache.
@@ -342,7 +445,9 @@ class AuthState extends ChangeNotifier {
     api.clearSession();
     await store.clearSession();
     await _googleSignOut();
+    LivePresence.instance.reset();
     _user = null;
+    _pending2fa = null;
     notifyListeners();
     AppNav.root('/login');
   }
@@ -414,6 +519,8 @@ class AuthState extends ChangeNotifier {
     'isBanned': u.isBanned,
     'level': u.level,
     'xp': u.xp,
+    'vipTier': u.vipTier,
+    'vipPoints': u.vipPoints,
     'followerCount': u.followerCount,
     'followingCount': u.followingCount,
     'isFollowing': u.isFollowing,
@@ -422,9 +529,67 @@ class AuthState extends ChangeNotifier {
     'createdAt': u.createdAt?.toIso8601String(),
   };
 
+  void _onVipUpdate(Map<String, dynamic> payload) =>
+      handleVipSocketEvent(payload, requireMatchingUserId: false);
+
+  void _onVipUpgraded(Map<String, dynamic> payload) =>
+      handleVipSocketEvent(payload, requireMatchingUserId: true);
+
+  /// Applies a live `vip:update` or `vip:upgraded` socket frame to the signed-in
+  /// user so VIP badges and tier progress refresh immediately without restart.
+  void handleVipSocketEvent(
+    Map<String, dynamic> payload, {
+    bool requireMatchingUserId = false,
+  }) {
+    final current = _user;
+    if (current == null) return;
+    final rawUserId = payload['userId'];
+    final eventUserId = rawUserId is String ? rawUserId.trim() : '';
+    if (requireMatchingUserId && eventUserId != current.id) return;
+    if (eventUserId.isNotEmpty && eventUserId != current.id) return;
+
+    final profile = payload['profile'] is Map
+        ? payload['profile'] as Map
+        : null;
+    final profileTier = profile?['tier'] is Map
+        ? profile!['tier'] as Map
+        : null;
+
+    final nextTier =
+        _intOf(payload['tier']) ??
+        _intOf(payload['vipTier']) ??
+        _intOf(profileTier?['level']);
+    final nextPoints =
+        _intOf(payload['points']) ??
+        _intOf(payload['vipPoints']) ??
+        _intOf(profile?['points']);
+
+    if (nextTier == null && nextPoints == null) return;
+    final resolvedTier = nextTier ?? current.vipTier;
+    final resolvedPoints = nextPoints ?? current.vipPoints;
+    if (resolvedTier == current.vipTier && resolvedPoints == current.vipPoints) {
+      return;
+    }
+
+    _user = current.copyWith(vipTier: resolvedTier, vipPoints: resolvedPoints);
+    unawaited(store.saveUserJson(jsonEncode(_userToJson(_user!))));
+    notifyListeners();
+  }
+
+  static int? _intOf(dynamic value) {
+    if (value is int) return value;
+    if (value is num) return value.toInt();
+    if (value is String) return int.tryParse(value);
+    return null;
+  }
+
   @override
   void dispose() {
     api.onAuthLost = null;
+    for (final sub in _socketSubs) {
+      unawaited(sub.cancel());
+    }
+    _socketSubs.clear();
     super.dispose();
   }
 }

@@ -4,7 +4,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
-import '../../core/api/api_client.dart';
 import '../../core/api/api_exception.dart';
 import '../../core/app_services.dart';
 import '../../core/models/models.dart';
@@ -18,7 +17,9 @@ import '../../core/widgets/common.dart';
 import '../../core/widgets/skeletons.dart';
 import '../chat/dm_entry.dart';
 import '../chat/dm_inbox_state.dart';
+import '../social/ig_api.dart';
 import '../social/ig_collection_page.dart';
+import '../social/ig_events.dart';
 import '../social/ig_routes.dart';
 import '../../core/widgets/premium_motion.dart';
 import '../common/dnk_ui.dart';
@@ -51,8 +52,10 @@ class ProfilePage extends StatefulWidget {
   State<ProfilePage> createState() => _ProfilePageState();
 }
 
-class _ProfilePageState extends State<ProfilePage> {
+class _ProfilePageState extends State<ProfilePage>
+    with SingleTickerProviderStateMixin {
   final ScrollController _scroll = ScrollController();
+  late final TabController _tabs = TabController(length: 3, vsync: this);
   DmInboxState? _dm;
 
   User? _user;
@@ -67,11 +70,24 @@ class _ProfilePageState extends State<ProfilePage> {
   bool _loadingMore = false;
   Object? _error;
 
+  // Tab 1: Tagged posts ("Được gắn thẻ")
+  List<Post> _taggedPosts = const [];
+  bool _taggedLoaded = false;
+  bool _loadingTagged = false;
+
+  // Tab 2: Saved posts ("Đã lưu" — own profile only)
+  List<Post> _savedPosts = const [];
+  bool _savedLoaded = false;
+  bool _loadingSaved = false;
+  int _seenSavesRev = IgEvents.instance.savesRevision;
+
   @override
   void initState() {
     super.initState();
     _scroll.addListener(_onScroll);
+    _tabs.addListener(_onTabChanged);
     SocialEvents.instance.addListener(_onSocialChanged);
+    IgEvents.instance.addListener(_onIgEvents);
     _dm = DmInboxState.ensure(
       api: context.api,
       socket: context.sock,
@@ -80,6 +96,24 @@ class _ProfilePageState extends State<ProfilePage> {
     _dm!.addListener(_onDmChanged);
     WidgetsBinding.instance.addPostFrameCallback((_) => _load());
     unawaited(_loadStreak());
+  }
+
+  void _onTabChanged() {
+    if (!mounted) return;
+    setState(() {});
+    if (_tabs.index == 1 && !_taggedLoaded && !_loadingTagged) {
+      unawaited(_loadTagged());
+    } else if (_tabs.index == 2 && !_savedLoaded && !_loadingSaved) {
+      unawaited(_loadSaved());
+    }
+  }
+
+  void _onIgEvents() {
+    if (!mounted) return;
+    if (IgEvents.instance.savesRevision != _seenSavesRev) {
+      _seenSavesRev = IgEvents.instance.savesRevision;
+      if (_savedLoaded) unawaited(_loadSaved(silent: true));
+    }
   }
 
   void _onDmChanged() {
@@ -100,6 +134,10 @@ class _ProfilePageState extends State<ProfilePage> {
   @override
   void dispose() {
     SocialEvents.instance.removeListener(_onSocialChanged);
+    IgEvents.instance.removeListener(_onIgEvents);
+    _tabs
+      ..removeListener(_onTabChanged)
+      ..dispose();
     _dm?.removeListener(_onDmChanged);
     _scroll
       ..removeListener(_onScroll)
@@ -110,8 +148,51 @@ class _ProfilePageState extends State<ProfilePage> {
   void _onScroll() {
     if (!_scroll.hasClients) return;
     final pos = _scroll.position;
-    if (pos.pixels > pos.maxScrollExtent - 420 && !_loadingMore && _hasMore) {
+    if (_tabs.index == 0 &&
+        pos.pixels > pos.maxScrollExtent - 420 &&
+        !_loadingMore &&
+        _hasMore) {
       _loadMorePosts();
+    }
+  }
+
+  Future<void> _loadTagged({bool silent = false}) async {
+    final uid = _user?.id ?? context.read<AuthState>().user?.id;
+    if (uid == null || uid.isEmpty) return;
+    if (!silent) setState(() => _loadingTagged = true);
+    try {
+      final page = await IgApi(context.api).taggedPosts(uid, limit: 24);
+      if (!mounted) return;
+      setState(() {
+        _taggedPosts = page.items;
+        _taggedLoaded = true;
+        _loadingTagged = false;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _taggedLoaded = true;
+        _loadingTagged = false;
+      });
+    }
+  }
+
+  Future<void> _loadSaved({bool silent = false}) async {
+    if (!silent) setState(() => _loadingSaved = true);
+    try {
+      final page = await IgApi(context.api).savedPosts(limit: 24);
+      if (!mounted) return;
+      setState(() {
+        _savedPosts = page.items;
+        _savedLoaded = true;
+        _loadingSaved = false;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _savedLoaded = true;
+        _loadingSaved = false;
+      });
     }
   }
 
@@ -125,13 +206,11 @@ class _ProfilePageState extends State<ProfilePage> {
       });
     }
     try {
-      final results = await Future.wait<dynamic>([
+      final (view, page) = await (
         context.api.userProfile(authUser.id),
         context.api.userPosts(authUser.id, limit: 24),
-      ]);
+      ).wait;
       if (!mounted) return;
-      final view = results[0] as UserProfileView;
-      final page = results[1] as Paged<Post>;
       setState(() {
         _user = view.user;
         _postsCount = view.postsCount;
@@ -387,62 +466,9 @@ class _ProfilePageState extends State<ProfilePage> {
                       avatarUrlBuilder: context.api.absoluteUrl,                    ),
                   ),
                   SliverToBoxAdapter(child: _gardenStats(user, auth)),
-                  if (_loading)
-                    const SliverToBoxAdapter(
-                      child: Padding(
-                        padding: EdgeInsets.fromLTRB(
-                          DnkSpacing.lg,
-                          10,
-                          DnkSpacing.lg,
-                          24,
-                        ),
-                        child: SkeletonPhotoGrid(count: 9),
-                      ),
-                    )
-                  else if (_error != null && _posts.isEmpty)
-                    SliverToBoxAdapter(
-                      child: Padding(
-                        padding: const EdgeInsets.only(top: 30),
-                        child: ErrorPane(error: _error!, onRetry: _load),
-                      ),
-                    )
-                  else if (_posts.isEmpty)
-                    SliverToBoxAdapter(
-                      child: ProfileEmptyStones(onCompose: _composePost),
-                    )
-                  else
-                    SliverPadding(
-                      padding: const EdgeInsets.fromLTRB(16, 6, 16, 0),
-                      sliver: SliverGrid(
-                        gridDelegate:
-                            const SliverGridDelegateWithFixedCrossAxisCount(
-                              crossAxisCount: 3,
-                              mainAxisSpacing: 5,
-                              crossAxisSpacing: 5,
-                              childAspectRatio: 0.94,
-                            ),
-                        delegate: SliverChildBuilderDelegate((context, index) {
-                          final post = _posts[index];
-                          return FadeSlideIn(
-                            index: index % 9,
-                            child: ProfileStoneTile(
-                              post: post,
-                              seed: index,
-                              onTap: () {
-                                Haptics.tap();
-                                Navigator.of(context).push(
-                                  MaterialPageRoute<void>(
-                                    builder: (_) =>
-                                        PostDetailPage(postId: post.id),
-                                  ),
-                                );
-                              },
-                            ),
-                          );
-                        }, childCount: _posts.length),
-                      ),
-                    ),
-                  if (_loadingMore)
+                  SliverToBoxAdapter(child: _profileTabBar()),
+                  ..._activeTabSlivers(),
+                  if (_tabs.index == 0 && _loadingMore)
                     const SliverToBoxAdapter(
                       child: Padding(
                         padding: EdgeInsets.symmetric(vertical: 18),
@@ -464,11 +490,184 @@ class _ProfilePageState extends State<ProfilePage> {
     );
   }
 
+  Widget _profileTabBar() {
+    return Container(
+      margin: const EdgeInsets.only(top: 12),
+      decoration: const BoxDecoration(
+        border: Border(
+          top: BorderSide(color: DnkColors.borderSoft),
+          bottom: BorderSide(color: DnkColors.borderSoft),
+        ),
+      ),
+      child: TabBar(
+        controller: _tabs,
+        indicatorColor: DnkColors.goldBright,
+        indicatorWeight: 2,
+        labelColor: DnkColors.goldBright,
+        unselectedLabelColor: DnkColors.textTertiary,
+        labelStyle: const TextStyle(
+          fontFamily: 'BeVietnamPro',
+          fontSize: 11.5,
+          fontWeight: FontWeight.w700,
+        ),
+        tabs: const [
+          Tab(icon: Icon(Icons.grid_on_rounded, size: 18), text: 'Bài viết'),
+          Tab(
+            icon: Icon(Icons.person_pin_outlined, size: 18),
+            text: 'Được gắn thẻ',
+          ),
+          Tab(
+            icon: Icon(Icons.bookmark_border_rounded, size: 18),
+            text: 'Đã lưu',
+          ),
+        ],
+      ),
+    );
+  }
+
+  List<Widget> _activeTabSlivers() {
+    if (_tabs.index == 0) {
+      if (_loading) {
+        return const [
+          SliverToBoxAdapter(
+            child: Padding(
+              padding: EdgeInsets.fromLTRB(DnkSpacing.lg, 10, DnkSpacing.lg, 24),
+              child: SkeletonPhotoGrid(count: 9),
+            ),
+          ),
+        ];
+      }
+      if (_error != null && _posts.isEmpty) {
+        return [
+          SliverToBoxAdapter(
+            child: Padding(
+              padding: const EdgeInsets.only(top: 30),
+              child: ErrorPane(error: _error!, onRetry: _load),
+            ),
+          ),
+        ];
+      }
+      if (_posts.isEmpty) {
+        return [
+          SliverToBoxAdapter(
+            child: ProfileEmptyStones(onCompose: _composePost),
+          ),
+        ];
+      }
+      return [_squarePostGrid(_posts)];
+    }
+
+    if (_tabs.index == 1) {
+      if (_loadingTagged) {
+        return const [
+          SliverToBoxAdapter(
+            child: Padding(
+              padding: EdgeInsets.fromLTRB(DnkSpacing.lg, 10, DnkSpacing.lg, 24),
+              child: SkeletonPhotoGrid(count: 6),
+            ),
+          ),
+        ];
+      }
+      if (_taggedPosts.isEmpty) {
+        return const [
+          SliverToBoxAdapter(
+            child: Padding(
+              padding: EdgeInsets.symmetric(vertical: 28, horizontal: 20),
+              child: EmptyState(
+                icon: Icons.person_pin_outlined,
+                title: 'Chưa có bài viết được gắn thẻ',
+                message: 'Khi ai đó nhắc tên (@username) bạn trong bài viết, chúng sẽ xuất hiện tại đây.',
+                compact: true,
+              ),
+            ),
+          ),
+        ];
+      }
+      return [_squarePostGrid(_taggedPosts)];
+    }
+
+    // Tab 2: Đã lưu (own profile only) + shortcuts to Collections & Archive
+    return [
+      SliverToBoxAdapter(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 10, 16, 8),
+          child: Row(
+            children: [
+              Expanded(
+                child: _SavedCollectionsEntry(
+                  onTap: () => openSavedCollections(context),
+                ),
+              ),
+              const SizedBox(width: 8),
+              const Expanded(
+                child: _CollectionEntry(
+                  mode: IgCollectionMode.archived,
+                  icon: Icons.inventory_2_outlined,
+                  label: 'Lưu trữ',
+                  subtitle: 'bài viết đã ẩn',
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+      if (_loadingSaved)
+        const SliverToBoxAdapter(
+          child: Padding(
+            padding: EdgeInsets.fromLTRB(DnkSpacing.lg, 6, DnkSpacing.lg, 24),
+            child: SkeletonPhotoGrid(count: 6),
+          ),
+        )
+      else if (_savedPosts.isEmpty)
+        const SliverToBoxAdapter(
+          child: Padding(
+            padding: EdgeInsets.symmetric(vertical: 26, horizontal: 20),
+            child: EmptyState(
+              icon: Icons.bookmark_border_rounded,
+              title: 'Chưa lưu bài viết nào',
+              message: 'Nhấn biểu tượng dấu trang trên bài viết bất kỳ để lưu lại xem sau.',
+              compact: true,
+            ),
+          ),
+        )
+      else
+        _squarePostGrid(_savedPosts),
+    ];
+  }
+
+  Widget _squarePostGrid(List<Post> posts) {
+    return SliverPadding(
+      padding: const EdgeInsets.fromLTRB(2, 2, 2, 0),
+      sliver: SliverGrid(
+        gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+          crossAxisCount: 3,
+          mainAxisSpacing: 2,
+          crossAxisSpacing: 2,
+          childAspectRatio: 1,
+        ),
+        delegate: SliverChildBuilderDelegate((context, index) {
+          final post = posts[index];
+          return PostTile(
+            post: post,
+            onTap: () {
+              Haptics.tap();
+              Navigator.of(context).push(
+                MaterialPageRoute<void>(
+                  builder: (_) => PostDetailPage(postId: post.id),
+                ),
+              );
+            },
+          );
+        }, childCount: posts.length),
+      ),
+    );
+  }
+
   Widget _gardenStats(User user, AuthState auth) {
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 4, 16, 0),
-      // Each block (stats → VIP → wallet → actions → collections) rises into
-      // place 60 ms after the previous one instead of appearing all at once.
+      // Each block (stats → VIP → wallet → actions) rises into
+      // place 55 ms after the previous one instead of appearing all at once.
       child: DnkStagger(
         step: const Duration(milliseconds: 55),
         initialDelay: const Duration(milliseconds: 120),
@@ -477,27 +676,27 @@ class _ProfilePageState extends State<ProfilePage> {
             children: [
               ProfileGardenStat(
                 value: _postsCount,
-                label: 'viên đá',
-                icon: Icons.landscape_outlined,
+                label: 'Bài viết',
+                icon: Icons.grid_on_rounded,
               ),
               const SizedBox(width: 8),
               ProfileGardenStat(
                 value: _followerCount,
-                label: 'đoá hoa',
-                icon: Icons.local_florist_outlined,
+                label: 'Người theo dõi',
+                icon: Icons.people_outline_rounded,
                 onTap: () => _openConnections(followers: true),
               ),
               const SizedBox(width: 8),
               ProfileGardenStat(
                 value: _followingCount,
-                label: 'theo dõi',
-                icon: Icons.nights_stay_outlined,
+                label: 'Đang theo dõi',
+                icon: Icons.person_add_alt_outlined,
                 onTap: () => _openConnections(followers: false),
               ),
               const SizedBox(width: 8),
               ProfileGardenStat(
                 value: _streak,
-                label: 'ngày sáng',
+                label: 'Ngày sáng',
                 icon: Icons.local_fire_department_outlined,
                 highlight: _streak > 0,
               ),
@@ -543,31 +742,6 @@ class _ProfilePageState extends State<ProfilePage> {
               ),
             ],
           ),
-          const SizedBox(height: 10),
-          Row(
-            children: [
-              const Expanded(
-                child: _CollectionEntry(
-                  mode: IgCollectionMode.saved,
-                  icon: Icons.bookmark_rounded,
-                  label: 'Đã lưu',
-                  subtitle: 'giữ riêng trong vườn',
-                ),
-              ),
-              const SizedBox(width: 8),
-              const Expanded(
-                child: _CollectionEntry(
-                  mode: IgCollectionMode.archived,
-                  icon: Icons.inventory_2_outlined,
-                  label: 'Lưu trữ',
-                  subtitle: 'tờ giấy đã cất',
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 8),
-          // v3.6.0: named shelves over the flat "Đã lưu" list above.
-          _SavedCollectionsEntry(onTap: () => openSavedCollections(context)),
           const SizedBox(height: 8),
           Row(
             children: [
@@ -590,26 +764,6 @@ class _ProfilePageState extends State<ProfilePage> {
                 ),
               ),
             ],
-          ),
-          const SizedBox(height: 18),
-          Row(
-            children: [
-              Text(
-                'Viên đá trong vườn',
-                style: InkType.serif(18, color: StreamPalette.paper),
-              ),
-              const SizedBox(width: 8),
-              Text('· $_postsCount', style: InkType.caption),
-              const Spacer(),
-              const AnimatedGoldHairline(width: 44, thickness: 1.1),
-            ],
-          ),
-          const SizedBox(height: 4),
-          Text(
-            'mỗi bài viết là một bước chân trên lối đá',
-            style: InkType.caption.copyWith(
-              color: StreamPalette.paperEdge.withValues(alpha: 0.75),
-            ),
           ),
         ],
       ),

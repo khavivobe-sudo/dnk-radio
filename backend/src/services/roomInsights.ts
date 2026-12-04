@@ -26,8 +26,11 @@ export async function giftLeaderboard(
     if (Number.isFinite(parsed)) limit = Math.min(50, Math.max(1, Math.floor(parsed)));
   }
   const rows = await db.all<{ sender_id: string; diamonds: number; count: number }>(
-    `SELECT g.sender_id, SUM(gi.diamonds * g.count) AS diamonds, SUM(g.count) AS count
-     FROM gift_events g JOIN gifts gi ON gi.code = g.gift_code
+    `SELECT g.sender_id,
+            SUM(CASE WHEN COALESCE(g.paid_diamonds, 0) > 0 THEN g.paid_diamonds ELSE COALESCE(gi.diamonds, 0) * g.count END) AS diamonds,
+            SUM(g.count) AS count
+     FROM gift_events g
+     LEFT JOIN gifts gi ON gi.code = g.gift_code
      WHERE g.room_id = ?
      GROUP BY g.sender_id
      ORDER BY diamonds DESC, count DESC

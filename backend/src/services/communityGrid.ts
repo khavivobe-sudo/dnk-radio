@@ -53,6 +53,8 @@ interface GridCursor {
    *  only discriminator and would reorder the whole page. */
   t: number;
   id: string;
+  /** Wall-clock anchor from page 1 so time decay does not shift scores across pages. */
+  asOf?: number;
 }
 
 function encodeCursor(cursor: GridCursor): string {
@@ -71,7 +73,12 @@ function decodeCursor(raw: string | null): GridCursor | null {
     ) {
       throw new Error('bad');
     }
-    return { k: parsed.k, t: parsed.t, id: parsed.id };
+    return {
+      k: parsed.k,
+      t: parsed.t,
+      id: parsed.id,
+      ...(typeof parsed.asOf === 'number' && Number.isFinite(parsed.asOf) ? { asOf: parsed.asOf } : {}),
+    };
   } catch {
     throw badRequest('cursor không hợp lệ');
   }
@@ -155,6 +162,10 @@ export async function communityGrid(
     gravity: config.communityRankGravity,
   };
   const now = nowMs();
+  const asOf =
+    cursor?.asOf !== undefined && cursor.asOf <= now && now - cursor.asOf <= 86_400_000
+      ? cursor.asOf
+      : now;
   const since = now - GRID_WINDOW_DAYS * 86_400_000;
   const candidateLimit = Math.min(400, Math.max(120, limit * 8));
 
@@ -169,21 +180,61 @@ export async function communityGrid(
   const scopeSlugRaw = typeof query.communitySlug === 'string' ? query.communitySlug.trim() : '';
   const hashtagRaw = typeof query.hashtag === 'string' ? query.hashtag.trim().replace(/^#/, '') : '';
   const mediaType = typeof query.mediaType === 'string' ? query.mediaType.trim().toLowerCase() : 'all';
+  const filter = typeof query.filter === 'string' && query.filter.trim().toLowerCase() === 'following' ? 'following' : 'all';
   const scoped = scopeSlugRaw.length > 0;
 
-  const conditions: string[] = ['p.deleted = 0', 'p.archived_at IS NULL', 'p.created_at >= ?', "p.visibility = 'public'"];
+  const conditions: string[] = [
+    'p.deleted = 0',
+    'p.archived_at IS NULL',
+    'p.created_at >= ?',
+    `NOT EXISTS (
+       SELECT 1 FROM community_moderation_queue cmq
+        WHERE cmq.post_id = p.id AND cmq.status IN ('pending', 'rejected')
+     )`,
+  ];
   const params: Array<string | number> = [since];
+
+  if (filter === 'following' && viewerId) {
+    conditions.push('(p.author_id = ? OR p.author_id IN (SELECT following_id FROM follows WHERE follower_id = ?))');
+    params.push(viewerId, viewerId);
+  } else {
+    conditions.push("COALESCE(p.visibility, 'public') = 'public'");
+  }
+
+  if (viewerId) {
+    conditions.push('p.author_id NOT IN (SELECT blocked_id FROM blocks WHERE blocker_id = ?)');
+    conditions.push('p.author_id NOT IN (SELECT blocker_id FROM blocks WHERE blocked_id = ?)');
+    params.push(viewerId, viewerId);
+  }
 
   let communityId: string | null = null;
   if (scoped) {
-    const community = await db.one<{ id: string }>('SELECT id FROM communities WHERE slug = ? OR id = ?', [
-      scopeSlugRaw.toLowerCase(),
-      scopeSlugRaw,
-    ]);
+    const community = await db.one<{ id: string; is_public: number; owner_id: string }>(
+      'SELECT id, is_public, owner_id FROM communities WHERE slug = ? OR id = ?',
+      [scopeSlugRaw.toLowerCase(), scopeSlugRaw],
+    );
     if (!community) return { items: [], nextCursor: null };
+    if (Number(community.is_public ?? 1) === 0) {
+      const isMember =
+        viewerId &&
+        (community.owner_id === viewerId ||
+          Boolean(
+            await db.one('SELECT 1 AS x FROM community_members WHERE community_id = ? AND user_id = ?', [
+              community.id,
+              viewerId,
+            ]),
+          ));
+      if (!isMember) return { items: [], nextCursor: null };
+    }
     communityId = community.id;
     conditions.push('p.community_id = ?');
     params.push(communityId);
+  } else {
+    conditions.push(
+      `(p.community_id IS NULL OR NOT EXISTS (
+          SELECT 1 FROM communities c WHERE c.id = p.community_id AND c.is_public = 0
+        ))`,
+    );
   }
 
   if (!scoped) {
@@ -226,7 +277,7 @@ export async function communityGrid(
           likes: Number(row.like_count ?? 0),
           comments: Number(row.comment_count ?? 0),
           shares: Number(row.share_count ?? 0),
-          ageMs: now - Number(row.created_at),
+          ageMs: asOf - Number(row.created_at),
         },
         weights,
       ),
@@ -247,6 +298,7 @@ export async function communityGrid(
     // and the id silently drops every row that ties on score but is newer than
     // the cursor's row, which on a grid nobody has liked yet is *all of them*.
     const after = (entry: (typeof scored)[number]): boolean => {
+      if (entry.row.id === cursor.id) return false;
       if (entry.score < cursor.k - 1e-9) return true;
       if (entry.score > cursor.k + 1e-9) return false;
       const at = Number(entry.row.created_at);
@@ -276,7 +328,7 @@ export async function communityGrid(
   const items: CommunityGridItem[] = [];
   for (const entry of page) {
     const dto = byId.get(entry.row.id);
-    if (dto) items.push({ ...dto, score: entry.score });
+    if (dto && !dto.isLocked) items.push({ ...dto, score: entry.score });
   }
 
   const hasMore = startIndex + limit < scored.length;
@@ -285,7 +337,7 @@ export async function communityGrid(
     items,
     nextCursor:
       hasMore && last
-        ? encodeCursor({ k: last.score, t: Number(last.row.created_at), id: last.row.id })
+        ? encodeCursor({ k: last.score, t: Number(last.row.created_at), id: last.row.id, asOf })
         : null,
   };
 }

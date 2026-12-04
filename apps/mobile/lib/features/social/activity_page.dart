@@ -5,6 +5,7 @@ import '../../core/api/api_exception.dart';
 import '../../core/app_services.dart';
 import '../../core/router/routes.dart';
 import '../../core/state/auth_state.dart';
+import '../../core/state/social_events.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/theme/day_phase.dart';
 import '../../core/utils/formatters.dart';
@@ -33,6 +34,8 @@ class ActivityPage extends StatefulWidget {
 class _ActivityPageState extends State<ActivityPage> {
   final ScrollController _scroll = ScrollController();
   final List<ActivityItem> _items = [];
+  final Map<String, bool> _followOverrides = <String, bool>{};
+  final Set<String> _followBusy = <String>{};
 
   String? _cursor;
   bool _loading = true;
@@ -115,6 +118,33 @@ class _ActivityPageState extends State<ActivityPage> {
     } catch (_) {
       if (!mounted) return;
       setState(() => _loadingMore = false);
+    }
+  }
+
+  Future<void> _toggleFollowBack(String userId, bool currentlyFollowing) async {
+    if (userId.isEmpty || _followBusy.contains(userId)) return;
+    Haptics.tap();
+    final next = !currentlyFollowing;
+    setState(() {
+      _followBusy.add(userId);
+      _followOverrides[userId] = next;
+    });
+    try {
+      if (next) {
+        await context.api.follow(userId);
+      } else {
+        await context.api.unfollow(userId);
+      }
+      SocialEvents.instance.followChanged();
+    } on ApiException catch (error) {
+      if (!mounted) return;
+      setState(() => _followOverrides[userId] = currentlyFollowing);
+      showSnack(context, error.friendly, isError: true);
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _followOverrides[userId] = currentlyFollowing);
+    } finally {
+      if (mounted) setState(() => _followBusy.remove(userId));
     }
   }
 
@@ -276,6 +306,18 @@ class _ActivityPageState extends State<ActivityPage> {
                           );
                         }
                         final item = _items[index];
+                        final actor = item.actor;
+                        final myId = context.read<AuthState>().user?.id;
+                        final showFollowBack =
+                            item.kind == 'follow' &&
+                            actor != null &&
+                            actor.id.isNotEmpty &&
+                            actor.id != myId &&
+                            (!actor.isFollowing ||
+                                _followOverrides.containsKey(actor.id));
+                        final isFollowingActor = actor == null
+                            ? false
+                            : (_followOverrides[actor.id] ?? actor.isFollowing);
                         return FadeSlideIn(
                           key: ValueKey<String>('activity-${item.id}'),
                           index: index % 10,
@@ -285,6 +327,17 @@ class _ActivityPageState extends State<ActivityPage> {
                             child: _ActivityTile(
                               item: item,
                               onTap: () => _open(item),
+                              showFollowBack: showFollowBack,
+                              followingActor: isFollowingActor,
+                              followBusy:
+                                  actor != null &&
+                                  _followBusy.contains(actor.id),
+                              onToggleFollow: actor == null
+                                  ? null
+                                  : () => _toggleFollowBack(
+                                      actor.id,
+                                      isFollowingActor,
+                                    ),
                             ),
                           ),
                         );
@@ -296,10 +349,21 @@ class _ActivityPageState extends State<ActivityPage> {
 }
 
 class _ActivityTile extends StatelessWidget {
-  const _ActivityTile({required this.item, required this.onTap});
+  const _ActivityTile({
+    required this.item,
+    required this.onTap,
+    this.showFollowBack = false,
+    this.followingActor = false,
+    this.followBusy = false,
+    this.onToggleFollow,
+  });
 
   final ActivityItem item;
   final VoidCallback onTap;
+  final bool showFollowBack;
+  final bool followingActor;
+  final bool followBusy;
+  final VoidCallback? onToggleFollow;
 
   Color get _accent {
     switch (item.kind) {
@@ -463,6 +527,45 @@ class _ActivityTile extends StatelessWidget {
                 ],
               ),
             ),
+            if (showFollowBack && onToggleFollow != null) ...[
+              const SizedBox(width: 8),
+              Padding(
+                padding: const EdgeInsets.only(top: 4),
+                child: GestureDetector(
+                  onTap: followBusy ? null : onToggleFollow,
+                  behavior: HitTestBehavior.opaque,
+                  child: AnimatedContainer(
+                    duration: const Duration(milliseconds: 160),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 6,
+                    ),
+                    decoration: BoxDecoration(
+                      color: followingActor
+                          ? DnkColors.surface3
+                          : DnkColors.gold.withValues(alpha: 0.2),
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(
+                        color: followingActor
+                            ? DnkColors.border
+                            : DnkColors.gold.withValues(alpha: 0.7),
+                      ),
+                    ),
+                    child: Text(
+                      followingActor ? 'Đang theo dõi' : 'Theo dõi lại',
+                      style: TextStyle(
+                        fontFamily: 'BeVietnamPro',
+                        fontSize: 10.5,
+                        fontWeight: FontWeight.w700,
+                        color: followingActor
+                            ? DnkColors.textSecondary
+                            : DnkColors.goldBright,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ],
           ],
         ),
       ),

@@ -1,4 +1,10 @@
+import 'dart:async';
+import 'dart:typed_data';
+import 'dart:ui' as ui;
+
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:provider/provider.dart';
 
 import '../../core/api/api_exception.dart';
@@ -7,17 +13,17 @@ import '../../core/state/auth_state.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/widgets/common.dart';
 import '../common/motion.dart';
-import '../common/ui.dart';
+import 'decree147_gate.dart';
 import 'ig_api.dart';
 import 'ig_events.dart';
 import 'ig_models.dart';
 import 'story_viewer.dart';
 
-/// The 24h stories rail at the very top of “Dòng trôi”.
+/// The 24h stories rail at the very top of Cộng đồng / Dòng trôi.
 ///
-/// Your own bubble comes first (ring + “+” to publish from camera roll); each
-/// follower's bubble opens the fullscreen [StoryViewer]. Data comes from
-/// `GET /stories/feed`, publish from `POST /stories` after a `/media` upload.
+/// Your own bubble comes first (ring + “+” to publish a photo or Text Story);
+/// each follower's bubble opens the fullscreen [StoryViewer]. Media is NEVER
+/// uploaded until the user explicitly confirms "Đăng tin" in the compose sheet.
 class StoriesRail extends StatefulWidget {
   const StoriesRail({super.key});
 
@@ -117,26 +123,55 @@ class _StoriesRailState extends State<StoriesRail> {
               }
             });
           },
+          onDeleted: (_) {
+            if (mounted) unawaited(_load(silent: true));
+          },
         ),
       ),
     );
     if (mounted) _seenRevision = IgEvents.instance.storiesRevision;
   }
 
+  /// Uploads story bytes using `purpose: 'story'`, gracefully falling back to
+  /// `'post'` if an older backend rejects the `'story'` enum value.
+  Future<String> _uploadStoryMedia(Uint8List bytes, String mimeType) async {
+    final api = context.api;
+    try {
+      final uploaded = await api.uploadImage(
+        bytes: bytes,
+        mimeType: mimeType,
+        purpose: 'story',
+      );
+      return uploaded.url;
+    } on ApiException catch (e) {
+      if (e.statusCode == 400) {
+        final fallback = await api.uploadImage(
+          bytes: bytes,
+          mimeType: mimeType,
+          purpose: 'post',
+        );
+        return fallback.url;
+      }
+      rethrow;
+    }
+  }
+
   Future<void> _compose() async {
     if (_publishing) return;
     Haptics.tap();
-    final media = await pickAndUploadImage(context, purpose: 'post');
-    if (media == null || !mounted) return;
+    // Open the compose sheet FIRST with local-only preview; only upload after
+    // the user taps "Đăng tin" so cancelling never leaves orphaned files.
     final draft = await DnkBottomSheet.show<_StoryDraft>(
       context,
-      child: _StoryComposeSheet(mediaUrl: media.url),
+      child: const _StoryComposeSheet(),
     );
     if (draft == null || !mounted) return;
     setState(() => _publishing = true);
     try {
+      final mediaUrl = await _uploadStoryMedia(draft.bytes, draft.mimeType);
+      if (!mounted) return;
       final story = await IgApi(context.api).createStory(
-        mediaUrl: media.url,
+        mediaUrl: mediaUrl,
         caption: draft.caption,
         closeFriendsOnly: draft.closeFriendsOnly,
       );
@@ -149,6 +184,8 @@ class _StoriesRailState extends State<StoriesRail> {
       showSnack(context, 'Đã đăng tin 24 giờ');
       await _load(silent: true);
     } on ApiException catch (error) {
+      if (!mounted) return;
+      if (await handleDecree147Error(context, error)) return;
       if (!mounted) return;
       showSnack(context, error.friendly, isError: true);
     } catch (_) {
@@ -413,16 +450,38 @@ class _NewDot extends StatelessWidget {
 }
 
 class _StoryDraft {
-  const _StoryDraft({required this.caption, required this.closeFriendsOnly});
+  const _StoryDraft({
+    required this.bytes,
+    required this.mimeType,
+    required this.caption,
+    required this.closeFriendsOnly,
+  });
 
+  final Uint8List bytes;
+  final String mimeType;
   final String caption;
   final bool closeFriendsOnly;
 }
 
-class _StoryComposeSheet extends StatefulWidget {
-  const _StoryComposeSheet({required this.mediaUrl});
+enum _StoryMode { photo, text }
 
-  final String mediaUrl;
+class _StoryGradientPreset {
+  const _StoryGradientPreset(this.name, this.colors);
+
+  final String name;
+  final List<Color> colors;
+}
+
+const List<_StoryGradientPreset> _kTextStoryGradients = [
+  _StoryGradientPreset('Hoàng hôn', [Color(0xFF4A1D42), Color(0xFFD47B38)]),
+  _StoryGradientPreset('Đêm radio', [Color(0xFF141026), Color(0xFF3E295E)]),
+  _StoryGradientPreset('Ngọc lục', [Color(0xFF0F3B3A), Color(0xFF2E8B7A)]),
+  _StoryGradientPreset('Hồng sen', [Color(0xFF5A1846), Color(0xFFCC4B7A)]),
+  _StoryGradientPreset('Ánh vàng', [Color(0xFF3A2811), Color(0xFFC4923B)]),
+];
+
+class _StoryComposeSheet extends StatefulWidget {
+  const _StoryComposeSheet();
 
   @override
   State<_StoryComposeSheet> createState() => _StoryComposeSheetState();
@@ -430,19 +489,177 @@ class _StoryComposeSheet extends StatefulWidget {
 
 class _StoryComposeSheetState extends State<_StoryComposeSheet> {
   final TextEditingController _caption = TextEditingController();
+  final TextEditingController _storyText = TextEditingController();
+  final GlobalKey _textCanvasKey = GlobalKey();
+
+  _StoryMode _mode = _StoryMode.photo;
+  Uint8List? _photoBytes;
+  String _photoMime = 'image/jpeg';
+  int _gradientIndex = 0;
   bool _closeFriends = false;
+  bool _rendering = false;
 
   @override
   void dispose() {
     _caption.dispose();
+    _storyText.dispose();
     super.dispose();
+  }
+
+  String _mimeForName(String name, String? hinted) {
+    if (hinted != null && hinted.isNotEmpty) return hinted;
+    final lower = name.toLowerCase();
+    if (lower.endsWith('.png')) return 'image/png';
+    if (lower.endsWith('.webp')) return 'image/webp';
+    if (lower.endsWith('.gif')) return 'image/gif';
+    return 'image/jpeg';
+  }
+
+  Future<void> _pickPhoto(ImageSource source) async {
+    Haptics.tap();
+    try {
+      final picker = ImagePicker();
+      final file = await picker.pickImage(
+        source: source,
+        maxWidth: 1600,
+        imageQuality: 88,
+        requestFullMetadata: false,
+      );
+      if (file == null) return;
+      final bytes = await file.readAsBytes();
+      if (!mounted) return;
+      setState(() {
+        _photoBytes = Uint8List.fromList(bytes);
+        _photoMime = _mimeForName(file.name, file.mimeType);
+      });
+    } catch (e) {
+      if (!mounted) return;
+      showSnack(context, 'Không chọn được ảnh: $e', isError: true);
+    }
+  }
+
+  /// Captures the [RepaintBoundary] text story card into PNG bytes, with a
+  /// pure-Canvas fallback if [RenderRepaintBoundary.toImage] fails.
+  Future<Uint8List> _renderTextStoryPng() async {
+    try {
+      final boundary =
+          _textCanvasKey.currentContext?.findRenderObject()
+              as RenderRepaintBoundary?;
+      if (boundary != null) {
+        final image = await boundary.toImage(pixelRatio: 2.0);
+        try {
+          final byteData = await image.toByteData(
+            format: ui.ImageByteFormat.png,
+          );
+          if (byteData != null) {
+            return byteData.buffer.asUint8List();
+          }
+        } finally {
+          image.dispose();
+        }
+      }
+    } catch (_) {
+      // Fall through to the direct PictureRecorder fallback below.
+    }
+    return _fallbackRenderTextStoryPng(
+      _storyText.text.trim(),
+      _kTextStoryGradients[_gradientIndex].colors,
+    );
+  }
+
+  Future<Uint8List> _fallbackRenderTextStoryPng(
+    String text,
+    List<Color> colors,
+  ) async {
+    const width = 720.0;
+    const height = 1280.0;
+    final recorder = ui.PictureRecorder();
+    final canvas = Canvas(recorder);
+    final paint = Paint()
+      ..shader = ui.Gradient.linear(
+        Offset.zero,
+        const Offset(width, height),
+        colors,
+      );
+    canvas.drawRect(const Rect.fromLTWH(0, 0, width, height), paint);
+    final paragraphBuilder = ui.ParagraphBuilder(
+      ui.ParagraphStyle(
+        textAlign: TextAlign.center,
+        fontSize: 44,
+        fontWeight: FontWeight.w700,
+        height: 1.4,
+      ),
+    )
+      ..pushStyle(ui.TextStyle(color: Colors.white))
+      ..addText(text);
+    final paragraph = paragraphBuilder.build()
+      ..layout(const ui.ParagraphConstraints(width: width - 96));
+    canvas.drawParagraph(
+      paragraph,
+      Offset(48, (height - paragraph.height) / 2),
+    );
+    final picture = recorder.endRecording();
+    final image = await picture.toImage(width.toInt(), height.toInt());
+    try {
+      final data = await image.toByteData(format: ui.ImageByteFormat.png);
+      return data!.buffer.asUint8List();
+    } finally {
+      image.dispose();
+      picture.dispose();
+    }
+  }
+
+  Future<void> _submit() async {
+    if (_rendering) return;
+    Haptics.tap();
+    if (_mode == _StoryMode.photo) {
+      final bytes = _photoBytes;
+      if (bytes == null) {
+        showSnack(context, 'Hãy chọn một ảnh trước khi đăng tin.', isError: true);
+        return;
+      }
+      Navigator.of(context).pop(
+        _StoryDraft(
+          bytes: bytes,
+          mimeType: _photoMime,
+          caption: _caption.text.trim(),
+          closeFriendsOnly: _closeFriends,
+        ),
+      );
+      return;
+    }
+
+    final text = _storyText.text.trim();
+    if (text.isEmpty) {
+      showSnack(context, 'Hãy nhập nội dung cho tin văn bản.', isError: true);
+      return;
+    }
+    setState(() => _rendering = true);
+    try {
+      final png = await _renderTextStoryPng();
+      if (!mounted) return;
+      Navigator.of(context).pop(
+        _StoryDraft(
+          bytes: png,
+          mimeType: 'image/png',
+          caption: _caption.text.trim().isNotEmpty ? _caption.text.trim() : text,
+          closeFriendsOnly: _closeFriends,
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _rendering = false);
+      showSnack(context, 'Không tạo được ảnh tin văn bản: $e', isError: true);
+    }
   }
 
   @override
   Widget build(BuildContext context) {
     final bottomInset = MediaQuery.viewInsetsOf(context).bottom;
-    return Padding(
-      padding: EdgeInsets.fromLTRB(20, 18, 20, 18 + bottomInset),
+    final preset = _kTextStoryGradients[_gradientIndex];
+
+    return SingleChildScrollView(
+      padding: EdgeInsets.fromLTRB(20, 16, 20, 18 + bottomInset),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -450,7 +667,7 @@ class _StoryComposeSheetState extends State<_StoryComposeSheet> {
           Row(
             children: [
               const Text(
-                'Tin mới',
+                'Tạo tin mới',
                 style: TextStyle(
                   fontFamily: 'BeVietnamPro',
                   fontSize: 17,
@@ -487,52 +704,244 @@ class _StoryComposeSheetState extends State<_StoryComposeSheet> {
             ],
           ),
           const SizedBox(height: 10),
-          ClipRRect(
-            borderRadius: BorderRadius.circular(DnkRadius.lg),
-            child: SizedBox(
-              height: 210,
-              child: RemoteImage(
-                url: widget.mediaUrl,
-                fallbackIcon: Icons.auto_awesome_rounded,
+          // Mode switcher: Photo vs Text Story
+          Row(
+            children: [
+              Expanded(
+                child: _ModeTab(
+                  icon: Icons.photo_outlined,
+                  label: 'Tin ảnh',
+                  selected: _mode == _StoryMode.photo,
+                  onTap: () => setState(() => _mode = _StoryMode.photo),
+                ),
               ),
-            ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: _ModeTab(
+                  icon: Icons.text_fields_rounded,
+                  label: 'Tin văn bản',
+                  selected: _mode == _StoryMode.text,
+                  onTap: () => setState(() => _mode = _StoryMode.text),
+                ),
+              ),
+            ],
           ),
           const SizedBox(height: 12),
-          TextField(
-            controller: _caption,
-            maxLength: 300,
-            maxLines: 3,
-            minLines: 1,
-            style: const TextStyle(
-              fontFamily: 'BeVietnamPro',
-              fontSize: 14,
-              color: DnkColors.textPrimary,
+          if (_mode == _StoryMode.photo) ...[
+            if (_photoBytes != null)
+              Stack(
+                children: [
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(DnkRadius.lg),
+                    child: SizedBox(
+                      height: 220,
+                      width: double.infinity,
+                      child: Image.memory(_photoBytes!, fit: BoxFit.cover),
+                    ),
+                  ),
+                  Positioned(
+                    right: 8,
+                    top: 8,
+                    child: GestureDetector(
+                      onTap: () => _pickPhoto(ImageSource.gallery),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 5,
+                        ),
+                        decoration: BoxDecoration(
+                          color: Colors.black.withValues(alpha: 0.65),
+                          borderRadius: BorderRadius.circular(14),
+                        ),
+                        child: const Text(
+                          'Đổi ảnh',
+                          style: TextStyle(
+                            fontFamily: 'BeVietnamPro',
+                            fontSize: 11,
+                            fontWeight: FontWeight.w600,
+                            color: Colors.white,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              )
+            else
+              Container(
+                height: 180,
+                decoration: BoxDecoration(
+                  color: DnkColors.surface2,
+                  borderRadius: BorderRadius.circular(DnkRadius.lg),
+                  border: Border.all(color: DnkColors.borderSoft),
+                ),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    _PickSourceButton(
+                      icon: Icons.photo_library_outlined,
+                      label: 'Thư viện ảnh',
+                      onTap: () => _pickPhoto(ImageSource.gallery),
+                    ),
+                    const SizedBox(width: 24),
+                    _PickSourceButton(
+                      icon: Icons.camera_alt_outlined,
+                      label: 'Chụp ảnh',
+                      onTap: () => _pickPhoto(ImageSource.camera),
+                    ),
+                  ],
+                ),
+              ),
+          ] else ...[
+            // Text Story preview rendered inside RepaintBoundary for PNG export
+            RepaintBoundary(
+              key: _textCanvasKey,
+              child: Container(
+                height: 230,
+                padding: const EdgeInsets.all(22),
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(DnkRadius.lg),
+                  gradient: LinearGradient(
+                    begin: Alignment.topLeft,
+                    end: Alignment.bottomRight,
+                    colors: preset.colors,
+                  ),
+                ),
+                alignment: Alignment.center,
+                child: ValueListenableBuilder<TextEditingValue>(
+                  valueListenable: _storyText,
+                  builder: (_, val, _) => Text(
+                    val.text.trim().isEmpty
+                        ? 'Nhập dòng tâm sự cho tin văn bản…'
+                        : val.text.trim(),
+                    textAlign: TextAlign.center,
+                    maxLines: 6,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontFamily: 'BeVietnamPro',
+                      fontSize: 19,
+                      fontWeight: FontWeight.w700,
+                      height: 1.45,
+                      color: val.text.trim().isEmpty
+                          ? Colors.white.withValues(alpha: 0.55)
+                          : Colors.white,
+                    ),
+                  ),
+                ),
+              ),
             ),
-            cursorColor: DnkColors.gold,
-            decoration: InputDecoration(
-              hintText: 'Viết một dòng cho tin này…',
-              hintStyle: const TextStyle(
+            const SizedBox(height: 10),
+            // Gradient palette picker
+            Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                for (var i = 0; i < _kTextStoryGradients.length; i++)
+                  GestureDetector(
+                    onTap: () {
+                      Haptics.tap();
+                      setState(() => _gradientIndex = i);
+                    },
+                    child: Container(
+                      width: 30,
+                      height: 30,
+                      margin: const EdgeInsets.symmetric(horizontal: 5),
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        gradient: LinearGradient(
+                          colors: _kTextStoryGradients[i].colors,
+                        ),
+                        border: Border.all(
+                          color: _gradientIndex == i
+                              ? DnkColors.goldBright
+                              : Colors.white24,
+                          width: _gradientIndex == i ? 2.5 : 1,
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: _storyText,
+              maxLength: 220,
+              maxLines: 3,
+              minLines: 1,
+              style: const TextStyle(
                 fontFamily: 'BeVietnamPro',
-                fontSize: 13,
-                color: DnkColors.textTertiary,
+                fontSize: 14,
+                color: DnkColors.textPrimary,
               ),
-              counterText: '',
-              filled: true,
-              fillColor: DnkColors.surface2,
-              border: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(DnkRadius.md),
-                borderSide: const BorderSide(color: DnkColors.borderSoft),
-              ),
-              enabledBorder: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(DnkRadius.md),
-                borderSide: const BorderSide(color: DnkColors.borderSoft),
-              ),
-              focusedBorder: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(DnkRadius.md),
-                borderSide: const BorderSide(color: DnkColors.gold, width: 1.2),
+              cursorColor: DnkColors.gold,
+              decoration: InputDecoration(
+                hintText: 'Viết nội dung hiện trên nền tin…',
+                hintStyle: const TextStyle(
+                  fontFamily: 'BeVietnamPro',
+                  fontSize: 13,
+                  color: DnkColors.textTertiary,
+                ),
+                counterText: '',
+                filled: true,
+                fillColor: DnkColors.surface2,
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(DnkRadius.md),
+                  borderSide: const BorderSide(color: DnkColors.borderSoft),
+                ),
+                enabledBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(DnkRadius.md),
+                  borderSide: const BorderSide(color: DnkColors.borderSoft),
+                ),
+                focusedBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(DnkRadius.md),
+                  borderSide: const BorderSide(
+                    color: DnkColors.gold,
+                    width: 1.2,
+                  ),
+                ),
               ),
             ),
-          ),
+          ],
+          if (_mode == _StoryMode.photo) ...[
+            const SizedBox(height: 12),
+            TextField(
+              controller: _caption,
+              maxLength: 300,
+              maxLines: 3,
+              minLines: 1,
+              style: const TextStyle(
+                fontFamily: 'BeVietnamPro',
+                fontSize: 14,
+                color: DnkColors.textPrimary,
+              ),
+              cursorColor: DnkColors.gold,
+              decoration: InputDecoration(
+                hintText: 'Viết một dòng cho tin này (tuỳ chọn)…',
+                hintStyle: const TextStyle(
+                  fontFamily: 'BeVietnamPro',
+                  fontSize: 13,
+                  color: DnkColors.textTertiary,
+                ),
+                counterText: '',
+                filled: true,
+                fillColor: DnkColors.surface2,
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(DnkRadius.md),
+                  borderSide: const BorderSide(color: DnkColors.borderSoft),
+                ),
+                enabledBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(DnkRadius.md),
+                  borderSide: const BorderSide(color: DnkColors.borderSoft),
+                ),
+                focusedBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(DnkRadius.md),
+                  borderSide: const BorderSide(
+                    color: DnkColors.gold,
+                    width: 1.2,
+                  ),
+                ),
+              ),
+            ),
+          ],
           SwitchListTile(
             value: _closeFriends,
             onChanged: (value) => setState(() => _closeFriends = value),
@@ -559,15 +968,109 @@ class _StoryComposeSheetState extends State<_StoryComposeSheet> {
           PrimaryButton(
             label: 'Đăng tin',
             icon: Icons.auto_awesome_rounded,
-            onPressed: () {
-              Haptics.tap();
-              Navigator.of(context).pop(
-                _StoryDraft(
-                  caption: _caption.text.trim(),
-                  closeFriendsOnly: _closeFriends,
-                ),
-              );
-            },
+            loading: _rendering,
+            onPressed: _rendering ? null : _submit,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _ModeTab extends StatelessWidget {
+  const _ModeTab({
+    required this.icon,
+    required this.label,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final IconData icon;
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      onTap: onTap,
+      behavior: HitTestBehavior.opaque,
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 160),
+        padding: const EdgeInsets.symmetric(vertical: 9),
+        decoration: BoxDecoration(
+          color: selected
+              ? DnkColors.gold.withValues(alpha: 0.16)
+              : DnkColors.surface2,
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(
+            color: selected ? DnkColors.gold : DnkColors.borderSoft,
+          ),
+        ),
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Icon(
+              icon,
+              size: 16,
+              color: selected ? DnkColors.goldBright : DnkColors.textTertiary,
+            ),
+            const SizedBox(width: 6),
+            Text(
+              label,
+              style: TextStyle(
+                fontFamily: 'BeVietnamPro',
+                fontSize: 12.5,
+                fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                color: selected
+                    ? DnkColors.goldBright
+                    : DnkColors.textSecondary,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _PickSourceButton extends StatelessWidget {
+  const _PickSourceButton({
+    required this.icon,
+    required this.label,
+    required this.onTap,
+  });
+
+  final IconData icon;
+  final String label;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      onTap: onTap,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Container(
+            width: 56,
+            height: 56,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              color: DnkColors.gold.withValues(alpha: 0.14),
+              border: Border.all(color: DnkColors.gold.withValues(alpha: 0.45)),
+            ),
+            child: Icon(icon, size: 25, color: DnkColors.goldBright),
+          ),
+          const SizedBox(height: 8),
+          Text(
+            label,
+            style: const TextStyle(
+              fontFamily: 'BeVietnamPro',
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+              color: DnkColors.textSecondary,
+            ),
           ),
         ],
       ),

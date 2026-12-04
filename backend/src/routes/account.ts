@@ -11,15 +11,22 @@ import { bodyOf, h, param, type RouteDeps } from './helpers.ts';
 
 const privacyPatchSchema = z
   .object({
-    whoCanSeeProfile: z.enum(['everyone', 'followers']).optional(),
-    whoCanMessage: z.enum(['everyone', 'followers', 'nobody']).optional(),
-    whoCanInviteToMic: z.enum(['everyone', 'followers', 'nobody']).optional(),
-    hideOnlineStatus: z.boolean().optional(),
+    whoCanSeeProfile: z.enum(['everyone', 'followers']).nullish(),
+    whoCanMessage: z.enum(['everyone', 'followers', 'nobody']).nullish(),
+    whoCanInviteToMic: z.enum(['everyone', 'followers', 'nobody']).nullish(),
+    hideOnlineStatus: z.boolean().nullish(),
   })
-  .refine((value) => Object.keys(value).length > 0, { message: 'Không có trường nào để cập nhật' });
+  .refine(
+    (value) =>
+      value.whoCanSeeProfile != null ||
+      value.whoCanMessage != null ||
+      value.whoCanInviteToMic != null ||
+      value.hideOnlineStatus != null,
+    { message: 'Không có trường nào để cập nhật' },
+  );
 
 const deleteSchema = z.object({
-  password: z.string().max(200).optional(),
+  password: z.string().max(200).nullish(),
   confirmPhrase: z.string().min(1).max(100),
 });
 
@@ -45,8 +52,14 @@ export function createAccountRouter(deps: RouteDeps): Router {
     auth,
     h(async (req, res) => {
       const body = parse(privacyPatchSchema, bodyOf(req));
+      const patch = {
+        ...(body.whoCanSeeProfile != null ? { whoCanSeeProfile: body.whoCanSeeProfile } : {}),
+        ...(body.whoCanMessage != null ? { whoCanMessage: body.whoCanMessage } : {}),
+        ...(body.whoCanInviteToMic != null ? { whoCanInviteToMic: body.whoCanInviteToMic } : {}),
+        ...(body.hideOnlineStatus != null ? { hideOnlineStatus: body.hideOnlineStatus } : {}),
+      };
       const user = currentUser(req);
-      const result = await updatePrivacy(deps.db, user.id, body);
+      const result = await updatePrivacy(deps.db, user.id, patch);
       await writeAudit(deps.db, {
         actorId: user.id,
         action: 'privacy_updated',
@@ -69,16 +82,15 @@ export function createAccountRouter(deps: RouteDeps): Router {
     }),
   );
 
-  router.delete(
-    '/me/delete',
-    auth,
-    h(async (req, res) => {
-      const body = parse(deleteSchema, bodyOf(req));
-      const user = currentUser(req);
-      const result = await deleteAccount(deps.db, user, { ...body, ...requestMeta(req) });
-      res.json(result);
-    }),
-  );
+  const handleDeleteAccount = h(async (req, res) => {
+    const body = parse(deleteSchema, bodyOf(req));
+    const user = currentUser(req);
+    const result = await deleteAccount(deps.db, user, { ...body, ...requestMeta(req) });
+    res.json(result);
+  });
+
+  router.delete('/me/delete', auth, handleDeleteAccount);
+  router.post('/me/delete', auth, handleDeleteAccount);
 
   // Small helper route so clients can deep-link to a session by id if needed.
   router.get(

@@ -61,8 +61,10 @@ async function uploadImage(token: string): Promise<string> {
   return saved.url;
 }
 
-function createPost(token: string, content: string): Promise<any> {
-  return server.api<any>('POST', '/api/v1/posts', { token, body: { content } }).then((res) => expectOk(res, 'create post'));
+function createPost(token: string, content: string, imageUrls?: string[]): Promise<any> {
+  return server
+    .api<any>('POST', '/api/v1/posts', { token, body: { content, ...(imageUrls ? { imageUrls } : {}) } })
+    .then((res) => expectOk(res, 'create post'));
 }
 
 before(async () => {
@@ -194,8 +196,10 @@ test('story viewers are super-admin-only insight data, never in public responses
 });
 
 test('explore ranks by likes with cursor paging; hashtags are parsed at write time', async () => {
-  const postA = await createPost(userA.accessToken, '#NhạcCổĐiển #music hay quá');
-  const postB = await createPost(userB.accessToken, 'Chỉ có #music thôi');
+  const imgA = await uploadImage(userA.accessToken);
+  const imgB = await uploadImage(userB.accessToken);
+  const postA = await createPost(userA.accessToken, '#NhạcCổĐiển #music hay quá', [imgA]);
+  const postB = await createPost(userB.accessToken, 'Chỉ có #music thôi', [imgB]);
   expectOk(await server.api('POST', `/api/v1/posts/${postA.id}/like`, { token: userB.accessToken }), 'B likes A');
   expectOk(await server.api('POST', `/api/v1/posts/${postA.id}/like`, { token: userC.accessToken }), 'C likes A');
 

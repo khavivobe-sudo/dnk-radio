@@ -520,11 +520,11 @@ export async function updateCommunity(
 
   const updates: string[] = [];
   const params: Array<string | number | null> = [];
-  if (input.name !== undefined) {
+  if (input.name !== undefined && input.name !== null) {
     updates.push('name = ?');
     params.push(normalizeName(input.name));
   }
-  if (input.description !== undefined) {
+  if (input.description !== undefined && input.description !== null) {
     updates.push('description = ?');
     params.push(normalizeDescription(input.description));
   }
@@ -533,7 +533,7 @@ export async function updateCommunity(
     updates.push('cover_url = ?');
     params.push(url);
   }
-  if (input.isPublic !== undefined) {
+  if (input.isPublic !== undefined && input.isPublic !== null) {
     updates.push('is_public = ?');
     params.push(input.isPublic === false ? 0 : 1);
   }
@@ -543,11 +543,11 @@ export async function updateCommunity(
     updates.push('avatar_url = ?');
     params.push(url);
   }
-  if (input.category !== undefined) {
+  if (input.category !== undefined && input.category !== null) {
     updates.push('category = ?');
     params.push(normalizeCategory(input.category));
   }
-  if (input.rules !== undefined) {
+  if (input.rules !== undefined && input.rules !== null) {
     // Normalising here (rather than trusting the schema cap alone) is what turns
     // "10 rules of 500 chars" into a 400 with a readable message instead of a
     // silent truncation the owner would not notice until later.

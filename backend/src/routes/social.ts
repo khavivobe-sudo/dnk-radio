@@ -54,17 +54,22 @@ import { votePoll } from '../services/socialPolls.ts';
 import { bodyOf, h, param, queryOf, type RouteDeps } from './helpers.ts';
 
 /** The six emoji reactions are the only accepted values (400 otherwise). */
-const reactionSchema = z.object({
-  type: z.enum(REACTION_TYPES),
-});
+const reactionSchema = z
+  .object({
+    type: z.enum(REACTION_TYPES).nullish(),
+    reaction: z.enum(REACTION_TYPES).nullish(),
+  })
+  .refine((v) => Boolean(v.type ?? v.reaction), {
+    message: `Cảm xúc phải là một trong: ${REACTION_TYPES.join(', ')}`,
+  });
 
 const shareSchema = z.object({
-  channel: z.enum(['dm', 'link', 'feed', 'story', 'copy']).optional(),
+  channel: z.enum(['dm', 'link', 'feed', 'story', 'copy']).nullish(),
 });
 
 /** v3.9.0: repost / quote. `quote` absent-or-empty = a plain repost. */
 const repostSchema = z.object({
-  quote: z.string().max(500).optional().nullable(),
+  quote: z.string().max(500).nullish(),
 });
 
 /** v3.9.0: poll vote â€” the option id the viewer picks. */
@@ -77,28 +82,28 @@ const pollVoteSchema = z.object({
 // `rules` on create; both are optional so a v6 client is unaffected.
 const createCommunitySchema = z.object({
   name: z.string().trim().min(2).max(60),
-  description: z.string().max(500).optional(),
-  coverUrl: z.string().max(500).optional().nullable(),
-  avatarUrl: z.string().max(500).optional().nullable(),
-  category: z.string().max(24).optional(),
-  rules: z.array(z.string()).max(10).optional(),
-  slug: z.string().max(60).optional(),
-  isPublic: z.boolean().optional(),
+  description: z.string().max(500).nullish(),
+  coverUrl: z.string().max(500).nullish(),
+  avatarUrl: z.string().max(500).nullish(),
+  category: z.string().max(24).nullish(),
+  rules: z.array(z.string()).max(10).nullish(),
+  slug: z.string().max(60).nullish(),
+  isPublic: z.boolean().nullish(),
 });
 
 const communityRoleSchema = z.object({ role: z.enum(['moderator', 'member']) });
 
 const updateCommunitySchema = z.object({
-  name: z.string().trim().min(2).max(60).optional(),
-  description: z.string().max(500).optional(),
-  coverUrl: z.string().max(500).optional().nullable(),
-  isPublic: z.boolean().optional(),
+  name: z.string().trim().min(2).max(60).nullish(),
+  description: z.string().max(500).nullish(),
+  coverUrl: z.string().max(500).nullish(),
+  isPublic: z.boolean().nullish(),
   // v7.0 additive fields. `rules` is bounded by the service too (count + length),
   // but a schema cap keeps an oversized body out before it reaches it.
-  avatarUrl: z.string().max(500).optional().nullable(),
-  category: z.string().max(24).optional(),
-  rules: z.array(z.string()).max(10).optional(),
-  pinnedPostId: z.string().max(64).optional().nullable(),
+  avatarUrl: z.string().max(500).nullish(),
+  category: z.string().max(24).nullish(),
+  rules: z.array(z.string()).max(10).nullish(),
+  pinnedPostId: z.string().max(64).nullish(),
 });
 
 export function createSocialRouter(deps: RouteDeps): Router {
@@ -210,22 +215,19 @@ export function createSocialRouter(deps: RouteDeps): Router {
     }),
   );
 
-  router.post(
-    '/posts/:id/reaction',
-    auth,
-    h(async (req, res) => {
-      const body = parse(reactionSchema, bodyOf(req));
-      res.json(await reactToPost(deps.db, currentUser(req), param(req, 'id'), body.type));
-    }),
-  );
+  const handleReact = h(async (req, res) => {
+    const body = parse(reactionSchema, bodyOf(req));
+    res.json(await reactToPost(deps.db, currentUser(req), param(req, 'id'), body.type ?? body.reaction));
+  });
 
-  router.delete(
-    '/posts/:id/reaction',
-    auth,
-    h(async (req, res) => {
-      res.json(await unreactToPost(deps.db, currentUser(req).id, param(req, 'id')));
-    }),
-  );
+  const handleUnreact = h(async (req, res) => {
+    res.json(await unreactToPost(deps.db, currentUser(req).id, param(req, 'id')));
+  });
+
+  router.post('/posts/:id/reaction', auth, handleReact);
+  router.post('/posts/:id/react', auth, handleReact);
+  router.delete('/posts/:id/reaction', auth, handleUnreact);
+  router.delete('/posts/:id/react', auth, handleUnreact);
 
   // ---- share --------------------------------------------------------------
   router.post(

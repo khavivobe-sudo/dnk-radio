@@ -25,13 +25,21 @@ import { bodyOf, h, param, queryOf, type RouteDeps } from './helpers.ts';
 
 const profileSchema = z
   .object({
-    displayName: z.string().min(1).max(40).optional(),
-    username: z.string().min(3).max(24).optional(),
-    bio: z.string().max(200).optional(),
-    avatarUrl: z.string().max(500).nullable().optional(),
-    coverUrl: z.string().max(500).nullable().optional(),
+    displayName: z.string().min(1).max(40).nullish(),
+    username: z.string().min(3).max(24).nullish(),
+    bio: z.string().max(200).nullish(),
+    avatarUrl: z.string().max(500).nullish(),
+    coverUrl: z.string().max(500).nullish(),
   })
-  .refine((value) => Object.keys(value).length > 0, { message: 'Không có trường nào để cập nhật' });
+  .refine(
+    (value) =>
+      (value.displayName !== undefined && value.displayName !== null) ||
+      (value.username !== undefined && value.username !== null) ||
+      (value.bio !== undefined && value.bio !== null) ||
+      value.avatarUrl !== undefined ||
+      value.coverUrl !== undefined,
+    { message: 'Không có trường nào để cập nhật' },
+  );
 
 export function createUsersRouter(deps: RouteDeps): Router {
   const router = Router();

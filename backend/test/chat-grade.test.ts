@@ -140,10 +140,11 @@ test('stickers: catalog is public, grouped by pack and stable', async (t) => {
 
 test('stickers: a sticker message stores stickerId, not media, and fans out', async (t) => {
   const ctx = await boot();
-  t.after(async () => ctx.server.close());
-
   const socketB = await connect(ctx.server, ctx.b.token);
-  t.after(() => socketB.disconnect());
+  t.after(async () => {
+    socketB.disconnect();
+    await ctx.server.close();
+  });
   const incoming = waitEvent<any>(socketB, 'dm:new');
 
   const catalog = expectOk(await ctx.server.api<any>('GET', '/api/v1/stickers'), 'catalog');
@@ -201,10 +202,11 @@ test('stickers: unknown / missing sticker ids are rejected', async (t) => {
 
 test('generic /messages/:id/reaction works without knowing the conversation', async (t) => {
   const ctx = await boot();
-  t.after(async () => ctx.server.close());
-
   const socketB = await connect(ctx.server, ctx.b.token);
-  t.after(() => socketB.disconnect());
+  t.after(async () => {
+    socketB.disconnect();
+    await ctx.server.close();
+  });
 
   const message = expectOk(
     await send(ctx.server, ctx.a.token, ctx.conversationId, { type: 'text', text: 'Thả tim đi' }),
@@ -481,10 +483,11 @@ test('global search never returns recalled messages', async (t) => {
 
 test('batch forward copies several messages into several conversations', async (t) => {
   const ctx = await boot();
-  t.after(async () => ctx.server.close());
-
   const socketB = await connect(ctx.server, ctx.b.token);
-  t.after(() => socketB.disconnect());
+  t.after(async () => {
+    socketB.disconnect();
+    await ctx.server.close();
+  });
 
   const first = expectOk(await send(ctx.server, ctx.a.token, ctx.conversationId, { type: 'text', text: 'Tin một' }), 'm1');
   const second = expectOk(await send(ctx.server, ctx.a.token, ctx.conversationId, { type: 'text', text: 'Tin hai' }), 'm2');
@@ -655,13 +658,12 @@ test('batch forward partially succeeds and reports per-target errors', async (t)
 
 test('message:typing and message:read aliases reach the peer', async (t) => {
   const ctx = await boot();
-  t.after(async () => ctx.server.close());
-
   const socketA = await connect(ctx.server, ctx.a.token);
   const socketB = await connect(ctx.server, ctx.b.token);
-  t.after(() => {
+  t.after(async () => {
     socketA.disconnect();
     socketB.disconnect();
+    await ctx.server.close();
   });
 
   // b listens for typing emitted by a.
@@ -695,10 +697,11 @@ test('message:typing and message:read aliases reach the peer', async (t) => {
 
 test('typing alias is never echoed back to the typing user', async (t) => {
   const ctx = await boot();
-  t.after(async () => ctx.server.close());
-
   const socketA = await connect(ctx.server, ctx.a.token);
-  t.after(() => socketA.disconnect());
+  t.after(async () => {
+    socketA.disconnect();
+    await ctx.server.close();
+  });
 
   let selfEcho = 0;
   socketA.on('message:typing', () => {

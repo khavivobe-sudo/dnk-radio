@@ -12,21 +12,21 @@ const reportSchema = z.object({
   targetType: z.enum([...TARGET_TYPES] as [string, ...string[]]),
   targetId: z.string().min(1).max(100),
   reason: z.enum([...REPORT_REASONS] as [string, ...string[]]),
-  description: z.string().max(1000).optional(),
-  screenshotUrl: z.string().max(500).nullable().optional(),
+  description: z.string().max(1000).nullish(),
+  screenshotUrl: z.string().max(500).nullish(),
 });
 
 const feedbackSchema = z.object({
   subject: z.string().min(1).max(200),
   content: z.string().min(1).max(2000),
-  contact: z.string().max(200).optional(),
-  screenshotUrl: z.string().max(500).optional(),
+  contact: z.string().max(200).nullish(),
+  screenshotUrl: z.string().max(500).nullish(),
 });
 
 const readSchema = z
   .object({
-    ids: z.array(z.string().min(1).max(100)).max(200).optional(),
-    all: z.boolean().optional(),
+    ids: z.array(z.string().min(1).max(100)).max(200).nullish(),
+    all: z.boolean().nullish(),
   })
   .default({});
 

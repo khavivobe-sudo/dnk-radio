@@ -158,7 +158,7 @@ class _MaskAvatarOrb extends StatelessWidget {
                   width: diameter - 8,
                   height: diameter - 8,
                   fit: BoxFit.cover,
-                  errorBuilder: (_, __, ___) => Text(
+                  errorBuilder: (_, _, _) => Text(
                     initials,
                     style: TextStyle(
                       fontFamily: 'BeVietnamPro',

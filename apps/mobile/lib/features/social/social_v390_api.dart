@@ -84,7 +84,6 @@ class SocialV390Api {
     final json = await api.raw(
       'GET',
       '/api/v1/social/communities',
-      auth: false,
       query: {
         'limit': '$limit',
         if ((query ?? '').trim().isNotEmpty) 'q': query!.trim(),
@@ -98,7 +97,6 @@ class SocialV390Api {
     final json = await api.raw(
       'GET',
       '/api/v1/social/communities/${Uri.encodeComponent(slug)}',
-      auth: false,
     );
     return Community.tryParse(json);
   }
@@ -163,7 +161,6 @@ class SocialV390Api {
     final json = await api.raw(
       'GET',
       '/api/v1/social/communities/${Uri.encodeComponent(slug)}/posts',
-      auth: false,
       query: {
         'limit': '$limit',
         if ((cursor ?? '').isNotEmpty) 'cursor': cursor!,
@@ -227,7 +224,6 @@ class SocialV390Api {
     final json = await api.raw(
       'GET',
       '/api/v1/social/communities',
-      auth: false,
       query: {
         'limit': '$limit',
         'sort': sort,
@@ -254,7 +250,6 @@ class SocialV390Api {
     final json = await api.raw(
       'GET',
       '/api/v1/social/communities/${Uri.encodeComponent(slug)}',
-      auth: false,
       query: {'detail': '1'},
     );
     return CommunityDetail.fromJson(json);
@@ -270,7 +265,6 @@ class SocialV390Api {
     final json = await api.raw(
       'GET',
       '/api/v1/social/communities/${Uri.encodeComponent(slug)}/members',
-      auth: false,
       query: {
         'limit': '$limit',
         'sort': sort,

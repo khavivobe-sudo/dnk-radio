@@ -26,6 +26,7 @@ class IgPostGrid extends StatefulWidget {
     this.emptyMessage = 'Hãy quay lại sau nhé.',
     this.archivedContext = false,
     this.refreshTick = 0,
+    this.columns = 2,
   });
 
   final IgPostPageFetcher fetch;
@@ -37,6 +38,9 @@ class IgPostGrid extends StatefulWidget {
   /// Bump to force a reload (used by the Explore refresh button / collection
   /// event bus); the widget compares the value in [IgPostGridState].
   final int refreshTick;
+
+  /// Number of staggered columns (2 on phones, 3 on wider screens).
+  final int columns;
 
   @override
   State<IgPostGrid> createState() => _IgPostGridState();
@@ -88,7 +92,7 @@ class _IgPostGridState extends State<IgPostGrid> {
       final page = await widget.fetch(null);
       if (!mounted) return;
       setState(() {
-        _posts = page.items;
+        _posts = page.items.where((p) => !p.isLocked).toList(growable: false);
         _cursor = page.nextCursor;
         _loading = false;
         _error = null;
@@ -109,7 +113,11 @@ class _IgPostGridState extends State<IgPostGrid> {
       final page = await widget.fetch(_cursor);
       if (!mounted) return;
       setState(() {
-        _posts = [..._posts, ...page.items];
+        _posts = [
+          ..._posts,
+          for (final p in page.items)
+            if (!p.isLocked) p,
+        ];
         _cursor = page.nextCursor;
         _loadingMore = false;
       });
@@ -180,27 +188,29 @@ class _IgPostGridState extends State<IgPostGrid> {
 
   Widget _masonry(BuildContext context) {
     const heights = [232.0, 168.0, 204.0, 146.0, 188.0, 220.0];
-    final left = <Widget>[];
-    final right = <Widget>[];
-    for (var i = 0; i < _posts.length; i++) {
+    final colCount = widget.columns.clamp(2, 4);
+    final columns = List<List<Widget>>.generate(colCount, (_) => <Widget>[]);
+    final visible = _posts.where((p) => !p.isLocked).toList(growable: false);
+    for (var i = 0; i < visible.length; i++) {
       final tile = Padding(
         padding: const EdgeInsets.only(bottom: 10),
         child: IgPostTile(
-          post: _posts[i],
+          post: visible[i],
           height: heights[i % heights.length],
           archivedContext: widget.archivedContext,
         ),
       );
-      (i.isEven ? left : right).add(tile);
+      columns[i % colCount].add(tile);
     }
     return Padding(
       padding: const EdgeInsets.fromLTRB(14, 4, 14, 0),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Expanded(child: Column(children: left)),
-          const SizedBox(width: 10),
-          Expanded(child: Column(children: right)),
+          for (var c = 0; c < colCount; c++) ...[
+            if (c > 0) const SizedBox(width: 10),
+            Expanded(child: Column(children: columns[c])),
+          ],
         ],
       ),
     );
@@ -222,6 +232,7 @@ class IgPostTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    if (post.isLocked) return const SizedBox.shrink();
     final hasImage = post.imageUrls.isNotEmpty;
     final radius = BorderRadius.circular(16);
     return GestureDetector(
@@ -235,9 +246,7 @@ class IgPostTile extends StatelessWidget {
       },
       onLongPress: () => showIgPostMenu(
         context,
-        postId: post.id,
-        authorId: post.author.id,
-        authorName: post.author.displayName,
+        post: post,
         archivedContext: archivedContext,
       ),
       child: Container(

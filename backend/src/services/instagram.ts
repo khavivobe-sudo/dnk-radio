@@ -2,11 +2,11 @@
  * Instagram layer (additive): explore ranking, hashtags, saves, archive,
  * comment likes. All queries exclude deleted + archived posts.
  */
+import { getConfig, type Config } from '../config.ts';
 import type { Db } from '../db/types.ts';
 import { nowMs } from '../lib/clock.ts';
 import { badRequest, forbidden, notFound } from '../lib/errors.ts';
 import { uuid } from '../lib/ids.ts';
-import { isAdmin } from '../lib/roles.ts';
 import { decodeCursor, encodeCursor, parsePageQuery } from '../lib/validate.ts';
 import {
   loadCommentDtos,
@@ -19,6 +19,7 @@ import {
 } from '../lib/shapes.ts';
 import { actorOf, createNotification } from './notifications.ts';
 import { attachCommentMentions, attachPostMentions } from './mentions.ts';
+import { gridScore, type RankWeights } from './communityGrid.ts';
 
 const HASHTAG_RE = /#([\p{L}\p{N}_]{1,50})/gu;
 
@@ -45,31 +46,160 @@ export function normalizeTag(raw: string): string {
   return tag;
 }
 
-/** GET /explore — public (non-archived) posts ranked by like count, cursor paged. */
+interface ExploreCursor {
+  k: number;
+  t: number;
+  id: string;
+  /** Wall-clock anchor from page 1 so time decay does not shift scores across pages. */
+  asOf?: number;
+}
+
+function encodeExploreCursor(cursor: ExploreCursor): string {
+  return Buffer.from(JSON.stringify(cursor), 'utf8').toString('base64url');
+}
+
+function decodeExploreCursor(raw: string | null): ExploreCursor | null {
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(Buffer.from(raw, 'base64url').toString('utf8')) as Partial<ExploreCursor>;
+    if (typeof parsed.k !== 'number' || typeof parsed.id !== 'string' || !parsed.id) {
+      throw new Error('bad');
+    }
+    return {
+      k: parsed.k,
+      t: typeof parsed.t === 'number' ? parsed.t : 0,
+      id: parsed.id,
+      ...(typeof parsed.asOf === 'number' && Number.isFinite(parsed.asOf) ? { asOf: parsed.asOf } : {}),
+    };
+  } catch {
+    throw badRequest('cursor không hợp lệ');
+  }
+}
+
+/**
+ * GET /explore — public media posts ranked by time-decayed engagement,
+ * excluding blocked authors (both directions), private communities, and
+ * posts pending/rejected in community moderation.
+ */
 export async function explore(
   db: Db,
   viewerId: string | null,
   query: Record<string, unknown>,
+  cfg?: Pick<
+    Config,
+    'communityRankLikes' | 'communityRankComments' | 'communityRankShares' | 'communityRankGravity'
+  >,
 ): Promise<{ items: PostDto[]; nextCursor: string | null }> {
   const { limit, cursor: rawCursor } = parsePageQuery(query, 20, 50);
-  const cursor = decodeCursor(rawCursor);
-  const conditions = ['deleted = 0', 'archived_at IS NULL'];
+  const cursor = decodeExploreCursor(rawCursor);
+  const effectiveCfg = cfg ?? getConfig();
+  const weights: RankWeights = {
+    likes: effectiveCfg.communityRankLikes,
+    comments: effectiveCfg.communityRankComments,
+    shares: effectiveCfg.communityRankShares,
+    gravity: effectiveCfg.communityRankGravity,
+  };
+  const now = nowMs();
+  // Anchor scoring to page 1's timestamp (within 24h) so time decay does not
+  // make a just-returned post decay below its own cursor score on page 2.
+  const asOf =
+    cursor?.asOf !== undefined && cursor.asOf <= now && now - cursor.asOf <= 86_400_000
+      ? cursor.asOf
+      : now;
+  const candidateLimit = Math.min(500, Math.max(150, limit * 10));
+
+  const conditions: string[] = [
+    'p.deleted = 0',
+    'p.archived_at IS NULL',
+    "COALESCE(p.visibility, 'public') = 'public'",
+    'p.image_urls IS NOT NULL',
+    "p.image_urls <> '[]'",
+    "p.image_urls <> ''",
+    `(p.community_id IS NULL OR NOT EXISTS (
+        SELECT 1 FROM communities c WHERE c.id = p.community_id AND c.is_public = 0
+      ))`,
+    `NOT EXISTS (
+        SELECT 1 FROM community_moderation_queue cmq
+         WHERE cmq.post_id = p.id AND cmq.status IN ('pending', 'rejected')
+      )`,
+  ];
   const params: Array<string | number> = [];
-  if (cursor) {
-    conditions.push('(like_count < ? OR (like_count = ? AND id < ?))');
-    params.push(cursor.k, cursor.k, cursor.id);
+  if (viewerId) {
+    conditions.push('p.author_id NOT IN (SELECT blocked_id FROM blocks WHERE blocker_id = ?)');
+    conditions.push('p.author_id NOT IN (SELECT blocker_id FROM blocks WHERE blocked_id = ?)');
+    params.push(viewerId, viewerId);
   }
+
   const rows = await db.all<PostRow>(
-    `SELECT * FROM posts WHERE ${conditions.join(' AND ')} ORDER BY like_count DESC, id DESC LIMIT ?`,
-    [...params, limit + 1],
+    `SELECT p.* FROM posts p
+      WHERE ${conditions.join(' AND ')}
+      ORDER BY p.created_at DESC, p.id DESC
+      LIMIT ?`,
+    [...params, candidateLimit],
   );
-  const page = rows.length > limit ? rows.slice(0, limit) : rows;
-  let nextCursor: string | null = null;
-  if (rows.length > limit) {
-    const last = page[page.length - 1];
-    nextCursor = encodeCursor({ k: Number(last.like_count), id: last.id });
+
+  const scored = rows
+    .map((row) => ({
+      row,
+      score: gridScore(
+        {
+          likes: Number(row.like_count ?? 0),
+          comments: Number(row.comment_count ?? 0),
+          shares: Number(row.share_count ?? 0),
+          ageMs: asOf - Number(row.created_at),
+        },
+        weights,
+      ),
+    }))
+    .sort((a, b) => {
+      if (b.score !== a.score) return b.score - a.score;
+      const at = Number(a.row.created_at);
+      const bt = Number(b.row.created_at);
+      if (bt !== at) return bt - at;
+      return a.row.id < b.row.id ? 1 : -1;
+    });
+
+  let startIndex = 0;
+  if (cursor) {
+    const after = (entry: (typeof scored)[number]): boolean => {
+      if (entry.row.id === cursor.id) return false;
+      if (entry.score < cursor.k - 1e-9) return true;
+      if (entry.score > cursor.k + 1e-9) return false;
+      const at = Number(entry.row.created_at);
+      if (at < cursor.t) return true;
+      if (at > cursor.t) return false;
+      return entry.row.id < cursor.id;
+    };
+    startIndex = scored.findIndex(after);
+    if (startIndex < 0) return { items: [], nextCursor: null };
   }
-  return { items: await attachPostMentions(db, await loadPostDtos(db, page, viewerId)), nextCursor };
+
+  const page = scored.slice(startIndex, startIndex + limit);
+  if (page.length === 0) return { items: [], nextCursor: null };
+
+  const hydrated = await attachPostMentions(
+    db,
+    await loadPostDtos(
+      db,
+      page.map((entry) => entry.row),
+      viewerId,
+    ),
+  );
+  const byId = new Map(hydrated.map((dto) => [dto.id, dto]));
+  const items: PostDto[] = [];
+  for (const entry of page) {
+    const dto = byId.get(entry.row.id);
+    if (dto && !dto.isLocked) items.push(dto);
+  }
+
+  const hasMore = startIndex + limit < scored.length;
+  const last = page[page.length - 1];
+  const nextCursor =
+    hasMore && last
+      ? encodeExploreCursor({ k: last.score, t: Number(last.row.created_at), id: last.row.id, asOf })
+      : null;
+
+  return { items, nextCursor };
 }
 
 /** GET /hashtags/:tag/posts — posts whose caption contained #tag (newest first). */
@@ -171,7 +301,7 @@ export async function listSavedPosts(
 /** POST /posts/:id/archive — hide from feed/explore/profile (author only). */
 export async function archivePost(db: Db, actor: UserRow, postId: string): Promise<{ ok: true; archived: true }> {
   const row = await loadVisiblePost(db, postId);
-  if (row.author_id !== actor.id && !isAdmin(actor)) throw forbidden('Bạn không thể lưu trữ bài viết này');
+  if (row.author_id !== actor.id) throw forbidden('Bạn không thể lưu trữ bài viết này');
   await db.run('UPDATE posts SET archived_at = ? WHERE id = ?', [nowMs(), postId]);
   return { ok: true, archived: true };
 }
