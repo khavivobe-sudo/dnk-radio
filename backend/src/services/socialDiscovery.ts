@@ -186,31 +186,40 @@ export async function suggestedUsers(
   const activeSince = nowMs() - 30 * DAY_MS;
   const heartbeatCutoff = nowMs() - DJ_OFFLINE_AFTER_MS;
 
+  // Wrapped in a subquery because PostgreSQL rejects SELECT-list aliases
+  // inside ORDER BY expressions (`column "is_live" does not exist`).
   const rows = await db.all<{
     id: string;
+    username: string;
     post_count: number;
     follower_count: number;
     last_post_at: number | null;
     is_live: number;
   }>(
-    `SELECT u.id AS id,
-            (SELECT COUNT(*) FROM posts p
-              WHERE p.author_id = u.id AND p.deleted = 0 AND p.archived_at IS NULL
-                AND p.created_at >= ?) AS post_count,
-            (SELECT COUNT(*) FROM follows f WHERE f.following_id = u.id) AS follower_count,
-            (SELECT MAX(p.created_at) FROM posts p
-              WHERE p.author_id = u.id AND p.deleted = 0 AND p.archived_at IS NULL) AS last_post_at,
-            (SELECT COUNT(*) FROM rooms r
-              WHERE r.dj_id = u.id AND r.status = 'live'
-                AND r.dj_heartbeat_at IS NOT NULL AND r.dj_heartbeat_at >= ?) AS is_live
-       FROM users u
-      WHERE u.id <> ?
-        AND u.deleted_at IS NULL
-        AND u.is_banned = 0
-        AND u.id NOT IN (SELECT following_id FROM follows WHERE follower_id = ?)
-        AND u.id NOT IN (SELECT blocked_id FROM blocks WHERE blocker_id = ?)
-        AND u.id NOT IN (SELECT blocker_id FROM blocks WHERE blocked_id = ?)
-      ORDER BY (is_live * 6 + post_count * 3 + follower_count) DESC, last_post_at DESC, u.username ASC
+    `SELECT *
+       FROM (
+         SELECT u.id AS id,
+                u.username AS username,
+                (SELECT COUNT(*) FROM posts p
+                  WHERE p.author_id = u.id AND p.deleted = 0 AND p.archived_at IS NULL
+                    AND p.created_at >= ?) AS post_count,
+                (SELECT COUNT(*) FROM follows f WHERE f.following_id = u.id) AS follower_count,
+                (SELECT MAX(p.created_at) FROM posts p
+                  WHERE p.author_id = u.id AND p.deleted = 0 AND p.archived_at IS NULL) AS last_post_at,
+                (SELECT COUNT(*) FROM rooms r
+                  WHERE r.dj_id = u.id AND r.status = 'live'
+                    AND r.dj_heartbeat_at IS NOT NULL AND r.dj_heartbeat_at >= ?) AS is_live
+           FROM users u
+          WHERE u.id <> ?
+            AND u.deleted_at IS NULL
+            AND u.is_banned = 0
+            AND u.id NOT IN (SELECT following_id FROM follows WHERE follower_id = ?)
+            AND u.id NOT IN (SELECT blocked_id FROM blocks WHERE blocker_id = ?)
+            AND u.id NOT IN (SELECT blocker_id FROM blocks WHERE blocked_id = ?)
+       ) AS ranked
+      ORDER BY (ranked.is_live * 6 + ranked.post_count * 3 + ranked.follower_count) DESC,
+               COALESCE(ranked.last_post_at, 0) DESC,
+               ranked.username ASC
       LIMIT ?`,
     [activeSince, heartbeatCutoff, viewerId, viewerId, viewerId, viewerId, limit * 4],
   );
