@@ -41,6 +41,9 @@ class ApiException implements Exception, ApiExceptionLike {
       case 'NETWORK_ERROR':
         return 'Không kết nối được máy chủ. Vui lòng kiểm tra mạng và thử lại.';
       case 'UNAUTHORIZED':
+        return message.isNotEmpty
+            ? message
+            : 'Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.';
       case 'TOKEN_EXPIRED':
         return 'Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.';
       case 'ACCOUNT_BANNED':

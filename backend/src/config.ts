@@ -252,12 +252,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const adminPasswordThuyDuy = e.str(
     'ADMIN_THUYDUY_PASSWORD',
     isProd ? undefined : 'dev-only-admin-pw-not-for-prod-1',
-    { min: 12 },
+    { min: 10 },
   );
   const adminPasswordChuBoSua = e.str(
     'ADMIN_CHUBOSUA_PASSWORD',
     isProd ? undefined : 'dev-only-admin-pw-not-for-prod-2',
-    { min: 12 },
+    { min: 10 },
   );
   const adminPortalJwtSecret = e.str(
     'JWT_ADMIN_PORTAL_SECRET',
