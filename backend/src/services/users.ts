@@ -1,6 +1,8 @@
 /** Users, social graph (follow / blocks) and profile search. */
 import type { Db } from '../db/types.ts';
 import { nowMs } from '../lib/clock.ts';
+import { getConfig } from '../config.ts';
+import { isReservedUsername, requireText, sanitizeImageUrl, sanitizeText } from '../lib/sanitize.ts';
 import { badRequest, conflict, forbidden, notFound } from '../lib/errors.ts';
 import { id8, slug } from '../lib/ids.ts';
 import {
@@ -63,6 +65,16 @@ export function assertUsername(raw: string): string {
   return username;
 }
 
+function imagePolicy() {
+  const c = getConfig();
+  return {
+    publicBaseUrl: c.publicBaseUrl,
+    r2PublicBaseUrl: c.r2PublicBaseUrl,
+    extraHosts: (process.env.AVATAR_HOST_ALLOWLIST ?? '').split(',').map((s) => s.trim()).filter(Boolean),
+    isProd: c.isProd,
+  };
+}
+
 /** Generate a unique username from an email/name seed. */
 export async function generateUsername(db: Db, seed: string): Promise<string> {
   let base = slug(seed).replace(/-/g, '_') || 'user';
@@ -70,6 +82,7 @@ export async function generateUsername(db: Db, seed: string): Promise<string> {
   base = base.slice(0, 20);
   for (let i = 0; i < 20; i += 1) {
     const candidate = i === 0 ? base : `${base}${i}`.slice(0, 24);
+    if (isReservedUsername(candidate)) continue;
     const exists = await db.one('SELECT id FROM users WHERE username = ?', [candidate]);
     if (!exists) return candidate;
   }
@@ -102,14 +115,14 @@ export async function updateProfile(db: Db, userId: string, input: UpdateProfile
   const params: Array<string | number | null> = [];
 
   if (input.displayName !== undefined && input.displayName !== null) {
-    const displayName = input.displayName.trim();
-    if (displayName.length < 1 || displayName.length > 40) throw badRequest('Tên hiển thị phải từ 1-40 ký tự');
+    const displayName = requireText(input.displayName, 'displayName', 1, 40);
     updates.push('display_name = ?');
     params.push(displayName);
   }
   if (input.username !== undefined && input.username !== null) {
     const username = assertUsername(input.username);
     if (username !== row.username) {
+      if (isReservedUsername(username)) throw conflict('Tên người dùng đã tồn tại');
       const taken = await db.one('SELECT id FROM users WHERE username = ? AND id <> ?', [username, userId]);
       if (taken) throw conflict('Tên người dùng đã tồn tại');
       updates.push('username = ?');
@@ -117,17 +130,18 @@ export async function updateProfile(db: Db, userId: string, input: UpdateProfile
     }
   }
   if (input.bio !== undefined && input.bio !== null) {
-    if (input.bio.length > 200) throw badRequest('Tiểu sử tối đa 200 ký tự');
+    const bio = sanitizeText(input.bio, { multiline: true });
+    if (bio.length > 200) throw badRequest('Tiểu sử tối đa 200 ký tự');
     updates.push('bio = ?');
-    params.push(input.bio);
+    params.push(bio);
   }
   if (input.avatarUrl !== undefined) {
     updates.push('avatar_url = ?');
-    params.push(input.avatarUrl);
+    params.push(sanitizeImageUrl(input.avatarUrl, imagePolicy(), 'avatarUrl'));
   }
   if (input.coverUrl !== undefined) {
     updates.push('cover_url = ?');
-    params.push(input.coverUrl);
+    params.push(sanitizeImageUrl(input.coverUrl, imagePolicy(), 'coverUrl'));
   }
 
   if (updates.length > 0) {

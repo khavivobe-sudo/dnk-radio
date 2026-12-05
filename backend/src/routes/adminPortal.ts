@@ -15,6 +15,9 @@ import { badRequest, forbidden, notFound, unauthorized } from '../lib/errors.ts'
 import { clientIp } from '../lib/http.ts';
 import { uuid } from '../lib/ids.ts';
 import { verifyPassword } from '../lib/password.ts';
+import { LoginThrottle } from '../lib/loginThrottle.ts';
+import { rateLimited } from '../lib/errors.ts';
+import { logger } from '../lib/logger.ts';
 import { parse } from '../lib/validate.ts';
 import { generateNodeTotp } from '../services/v6SuperApp.ts';
 import { bodyOf, h, param, type RouteDeps } from './helpers.ts';
@@ -127,11 +130,25 @@ const reviewCashoutSchema = z.object({
 
 export function createAdminPortalRouter(deps: RouteDeps): Router {
   const router = Router();
+  const throttle = new LoginThrottle(5, 10);
 
   router.post(
     '/admin-portal/auth/login',
     h(async (req, res) => {
       const body = parse(loginSchema, bodyOf(req));
+      const ip = clientIp(req);
+      const uname = body.username.trim().toLowerCase();
+      const verdict = throttle.check(ip, uname);
+      if (!verdict.allowed) {
+        logger.warn('admin_portal_login_blocked', { ip, username: uname, reason: verdict.reason });
+        res.setHeader('Retry-After', String(verdict.retryAfterSec));
+        throw rateLimited(verdict.retryAfterSec);
+      }
+      const failed = (): never => {
+        const n = throttle.fail(ip, uname);
+        logger.warn('admin_portal_login_failed', { ip, username: uname, recentFailures: n });
+        throw unauthorized('Thông tin xác thực quản trị không hợp lệ');
+      };
       const staff = await deps.db.one<{
         id: string;
         username: string;
@@ -144,12 +161,12 @@ export function createAdminPortalRouter(deps: RouteDeps): Router {
       ]);
 
       if (!staff || Number(staff.is_active) !== 1) {
-        throw unauthorized('Thông tin xác thực quản trị không hợp lệ');
+        failed();
       }
 
-      const pwOk = await verifyPassword(body.password, staff.password_hash);
+      const pwOk = await verifyPassword(body.password, staff!.password_hash);
       if (!pwOk) {
-        throw unauthorized('Thông tin xác thực quản trị không hợp lệ');
+        failed();
       }
 
       // Verify 6-digit RFC 6238 TOTP MFA (+/- 1 step window)
@@ -160,8 +177,11 @@ export function createAdminPortalRouter(deps: RouteDeps): Router {
         generateNodeTotp(staff.totp_secret, now + 30_000),
       ];
       if (!validCodes.includes(body.totpCode.trim())) {
+        const n = throttle.fail(ip, uname);
+        logger.warn('admin_portal_totp_failed', { ip, username: uname, recentFailures: n });
         throw unauthorized('Mã xác thực hai lớp (TOTP MFA) không chính xác');
       }
+      throttle.success(uname);
 
       const exp = Math.floor(now / 1000) + 3600;
       const accessToken = signAdminPortalJwt(

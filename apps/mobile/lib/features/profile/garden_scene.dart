@@ -1,4 +1,4 @@
-﻿import 'dart:math' as math;
+import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
@@ -848,6 +848,7 @@ class _LivingPainter extends CustomPainter {
     _stars(canvas, size, s);
     if (animate || fixed != null) _shooting(canvas, size, s);
     canvas.drawPicture(cache.land!);
+    _risingRedLanterns(canvas, size, s);
     _valleyMistAndWaterfall(canvas, size, s);
     _waterAndLotusLanterns(canvas, size, s);
     _bridge(canvas, size);
@@ -861,6 +862,51 @@ class _LivingPainter extends CustomPainter {
   @override
   bool shouldRepaint(covariant _LivingPainter old) =>
       old.animate != animate || old.fixed != fixed;
+
+  // ------------------------------------------------------------------ red sky lanterns rising from the far mountains
+  void _risingRedLanterns(Canvas canvas, Size size, double s) {
+    final w = size.width, h = size.height;
+    const count = 9;
+    for (var i = 0; i < count; i++) {
+      // 2 full rises per loop → seamless; staggered start per lantern.
+      final u = (s / _loop * 2.0 + i / count) % 1.0;
+      final baseX = w * (0.08 + 0.84 * ((i * 0.37) % 1.0));
+      final x = baseX + math.sin(u * math.pi * 2 + i) * w * 0.018;
+      final y = h * (0.50 - 0.44 * u);
+      final fade = math.sin(u * math.pi).clamp(0.0, 1.0);
+      final sc = 0.55 + 0.45 * (1 - u * 0.5);
+      final bw = 7.0 * sc, bh = 9.5 * sc;
+      final flicker = 0.85 + 0.15 * math.sin(s * 3 + i * 1.7);
+      canvas.drawCircle(
+        Offset(x, y),
+        bw * 2.6,
+        Paint()
+          ..shader = ui.Gradient.radial(Offset(x, y), bw * 2.6, [
+            const Color(0xFFFF5A3C).withValues(alpha: 0.34 * fade * flicker),
+            Colors.transparent,
+          ]),
+      );
+      final body = RRect.fromRectAndRadius(
+        Rect.fromCenter(center: Offset(x, y), width: bw, height: bh),
+        Radius.circular(bw * 0.45),
+      );
+      canvas.drawRRect(
+        body,
+        Paint()
+          ..shader = ui.Gradient.linear(Offset(x, y - bh / 2), Offset(x, y + bh / 2), [
+            const Color(0xFFFFB347).withValues(alpha: 0.95 * fade),
+            const Color(0xFFE02A1F).withValues(alpha: 0.95 * fade),
+          ]),
+      );
+      canvas.drawLine(
+        Offset(x - bw * 0.3, y - bh * 0.5),
+        Offset(x + bw * 0.3, y - bh * 0.5),
+        Paint()
+          ..strokeWidth = 0.9
+          ..color = const Color(0xFFFFE08A).withValues(alpha: 0.8 * fade),
+      );
+    }
+  }
 
   // ------------------------------------------------------------------ sky
   ui.Picture _recordSky(Size size) {
@@ -1798,7 +1844,7 @@ class _LivingPainter extends CustomPainter {
     // Draw the celestial cổ trang fairy sitting ON the swing (her multi-layer skirt drapes over the board!)
     canvas.save();
     canvas.translate(seat.dx, seat.dy);
-    canvas.scale(0.84);
+    canvas.scale(0.74);
     _drawCelestialFairy(canvas, s, phase, theta, omega);
     canvas.restore();
 
@@ -1849,59 +1895,7 @@ class _LivingPainter extends CustomPainter {
       );
     }
 
-    // 2. Feathered Celestial Angel Wings (cánh thiên thần ánh trăng 3 tầng lông vũ)
-    final wingFlutter = 0.90 + 0.10 * math.sin(s / _loop * _tau * 12);
-    c.save();
-    c.translate(1.5, -35);
-    c.rotate(lean * 0.55);
-    for (final side in [-1.0, 1.0]) {
-      c.save();
-      c.scale(side * wingFlutter * (side < 0 ? 0.78 : 1.04), 1.0);
-      // Soft celestial wing glow
-      c.drawOval(
-        const Rect.fromLTWH(2, -24, 38, 34),
-        Paint()
-          ..shader = ui.Gradient.radial(const Offset(18, -8), 22, [
-            const Color(0xFFFFF3CC).withValues(alpha: 0.28),
-            const Color(0xFFD8C2FF).withValues(alpha: 0.10),
-            Colors.transparent,
-          ], const [0.0, 0.55, 1.0]),
-      );
-      // Primary sweeping angel wing plume
-      final plume1 = Path()
-        ..moveTo(0, 0)
-        ..cubicTo(9, -22, 28, -31, 41, -19)
-        ..cubicTo(39, -11, 29, -5, 5, 2)
-        ..close();
-      // Mid feather plume
-      final plume2 = Path()
-        ..moveTo(1, 1)
-        ..cubicTo(14, -10, 31, -12, 36, -3)
-        ..cubicTo(31, 4, 19, 6, 4, 4)
-        ..close();
-      // Lower gossamer feather plume
-      final plume3 = Path()
-        ..moveTo(2, 3)
-        ..cubicTo(13, 3, 25, 9, 23, 18)
-        ..cubicTo(17, 22, 7, 15, 1, 6)
-        ..close();
-      final wingFill = Paint()
-        ..shader = ui.Gradient.linear(Offset.zero, const Offset(40, -18), [
-          const Color(0xFFFFFBF0).withValues(alpha: 0.62),
-          const Color(0xFFEAD8FF).withValues(alpha: 0.38),
-          const Color(0xFFA8E8FF).withValues(alpha: 0.14),
-        ], const [0.0, 0.55, 1.0]);
-      final wingRim = Paint()
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 0.8
-        ..color = const Color(0xFFFFF2C6).withValues(alpha: 0.72);
-      for (final pl in [plume3, plume2, plume1]) {
-        c.drawPath(pl, wingFill);
-        c.drawPath(pl, wingRim);
-      }
-      c.restore();
-    }
-    c.restore();
+    // 2. (wings removed - the fairy is a plain beauty on the swing)
 
     // 3. Long flowing back ink-silk hair (graceful S-curve trailing the swing)
     final backHair = Path()
@@ -1933,6 +1927,21 @@ class _LivingPainter extends CustomPainter {
     }
 
     // 5. THREE-LAYER BILLOWING CỔ TRANG HANFU SKIRT (váy cổ trang đung đưa mềm mại)
+    // Glowing pink skirt with a golden halo that breathes with the swing.
+    final glowPulse = 0.5 + 0.5 * math.sin(phase * 2);
+    c.drawOval(
+      Rect.fromCenter(center: Offset(windX * 0.4 - 2, 8), width: 98, height: 74),
+      Paint()
+        ..shader = ui.Gradient.radial(Offset(windX * 0.4 - 2, 8), 49, [
+          const Color(0xFFFFD36B).withValues(alpha: 0.30 + 0.16 * glowPulse),
+          const Color(0xFFFF7FB5).withValues(alpha: 0.20 + 0.12 * glowPulse),
+          Colors.transparent,
+        ], const [0.0, 0.55, 1.0]),
+    );
+    c.save();
+    c.translate(0, -18);
+    c.scale(1.28, 1.08);
+    c.translate(0, 18);
     // Layer A — Deep moonlit-amethyst inner underskirt (trails furthest)
     final hemY = 29.0;
     final innerSkirt = Path()
@@ -1954,7 +1963,7 @@ class _LivingPainter extends CustomPainter {
         ..shader = const LinearGradient(
           begin: Alignment.topCenter,
           end: Alignment.bottomCenter,
-          colors: [Color(0xFF7B62B2), Color(0xFF433075)],
+          colors: [Color(0xFFFF9CC8), Color(0xFFD94C93)],
         ).createShader(const Rect.fromLTWH(-32, -20, 68, 56)),
     );
 
@@ -1978,7 +1987,7 @@ class _LivingPainter extends CustomPainter {
         ..shader = const LinearGradient(
           begin: Alignment.topLeft,
           end: Alignment.bottomRight,
-          colors: [Color(0xFFFCE4EE), Color(0xFFE5A4C4), Color(0xFF9C699C)],
+          colors: [Color(0xFFFFC2DD), Color(0xFFFF6FAE), Color(0xFFC23C85)],
         ).createShader(const Rect.fromLTWH(-32, -20, 64, 54)),
     );
 
@@ -2044,6 +2053,7 @@ class _LivingPainter extends CustomPainter {
         ..strokeWidth = 0.95
         ..color = const Color(0xFFFFE6A8).withValues(alpha: 0.78),
     );
+    c.restore();
 
     // 6. Upper body (leans gently into the swing arc)
     c.save();

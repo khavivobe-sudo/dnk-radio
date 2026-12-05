@@ -130,18 +130,27 @@ class LobbyRoomCard extends StatelessWidget {
     final topic = (room.topic ?? '').trim();
     return Container(
       decoration: _frame,
-      padding: const EdgeInsets.all(10),
+      padding: const EdgeInsets.all(8),
       child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
+        crossAxisAlignment: CrossAxisAlignment.center,
         children: [
-          Stack(
-            clipBehavior: Clip.none,
-            children: [
-              LobbyArchPicture(width: 74, height: 96, child: LobbyCover(seed: room.id, url: room.coverUrl)),
-              const Positioned(bottom: 6, left: 0, right: 0, child: Center(child: LobbyLivePill(compact: true))),
-            ],
+          SizedBox(
+            width: 64,
+            height: 64,
+            child: Stack(
+              clipBehavior: Clip.none,
+              children: [
+                Positioned.fill(
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(12),
+                    child: LobbyCover(seed: room.id, url: room.coverUrl),
+                  ),
+                ),
+                const Positioned(bottom: 3, left: 0, right: 0, child: Center(child: LobbyLivePill(compact: true))),
+              ],
+            ),
           ),
-          const SizedBox(width: 12),
+          const SizedBox(width: 10),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -149,14 +158,14 @@ class LobbyRoomCard extends StatelessWidget {
                 Row(children: [
                   Expanded(
                     child: Text(room.title,
-                        maxLines: 2, overflow: TextOverflow.ellipsis, style: _t(14, w: FontWeight.w800, h: 1.2)),
+                        maxLines: 1, overflow: TextOverflow.ellipsis, style: _t(13.5, w: FontWeight.w800, h: 1.2)),
                   ),
                   const SizedBox(width: 6),
                   _listeners(),
                 ]),
-                const SizedBox(height: 5),
+                const SizedBox(height: 3),
                 Row(children: [
-                  LobbyAvatar(user: room.dj, size: 18),
+                  LobbyAvatar(user: room.dj, size: 16),
                   const SizedBox(width: 6),
                   Flexible(
                     child: Text(room.dj?.displayName ?? 'DJ',
@@ -164,14 +173,16 @@ class LobbyRoomCard extends StatelessWidget {
                   ),
                   if (topic.isNotEmpty) ...[const SizedBox(width: 6), Flexible(child: _topicChip(topic))],
                 ]),
-                const SizedBox(height: 9),
+                const SizedBox(height: 5),
                 Row(children: [
-                  _seatsBlock(),
+                  Flexible(
+                    child: FittedBox(fit: BoxFit.scaleDown, alignment: Alignment.centerLeft, child: _seatsBlock()),
+                  ),
                   const Spacer(),
-                  _counters(),
+                  Flexible(child: FittedBox(fit: BoxFit.scaleDown, child: _counters())),
+                  const SizedBox(width: 8),
+                  _enterButton(),
                 ]),
-                const SizedBox(height: 9),
-                Align(alignment: Alignment.centerRight, child: _enterButton()),
               ],
             ),
           ),
@@ -262,7 +273,7 @@ class LobbyRoomCard extends StatelessWidget {
 
   Widget _enterButton({bool fullWidth = false}) => Container(
         alignment: Alignment.center,
-        padding: EdgeInsets.symmetric(horizontal: fullWidth ? 0 : 16, vertical: 8),
+        padding: EdgeInsets.symmetric(horizontal: fullWidth ? 0 : 11, vertical: fullWidth ? 8 : 5),
         decoration: BoxDecoration(
           gradient: DnkColors.goldGradient,
           borderRadius: BorderRadius.circular(20),

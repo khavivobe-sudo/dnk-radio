@@ -1042,6 +1042,17 @@ export function ddlStatements(driver: DbDriver): string[] {
       data_b64      TEXT NOT NULL,
       created_at    ${BIG} NOT NULL
     )`,
+
+    // ---- v7.5: signup log (max accounts per IP per day + farm forensics) ---------
+    `CREATE TABLE IF NOT EXISTS signup_ips (
+      id          TEXT PRIMARY KEY,
+      ip          TEXT NOT NULL,
+      user_id     TEXT NOT NULL,
+      device_id   TEXT,
+      fingerprint TEXT,
+      created_at  ${BIG} NOT NULL
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_signup_ips_ip ON signup_ips (ip, created_at)`,
   ];
 }
 

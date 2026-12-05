@@ -1357,7 +1357,15 @@ class LobbyFilterBarDelegate extends SliverPersistentHeaderDelegate {
     required this.sortOptions,
     required this.onTopic,
     required this.onSort,
+    this.liveCount = 0,
+    this.onlineCount = 0,
+    this.onRefresh,
   });
+
+  /// Pinned title strip data ("Phòng Live đang mở" stays put while the list scrolls).
+  final int liveCount;
+  final int onlineCount;
+  final VoidCallback? onRefresh;
 
   /// Space under the pinned app bar is handled by the sliver stacking; this is
   /// only extra breathing room.
@@ -1368,7 +1376,7 @@ class LobbyFilterBarDelegate extends SliverPersistentHeaderDelegate {
   final ValueChanged<String?> onTopic;
   final ValueChanged<String> onSort;
 
-  static const double extent = 92;
+  static const double extent = 124;
 
   @override
   double get minExtent => extent;
@@ -1380,7 +1388,7 @@ class LobbyFilterBarDelegate extends SliverPersistentHeaderDelegate {
     return ClipRect(
       child: Container(
         decoration: BoxDecoration(
-          color: overlapsContent ? DnkColors.ink.withValues(alpha: 0.96) : DnkColors.ink.withValues(alpha: 0.0),
+          color: DnkColors.ink.withValues(alpha: overlapsContent ? 0.96 : 0.55),
           border: Border(
             bottom: BorderSide(color: DnkColors.gold.withValues(alpha: overlapsContent ? 0.28 : 0)),
           ),
@@ -1389,7 +1397,37 @@ class LobbyFilterBarDelegate extends SliverPersistentHeaderDelegate {
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
             SizedBox(
-              height: 40,
+              height: 28,
+              child: Padding(
+                padding: const EdgeInsets.only(left: 16, right: 6),
+                child: Row(children: [
+                  const Text('Phòng Live đang mở',
+                      style: TextStyle(
+                          fontFamily: 'BeVietnamPro',
+                          fontSize: 15,
+                          fontWeight: FontWeight.w700,
+                          color: DnkColors.textPrimary)),
+                  const SizedBox(width: 8),
+                  Flexible(
+                    child: Text(
+                        liveCount == 0 ? 'chưa có phòng' : '$liveCount phòng${onlineCount > 0 ? ' · $onlineCount trong sân' : ''}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(fontFamily: 'BeVietnamPro', fontSize: 11, color: DnkColors.textTertiary)),
+                  ),
+                  const Spacer(),
+                  if (onRefresh != null)
+                    IconButton(
+                      onPressed: onRefresh,
+                      tooltip: 'Làm mới',
+                      visualDensity: VisualDensity.compact,
+                      icon: const Icon(Icons.refresh_rounded, size: 17, color: DnkColors.textTertiary),
+                    ),
+                ]),
+              ),
+            ),
+            SizedBox(
+              height: 34,
               child: ListView.separated(
                 scrollDirection: Axis.horizontal,
                 padding: const EdgeInsets.symmetric(horizontal: 16),
@@ -1408,9 +1446,9 @@ class LobbyFilterBarDelegate extends SliverPersistentHeaderDelegate {
                 },
               ),
             ),
-            const SizedBox(height: 8),
+            const SizedBox(height: 4),
             SizedBox(
-              height: 30,
+              height: 28,
               child: ListView(
                 scrollDirection: Axis.horizontal,
                 padding: const EdgeInsets.symmetric(horizontal: 16),
@@ -1431,7 +1469,10 @@ class LobbyFilterBarDelegate extends SliverPersistentHeaderDelegate {
 
   @override
   bool shouldRebuild(covariant LobbyFilterBarDelegate old) =>
-      old.selectedTopic != selectedTopic || old.selectedSort != selectedSort;
+      old.selectedTopic != selectedTopic ||
+      old.selectedSort != selectedSort ||
+      old.liveCount != liveCount ||
+      old.onlineCount != onlineCount;
 }
 
 class LobbySortPill extends StatelessWidget {

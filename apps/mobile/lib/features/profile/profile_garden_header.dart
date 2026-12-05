@@ -44,7 +44,13 @@ class ProfileGardenHeader extends StatelessWidget {
     required this.editPill,
     this.avatarUrlBuilder = _identityAvatarUrl,
     this.debugSeconds,
+    this.pinnedScene = false,
   });
+
+  /// When true the page paints the [GardenScene] itself as a fixed backdrop
+  /// (so the swing girl stays put while the page scrolls) and this header only
+  /// draws the identity block on top.
+  final bool pinnedScene;
 
   /// Freezes the scene at this second. Tests / visual review only.
   final double? debugSeconds;
@@ -87,7 +93,9 @@ class ProfileGardenHeader extends StatelessWidget {
             // to 42 px, so without the scale a strip of page background would
             // appear along the header edge. The scale hides it and costs nothing
             // (it is a transform on an already-painted subtree).
-            child: ClipRect(
+            child: pinnedScene
+                ? const SizedBox.shrink()
+                : ClipRect(
               child: ScrollParallax(
                 factor: 0.14,
                 maxOffset: 16,

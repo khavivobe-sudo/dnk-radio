@@ -10,7 +10,8 @@
  */
 import { Router, type Request } from 'express';
 import { z } from 'zod';
-import { badRequest } from '../lib/errors.ts';
+import { badRequest, rateLimited } from '../lib/errors.ts';
+import { RateLimiter } from '../lib/rateLimit.ts';
 import { currentUser } from '../lib/http.ts';
 import { logger } from '../lib/logger.ts';
 import { parse } from '../lib/validate.ts';
@@ -320,12 +321,19 @@ const sfuRenegotiateSchema = z.object({
 export function createRtcRouter(deps: RouteDeps): Router {
   const router = Router();
   const auth = requireAuth(deps.db);
+  const iceLimiter = new RateLimiter(20, 60_000);
 
   router.get(
     '/rtc/ice',
-    optionalAuth(deps.db),
+    auth,
     h(async (req, res) => {
-      const ice = await resolveIce(userIdOrAnonymous(req));
+      const uid = userIdOrAnonymous(req);
+      const verdict = iceLimiter.check(uid);
+      if (!verdict.allowed) {
+        res.setHeader('Retry-After', String(verdict.retryAfterSec));
+        throw rateLimited(verdict.retryAfterSec);
+      }
+      const ice = await resolveIce(uid);
       res.set('cache-control', 'private, max-age=300');
       res.json({
         iceServers: ice.servers,

@@ -12,6 +12,7 @@ import { hashPassword, verifyPassword, assertPasswordStrength } from '../lib/pas
 import { flag, loadUserPrivate, type UserPrivateDto, type UserRow } from '../lib/shapes.ts';
 import { verifyGoogleIdToken } from '../lib/googleIdToken.ts';
 import { generateUsername, normalizeUsername } from './users.ts';
+import { sanitizeText } from '../lib/sanitize.ts';
 import { createNotification } from './notifications.ts';
 import { writeAudit, type AuditAction } from './audit.ts';
 import {
@@ -62,6 +63,49 @@ interface RefreshTokenRow {
 }
 
 const MAX_ACCOUNTS_PER_DEVICE_PER_DAY = 3;
+const MAX_SESSIONS_PER_USER = 5;
+
+function maxAccountsPerIpPerDay(config: Config): number {
+  const raw = Number(process.env.MAX_ACCOUNTS_PER_IP_PER_DAY);
+  if (Number.isFinite(raw) && raw > 0) return Math.floor(raw);
+  return config.isProd ? 5 : 1000;
+}
+
+/** Max 5 new accounts per IP per 24h (configurable) — stops mass-registration farms. */
+async function assertIpAccountLimit(db: Db, config: Config, ip: string | undefined): Promise<void> {
+  if (!ip) return;
+  const max = maxAccountsPerIpPerDay(config);
+  const row = await db.one<{ n: number }>(
+    'SELECT COUNT(*) AS n FROM signup_ips WHERE ip = ? AND created_at >= ?',
+    [ip, nowMs() - DAY_MS],
+  );
+  if (Number(row?.n ?? 0) >= max) {
+    logger.warn('signup_ip_limit', { ip, max });
+    throw new ApiError(429, ErrorCodes.RATE_LIMITED, 'Mạng này đã đăng ký quá nhiều tài khoản trong 24 giờ. Vui lòng thử lại sau.', {
+      maxAccounts: max,
+    });
+  }
+}
+
+async function recordSignup(db: Db, userId: string, ip: string | undefined, deviceId: string, fingerprint?: string): Promise<void> {
+  await db.run(
+    'INSERT INTO signup_ips (id, ip, user_id, device_id, fingerprint, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+    [uuid(), ip ?? 'unknown', userId, deviceId, fingerprint ?? null, nowMs()],
+  );
+}
+
+/** Keep at most 5 live sessions per user; the oldest login families are signed out. */
+async function enforceSessionCap(db: Db, userId: string): Promise<void> {
+  const rows = await db.all<{ family_id: string; last: number }>(
+    `SELECT family_id, MAX(created_at) AS last FROM refresh_tokens
+      WHERE user_id = ? AND revoked = 0 AND expires_at > ?
+      GROUP BY family_id ORDER BY last DESC`,
+    [userId, nowMs()],
+  );
+  for (const old of rows.slice(MAX_SESSIONS_PER_USER)) {
+    await db.run('UPDATE refresh_tokens SET revoked = 1 WHERE family_id = ?', [old.family_id]);
+  }
+}
 
 export function assertDeviceId(deviceId: unknown): string {
   if (typeof deviceId !== 'string' || deviceId.trim().length < 3 || deviceId.length > 200) {
@@ -191,6 +235,7 @@ async function completeLogin(
 ): Promise<AuthResult> {
   const { isNew } = await recordDevice(db, user.id, meta, meta.deviceId);
   const result = await issueSession(db, config, user, meta);
+  await enforceSessionCap(db, user.id);
   await writeAudit(db, {
     actorId: user.id,
     action: auditAction,
@@ -280,7 +325,7 @@ async function createUser(
 ): Promise<UserRow> {
   const now = nowMs();
   const username = await generateUsername(db, input.usernameSeed ?? input.email.split('@')[0] ?? 'user');
-  const displayName = (input.displayName?.trim() || username).slice(0, 40);
+  const displayName = (sanitizeText(input.displayName ?? '') || username).slice(0, 40);
   const id = uuid();
   await db.run(
     `INSERT INTO users (id, username, email, display_name, bio, avatar_url, cover_url, role, provider,
@@ -320,12 +365,14 @@ export async function loginWithGoogle(
   let user = await findUserByEmail(db, payload.email);
   if (!user) {
     await assertDeviceAccountLimit(db, deviceId);
+    await assertIpAccountLimit(db, config, input.ip);
     user = await createUser(db, {
       email: payload.email,
       displayName: payload.name,
       provider: 'google',
       usernameSeed: payload.email.split('@')[0],
     });
+    await recordSignup(db, user.id, input.ip, deviceId, input.fingerprint);
     if (payload.picture) {
       await db.run('UPDATE users SET avatar_url = ? WHERE id = ?', [payload.picture, user.id]);
     }
@@ -366,7 +413,7 @@ export async function devLogin(
   }
   ensureNotBanned(user);
   if (input.displayName && input.displayName.trim() && user.display_name !== input.displayName.trim()) {
-    await db.run('UPDATE users SET display_name = ? WHERE id = ?', [input.displayName.trim().slice(0, 40), user.id]);
+    await db.run('UPDATE users SET display_name = ? WHERE id = ?', [(sanitizeText(input.displayName) || user.username).slice(0, 40), user.id]);
     user = (await db.one<UserRow>('SELECT * FROM users WHERE id = ?', [user.id]))!;
   }
   return completeLogin(db, config, user, { ...input, deviceId }, 'dev_login');
@@ -460,6 +507,7 @@ export async function registerWithPassword(
   }
 
   await assertDeviceAccountLimit(db, deviceId);
+  await assertIpAccountLimit(db, config, input.ip);
   const passwordHash = await hashPassword(input.password);
   const user = await createUser(db, {
     email,
@@ -467,6 +515,7 @@ export async function registerWithPassword(
     provider: 'email',
     passwordHash,
   });
+  await recordSignup(db, user.id, input.ip, deviceId, input.fingerprint);
   logger.info('user_registered', { userId: user.id, provider: 'email' });
   return completeLogin(db, config, user, { ...input, deviceId }, 'login');
 }

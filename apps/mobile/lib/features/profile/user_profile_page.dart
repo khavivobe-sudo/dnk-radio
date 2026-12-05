@@ -89,6 +89,7 @@ class _UserProfilePageState extends State<UserProfilePage>
   bool _loadingTagged = false;
   Map<String, int> _voiceTallies = const {};
   List<Map<String, dynamic>> _fanboard = const [];
+  bool _voiceExpanded = false;
   List<Map<String, dynamic>> _casts = const [];
   bool _poking = false;
   String? _cursor;
@@ -721,7 +722,7 @@ class _UserProfilePageState extends State<UserProfilePage>
               ),
             ),
           ],
-          const SizedBox(height: 14),
+          const SizedBox(height: 10),
           Row(
             children: [
               DnkStatTile(value: _postsCount, label: 'Bài viết', compact: true),
@@ -742,7 +743,7 @@ class _UserProfilePageState extends State<UserProfilePage>
             ],
           ),
           if (!_isMe) ...[
-            const SizedBox(height: 14),
+            const SizedBox(height: 10),
             Row(
               children: [
                 Expanded(
@@ -811,52 +812,60 @@ class _UserProfilePageState extends State<UserProfilePage>
               ],
             ),
           ],
-          const SizedBox(height: 16),
-          const Text(
-            'Hồ sơ chất giọng (14 Thẻ giọng nói)',
-            style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700),
-          ),
-          const SizedBox(height: 8),
-          VoiceProfileTagsWrap(
-            tallies: _voiceTallies,
-            onVote: _isMe ? null : _voteVoiceTag,
-          ),
-          const SizedBox(height: 16),
-          Row(
-            children: [
-              const Expanded(
-                child: Text(
-                  'Bảng lưu bút Fanboard',
-                  style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700),
+          const SizedBox(height: 12),
+          _compactCard(
+            title: 'Hồ sơ chất giọng',
+            trailing: TextButton(
+              onPressed: () => setState(() => _voiceExpanded = !_voiceExpanded),
+              style: TextButton.styleFrom(visualDensity: VisualDensity.compact, padding: const EdgeInsets.symmetric(horizontal: 6)),
+              child: Text(_voiceExpanded ? 'Thu gọn' : 'Xem tất cả', style: const TextStyle(fontSize: 11.5)),
+            ),
+            child: AnimatedSize(
+              duration: const Duration(milliseconds: 220),
+              curve: Curves.easeOutCubic,
+              alignment: Alignment.topCenter,
+              child: ConstrainedBox(
+                constraints: BoxConstraints(maxHeight: _voiceExpanded ? 600 : 74),
+                child: ClipRect(
+                  child: VoiceProfileTagsWrap(
+                    tallies: _voiceTallies,
+                    onVote: _isMe ? null : _voteVoiceTag,
+                  ),
                 ),
               ),
-              TextButton.icon(
-                onPressed: _openPostFanboard,
-                icon: const Icon(Icons.edit_note_rounded, size: 16),
-                label: const Text('Gửi lưu bút', style: TextStyle(fontSize: 12)),
-              ),
-            ],
+            ),
           ),
-          if (_fanboard.isEmpty)
-            const Text(
-              'Chưa có lưu bút nào. Hãy gửi lời nhắn đầu tiên!',
-              style: TextStyle(fontSize: 12, color: DnkColors.textTertiary),
-            )
-          else
-            for (final msg in _fanboard.take(4))
-              Container(
-                margin: const EdgeInsets.only(bottom: 6),
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                decoration: BoxDecoration(
-                  color: DnkColors.surface2,
-                  borderRadius: BorderRadius.circular(10),
-                  border: Border.all(color: DnkColors.borderSoft),
-                ),
-                child: Text(
-                  '${msg['authorName'] ?? 'Thính giả'}: ${msg['content'] ?? ''}',
-                  style: const TextStyle(fontSize: 12),
-                ),
-              ),
+          const SizedBox(height: 10),
+          _compactCard(
+            title: 'Lưu bút Fanboard',
+            trailing: TextButton.icon(
+              onPressed: _openPostFanboard,
+              style: TextButton.styleFrom(visualDensity: VisualDensity.compact, padding: const EdgeInsets.symmetric(horizontal: 6)),
+              icon: const Icon(Icons.edit_note_rounded, size: 15),
+              label: const Text('Gửi', style: TextStyle(fontSize: 11.5)),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (_fanboard.isEmpty)
+                  const Text(
+                    'Chưa có lưu bút nào. Hãy gửi lời nhắn đầu tiên!',
+                    style: TextStyle(fontSize: 12, color: DnkColors.textTertiary),
+                  )
+                else
+                  for (final msg in _fanboard.take(3))
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 4),
+                      child: Text(
+                        '${msg['authorName'] ?? 'Thính giả'}: ${msg['content'] ?? ''}',
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(fontSize: 12, color: DnkColors.textSecondary),
+                      ),
+                    ),
+              ],
+            ),
+          ),
           if (_casts.isNotEmpty) ...[
             const SizedBox(height: 14),
             const Text(
@@ -875,6 +884,29 @@ class _UserProfilePageState extends State<UserProfilePage>
           ],
         ],
       ),
+      ),
+    );
+  }
+
+  /// Uniform glass card used for the secondary profile blocks.
+  Widget _compactCard({required String title, required Widget child, Widget? trailing}) {
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.fromLTRB(12, 6, 8, 10),
+      decoration: BoxDecoration(
+        color: DnkColors.surface2.withValues(alpha: 0.7),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: DnkColors.borderSoft),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(children: [
+            Expanded(child: Text(title, style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700))),
+            ?trailing,
+          ]),
+          child,
+        ],
       ),
     );
   }

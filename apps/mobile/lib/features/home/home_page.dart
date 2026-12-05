@@ -595,7 +595,7 @@ class _HomePageState extends State<HomePage> {
                         ..._djRailSlivers(),
                         if (_upcoming.isNotEmpty) _upcomingStrip(),
                       ],
-                      _sectionHeader(),
+                      SliverToBoxAdapter(child: KeyedSubtree(key: _headerKey, child: const SizedBox(height: 4))),
                       _filterBarSliver(),
                       _roomList(),
                       SliverToBoxAdapter(child: _footer()),
@@ -1000,127 +1000,6 @@ class _HomePageState extends State<HomePage> {
   }
 
   // ------------------------------------------------------------------- rooms
-  Widget _sectionHeader() {
-    final count = _visibleRooms.length;
-    return SliverToBoxAdapter(
-      child: AnimatedBuilder(
-        animation: _headerFade,
-        builder: (context, child) {
-          final fade = _headerFade.value;
-          return Opacity(
-            opacity: fade.clamp(0.0, 1.0),
-            child: Transform.translate(
-              offset: Offset(0, -5 * (1 - fade)),
-              child: child,
-            ),
-          );
-        },
-        child: KeyedSubtree(
-          key: _headerKey,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 10, 6, 0),
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          const Text(
-                            'Phòng Live đang mở',
-                            style: TextStyle(
-                              fontFamily: 'BeVietnamPro',
-                              fontSize: 17.5,
-                              fontWeight: FontWeight.w700,
-                              letterSpacing: -0.3,
-                              color: DnkColors.textPrimary,
-                            ),
-                          ),
-                          const SizedBox(height: 4),
-                          Wrap(
-                            spacing: 8,
-                            runSpacing: 3,
-                            crossAxisAlignment: WrapCrossAlignment.center,
-                            children: [
-                              Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  PulsingLiveDot(
-                                    size: 4.5,
-                                    color: DnkColors.gold,
-                                  ),
-                                  const SizedBox(width: 6),
-                                  Flexible(child: Text(
-                                    count == 0
-                                        ? 'Chưa có phòng nào đang phát sóng'
-                                        : '$count phòng đang phát sóng',
-                                    style: const TextStyle(
-                                      fontFamily: 'BeVietnamPro',
-                                      fontSize: 12,
-                                      color: DnkColors.textTertiary,
-                                    ),
-                                  )),
-                                ],
-                              ),
-                              if (!_presence.isEmpty)
-                                Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    Icon(
-                                      Icons.people_alt_rounded,
-                                      size: 11,
-                                      color: DnkColors.gold.withValues(
-                                        alpha: 0.8,
-                                      ),
-                                    ),
-                                    const SizedBox(width: 3),
-                                    Text(
-                                      '${_presence.totalOnline} người trong sân',
-                                      style: const TextStyle(
-                                        fontFamily: 'BeVietnamPro',
-                                        fontSize: 11.5,
-                                        fontWeight: FontWeight.w600,
-                                        color: DnkColors.goldBright,
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                            ],
-                          ),
-                        ],
-                      ),
-                    ),
-                    IconButton(
-                      onPressed: () {
-                        Haptics.tap();
-                        _load();
-                      },
-                      tooltip: 'Làm mới',
-                      visualDensity: VisualDensity.compact,
-                      icon: const Icon(
-                        Icons.refresh_rounded,
-                        size: 18,
-                        color: DnkColors.textTertiary,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              const Padding(
-                padding: EdgeInsets.only(left: 16, top: 8),
-                child: AnimatedGoldHairline(width: 56, thickness: 1.1),
-              ),
-              const SizedBox(height: 4),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
   void _showRoomAiPreview(Room room) {
     Haptics.impact();
     final topic = (room.topic ?? '').trim().isEmpty ? 'Giao lưu âm nhạc đêm khuya' : room.topic!.trim();
@@ -1258,6 +1137,12 @@ class _HomePageState extends State<HomePage> {
         sortOptions: _sortOptions,
         onTopic: _selectTopic,
         onSort: _selectSort,
+        liveCount: _visibleRooms.length,
+        onlineCount: _presence.totalOnline,
+        onRefresh: () {
+          Haptics.tap();
+          _load();
+        },
       ),
     );
   }
@@ -1347,14 +1232,14 @@ class _HomePageState extends State<HomePage> {
       );
     }
     return SliverPadding(
-      padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
+      padding: const EdgeInsets.fromLTRB(14, 8, 14, 0),
       sliver: SliverList.builder(
         itemCount: visible.length,
         itemBuilder: (context, index) {
           final room = visible[index];
           return Padding(
             padding: EdgeInsets.only(
-              bottom: index == visible.length - 1 ? 0 : 12,
+              bottom: index == visible.length - 1 ? 0 : 8,
             ),
             child: DnkRise(
               delay: Duration(milliseconds: 38 * (index % 6)),
@@ -1364,7 +1249,6 @@ class _HomePageState extends State<HomePage> {
                 onLongPress: () => _showRoomAiPreview(room),
                 child: LobbyRoomCard(
                   room: room,
-                  featured: index == 0,
                   onTap: () => _openRoom(room),
                 ),
               ),

@@ -212,6 +212,8 @@ class _Peer {
 
   /// True while `createOffer` + `setLocalDescription` is in progress.
   bool makingOffer = false;
+  /// ICE restarts already tried since the last healthy connection.
+  int iceRestartAttempts = 0;
 
   /// True when an impolite peer ignored a colliding offer and should also ignore
   /// its paired ICE candidates until the next clean offer/answer cycle.
@@ -1262,10 +1264,20 @@ class LiveAudioEngine {
       if (state == RTCIceConnectionState.RTCIceConnectionStateConnected ||
           state == RTCIceConnectionState.RTCIceConnectionStateCompleted) {
         peer.connectionState ??= RTCPeerConnectionState.RTCPeerConnectionStateConnected;
+        peer.iceRestartAttempts = 0;
+        _repairTimers.remove(peer.userId)?.cancel();
         _recomputeState();
       } else if (state == RTCIceConnectionState.RTCIceConnectionStateFailed ||
           state == RTCIceConnectionState.RTCIceConnectionStateDisconnected) {
-        _schedulePeerRepair(peer);
+        // Disconnected is usually a transient 4G/Wi-Fi blip: give the transport
+        // 3 s to recover on its own before restarting ICE. Failed is final.
+        _log('ICE ${state.name} ${peer.userId} signaling=${peer.pc.signalingState}');
+        _schedulePeerRepair(
+          peer,
+          delay: state == RTCIceConnectionState.RTCIceConnectionStateFailed
+              ? const Duration(milliseconds: 300)
+              : const Duration(seconds: 3),
+        );
       }
     };
 
@@ -1605,6 +1617,7 @@ class LiveAudioEngine {
   void _onPeerConnectionState(_Peer peer, RTCPeerConnectionState state) {
     switch (state) {
       case RTCPeerConnectionState.RTCPeerConnectionStateConnected:
+        peer.iceRestartAttempts = 0;
         _recomputeState();
         break;
       case RTCPeerConnectionState.RTCPeerConnectionStateFailed:
@@ -1635,6 +1648,16 @@ class LiveAudioEngine {
       final current = _peers[peer.userId];
       if (current == null || current.closed) return;
       if (current.isConnected) return;
+      // Repair ladder: (1) ICE restart twice - keeps the call alive across a
+      // network change without tearing the peer down; (2) only then rebuild.
+      if (current.iceRestartAttempts < 2) {
+        current.iceRestartAttempts += 1;
+        _log('ICE restart #${current.iceRestartAttempts} for ${peer.userId}');
+        _scheduleRenegotiation(current, iceRestart: true);
+        _schedulePeerRepair(current, delay: const Duration(seconds: 6));
+        return;
+      }
+      current.iceRestartAttempts = 0;
       unawaited(_rebuildPeer(peer.userId, offerIfNeeded: true));
     });
   }
@@ -2082,7 +2105,9 @@ class LiveAudioEngine {
       case SocketStatus.reconnecting:
       case SocketStatus.error:
         _flapped = true;
-        _setState(AudioEngineState.reconnecting);
+        // Audio is peer-to-peer: a signaling-socket blip must NOT show
+        // "reconnecting" while media is still flowing between connected peers.
+        if (connectedPeers == 0) _setState(AudioEngineState.reconnecting);
         break;
       case SocketStatus.connecting:
         break;

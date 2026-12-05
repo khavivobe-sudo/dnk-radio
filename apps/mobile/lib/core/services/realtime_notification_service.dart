@@ -279,11 +279,20 @@ class RealtimeNotificationService extends ChangeNotifier with WidgetsBindingObse
   Future<void> _hydratePreferences() async {
     try {
       final prefs = await SharedPreferences.getInstance();
-      _quickBarEnabled = prefs.getBool(_prefQuickBarKey) ?? true;
+      // Opt-in: the always-on shade bar is intrusive, so it is OFF unless the
+      // user turns it on in Settings. An older install that had it on is
+      // cleared below the first time this version runs.
+      final migrated = prefs.getBool('dnk_quick_bar_default_off_v75') ?? false;
+      if (!migrated) {
+        await prefs.setBool(_prefQuickBarKey, false);
+        await prefs.setBool('dnk_quick_bar_default_off_v75', true);
+      }
+      _quickBarEnabled = prefs.getBool(_prefQuickBarKey) ?? false;
     } catch (_) {
-      _quickBarEnabled = true;
+      _quickBarEnabled = false;
     }
     _permissionGranted = await bridge.isPermissionGranted();
+    if (!_quickBarEnabled) unawaited(bridge.clearZaloQuickBar());
     notifyListeners();
   }
 
@@ -609,7 +618,10 @@ class RealtimeNotificationService extends ChangeNotifier with WidgetsBindingObse
     if (_appInForeground && !_bannerCtrl.isClosed) {
       _bannerCtrl.add(alert);
     }
-    if (_permissionGranted) {
+    // Smart notifications: heads-up OS alerts only for things that matter -
+    // new DMs, a followed DJ going live, and seat invites. Generic social
+    // noise (likes, VIP, etc.) stays in-app and never nags the lock screen.
+    if (_permissionGranted && osChannel != SystemNotificationBridge.channelSocial) {
       unawaited(
         bridge.showSystemAlert(
           channel: osChannel,

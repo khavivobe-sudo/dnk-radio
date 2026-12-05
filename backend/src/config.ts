@@ -224,9 +224,16 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     e.problems.push(`LOG_LEVEL must be one of ${LOG_LEVELS.join('|')}`);
   }
 
-  const publicBaseUrl = e.str('PUBLIC_BASE_URL', 'http://localhost:8080').replace(/\/+$/, '');
+  // Railway injects RAILWAY_PUBLIC_DOMAIN automatically; use it so uploads never
+  // resolve to http://localhost:8080 in production when PUBLIC_BASE_URL is unset.
+  const railwayDomain = (process.env.RAILWAY_PUBLIC_DOMAIN ?? '').trim();
+  const publicBaseDefault = isProd && railwayDomain ? `https://${railwayDomain}` : 'http://localhost:8080';
+  const publicBaseUrl = e.str('PUBLIC_BASE_URL', publicBaseDefault).replace(/\/+$/, '');
   if (!/^https?:\/\//.test(publicBaseUrl)) {
     e.problems.push('PUBLIC_BASE_URL must start with http:// or https://');
+  }
+  if (isProd && /^https?:\/\/(localhost|127\.0\.0\.1)/.test(publicBaseUrl)) {
+    e.problems.push('PUBLIC_BASE_URL must be the public https domain in production (not localhost)');
   }
 
   const jwtAccessSecret = e.str(

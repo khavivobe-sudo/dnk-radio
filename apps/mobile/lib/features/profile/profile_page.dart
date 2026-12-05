@@ -36,6 +36,7 @@ import '../wallet/wallet_page.dart';
 import 'edit_profile_page.dart';
 import 'streak_store.dart';
 import 'profile_garden_header.dart';
+import 'garden_scene.dart';
 
 /// "Vườn của tôi" — my profile as a moonlit garden.
 ///
@@ -446,7 +447,36 @@ class _ProfilePageState extends State<ProfilePage>
         },
         child: user == null
             ? const _ProfileShellSkeleton()
-            : CustomScrollView(
+            : Stack(
+                children: [
+                  // The swing girl is a fixed backdrop: it never scrolls away, it
+                  // only dims so the content sliding over it stays readable.
+                  Positioned(
+                    left: 0,
+                    right: 0,
+                    top: 0,
+                    height: kProfileGardenHeight,
+                    child: IgnorePointer(
+                      child: RepaintBoundary(
+                        child: AnimatedBuilder(
+                          animation: _scroll,
+                          builder: (context, child) {
+                            final off = _scroll.hasClients ? _scroll.offset : 0.0;
+                            final o = (1 - off / kProfileGardenHeight).clamp(0.16, 1.0);
+                            return Opacity(opacity: o, child: child);
+                          },
+                          child: GardenScene(
+                            height: kProfileGardenHeight,
+                            followers: _followerCount,
+                            posts: _postsCount,
+                            diamonds: user.isUnlimitedDiamonds ? 1000 : (user.diamonds ?? 0),
+                            streak: _streak,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                  CustomScrollView(
                 controller: _scroll,
                 physics: const AlwaysScrollableScrollPhysics(
                   parent: BouncingScrollPhysics(),
@@ -463,7 +493,9 @@ class _ProfilePageState extends State<ProfilePage>
                       onCompose: _composePost,
                       onEdit: _openEdit,
                       editPill: _EditProfilePill(onTap: _openEdit),
-                      avatarUrlBuilder: context.api.absoluteUrl,                    ),
+                      avatarUrlBuilder: context.api.absoluteUrl,
+                      pinnedScene: true,
+                    ),
                   ),
                   SliverToBoxAdapter(child: _gardenStats(user, auth)),
                   SliverToBoxAdapter(child: _profileTabBar()),
@@ -486,6 +518,8 @@ class _ProfilePageState extends State<ProfilePage>
                   ),
                 ],
               ),
+              ],
+            ),
       ),
     );
   }
