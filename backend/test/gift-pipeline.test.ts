@@ -73,7 +73,7 @@ test('a duplicate idempotency key replays the first answer and charges once', as
     server.api<Record<string, any>>('POST', `/api/v1/rooms/${roomId}/gifts`, {
       token: sender.accessToken,
       headers: { 'idempotency-key': key },
-      body: { giftCode: 'crystal', count: 1, receiverId: dj.user.id },
+      body: { giftCode: 'gift_fireworks', count: 1, receiverId: dj.user.id },
     });
 
   const first = expectOk(await send(), 'first');
@@ -96,7 +96,7 @@ test('every committed gift leaves a PUBLISHED outbox row', async () => {
   const sent = expectOk(
     await server.api<Record<string, any>>('POST', `/api/v1/rooms/${roomId}/gifts`, {
       token: sender.accessToken,
-      body: { giftCode: 'aurora', receiverId: dj.user.id },
+      body: { giftCode: 'gift_countryside_couple', receiverId: dj.user.id },
     }),
     'send',
   );
@@ -121,7 +121,7 @@ test('combo count escalates across rapid sends and is 1 for a lone gift', async 
   const lone = expectOk(
     await server.api<Record<string, any>>('POST', `/api/v1/rooms/${roomId}/gifts`, {
       token: sender.accessToken,
-      body: { giftCode: 'ember', receiverId: dj.user.id },
+      body: { giftCode: 'gift_fireworks', receiverId: dj.user.id },
     }),
     'lone',
   );
@@ -130,7 +130,7 @@ test('combo count escalates across rapid sends and is 1 for a lone gift', async 
   const second = expectOk(
     await server.api<Record<string, any>>('POST', `/api/v1/rooms/${roomId}/gifts`, {
       token: sender.accessToken,
-      body: { giftCode: 'ember', receiverId: dj.user.id },
+      body: { giftCode: 'gift_fireworks', receiverId: dj.user.id },
     }),
     'second',
   );
@@ -151,7 +151,7 @@ test('a gift to somebody who is not in the room is refused before anything is ch
 
   const res = await server.api('POST', `/api/v1/rooms/${roomId}/gifts`, {
     token: sender.accessToken,
-    body: { giftCode: 'halo', receiverId: stranger.user.id },
+    body: { giftCode: 'gift_countryside_couple', receiverId: stranger.user.id },
   });
   assert.equal(res.status, 400, `expected 400, got ${res.status}: ${res.text}`);
   assert.equal(await balance(), before, 'no diamonds were taken');
@@ -161,19 +161,19 @@ test('self-gifting is refused', async () => {
   const { sender, roomId } = await fixture('self');
   const res = await server.api('POST', `/api/v1/rooms/${roomId}/gifts`, {
     token: sender.accessToken,
-    body: { giftCode: 'halo', receiverId: sender.user.id },
+    body: { giftCode: 'gift_countryside_couple', receiverId: sender.user.id },
   });
   assert.equal(res.status, 400, `expected 400, got ${res.status}`);
 });
 
-test('an unknown gift code is a 404 and costs nothing', async () => {
+test('an unknown gift code is a 400 INVALID_GIFT and costs nothing', async () => {
   const { sender, dj, roomId, balance } = await fixture('nogift');
   const before = await balance();
   const res = await server.api('POST', `/api/v1/rooms/${roomId}/gifts`, {
     token: sender.accessToken,
     body: { giftCode: 'khong_co_mon_nay', receiverId: dj.user.id },
   });
-  assert.equal(res.status, 404, `expected 404, got ${res.status}`);
+  assert.equal(res.status, 400, `expected 400, got ${res.status}`);
   assert.equal(await balance(), before);
 });
 
@@ -189,7 +189,7 @@ test('the per-room fullscreen window refuses the 6th legendary gift in 10 s', as
   for (let i = 0; i < 10; i += 1) {
     const res = await server.api('POST', `/api/v1/rooms/${roomId}/gifts`, {
       token: sender.accessToken,
-      body: { giftCode: 'aurora', receiverId: dj.user.id },
+      body: { giftCode: 'gift_countryside_couple', receiverId: dj.user.id },
     });
     if (res.status === 429) {
       firstRefusal = i;
@@ -228,7 +228,7 @@ test('reconciliation republishes a PENDING row and leaves a stale one alone', as
   const sent = expectOk(
     await server.api<Record<string, any>>('POST', `/api/v1/rooms/${roomId}/gifts`, {
       token: sender.accessToken,
-      body: { giftCode: 'solar', receiverId: dj.user.id },
+      body: { giftCode: 'gift_campfire_meteor_vip', receiverId: dj.user.id },
     }),
     'send',
   );
@@ -269,7 +269,7 @@ test('a replay after a process restart is answered from the database', async () 
     await server.api<Record<string, any>>('POST', `/api/v1/rooms/${roomId}/gifts`, {
       token: sender.accessToken,
       headers: { 'idempotency-key': key },
-      body: { giftCode: 'void', receiverId: dj.user.id },
+      body: { giftCode: 'gift_campfire_meteor_vip', receiverId: dj.user.id },
     }),
     'first',
   );
@@ -282,7 +282,7 @@ test('a replay after a process restart is answered from the database', async () 
     await server.api<Record<string, any>>('POST', `/api/v1/rooms/${roomId}/gifts`, {
       token: sender.accessToken,
       headers: { 'idempotency-key': key },
-      body: { giftCode: 'void', receiverId: dj.user.id },
+      body: { giftCode: 'gift_campfire_meteor_vip', receiverId: dj.user.id },
     }),
     'replay after restart',
   );

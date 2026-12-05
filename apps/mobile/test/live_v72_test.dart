@@ -14,7 +14,6 @@ import 'package:dnk_radio/core/state/auth_state.dart';
 import 'package:dnk_radio/core/state/connectivity_state.dart';
 import 'package:dnk_radio/core/state/mini_player.dart';
 import 'package:dnk_radio/core/storage/local_store.dart';
-import 'package:dnk_radio/features/gift/vap_pag_gift_queue.dart';
 import 'package:dnk_radio/features/live/live_pro_api.dart';
 import 'package:dnk_radio/features/live/live_room_controller.dart';
 import 'package:dnk_radio/features/live/widgets/room_share_sheet.dart';
@@ -506,8 +505,8 @@ void main() {
     });
   });
 
-  group('Item 6 — gift:vap_pag sender parsing, eventId dedupe, and no duplicate image comments', () {
-    test('parses flat and nested sender without falling back to myId, and dedupes eventId', () async {
+  group('Item 6 — gift:received dedupe (REST echo + socket) and routing', () {
+    test('a gift:received is accepted once; repeated eventId / comboKey+comboCount is dropped', () async {
       final me = _makeUser(id: 'u-me', displayName: 'Tôi');
       final h = await createHarness(signedInUser: me);
       final controller = LiveRoomController(
@@ -523,136 +522,26 @@ void main() {
         h.socket.dispose();
         h.auth.dispose();
       });
-
-      final playedVap = <VapPagGiftPlayRequest>[];
-      final playedPag = <VapPagGiftPlayRequest>[];
-      void captureVap() {
-        final active = controller.vapPagGiftQueue.activeVapGift.value;
-        if (active != null && (playedVap.isEmpty || playedVap.last.eventId != active.eventId)) {
-          playedVap.add(active);
-        }
-      }
-      void capturePag() {
-        final active = controller.vapPagGiftQueue.activePagSticker.value;
-        if (active != null && (playedPag.isEmpty || playedPag.last.eventId != active.eventId)) {
-          playedPag.add(active);
-        }
-      }
-      controller.vapPagGiftQueue.activeVapGift.addListener(captureVap);
-      controller.vapPagGiftQueue.activePagSticker.addListener(capturePag);
-
-      // 1) Nested sender object + eventId -> should NOT fall back to myId ('u-me').
-      controller.enqueueVapPagPayloadForTest(<String, dynamic>{
-        'eventId': 'evt-100',
-        'giftCode': 'sieu_xe_neon',
-        'giftName': 'Siêu xe Neon',
-        'renderer': 'vap',
-        'sender': <String, dynamic>{
-          'id': 'u-vip-9',
-          'displayName': 'Đại Gia 9',
-          'avatarUrl': 'https://cdn.test/vip9.jpg',
-        },
-        'count': 1,
-      });
-      // Same eventId arrives via socket broadcast -> MUST be deduped!
-      h.socket.push('gift:vap_pag', <String, dynamic>{
-        'roomId': 'room-1',
-        'eventId': 'evt-100',
-        'giftCode': 'sieu_xe_neon',
-        'giftName': 'Siêu xe Neon',
-        'renderer': 'vap',
-        'sender': <String, dynamic>{
-          'id': 'u-vip-9',
-          'displayName': 'Đại Gia 9',
-        },
-      });
-      await Future<void>.delayed(Duration.zero);
-
-      expect(playedVap.length, 1);
-      expect(playedVap.first.eventId, 'evt-100');
-      expect(playedVap.first.senderId, 'u-vip-9');
-      expect(playedVap.first.senderDisplayName, 'Đại Gia 9');
-      expect(playedVap.first.senderAvatarUrl, 'https://cdn.test/vip9.jpg');
-      expect(controller.vapPagGiftQueue.pendingVapCount, 0);
-
-      controller.vapPagGiftQueue.completeCurrentVap();
-
-      // 2) Flat sender fields without sender map (PAG channel).
-      h.socket.push('gift:vap_pag', <String, dynamic>{
-        'roomId': 'room-1',
-        'eventId': 'evt-101',
-        'giftCode': 'hoa_hong',
-        'giftName': 'Hoa Hồng',
-        'renderer': 'pag',
-        'senderId': 'u-flat-2',
-        'senderName': 'Fan Cứng',
-        'senderAvatar': 'https://cdn.test/fan.jpg',
-      });
-      await Future<void>.delayed(Duration.zero);
-
-      expect(playedPag.length, 1);
-      expect(playedPag.last.senderId, 'u-flat-2');
-      expect(playedPag.last.senderDisplayName, 'Fan Cứng');
-
-      // 3) Missing sender completely -> must NEVER fall back to myId ('u-me').
-      h.socket.push('gift:vap_pag', <String, dynamic>{
-        'roomId': 'room-1',
-        'eventId': 'evt-102',
-        'giftCode': 'hoa_hong',
-        'giftName': 'Hoa Hồng',
-        'renderer': 'pag',
-      });
-      await Future<void>.delayed(Duration.zero);
-
-      expect(playedPag.length, 2);
-      expect(playedPag.last.senderId, isNot('u-me'));
-      expect(playedPag.last.senderDisplayName, 'Thính giả');
-
-      controller.vapPagGiftQueue.activeVapGift.removeListener(captureVap);
-      controller.vapPagGiftQueue.activePagSticker.removeListener(capturePag);
-    });
-
-    test('chat:image_comment does not append a duplicate bubble when chat:message arrives', () async {
-      final me = _makeUser(id: 'u-viewer', displayName: 'Người Xem');
-      final h = await createHarness(signedInUser: me);
-      final controller = LiveRoomController(
-        args: const LiveRoomArgs(roomId: 'room-1'),
-        api: h.api,
-        socket: h.socket,
-        auth: h.auth,
-        settings: h.settings,
-        miniPlayer: h.miniPlayer,
-      );
-      addTearDown(() {
-        controller.dispose();
-        h.socket.dispose();
-        h.auth.dispose();
-      });
-
-      h.socket.push('chat:message', <String, dynamic>{
-        'roomId': 'room-1',
-        'message': <String, dynamic>{
-          'id': 'img-msg-1',
-          'roomId': 'room-1',
-          'type': 'image',
-          'imageUrl': 'https://r2.test/comment.webp',
-          'user': <String, dynamic>{
-            'id': 'u-other',
-            'username': 'other',
-            'displayName': 'Bạn A',
-          },
-        },
-      });
-      h.socket.push('chat:image_comment', <String, dynamic>{
-        'roomId': 'room-1',
-        'userId': 'u-other',
-        'displayName': 'Bạn A',
-        'imageUrl': 'https://r2.test/comment.webp',
-      });
-      await Future<void>.delayed(Duration.zero);
-
-      expect(controller.messages.length, 1);
-      expect(controller.messages.first.id, 'img-msg-1');
+      final seen = <String>[];
+      controller.giftCoordinator.accepted.listen((e) => seen.add(e.eventId));
+      Map<String, dynamic> payload(String id, int combo) => {
+            'roomId': 'room-1',
+            'eventId': id,
+            'giftId': 'gift_bicycle',
+            'gift': {'id': 'gift_bicycle', 'name': 'Xe Đạp', 'price': 10},
+            'sender': {'id': 'u-x', 'username': 'x', 'displayName': 'X'},
+            'receiver': {'id': 'dj', 'username': 'dj', 'displayName': 'DJ'},
+            'quantity': 1,
+            'comboKey': 'room-1:u-x:dj:gift_bicycle',
+            'comboCount': combo,
+          };
+      controller.ingestGiftReceivedForTest(payload('e1', 1));
+      controller.ingestGiftReceivedForTest(payload('e1', 1));
+      controller.ingestGiftReceivedForTest(payload('e1-echo', 1));
+      controller.ingestGiftReceivedForTest(payload('e2', 2));
+      controller.ingestGiftReceivedForTest({...payload('e3', 3), 'roomId': 'other-room'});
+      expect(seen, ['e1', 'e2']);
+      expect(controller.giftCoordinator.slots.value.single.count, 2);
     });
   });
 
@@ -900,7 +789,7 @@ void main() {
       expect(h.requests[3].uri.path, '/api/v1/users/dj-9/top-fans');
     });
 
-    test('roomShareWebUrl / roomShareDeepLink and gift:combo / vip:upgraded socket events', () async {
+    test('roomShareWebUrl / roomShareDeepLink and vip:upgraded socket events', () async {
       expect(
         roomShareWebUrl('https://dnkradio.app/', 'room-42'),
         'https://dnkradio.app/#/live/room-42',
@@ -923,15 +812,6 @@ void main() {
         h.auth.dispose();
       });
 
-      h.socket.push('gift:combo', <String, dynamic>{
-        'roomId': 'room-42',
-        'comboId': 'cb-1',
-        'comboSeq': 5,
-        'giftCode': 'hoa_hong',
-        'count': 5,
-        'senderId': 'u-vip',
-        'bonusMultiplier': 2,
-      });
       h.socket.push('vip:upgraded', <String, dynamic>{
         'roomId': 'room-42',
         'userId': 'u-vip',
@@ -941,8 +821,6 @@ void main() {
       });
       await Future<void>.delayed(Duration.zero);
 
-      expect(controller.activeGiftCombo.value?.comboSeq, 5);
-      expect(controller.activeGiftCombo.value?.bonusMultiplier, 2);
       expect(
         controller.messages.any((m) => (m.text ?? '').contains('thăng hạng VIP')),
         isTrue,

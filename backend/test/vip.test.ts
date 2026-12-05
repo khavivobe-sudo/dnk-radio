@@ -71,13 +71,13 @@ test('a fresh account has no VIP points and member badge', async () => {
 test('gifting awards VIP points, unlocks the discount and keeps the ledger exact', async () => {
   // Buy enough copies to cross the 5000-point Bronze threshold, computed from the
   // ACTUAL price rather than assuming 100 diamonds each.
-  const unit = await giftPrice('solar');
+  const unit = await giftPrice('gift_campfire_meteor_vip');
   const count = Math.ceil(5000 / unit) + 1;
   const before = expectOk(await server.api('GET', '/api/v1/wallet', { token: whale.accessToken }), 'wallet');
   const sent = expectOk(
     await server.api('POST', `/api/v1/rooms/${room.id}/gifts`, {
       token: whale.accessToken,
-      body: { giftCode: 'solar', receiverId: dj.user.id, count },
+      body: { giftCode: 'gift_campfire_meteor_vip', receiverId: dj.user.id, count },
     }),
     'combo gift',
   );
@@ -105,12 +105,12 @@ test('bronze members pay 2% less and the response reports the discount', async (
   const sent = expectOk(
     await server.api('POST', `/api/v1/rooms/${room.id}/gifts`, {
       token: whale.accessToken,
-      body: { giftCode: 'solar', receiverId: dj.user.id, comboId: 'combo-test-1', comboSeq: 1 },
+      body: { giftCode: 'gift_campfire_meteor_vip', receiverId: dj.user.id, comboId: 'combo-test-1', comboSeq: 1 },
     }),
     'discounted gift',
   );
   assert.equal(sent.event.discountPct, 2);
-  const solarPrice = await giftPrice('solar');
+  const solarPrice = await giftPrice('gift_campfire_meteor_vip');
   // Bronze = 2 % off. The server floors the discount; assert the RANGE rather than
   // a rounding rule so a 1-diamond policy change does not fail the suite.
   const expected = solarPrice * 0.98;
@@ -135,7 +135,7 @@ test('gift combos are folded into one idempotent event', async () => {
     await server.api('POST', `/api/v1/rooms/${room.id}/gifts`, {
       token: whale.accessToken,
       headers: { 'idempotency-key': key },
-      body: { giftCode: 'aurora', receiverId: dj.user.id, count: 10, comboId: 'rapid-1', comboSeq: 1 },
+      body: { giftCode: 'gift_countryside_couple', receiverId: dj.user.id, count: 10, comboId: 'rapid-1', comboSeq: 1 },
     }),
     'combo first tick',
   );
@@ -143,7 +143,7 @@ test('gift combos are folded into one idempotent event', async () => {
     await server.api('POST', `/api/v1/rooms/${room.id}/gifts`, {
       token: whale.accessToken,
       headers: { 'idempotency-key': key },
-      body: { giftCode: 'aurora', receiverId: dj.user.id, count: 10, comboId: 'rapid-1', comboSeq: 1 },
+      body: { giftCode: 'gift_countryside_couple', receiverId: dj.user.id, count: 10, comboId: 'rapid-1', comboSeq: 1 },
     }),
     'combo replay',
   );

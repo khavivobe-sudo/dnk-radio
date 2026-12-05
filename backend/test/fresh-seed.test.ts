@@ -104,47 +104,15 @@ test('fresh database stats are truthful (no fabricated activity)', async () => {
 
 test('gift catalog stays seeded (product config, not demo activity)', async () => {
   const catalog = expectOk(await server.api('GET', '/api/v1/gifts/catalog'), 'catalog');
-  // v6.5: twenty-three pre-rendered clips (17 YYEVA 24fps incl. dnk_universe + 6 legacy) + four painted scenes.
-  // v7.0.0 added three alpha vector gifts (dâng hoa / soi trăng / vũ khúc cổ trang).
-  assert.equal(catalog.items.length, 34);
-  // Price ascending — the shop reads as a 3-tier Virtual Gift Ladder.
-  assert.deepEqual(catalog.items.map((gift: any) => gift.code), [
-    'hoahong', 'timbay', 'bongbay_tinhyeu', 'hopnhan_nho',
-    'aurora', 'canhdong', 'canhdong_gio', 'crystal', 'mua_saobang', 'ember',
-    'hoiuc_muathu', 'phaohoa', 'halo', 'capdoi_tinhyeu', 'chuyendoita', 'solar',
-    'phaohoa_ruc_ro', 'totinh_langman', 'hangngamua', 'thienduong_cotich', 'void',
-    'sieuxe_neon', 'vutru_nganha', 'duthuyen_hoanggia', 'rong_anhsang', 'dnk_universe',
-    'hangnga',
-    // v7.0.0 — three hand-authored alpha vector gifts, appended above the ladder.
-    'tang_hoa', 'soi_trang', 'co_trang_mua',
-    // v8.0.0 - four more alpha vector clips.
-    'hoa_anh_dao', 'cau_vong_sao', 'phao_dang', 'den_long',
-  ]);
-
-  const videoGifts = catalog.items.filter((gift: any) => gift.painted !== true);
-  assert.equal(videoGifts.length, 30, 'thirty of the thirty-four gifts are rendered clips');
-
-  // Every rendered gift is a video gift with both video tiers declared. This is
-  // product config, so it must survive on a completely fresh database.
-  for (const gift of videoGifts) {
-    assert.equal(gift.renderer, 'video', `${gift.code}: renderer`);
-    assert.equal(gift.assetTiers.high.renderer, 'video', `${gift.code}: high tier`);
-    assert.equal(gift.assetTiers.mid.renderer, 'video', `${gift.code}: mid tier`);
-    assert.equal(gift.assetTiers.low.renderer, 'puppet', `${gift.code}: low fallback`);
+  // v7.3: exactly the five contract gifts, price ascending.
+  assert.equal(catalog.items.length, 5);
+  assert.deepEqual(catalog.items.map((gift: any) => gift.code), ['gift_flower', 'gift_bicycle', 'gift_fireworks', 'gift_countryside_couple', 'gift_campfire_meteor_vip']);
+  for (const gift of catalog.items) {
     assert.ok(gift.diamonds > 0, `${gift.code}: price`);
-    assert.notEqual(gift.painted, true, `${gift.code} must not be flagged painted`);
+    assert.equal(gift.id, gift.code);
+    assert.equal(gift.price, gift.diamonds);
   }
-
-  // The painted entries must keep that flag or the app would wait for a clip
-  // that does not exist. They are also all full-screen moments, so every one
-  // must be `legendary` — that is what arms the room-level fullscreen limiter.
-  const painted = catalog.items.filter((gift: any) => gift.painted === true);
-  assert.deepEqual(painted.map((gift: any) => gift.code),
-    ['canhdong', 'phaohoa', 'hangngamua', 'hangnga']);
-  for (const gift of painted) {
-    assert.ok(gift.diamonds > 0, `${gift.code}: price`);
-    assert.equal(gift.rarity, 'legendary', `${gift.code} must stay legendary or it bypasses the fullscreen limiter`);
-  }
+  assert.equal(catalog.items[4].renderType, 'ULTIMATE_VIP_VFX');
 });
 
 test('real activity still works on an empty database', async () => {

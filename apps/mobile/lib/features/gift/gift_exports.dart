@@ -1,18 +1,18 @@
-/// Public surface of the gift feature.
-///
-/// The live room imports **only** this file:
-///
-/// ```dart
-/// import 'package:dnk_radio/features/gift/gift_exports.dart';
-/// ```
-///
-/// It re-exports the bottom-sheet catalog, the synchronized full-screen effect
-/// host, the in-room celebration banner and the gift audio service — the exact
-/// four symbols agreed with `fe-live`.
+/// Public surface of the gift feature (v7.3 rebuild).
 library;
 
-export 'gift_banner.dart';
-export 'gift_catalog_sheet.dart';
-export 'gift_combo_layer.dart';
+export 'auto_alpha_icon.dart';
+export 'combo_ring_button.dart';
+export 'gift_audio_engine.dart';
+export 'gift_combo.dart';
+export 'gift_config.dart';
+export 'gift_coordinator.dart';
 export 'gift_effect_host.dart';
-export 'gift_sound_service.dart';
+export 'gift_effect_queue.dart';
+export 'gift_flying_trajectory.dart';
+export 'gift_models.dart';
+export 'gift_sender.dart';
+export 'gift_target_registry.dart';
+export 'luxury_gift_drawer.dart';
+export 'tiktok_combo_banner.dart';
+export 'vip_meteor_ribbon.dart';

@@ -53,18 +53,29 @@ class SocketClient {
 
   // ------------------------------------------------------------------ lifecycle
   Future<void> connect(String token) async {
+    final sameToken = _token == token;
     _token = token;
     if (_socket != null) {
-      // Re-authenticate an existing socket instead of recreating it.
-      _socket!.auth = {'token': token};
-      if (!_socket!.connected) _socket!.connect();
-      return;
+      if (sameToken) {
+        if (!_socket!.connected) _socket!.connect();
+        return;
+      }
+      // Token rotated or user re-logged in: dispose the old socket cleanly so
+      // the Engine.IO manager never retries with an expired/revoked JWT.
+      final old = _socket;
+      _socket = null;
+      try {
+        old?.dispose();
+      } catch (_) {
+        // ignore
+      }
     }
     _emitStatus(SocketStatus.connecting);
 
     final options = io.OptionBuilder()
         .setTransports(['websocket'])
         .setPath(ServerConfig.socketPath)
+        .enableForceNew()
         .disableAutoConnect()
         .enableReconnection()
         .setReconnectionAttempts(100000)

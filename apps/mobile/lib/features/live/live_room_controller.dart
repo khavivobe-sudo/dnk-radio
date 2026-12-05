@@ -22,8 +22,11 @@ import '../../services/audio/live_audio_engine.dart';
 import '../../services/audio/audio_level_relay.dart';
 import '../../services/audio/media_engine_adapter.dart';
 import '../../services/audio/mic_profile.dart' show LatencyMode, VoicePreset;
-import '../gift/gift_sound_service.dart' show GiftRoomDucker, attachGiftRoomDucker;
-import '../gift/vap_pag_gift_queue.dart';
+import '../gift/gift_audio_engine.dart';
+import '../gift/gift_config.dart';
+import '../gift/gift_coordinator.dart';
+import '../gift/gift_models.dart';
+import '../gift/gift_sender.dart';
 import '../social/decree147_gate.dart' show isDecree147Error;
 import 'live_pro_api.dart';
 import 'live_music_controller.dart' show LiveMusicController, RoomMusicState;
@@ -41,25 +44,6 @@ class SeatRequest {
   final int seatIndex;
   final User user;
   final DateTime at;
-}
-
-/// Active gift combo summary pushed by `gift:combo`.
-class RoomGiftCombo {
-  const RoomGiftCombo({
-    required this.comboId,
-    required this.comboSeq,
-    required this.giftCode,
-    required this.count,
-    required this.senderId,
-    this.bonusMultiplier = 1,
-  });
-
-  final String comboId;
-  final int comboSeq;
-  final String giftCode;
-  final int count;
-  final String senderId;
-  final int bonusMultiplier;
 }
 
 /// An invitation the current user received for a seat.
@@ -270,13 +254,11 @@ class LiveRoomController extends ChangeNotifier implements LiveAudioSession, Hea
       });
     }
   }
-  List<GiftDef> gifts = const <GiftDef>[];
-  final Set<String> _vapPagCodes = <String>{};
+  List<GiftDef> gifts = kGiftCatalog;
 
   // ---- v6.0 High-Load, Audio Routing, VAP/PAG 3D Queue & Sleep Timer ----
   final AudioDeviceRouter audioDeviceRouter = AudioDeviceRouter();
   AudioBroadcastMode broadcastMode = AudioBroadcastMode.speechMono;
-  late final VapPagGiftPlaybackQueue vapPagGiftQueue = VapPagGiftPlaybackQueue();
   late final MicroBatchRoomDecoder microBatchDecoder = MicroBatchRoomDecoder(
     currentUserId: myId,
   );
@@ -546,9 +528,6 @@ class LiveRoomController extends ChangeNotifier implements LiveAudioSession, Hea
     reactionTap.value = tap;
   }
 
-  final StreamController<GiftEvent> _giftCtrl = StreamController<GiftEvent>.broadcast();
-  Stream<GiftEvent> get giftEvents => _giftCtrl.stream;
-
   /// Live reaction toasts (gift banners, milestones, seat/mic changes).
   ///
   /// Kept as a broadcast stream rather than `notifyListeners()` on purpose: a
@@ -669,11 +648,6 @@ class LiveRoomController extends ChangeNotifier implements LiveAudioSession, Hea
       StreamController<ApiException>.broadcast();
   Stream<ApiException> get decree147Required => _decree147Ctrl.stream;
 
-  /// Latest `gift:combo` update for the room.
-  final ValueNotifier<RoomGiftCombo?> activeGiftCombo =
-      ValueNotifier<RoomGiftCombo?>(null);
-  Timer? _giftComboClearTimer;
-
   /// Broadcasts `leaderboard:update` payloads received on the socket.
   final StreamController<Map<String, dynamic>> _leaderboardUpdateCtrl =
       StreamController<Map<String, dynamic>>.broadcast();
@@ -709,8 +683,6 @@ class LiveRoomController extends ChangeNotifier implements LiveAudioSession, Hea
   bool _needsResyncAfterJoin = false;
   final List<StreamSubscription<dynamic>> _subs = <StreamSubscription<dynamic>>[];
   final Map<String, ChatMessage> _pendingChat = <String, ChatMessage>{};
-  final Set<String> _seenGiftIds = <String>{};
-  final Set<String> _seenVapPagEventIds = <String>{};
   int _msgSeq = 0;
 
   // ---- live chat media (image + voice)
@@ -1029,8 +1001,6 @@ class LiveRoomController extends ChangeNotifier implements LiveAudioSession, Hea
     _selfLeaveGraceTimer = null;
     _resyncFallbackTimer?.cancel();
     _resyncFallbackTimer = null;
-    _giftComboClearTimer?.cancel();
-    _giftComboClearTimer = null;
     _musicUnduckTimer?.cancel();
     _musicUnduckTimer = null;
     _musicGiftDepth = 0;
@@ -1070,13 +1040,11 @@ class LiveRoomController extends ChangeNotifier implements LiveAudioSession, Hea
     _subs.add(socket.onMap('seat:removed').listen(_onSeatRemoved));
     _subs.add(socket.onMap('seat:requested').listen(_onSeatRequested));
     _subs.add(socket.onMap('seat:invited').listen(_onSeatInvited));
-    _subs.add(socket.onMap('gift:event').listen(_onGiftEvent));
-    _subs.add(socket.onMap('gift:combo').listen(_onGiftCombo));
+    _subs.add(socket.onMap('gift:received').listen(_onGiftReceived));
     _subs.add(socket.onMap('leaderboard:update').listen(_onLeaderboardUpdate));
     _subs.add(socket.onMap('vip:upgraded').listen(_onVipUpgraded));
     // v3.4.0 live reactions — additive events; a backend that does not emit them
     // simply never fires these, so the room behaves exactly as before.
-    _subs.add(socket.onMap('room:gift_banner').listen(_onGiftBanner));
     _subs.add(socket.onMap('room:milestone').listen(_onRoomMilestone));
     _subs.add(socket.onMap('room:announcement').listen(_onRoomAnnouncement));
     _subs.add(socket.onMap('room:toast').listen(_onRoomToast));
@@ -1099,7 +1067,6 @@ class LiveRoomController extends ChangeNotifier implements LiveAudioSession, Hea
     // Note: `chat:image_comment` is intentionally NOT rendered here because the
     // image already arrives via `chat:message` (avoids duplicate bubbles).
     _subs.add(socket.onMap('room:batch').listen(_onV6BatchFrame));
-    _subs.add(socket.onMap('gift:vap_pag').listen(_onVapPagGiftSocket));
     _subs.add(socket.onMap('soundboard:fx').listen(_onSoundboardFxSocket));
     _subs.add(socket.onMap('minigame:word_chain').listen(_onWordChainSocket));
     _subs.add(socket.onMap('app:global_gift_marquee').listen(_onGlobalMarqueeSocket));
@@ -1493,53 +1460,13 @@ class LiveRoomController extends ChangeNotifier implements LiveAudioSession, Hea
     notifyListeners();
   }
 
-  void _onGiftEvent(Map<String, dynamic> payload) {
+  void _onGiftReceived(Map<String, dynamic> payload) {
+    if (_disposed || _ended) return;
+    if (!_belongsToThisRoom(payload)) return;
     try {
-      _pushGift(GiftEvent.fromJson(payload));
+      _ingestGift(GiftEvent.fromJson(payload));
     } catch (e) {
-      debugPrint('LiveRoomController gift parse failed: $e');
-    }
-  }
-
-  void _onGiftCombo(Map<String, dynamic> payload) {
-    if (_disposed || _ended || !_belongsToThisRoom(payload)) return;
-    final comboId = _str(payload['comboId']);
-    final giftCode = _str(payload['giftCode']);
-    final comboSeq = _int(payload['comboSeq']);
-    final count = _int(payload['count']);
-    final senderId = _str(payload['senderId']);
-    final bonus = _int(payload['bonusMultiplier']);
-    if (comboId.isEmpty && giftCode.isEmpty) return;
-    final combo = RoomGiftCombo(
-      comboId: comboId,
-      comboSeq: comboSeq > 0 ? comboSeq : 1,
-      giftCode: giftCode,
-      count: count > 0 ? count : 1,
-      senderId: senderId,
-      bonusMultiplier: bonus > 0 ? bonus : 1,
-    );
-    activeGiftCombo.value = combo;
-    _giftComboClearTimer?.cancel();
-    _giftComboClearTimer = Timer(const Duration(seconds: 4), () {
-      if (!_disposed) activeGiftCombo.value = null;
-    });
-    if (combo.comboSeq >= 2 || combo.bonusMultiplier > 1) {
-      GiftDef? def;
-      for (final g in gifts) {
-        if (g.code == giftCode) {
-          def = g;
-          break;
-        }
-      }
-      final label = def?.name ?? (giftCode.isEmpty ? 'Quà tặng' : giftCode);
-      final lucky = combo.bonusMultiplier > 1 ? ' · May mắn ×${combo.bonusMultiplier}' : '';
-      _pushToast(
-        LiveToastEvent(
-          kind: combo.bonusMultiplier > 1 ? LiveToastKind.legendary : LiveToastKind.gift,
-          title: 'Combo ×${combo.comboSeq} $label$lucky',
-          emoji: def?.emoji,
-        ),
-      );
+      debugPrint('LiveRoomController gift:received parse failed: $e');
     }
   }
 
@@ -1618,42 +1545,6 @@ class LiveRoomController extends ChangeNotifier implements LiveAudioSession, Hea
   };
 
   // -------------------------------------------------- live reactions (v3.4.0)
-
-  /// Someone sent a gift: name the sender and receiver above the stage.
-  ///
-  /// The big effect is already handled by `GiftEffectHost`; this line exists
-  /// because the effect only shows the gift, and in a room with several speakers
-  /// the viewer needs to know *who* sent it to *whom*.
-  void _onGiftBanner(Map<String, dynamic> payload) {
-    if (_disposed) return;
-    if (!_belongsToThisRoom(payload)) return;
-    final sender = _str(payload['senderName']);
-    final receiver = _str(payload['receiverName']);
-    final giftName = _str(payload['giftName']);
-    final emoji = _str(payload['emoji']);
-    final count = _int(payload['count']);
-    final diamonds = _int(payload['totalDiamonds']);
-    final legendary = payload['isLegendary'] == true;
-
-    // A combo of 20 identical gifts must read as one line, not 20 toasts.
-    final countLabel = count > 1 ? ' ×$count' : '';
-    final senderLabel = sender.isEmpty ? 'Ai đó' : sender;
-    final title = receiver.isEmpty && giftName.isEmpty
-        ? '$senderLabel vừa tặng mỹ phẩm quà'
-        : '$senderLabel đã tặng $giftName$countLabel'
-            '${receiver.isEmpty ? '' : ' cho $receiver'}';
-    final subtitle = diamonds > 0
-        ? (legendary ? 'Món quà huyền thoại • $diamonds 💎' : '$diamonds 💎')
-        : null;
-    _pushToast(
-      LiveToastEvent(
-        kind: legendary ? LiveToastKind.legendary : LiveToastKind.gift,
-        title: title,
-        subtitle: subtitle,
-        emoji: emoji.isEmpty ? null : emoji,
-      ),
-    );
-  }
 
   /// The room crossed a milestone (every 10 000 💎 in this session).
   void _onRoomMilestone(Map<String, dynamic> payload) {
@@ -1955,9 +1846,6 @@ class LiveRoomController extends ChangeNotifier implements LiveAudioSession, Hea
           iceServers: iceServers.isEmpty ? null : iceServers,
         );
     _engine = engine;
-    // A4 (task-11): let the gift layer duck the room while a gift theme plays
-    // (§2.1 rule 5 — 0.3 over 200 ms, back to 1.0 over 600 ms).
-    attachGiftRoomDucker(_LiveRoomDucker(engine));
     _engineSub = engine.stateStream.listen(_onEngineState);
     // The relay must exist BEFORE the engine's first stats sample, otherwise the
     // first peer levels are handed to a null relay and silently dropped until the
@@ -2124,9 +2012,6 @@ class LiveRoomController extends ChangeNotifier implements LiveAudioSession, Hea
     _scheduleTimer = null;
     final engine = _engine;
     _engine = null;
-    // Detach the ducker so a stale engine reference can never be faded after
-    // the room is gone (A4).
-    attachGiftRoomDucker(null);
     await _engineSub?.cancel();
     _engineSub = null;
     _micOn = false;
@@ -2685,163 +2570,142 @@ class LiveRoomController extends ChangeNotifier implements LiveAudioSession, Hea
     _syncMesh();
   }
 
-  // ------------------------------------------------------------------ gifts
+  // ------------------------------------------------------------------ gifts (v7.3)
+  /// The 5 gifts (server catalog overlaid on the local authoritative config).
+  /// Listens ONLY to `gift:received`; legacy gift events are ignored.
+  final GiftCoordinator giftCoordinator = GiftCoordinator();
+
+  late final GiftAudioEngine giftAudio = GiftAudioEngine(voiceActive: _anyoneSpeaking);
+
+  late final GiftSender giftSender = GiftSender(
+    roomId: roomId,
+    balance: auth.user?.diamonds ?? 0,
+    unlimited: auth.user?.isUnlimitedDiamonds ?? false,
+    transport: _giftTransport,
+  );
+
+  /// True while a seated guest / the host is audibly speaking (gift ducking).
+  bool _anyoneSpeaking() {
+    for (final v in peerLevelsSnapshot.values) {
+      if (v > 0.08) return true;
+    }
+    return false;
+  }
+
   Future<void> _loadGifts() async {
     try {
       final base = await api.giftCatalog();
-      final merged = List<GiftDef>.of(base);
-      try {
-        final sigRaw = await api.fetchVapPagGiftCatalog();
-        for (final item in sigRaw) {
-          final code = '${item['code'] ?? ''}';
-          if (code.isEmpty) continue;
-          _vapPagCodes.add(code);
-          if (merged.any((g) => g.code == code)) continue;
-          final diamonds = (item['diamonds'] as num?)?.toInt() ?? 10;
-          final renderer = '${item['renderer'] ?? 'pag'}';
-          merged.add(
-            GiftDef(
-              code: code,
-              name: '${item['name'] ?? code}',
-              description: renderer == 'vap'
-                  ? 'Siêu quà 3D Alpha VAP tách nền'
-                  : 'Hiệu ứng PAG mượt 60 FPS',
-              diamonds: diamonds,
-              emoji: switch (code) {
-                'cafe_sua_da' => '☕',
-                'dia_than_vinyl' => '💿',
-                'phao_hoa_sai_gon' => '🎆',
-                'sieu_xe_neon' => '🏎️',
-                'rong_anh_sang' => '🐉',
-                _ => '🎁',
-              },
-              effect: renderer == 'vap' ? 'sparkle' : 'none',
-              rarity: diamonds >= 1000 ? 'legendary' : 'rare',
-            ),
-          );
-        }
-      } catch (_) {
-        // Optional v6 catalog enrichment
-      }
-      gifts = merged;
-      notifyListeners();
+      gifts = <GiftDef>[
+        for (final cfg in kGiftCatalog)
+          () {
+            final m = base.where((g) => g.code == cfg.code);
+            return m.isEmpty ? cfg : resolveGift(m.first);
+          }(),
+      ];
     } catch (e) {
       debugPrint('LiveRoomController: gift catalog load failed: $e');
+      gifts = kGiftCatalog;
     }
+    if (!_disposed) notifyListeners();
   }
 
-  /// Re-fetches the gift catalog (used when the room is opened before the
-  /// catalog request has finished).
+  /// Re-fetches the gift catalog.
   Future<void> refreshGifts() => _loadGifts();
 
-  /// Sends a gift through REST (atomic server-side). The authoritative
-  /// `gift:event` arrives over WS and drives [giftEvents] for `GiftEffectHost`.
-  Future<bool> sendGift(
-    String giftCode, {
-    String? receiverId,
-    int count = 1,
-    String? comboId,
-    int? comboSeq,
-  }) async {
-    final receiver = receiverId ?? _room?.dj?.id;
-    if (receiver == null || receiver.isEmpty) {
-      AppNav.snack('Chưa chọn người nhận quà.', isError: true);
-      return false;
+  /// Targets for the gift drawer: the host first, then everyone seated.
+  List<GiftTarget> giftTargets() {
+    final out = <GiftTarget>[];
+    final seen = <String>{};
+    final dj = _room?.dj;
+    if (dj != null && dj.id.isNotEmpty && dj.id != myId) {
+      out.add(GiftTarget(
+        id: dj.id,
+        name: dj.displayName,
+        avatarUrl: dj.avatarUrl,
+        initials: dj.initials,
+        isHost: true,
+      ));
+      seen.add(dj.id);
     }
-    if (_vapPagCodes.contains(giftCode)) {
-      try {
-        final res = await api.sendVapPagGift(
-          roomId: roomId,
-          receiverId: receiver,
-          giftCode: giftCode,
-          count: count,
-          idempotencyKey: comboId == null
-              ? 'vap-${DateTime.now().microsecondsSinceEpoch}'
-              : 'vap-$comboId-${comboSeq ?? 1}',
-        );
-        final user = auth.user;
-        final nextDiamonds = (res['senderDiamondsAfter'] as num?)?.toInt();
-        if (user != null && nextDiamonds != null && !user.isUnlimitedDiamonds) {
-          unawaited(auth.applyUser(user.copyWith(diamonds: nextDiamonds)));
-        }
-        final restPayload = <String, dynamic>{
-          ...res,
-          if (res['senderId'] == null && res['sender'] == null && myId.isNotEmpty) ...{
-            'senderId': myId,
-            'senderName': me?.displayName ?? 'Thính giả',
-            if (me?.avatarUrl != null) 'senderAvatar': me!.avatarUrl,
-          },
-        };
-        _enqueueVapPagPayload(restPayload);
-        if (res['sameTeamBonusApplied'] == true ||
-            ((res['teamBonusStars'] as num?) ?? 0) > 0) {
-          AppNav.snack('Đã tặng quà! DJ cùng Gia tộc nhận thêm +5% Sao thưởng ✨');
-        }
-        return true;
-      } on ApiException catch (e) {
-        if (_emitIfDecree147(e)) return false;
-        AppNav.snack(e.friendly, isError: true);
-        return false;
-      } catch (e) {
-        AppNav.snack('Không gửi được siêu quà 3D: $e', isError: true);
-        return false;
-      }
+    for (final s in seats) {
+      final u = s.user;
+      if (!s.isOccupied || u == null || u.id == myId || !seen.add(u.id)) continue;
+      out.add(GiftTarget(id: u.id, name: u.displayName, avatarUrl: u.avatarUrl, initials: u.initials));
     }
+    return out;
+  }
+
+  User? _userById(String id) {
+    final dj = _room?.dj;
+    if (dj != null && dj.id == id) return dj;
+    for (final s in seats) {
+      if (s.user?.id == id) return s.user;
+    }
+    final u = auth.user;
+    if (u != null && u.id == id) return u;
+    return null;
+  }
+
+  /// Sends one gift (optimistic wallet + rollback in [GiftSender]).
+  Future<GiftSendOutcome> sendGiftTo(GiftDef gift, String receiverId, {int quantity = 1}) {
+    giftSender.syncIfIdle(auth.user?.diamonds, auth.user?.isUnlimitedDiamonds);
+    return giftSender.send(gift: gift, receiverId: receiverId, quantity: quantity);
+  }
+
+  Future<GiftSendResponse> _giftTransport(GiftSendRequest r) async {
     try {
-      final result = await api.sendGift(
-        roomId,
-        giftCode: giftCode,
-        receiverId: receiver,
-        count: count,
-        comboId: comboId,
-        comboSeq: comboSeq,
+      final res = await api.sendGiftV73(
+        roomId: r.roomId,
+        receiverId: r.receiverId,
+        giftId: r.giftId,
+        quantity: r.quantity,
+        clientRequestId: r.clientRequestId,
       );
-      final user = auth.user;
-      if (user != null && !result.unlimited) {
-        unawaited(
-          auth.applyUser(
-            user.copyWith(
-              diamonds: result.balance,
-              vipTier: result.vipTier,
-              vipPoints: result.vipPoints,
-            ),
-          ),
-        );
-      }
-      _pushGift(result.event);
-      if (result.vipUpgraded) {
-        final tierName = switch (result.vipTier ?? 0) {
-          1 => 'Đồng',
-          2 => 'Bạc',
-          3 => 'Vàng',
-          4 => 'Bạch Kim',
-          5 => 'Kim Cương',
-          6 => 'Huyễn Thoại',
-          _ => 'VIP',
-        };
-        AppNav.snack('Chúc mừng! Bạn đã lên hạng VIP $tierName');
-      }
-      return true;
+      _applyGiftResponse(r, res);
+      return res;
     } on ApiException catch (e) {
-      AppNav.snack(e.friendly, isError: true);
-      return false;
-    } catch (e) {
-      AppNav.snack('Không gửi được quà: $e', isError: true);
-      return false;
+      _emitIfDecree147(e);
+      rethrow;
     }
   }
 
-  void _pushGift(GiftEvent event) {
-    if (!_seenGiftIds.add(event.eventId)) return; // idempotent: ack + WS + retry
-    if (_seenGiftIds.length > 200) _seenGiftIds.clear();
-    if (!_giftCtrl.isClosed) _giftCtrl.add(event);
-    // v3.5.0 — duck the background music under the gift sting. The gift layer
-    // already ducks the *voice* room via `GiftRoomDucker`; music is a third,
-    // independent output (its own AudioPlayer), so it needs its own hand-off.
-    // Duration comes from the event so an early cancel restores the level.
-    final tail = Duration(milliseconds: event.durationMs.clamp(500, 20000));
-    _duckMusicFor(tail);
+  void _applyGiftResponse(GiftSendRequest r, GiftSendResponse res) {
+    final user = auth.user;
+    if (user != null && !res.unlimited) {
+      unawaited(auth.applyUser(user.copyWith(diamonds: res.balance)));
+    }
+    // Local echo: same eventId as the socket broadcast => shown exactly once.
+    final raw = res.event;
+    final eventId = (raw?['eventId'] ?? '').toString();
+    final cfg = giftById(r.giftId);
+    final sender = user;
+    final receiver = _userById(r.receiverId);
+    if (cfg == null || sender == null || receiver == null) return;
+    _ingestGift(GiftEvent(
+      eventId: eventId.isEmpty ? 'local-${r.clientRequestId}' : eventId,
+      roomId: r.roomId,
+      gift: cfg,
+      sender: sender,
+      receiver: receiver,
+      startsAtMs: DateTime.now().millisecondsSinceEpoch,
+      count: r.quantity,
+      durationMs: cfg.durationMs,
+      comboKey: res.comboKey ?? (raw?['comboKey'])?.toString(),
+      comboCount: res.comboCount ?? (raw?['comboCount'] as num?)?.toInt(),
+    ));
   }
+
+  void _ingestGift(GiftEvent event) {
+    if (_disposed) return;
+    if (!giftCoordinator.ingest(event)) return; // dedupe: REST echo + socket
+    if (event.gift.renderType != kRenderComboToast) {
+      _duckMusicFor(Duration(milliseconds: event.gift.durationMs.clamp(500, 20000)));
+    }
+  }
+
+  /// Test hook: feed a raw `gift:received` payload.
+  @visibleForTesting
+  void ingestGiftReceivedForTest(Map<String, dynamic> payload) => _onGiftReceived(payload);
 
   Timer? _musicUnduckTimer;
   int _musicGiftDepth = 0;
@@ -3613,116 +3477,6 @@ class LiveRoomController extends ChangeNotifier implements LiveAudioSession, Hea
     }
   }
 
-  /// Parses and enqueues a `gift:vap_pag` payload (from REST or Socket.IO).
-  ///
-  /// - Dedupes by `eventId` (falling back to `txId`) so the sender never plays
-  ///   the same animation twice across REST ack + socket broadcast.
-  /// - Reads sender identity from flat fields (`senderId`, `senderName`,
-  ///   `senderAvatar`) OR nested `sender` (`id`, `displayName`, `avatarUrl`),
-  ///   and NEVER falls back to `myId` so another user's gift is never
-  ///   misattributed to the local viewer.
-  @visibleForTesting
-  void enqueueVapPagPayloadForTest(Map<String, dynamic> payload) =>
-      _enqueueVapPagPayload(payload);
-
-  void _enqueueVapPagPayload(Map<String, dynamic> payload) {
-    if (_disposed || _ended) return;
-    final giftRaw = payload['gift'] is Map
-        ? (payload['gift'] as Map).map((k, v) => MapEntry('$k', v))
-        : payload;
-    final code = '${giftRaw['code'] ?? payload['giftCode'] ?? ''}'.trim();
-    if (code.isEmpty) return;
-
-    final rawEventId =
-        payload['eventId'] ?? payload['txId'] ?? payload['transactionId'];
-    final parsedEventId = rawEventId == null ? '' : '$rawEventId'.trim();
-    if (parsedEventId.isNotEmpty) {
-      if (!_seenVapPagEventIds.add(parsedEventId)) return;
-      if (_seenVapPagEventIds.length > 200) {
-        _seenVapPagEventIds
-          ..clear()
-          ..add(parsedEventId);
-      }
-    }
-
-    final senderMap = payload['sender'] is Map
-        ? (payload['sender'] as Map).map((k, v) => MapEntry('$k', v))
-        : const <String, dynamic>{};
-
-    String nonEmpty(Object? v) =>
-        v is String ? v.trim() : (v == null ? '' : '$v'.trim());
-
-    final senderId = nonEmpty(payload['senderId']).isNotEmpty
-        ? nonEmpty(payload['senderId'])
-        : nonEmpty(senderMap['id']);
-
-    final nestedName = nonEmpty(senderMap['displayName']).isNotEmpty
-        ? nonEmpty(senderMap['displayName'])
-        : nonEmpty(senderMap['username']);
-    final senderName = nonEmpty(payload['senderName']).isNotEmpty
-        ? nonEmpty(payload['senderName'])
-        : (nestedName.isNotEmpty ? nestedName : 'Thính giả');
-
-    final flatAvatar = nonEmpty(payload['senderAvatar']);
-    final nestedAvatar = nonEmpty(senderMap['avatarUrl']);
-    final senderAvatar = flatAvatar.isNotEmpty
-        ? flatAvatar
-        : (nestedAvatar.isNotEmpty ? nestedAvatar : null);
-
-    GiftDef? catalogGift;
-    for (final g in gifts) {
-      if (g.code == code) {
-        catalogGift = g;
-        break;
-      }
-    }
-
-    final diamonds = (giftRaw['diamonds'] as num?)?.toInt() ??
-        (payload['diamonds'] as num?)?.toInt() ??
-        (payload['diamondCost'] as num?)?.toInt() ??
-        catalogGift?.diamonds ??
-        10;
-    final rendererRaw = nonEmpty(giftRaw['renderer'] ?? payload['renderer']);
-    final renderer = rendererRaw.isNotEmpty
-        ? AlphaGiftRenderer.parse(rendererRaw)
-        : (catalogGift?.effect == 'sparkle'
-            ? AlphaGiftRenderer.vap
-            : AlphaGiftRenderer.pag);
-
-    final req = VapPagGiftPlayRequest(
-      eventId: parsedEventId.isNotEmpty
-          ? parsedEventId
-          : 'vap-${DateTime.now().microsecondsSinceEpoch}',
-      giftCode: code,
-      giftName: nonEmpty(giftRaw['name'] ?? payload['giftName']).isNotEmpty
-          ? nonEmpty(giftRaw['name'] ?? payload['giftName'])
-          : (catalogGift?.name ?? code),
-      diamonds: diamonds,
-      renderer: renderer,
-      durationMs: (giftRaw['durationMs'] as num?)?.toInt() ?? 4500,
-      senderId: senderId,
-      senderDisplayName: senderName,
-      senderAvatarUrl: senderAvatar,
-      vapxPersonalized:
-          giftRaw['vapxPersonalized'] == true ||
-          payload['vapxPersonalized'] == true ||
-          code == 'sieu_xe_neon',
-      globalMarquee:
-          giftRaw['globalMarquee'] == true ||
-          payload['globalMarquee'] == true ||
-          code == 'rong_anh_sang',
-      r2AssetUrl: giftRaw['r2AssetKey']?.toString(),
-      count: (payload['count'] as num?)?.toInt() ?? 1,
-      enqueuedAtMs: DateTime.now().millisecondsSinceEpoch,
-    );
-    vapPagGiftQueue.enqueue(req);
-  }
-
-  void _onVapPagGiftSocket(Map<String, dynamic> payload) {
-    if (!_belongsToThisRoom(payload)) return;
-    _enqueueVapPagPayload(payload);
-  }
-
   void _onSoundboardFxSocket(Map<String, dynamic> payload) {
     if (_disposed || !_belongsToThisRoom(payload)) return;
     final fx = '${payload['fxCode'] ?? ''}';
@@ -3741,8 +3495,8 @@ class LiveRoomController extends ChangeNotifier implements LiveAudioSession, Hea
   void _onGlobalMarqueeSocket(Map<String, dynamic> payload) {
     if (_disposed) return;
     final sender = '${payload['senderName'] ?? 'Đại gia'}';
-    final giftName = '${payload['giftName'] ?? 'Rồng Ánh Sáng'}';
-    globalMarqueeBanner.value = '🐉 $sender vừa tặng siêu quà $giftName toàn server!';
+    final giftName = '${payload['giftName'] ?? 'Vũ Điệu Sao Băng (VIP)'}';
+    globalMarqueeBanner.value = '🌠 $sender vừa tặng siêu quà $giftName toàn server!';
     _marqueeClearTimer?.cancel();
     _marqueeClearTimer = Timer(const Duration(seconds: 7), () {
       if (!_disposed) globalMarqueeBanner.value = null;
@@ -3937,11 +3691,12 @@ class LiveRoomController extends ChangeNotifier implements LiveAudioSession, Hea
     if (_disposed) return;
     _disposed = true;
     _cancelAllTimers();
-    vapPagGiftQueue.dispose();
+    giftCoordinator.dispose();
+    unawaited(giftAudio.dispose());
+    giftSender.dispose();
     microBatchDecoder.dispose();
     sleepTimer.dispose();
     globalMarqueeBanner.dispose();
-    activeGiftCombo.dispose();
     _voicePlayback.dispose();
     _music?.dispose();
     _music = null;
@@ -3955,7 +3710,6 @@ class LiveRoomController extends ChangeNotifier implements LiveAudioSession, Hea
     _cancelSubscriptions();
     unawaited(_engine?.dispose());
     _engine = null;
-    if (!_giftCtrl.isClosed) unawaited(_giftCtrl.close());
     if (!_toastCtrl.isClosed) unawaited(_toastCtrl.close());
     if (!_musicCtrl.isClosed) unawaited(_musicCtrl.close());
     if (!_seatRequestCtrl.isClosed) unawaited(_seatRequestCtrl.close());
@@ -3971,21 +3725,4 @@ class LiveRoomController extends ChangeNotifier implements LiveAudioSession, Hea
     if (identical(LiveRoomController.current, this)) LiveRoomController.current = null;
     super.dispose();
   }
-}
-
-/// Adapts [LiveAudioEngine.setOutputVolume] to the gift layer's [GiftRoomDucker]
-/// contract (A4, task-11) so `gift_sound_service.dart` never imports the WebRTC
-/// engine directly.
-class _LiveRoomDucker implements GiftRoomDucker {
-  _LiveRoomDucker(this._engine);
-
-  final LiveAudioEngine _engine;
-
-  @override
-  Future<void> duckTo(double volume, Duration duration) =>
-      _engine.setOutputVolume(volume, fade: duration);
-
-  @override
-  Future<void> unduck(Duration duration) =>
-      _engine.setOutputVolume(LiveAudioEngine.fullVolume, fade: duration);
 }

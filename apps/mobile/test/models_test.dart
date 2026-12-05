@@ -135,20 +135,20 @@ void main() {
   });
 
   group('Gift', () {
-    test('parses the 100-diamond legendary gift definition', () {
+    test('parses the 1000-coin VIP gift definition', () {
       final g = GiftDef.fromJson(const {
-        'code': 'hangnga',
-        'name': 'Hằng Nga nhảy múa dưới ánh trăng',
-        'diamonds': 100,
-        'effect': 'chang_e_fullscreen',
-        'soundUrl': '/assets/audio/chang_e_moon.wav',
-        'rarity': 'legendary',
+        'code': 'gift_campfire_meteor_vip',
+        'name': 'Vũ Điệu Sao Băng',
+        'price': 1000,
+        'renderType': 'ULTIMATE_VIP_VFX',
+        'durationMs': 15000,
+        'priority': 10,
+        'audioVolume': 0.65,
       });
-      expect(g.code, 'hangnga');
-      expect(g.diamonds, 100);
+      expect(g.code, 'gift_campfire_meteor_vip');
+      expect(g.diamonds, 1000);
       expect(g.hasFullscreenEffect, isTrue);
       expect(g.isLegendary, isTrue);
-      expect(g.soundUrl, contains('chang_e_moon'));
     });
 
     test('parses a gift event with its synchronization anchor', () {

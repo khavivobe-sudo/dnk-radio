@@ -330,14 +330,14 @@ test('gift leaderboard ranks real gift senders', async () => {
   expectOk(
     await server.api('POST', `/api/v1/rooms/${roomId}/gifts`, {
       token: listener1.accessToken,
-      body: { giftCode: 'aurora', count: 2, receiverId: dj.user.id },
+      body: { giftCode: 'gift_countryside_couple', count: 2, receiverId: dj.user.id },
     }),
     'L1 sends tim x2',
   );
   expectOk(
     await server.api('POST', `/api/v1/rooms/${roomId}/gifts`, {
       token: listener2.accessToken,
-      body: { giftCode: 'solar', count: 1, receiverId: dj.user.id },
+      body: { giftCode: 'gift_campfire_meteor_vip', count: 1, receiverId: dj.user.id },
     }),
     'L2 sends the more expensive gift',
   );

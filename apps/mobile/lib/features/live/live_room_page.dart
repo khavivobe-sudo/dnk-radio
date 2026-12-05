@@ -17,7 +17,6 @@ import '../../core/router/routes.dart';
 import '../../core/state/app_settings.dart';
 import '../../core/state/mini_player.dart';
 import '../../core/theme/app_colors.dart';
-import '../../core/theme/app_theme.dart';
 import '../../core/utils/formatters.dart';
 import '../../core/widgets/brand.dart';
 import '../../core/widgets/common.dart';
@@ -32,7 +31,6 @@ import '../../services/audio/media_engine_adapter.dart'
 import '../../services/audio/mic_profile.dart' show VoicePreset;
 import 'live_room_controller.dart';
 import 'live_pro_api.dart';
-import '../gift/vap_pag_gift_queue.dart';
 import 'widgets/category_chips.dart';
 import 'widgets/connection_banner.dart';
 import 'widgets/chat_overlay.dart';
@@ -54,7 +52,6 @@ import 'widgets/live_atmosphere.dart';
 import 'widgets/room_themes.dart';
 import 'widgets/schedule_sheet.dart';
 import 'widgets/viewer_marquee.dart';
-import '../gift/painted/art_scenes.dart';
 import 'live_music_controller.dart';
 import 'music_sheet.dart';
 import 'widgets/seat_widget.dart';
@@ -179,11 +176,9 @@ class _LiveRoomViewState extends State<_LiveRoomView> {
       _syncDjFollowState(controller.room?.dj);
       setState(() => _booting = false);
       _watchMusic(controller);
-      // Decode the gift sound assets before the first gift can arrive.
-      unawaited(preloadGiftSounds());
-      // Decode the painted gift artwork too: an art-based gift must never
-      // show a placeholder for its first frame.
-      unawaited(ArtGiftAssets.preload());
+      // Preload the 5 gift WAVs + icons before the first gift can arrive.
+      unawaited(controller.giftAudio.preload());
+      unawaited(preloadGiftIcons(context));
       // 15-minute "sắp lên sóng" reminder for scheduled rooms.
       _scheduleReminderSub?.cancel();
       _scheduleReminderSub = controller.scheduleReminders.listen((schedule) {
@@ -805,110 +800,21 @@ class _LiveRoomViewState extends State<_LiveRoomView> {
     final controller = _controller;
     if (controller == null) return;
     Haptics.tap();
-    if (controller.gifts.isEmpty) {
-      await controller.refreshGifts();
-    }
-    if (!mounted) return;
-    if (controller.gifts.isEmpty) {
-      showSnack(context, 'Chưa tải được danh sách quà. Thử lại sau nhé.', isError: true);
-      return;
-    }
-
-    var receiverId = controller.room?.dj?.id ?? '';
-    var receiverName = controller.djName;
-    final seats = controller.seats
-        .where((s) => s.isOccupied && s.user != null && s.user!.id != controller.myId)
-        .toList(growable: false);
-    if (seats.isNotEmpty) {
-      final picked = await _pickGiftReceiver(controller, seats);
-      if (picked == null) return;
-      receiverId = picked.$1;
-      receiverName = picked.$2;
-    }
-    if (!mounted || receiverId.isEmpty) return;
-    final user = controller.me;
-    final selection = await GiftCatalogSheet.showSelection(
+    final targets = controller.giftTargets();
+    controller.giftSender.syncIfIdle(controller.me?.diamonds, controller.me?.isUnlimitedDiamonds);
+    unawaited(preloadGiftIcons(context));
+    await showLuxuryGiftDrawer(
       context,
       gifts: controller.gifts,
-      balance: user?.diamonds ?? 0,
-      unlimited: user?.isUnlimitedDiamonds ?? false,
-      receiverName: receiverName,
+      targets: targets,
+      excludeUserId: controller.myId,
+      balance: controller.giftSender.balance,
+      unlimited: controller.giftSender.unlimited,
+      onSend: (gift, target) => controller.sendGiftTo(gift, target.id),
+      onTopUp: () {
+        if (mounted) Navigator.of(context).pushNamed(Routes.topup);
+      },
     );
-    if (selection == null || !mounted) return;
-    final comboId = selection.count > 1
-        ? 'c${DateTime.now().millisecondsSinceEpoch}-${selection.gift.code}'
-        : null;
-    await controller.sendGift(
-      selection.gift.code,
-      receiverId: receiverId,
-      count: selection.count,
-      comboId: comboId,
-      comboSeq: comboId == null ? null : 1,
-    );
-  }
-
-  Future<(String, String)?> _pickGiftReceiver(LiveRoomController controller, List<Seat> seats) async {
-    final result = await showModalBottomSheet<(String, String)>(
-      context: context,
-      backgroundColor: Colors.transparent,
-      barrierColor: Colors.black.withValues(alpha: 0.62),
-      builder: (ctx) => Container(
-        decoration: const BoxDecoration(
-          color: DnkColors.surface,
-          borderRadius: BorderRadius.vertical(top: Radius.circular(DnkRadius.xl)),
-          border: Border(top: BorderSide(color: DnkColors.border)),
-        ),
-        child: SafeArea(
-          top: false,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Padding(
-                padding: const EdgeInsets.fromLTRB(20, 18, 20, 6),
-                child: Row(
-                  children: [
-                    GoldText('Tặng quà cho', style: AppTheme.marcellus(13, color: DnkColors.gold)),
-                  ],
-                ),
-              ),
-              if (controller.room?.dj != null)
-                ListTile(
-                  leading: DnkAvatar(
-                    imageUrl: controller.room!.dj!.avatarUrl,
-                    initials: controller.room!.dj!.initials,
-                    size: 40,
-                    ring: true,
-                  ),
-                  title: Text(
-                    controller.room!.dj!.displayName,
-                    style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
-                  ),
-                  subtitle: const Text('DJ của phòng', style: TextStyle(fontSize: 11.5)),
-                  trailing: const Icon(Icons.chevron_right_rounded, color: DnkColors.gold),
-                  onTap: () => Navigator.of(ctx).pop((controller.room!.dj!.id, controller.room!.dj!.displayName)),
-                ),
-              for (final seat in seats)
-                ListTile(
-                  leading: DnkAvatar(
-                    imageUrl: seat.user!.avatarUrl,
-                    initials: seat.user!.initials,
-                    size: 40,
-                  ),
-                  title: Text(
-                    seat.user!.displayName,
-                    style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
-                  ),
-                  subtitle: Text('Ghế ${seat.index + 1}', style: const TextStyle(fontSize: 11.5)),
-                  trailing: const Icon(Icons.chevron_right_rounded, color: DnkColors.gold),
-                  onTap: () => Navigator.of(ctx).pop((seat.user!.id, seat.user!.displayName)),
-                ),
-              const SizedBox(height: 12),
-            ],
-          ),
-        ),
-      ),
-    );
-    return result;
   }
 
   Future<void> _toggleMic() async {
@@ -1070,12 +976,11 @@ class _LiveRoomViewState extends State<_LiveRoomView> {
 
   Widget _buildRoom(BuildContext context, LiveRoomController controller) {
     final settings = context.watch<AppSettings>();
-    // Effects and the room share the socket-synced clock (gift sync contract).
-    final effectiveClock = context.api.clock;
 
     return GiftEffectHost(
-      events: controller.giftEvents,
-      clock: effectiveClock,
+      coordinator: controller.giftCoordinator,
+      audio: controller.giftAudio,
+      localUserId: controller.myId,
       muted: !settings.soundEnabled,
       onEffectStart: (_) {
         if (mounted) setState(() => _effectActive = true);
@@ -1137,97 +1042,19 @@ class _LiveRoomViewState extends State<_LiveRoomView> {
             Positioned.fill(
               child: FloatingReactionLayer(taps: controller.reactionTap),
             ),
+            // v7.3 — TikTok-style combo banner stack (max 2 slots), left side,
+            // above the chat and below the seats. Pass-through touches.
             Positioned(
               left: 12,
-              top: 96,
-              child: GiftComboLayer(events: controller.giftEvents),
+              bottom: 250,
+              child: TikTokComboBanner(coordinator: controller.giftCoordinator),
             ),
-            // v6.0 — Instant PAG Sticker Combo Badge + Sequential GPU-Safe VAP/VAPX 3D Overlay
+            // v7.3 — VIP meteor ribbon (15 s) sliding from the top.
             Positioned(
-              left: 14,
-              top: 142,
-              child: IgnorePointer(
-                child: ValueListenableBuilder<VapPagGiftPlayRequest?>(
-                  valueListenable: controller.vapPagGiftQueue.activePagSticker,
-                  builder: (context, pag, _) {
-                    if (pag == null) return const SizedBox.shrink();
-                    return ValueListenableBuilder<int>(
-                      valueListenable: controller.vapPagGiftQueue.comboCounter,
-                      builder: (context, combo, _) => Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                        decoration: BoxDecoration(
-                          color: const Color(0xD91A1329),
-                          borderRadius: BorderRadius.circular(999),
-                          border: Border.all(color: DnkColors.gold.withValues(alpha: 0.5)),
-                        ),
-                        child: Text(
-                          '✨ ${pag.senderDisplayName} tặng ${pag.giftName} ×$combo',
-                          style: const TextStyle(
-                            fontSize: 11.5,
-                            fontWeight: FontWeight.w700,
-                            color: DnkColors.goldBright,
-                          ),
-                        ),
-                      ),
-                    );
-                  },
-                ),
-              ),
-            ),
-            Positioned.fill(
-              child: IgnorePointer(
-                child: ValueListenableBuilder<VapPagGiftPlayRequest?>(
-                  valueListenable: controller.vapPagGiftQueue.activeVapGift,
-                  builder: (context, vap, _) {
-                    if (vap == null) return const SizedBox.shrink();
-                    final senderPlate = vap.vapxSlotPayload['[sender_name]'];
-                    return Center(
-                      child: Container(
-                        margin: const EdgeInsets.symmetric(horizontal: 24),
-                        padding: const EdgeInsets.all(16),
-                        decoration: BoxDecoration(
-                          gradient: const LinearGradient(
-                            colors: [Color(0xEE1A102E), Color(0xEE2B1640)],
-                          ),
-                          borderRadius: BorderRadius.circular(20),
-                          border: Border.all(color: DnkColors.goldBright, width: 1.5),
-                          boxShadow: [
-                            BoxShadow(
-                              color: DnkColors.gold.withValues(alpha: 0.35),
-                              blurRadius: 32,
-                            ),
-                          ],
-                        ),
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Text(
-                              vap.giftCode == 'rong_anh_sang' ? '🐉' : (vap.giftCode == 'sieu_xe_neon' ? '🏎️' : '🎆'),
-                              style: const TextStyle(fontSize: 48),
-                            ),
-                            const SizedBox(height: 6),
-                            Text(
-                              vap.giftName,
-                              style: const TextStyle(
-                                fontSize: 17,
-                                fontWeight: FontWeight.w800,
-                                color: DnkColors.goldBright,
-                              ),
-                            ),
-                            if (senderPlate != null) ...[
-                              const SizedBox(height: 4),
-                              Text(
-                                'VAPX 3D · Biển số VIP: $senderPlate',
-                                style: const TextStyle(fontSize: 12, color: Colors.white),
-                              ),
-                            ],
-                          ],
-                        ),
-                      ),
-                    );
-                  },
-                ),
-              ),
+              top: 40,
+              left: 12,
+              right: 12,
+              child: VIPMeteorRibbon(coordinator: controller.giftCoordinator),
             ),
             Positioned(
               top: 46,
@@ -1644,10 +1471,13 @@ class _LiveRoomViewState extends State<_LiveRoomView> {
               dimension: 132,
               strokeWidth: 2.8,
               speaking: speaking,
-              child: DnkAvatar(
-                imageUrl: dj?.avatarUrl,
-                initials: dj?.initials ?? 'DJ',
-                size: 112,
+              child: GiftTargetAnchor(
+                userId: dj?.id,
+                child: DnkAvatar(
+                  imageUrl: dj?.avatarUrl,
+                  initials: dj?.initials ?? 'DJ',
+                  size: 112,
+                ),
               ),
             ),
           ),

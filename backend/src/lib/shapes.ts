@@ -571,6 +571,9 @@ export interface GiftRow {
   duration_ms: number;
   sort_order: number;
   created_at: number;
+  render_type?: string | null;
+  priority?: number | null;
+  audio_volume?: number | null;
 }
 
 export interface GiftDefDto {
@@ -583,6 +586,14 @@ export interface GiftDefDto {
   soundUrl: string | null;
   rarity: string;
   enabled: boolean;
+  // ---- v7.3 five-gift contract fields ----
+  /** Same as `code`. */
+  id?: string;
+  /** Same as `diamonds` (1 diamond == 1 xu). */
+  price?: number;
+  renderType?: string;
+  priority?: number;
+  audioVolume?: number;
 
   // ---- additive: server-driven render assets (contract PROMPT §3.4) --------
   // Only the CATALOG response fills these in (see services/gifts.ts). They are
@@ -720,6 +731,8 @@ export interface GiftEventDto {
    * payload, rather than the live counter.
    */
   comboCount?: number;
+  /** v7.3: `roomId:senderId:receiverId:giftId`. */
+  comboKey?: string;
   serverTimeMs?: number;
 }
 
@@ -734,6 +747,12 @@ export function mapGiftDef(row: GiftRow): GiftDefDto {
     soundUrl: row.sound_url ?? null,
     rarity: row.rarity ?? 'common',
     enabled: flag(row.enabled),
+    id: row.code,
+    price: Number(row.diamonds),
+    renderType: row.render_type ?? 'COMBO_TOAST',
+    durationMs: Number(row.duration_ms ?? 0),
+    priority: Number(row.priority ?? 1),
+    audioVolume: Number(row.audio_volume ?? 0.5),
   };
 }
 

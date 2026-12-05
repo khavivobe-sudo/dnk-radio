@@ -25,6 +25,9 @@ import 'garden_scene.dart';
 /// the widget usable without any network-aware service.
 String _identityAvatarUrl(String? raw) => raw ?? '';
 
+/// Height of the living night-scene header (tree, swing, stream).
+const double kProfileGardenHeight = 400;
+
 /// The hero banner: the user's garden scene with the identity block on top.
 
 class ProfileGardenHeader extends StatelessWidget {
@@ -40,7 +43,11 @@ class ProfileGardenHeader extends StatelessWidget {
     required this.onEdit,
     required this.editPill,
     this.avatarUrlBuilder = _identityAvatarUrl,
+    this.debugSeconds,
   });
+
+  /// Freezes the scene at this second. Tests / visual review only.
+  final double? debugSeconds;
 
   final User user;
   final int followers;
@@ -67,7 +74,7 @@ class ProfileGardenHeader extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return SizedBox(
-      height: 318,
+      height: kProfileGardenHeight,
       child: Stack(
         children: [
           Positioned.fill(
@@ -85,8 +92,10 @@ class ProfileGardenHeader extends StatelessWidget {
                 factor: 0.22,
                 maxOffset: 42,
                 child: Transform.scale(
-                  scale: 1.18,
+                  scale: 1.1,
                   child: GardenScene(
+                    height: kProfileGardenHeight,
+                    fixedSeconds: debugSeconds,
                     followers: followers,
                     posts: posts,
                     diamonds: unlimitedDiamonds ? 1000 : diamonds,
@@ -96,7 +105,29 @@ class ProfileGardenHeader extends StatelessWidget {
               ),
             ),
           ),
+          // readability scrim behind the identity block (top-left → fades out)
           Positioned(
+            left: 0,
+            right: 0,
+            top: 0,
+            height: 190,
+            child: IgnorePointer(
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.topCenter,
+                    end: Alignment.bottomCenter,
+                    colors: [
+                      StreamPalette.night0.withValues(alpha: 0.62),
+                      StreamPalette.night0.withValues(alpha: 0.30),
+                      Colors.transparent,
+                    ],
+                    stops: const [0.0, 0.6, 1.0],
+                  ),
+                ),
+              ),
+            ),
+          ),          Positioned(
             left: 20,
             right: 20,
             top: 18,
@@ -194,8 +225,6 @@ class ProfileGardenHeader extends StatelessWidget {
                           ProfileStreakChip(streak: streak),
                         ],
                       ),
-                      const SizedBox(height: 9),
-                      editPill,
                     ],
                   ),
                 ),
@@ -225,7 +254,13 @@ class ProfileGardenHeader extends StatelessWidget {
               ),
             ),
           ),
+          // The edit pill sits low in the scene so the swing, tree and stream
+          // stay visible between the name block and the button.
           Positioned(
+            left: 20,
+            bottom: _emptyGarden ? 84 : 44,
+            child: KeyedSubtree(key: const Key('profile_garden_edit_pill'), child: editPill),
+          ),          Positioned(
             left: 20,
             right: 20,
             bottom: 12,
@@ -268,7 +303,7 @@ class ProfileGardenHeader extends StatelessWidget {
       if (unlimitedDiamonds) 'Viên kim cương vô hạn' else if (diamonds > 0) '$diamonds viên kim cương',
       if (streak > 0) '$streak ngày liên tiếp',
     ];
-    if (parts.isEmpty) return 'Khu vực của bạn đang trống, hãy đăng bài để chia sẻ';
+    if (parts.isEmpty) return 'Khu vườn của bạn đang trống, hãy đăng bài để chia sẻ';
     return 'Vườn của bạn có ${parts.join(' · ')}';
   }
 }
@@ -344,7 +379,7 @@ class ProfileEmptyGardenCta extends StatelessWidget {
       children: [
         Expanded(
           child: Text(
-            'Khu vực của bạn cần im ánh sáng — hãy gieo hạt đầu tiên.',
+            'Khu vườn của bạn còn tối — hãy gieo hạt đầu tiên để thắp sáng.',
             style: InkType.caption.copyWith(
               color: StreamPalette.paper.withValues(alpha: 0.85),
             ),
@@ -678,3 +713,4 @@ class ProfileEmptyStones extends StatelessWidget {
     );
   }
 }
+

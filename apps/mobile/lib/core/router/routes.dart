@@ -67,18 +67,6 @@ abstract final class Routes {
   static const String teams = '/social/teams';
   static const String cashoutKyc = '/wallet/stars-cashout';
 
-  /// Developer/QA preview of the 100-diamond gift effect (no room required).
-  /// Open it directly in a browser: `http://<host>/#/dev/gift`
-  static const String giftPreview = '/dev/gift';
-
-  /// Developer/QA: play a painted gift scene and print real frame timings.
-  /// Argument: `String code` (e.g. `canhdong`). Open `http://<host>/#/dev/painted`.
-  ///
-  /// This exists because a painted scene can only be judged — and its frame
-  /// cost only measured — while the engine is actually driving it. The offline
-  /// PNG harness proves the *picture*; this proves the *playback*.
-  static const String paintedPreview = '/dev/painted';
-
   // shell tabs (index based, used by the bottom bar)
   //
   // v3.5.0 — five gates around the centre orb:

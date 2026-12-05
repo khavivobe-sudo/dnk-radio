@@ -1,0 +1,171 @@
+/// GiftFlyingTrajectory + SeatAuraRipple.
+library;
+
+import 'dart:math' as math;
+
+import 'package:flutter/material.dart';
+
+import 'auto_alpha_icon.dart';
+import 'gift_config.dart';
+import 'vfx/flower_petal_flight.dart';
+
+const int kGiftFlightMs = 900;
+const int kSeatAuraMs = 1500;
+
+/// Point on a quadratic Bezier.
+Offset quadraticBezier(Offset p0, Offset p1, Offset p2, double t) {
+  final u = 1 - t;
+  return p0 * (u * u) + p1 * (2 * u * t) + p2 * (t * t);
+}
+
+/// Control point: midpoint raised by an arc proportional to the distance.
+Offset flightControlPoint(Offset from, Offset to) {
+  final mid = (from + to) / 2;
+  final lift = math.min(180.0, (to - from).distance * 0.45 + 40);
+  return Offset(mid.dx, mid.dy - lift);
+}
+
+/// Expanding aura rings at a seat. [progress] 0..1.
+class SeatAuraRipple extends StatelessWidget {
+  const SeatAuraRipple({super.key, required this.center, required this.progress, this.color = const Color(0xFFFFD27A)});
+
+  final Offset center;
+  final Animation<double> progress;
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) {
+    return IgnorePointer(
+      child: RepaintBoundary(
+        child: CustomPaint(
+          size: Size.infinite,
+          painter: _RipplePainter(center, progress, color),
+        ),
+      ),
+    );
+  }
+}
+
+class _RipplePainter extends CustomPainter {
+  _RipplePainter(this.center, this.t, this.color) : super(repaint: t);
+  final Offset center;
+  final Animation<double> t;
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final v = t.value;
+    for (var i = 0; i < 3; i++) {
+      final p = ((v - i * 0.18) / 0.64).clamp(0.0, 1.0);
+      if (p <= 0 || p >= 1) continue;
+      final r = 14 + 58 * Curves.easeOut.transform(p);
+      final paint = Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 3.2 * (1 - p) + 0.6
+        ..color = color.withValues(alpha: 0.75 * (1 - p));
+      canvas.drawCircle(center, r, paint);
+    }
+    final glow = Paint()
+      ..shader = RadialGradient(colors: [
+        color.withValues(alpha: 0.35 * (1 - v)),
+        color.withValues(alpha: 0),
+      ]).createShader(Rect.fromCircle(center: center, radius: 56));
+    canvas.drawCircle(center, 56, glow);
+  }
+
+  @override
+  bool shouldRepaint(_RipplePainter old) => old.center != center;
+}
+
+/// Mini gift icon (or petals for the flower) flying `from` → `to` on a
+/// quadratic Bezier, then a 1.5 s [SeatAuraRipple]. [onDone] fires at the end.
+class GiftFlyingTrajectory extends StatefulWidget {
+  const GiftFlyingTrajectory({
+    super.key,
+    required this.giftId,
+    required this.from,
+    required this.to,
+    this.onDone,
+  });
+
+  final String giftId;
+  final Offset from;
+  final Offset to;
+  final VoidCallback? onDone;
+
+  @override
+  State<GiftFlyingTrajectory> createState() => _GiftFlyingTrajectoryState();
+}
+
+class _GiftFlyingTrajectoryState extends State<GiftFlyingTrajectory>
+    with SingleTickerProviderStateMixin {
+  static const int _total = kGiftFlightMs + kSeatAuraMs;
+  late final AnimationController _c = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: _total),
+  )..addStatusListener((s) {
+      if (s == AnimationStatus.completed) widget.onDone?.call();
+    });
+  late final Animation<double> _flight = CurvedAnimation(
+    parent: _c,
+    curve: const Interval(0, kGiftFlightMs / _total, curve: Curves.easeInOutCubic),
+  );
+  late final Animation<double> _flightLinear = CurvedAnimation(
+    parent: _c,
+    curve: const Interval(0, kGiftFlightMs / _total),
+  );
+  late final Animation<double> _ripple = CurvedAnimation(
+    parent: _c,
+    curve: const Interval(kGiftFlightMs / _total, 1),
+  );
+
+  @override
+  void initState() {
+    super.initState();
+    _c.forward();
+  }
+
+  @override
+  void dispose() {
+    _c.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final ctrl = flightControlPoint(widget.from, widget.to);
+    return IgnorePointer(
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          if (widget.giftId == kGiftFlower)
+            buildFlowerPetalFlight(from: widget.from, to: widget.to, progress: _flightLinear)
+          else
+            AnimatedBuilder(
+              animation: _c,
+              builder: (_, _) {
+                if (_c.value >= kGiftFlightMs / _total) return const SizedBox.shrink();
+                final t = _flight.value;
+                final p = quadraticBezier(widget.from, ctrl, widget.to, t);
+                final size = 46.0 * (1 - 0.4 * t);
+                return Positioned(
+                  left: p.dx - size / 2,
+                  top: p.dy - size / 2,
+                  child: Opacity(
+                    opacity: (1 - math.max(0, t - 0.85) / 0.15).clamp(0.0, 1.0),
+                    child: AutoAlphaIcon(giftId: widget.giftId, size: size),
+                  ),
+                );
+              },
+            ),
+          AnimatedBuilder(
+            animation: _c,
+            builder: (_, _) => _c.value < kGiftFlightMs / _total
+                ? const SizedBox.shrink()
+                : SeatAuraRipple(center: widget.to, progress: _ripple),
+          ),
+        ],
+      ),
+    );
+  }
+}

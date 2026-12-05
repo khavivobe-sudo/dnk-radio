@@ -7,6 +7,7 @@
  */
 import type { DbDriver } from '../config.ts';
 import type { Db } from './types.ts';
+import { GIFT_CATALOG, GIFT_IDS } from '../config/giftCatalog.ts';
 
 export const SCHEMA_VERSION = '2026-12-04-v72-001';
 
@@ -1053,6 +1054,10 @@ interface AdditiveColumn {
 /** Columns added after the initial schema — applied to old databases too. */
 const ADDITIVE_COLUMNS: AdditiveColumn[] = [
   { table: 'users', column: 'deleted_at', sqlite: 'INTEGER', postgres: 'BIGINT' },
+  // ---- v7.3: five-gift catalog ----
+  { table: 'gifts', column: 'render_type', sqlite: "TEXT NOT NULL DEFAULT 'COMBO_TOAST'", postgres: "TEXT NOT NULL DEFAULT 'COMBO_TOAST'" },
+  { table: 'gifts', column: 'priority', sqlite: 'INTEGER NOT NULL DEFAULT 1', postgres: 'INTEGER NOT NULL DEFAULT 1' },
+  { table: 'gifts', column: 'audio_volume', sqlite: 'REAL NOT NULL DEFAULT 0.5', postgres: 'DOUBLE PRECISION NOT NULL DEFAULT 0.5' },
   { table: 'refresh_tokens', column: 'ip', sqlite: 'TEXT', postgres: 'TEXT' },
   { table: 'refresh_tokens', column: 'user_agent', sqlite: 'TEXT', postgres: 'TEXT' },
   { table: 'refresh_tokens', column: 'platform', sqlite: 'TEXT', postgres: 'TEXT' },
@@ -1323,6 +1328,23 @@ async function applyPostColumnIndexes(db: Db): Promise<string[]> {
 }
 
 /** Idempotent: safe to call on every boot. */
+/**
+ * v7.3: only the five catalog gifts stay enabled; every other row is disabled
+ * (never deleted: gift_events / gift_transactions reference them) and the five
+ * are upgraded in place when they already exist. Idempotent; SQLite + Postgres.
+ */
+export async function retireLegacyGifts(db: Db): Promise<void> {
+  const ids = GIFT_IDS as string[];
+  const marks = ids.map(() => '?').join(', ');
+  await db.run(`UPDATE gifts SET enabled = 0 WHERE code NOT IN (${marks})`, ids);
+  for (const g of GIFT_CATALOG) {
+    await db.run(
+      'UPDATE gifts SET name = ?, diamonds = ?, enabled = 1, duration_ms = ?, rarity = ?, sort_order = ?, render_type = ?, priority = ?, audio_volume = ? WHERE code = ?',
+      [g.name, g.price, g.durationMs, g.rarity, g.sortOrder, g.renderType, g.priority, g.audioVolume, g.id],
+    );
+  }
+}
+
 export async function runMigrations(db: Db): Promise<MigrationResult> {
   const statements = ddlStatements(db.driver);
   await db.tx(async (tx) => {
@@ -1340,6 +1362,7 @@ export async function runMigrations(db: Db): Promise<MigrationResult> {
     await backfillCommunityActivity(db);
   }
   await backfillPostReactionsFromLikes(db);
+  await retireLegacyGifts(db);
 
   const existing = await db.one<{ version: string }>('SELECT version FROM schema_migrations WHERE version = ?', [
     SCHEMA_VERSION,

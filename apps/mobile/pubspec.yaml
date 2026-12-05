@@ -1,7 +1,7 @@
 name: dnk_radio
 description: "DNK Radio — Live audio, real people, real-time."
 publish_to: 'none'
-version: 7.2.1+74
+version: 7.3.0+75
 environment:
   sdk: ^3.13.0
 
@@ -63,15 +63,9 @@ flutter:
   assets:
     - assets/audio/
     - assets/brand/
-    # `assets/gift/` intentionally NOT listed: it held only chang_e_motion.json,
-    # which was removed on 2026-11-03 for copyright reasons (MediaPipe data
-    # derived from a third party's TikTok video). See
-    # 03-docs/ASSET_LICENSE_AUDIT.md. Do not re-add the directory until original
-    # choreography is commissioned.
-    - assets/gift3d/
-    # Gói B / LUỒNG 3: full-screen gift video clips (§3.3 option B1). Bundled
-    # so a viewer on any tier can play the gift without a download step.
-    - assets/gift-video/
+    - assets/gifts/icons/
+    - assets/gifts/audio/
+    - assets/gifts/plates/
 
   fonts:
     - family: BeVietnamPro

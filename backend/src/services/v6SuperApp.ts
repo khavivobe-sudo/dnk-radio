@@ -10,6 +10,7 @@
  *     Poke DJ, EXP/Crown Levels, Saved Casts, and AI-Moderated WebP Room Image Comments
  */
 import { createHash, createHmac, randomInt } from 'node:crypto';
+import { GIFT_CATALOG } from '../config/giftCatalog.ts';
 import { getConfig, type Config } from '../config.ts';
 import type { Db } from '../db/types.ts';
 import { DAY_MS, nowMs } from '../lib/clock.ts';
@@ -38,65 +39,21 @@ export const VOICE_TAGS_14 = [
 
 export type VoiceTagCode = (typeof VOICE_TAGS_14)[number];
 
-export const VAP_PAG_SIGNATURE_GIFTS = Object.freeze([
-  {
-    code: 'cafe_sua_da',
-    name: 'Cà phê Sữa Đá',
-    diamonds: 10,
-    renderer: 'pag',
-    durationMs: 2500,
-    targetBytes: 120_000,
-    vapxPersonalized: false,
-    globalMarquee: false,
-    r2AssetPath: '/gift-assets/aurora_720.mp4',
-  },
-  {
-    code: 'dia_than_vinyl',
-    name: 'Đĩa Nhạc Vinyl Phát Sáng',
-    diamonds: 99,
-    renderer: 'pag',
-    durationMs: 4000,
-    targetBytes: 420_000,
-    vapxPersonalized: false,
-    globalMarquee: false,
-    r2AssetPath: '/gift-assets/halo_720.mp4',
-  },
-  {
-    code: 'phao_hoa_sai_gon',
-    name: 'Pháo Hoa Đêm Sài Gòn',
-    diamonds: 499,
-    renderer: 'vap',
-    durationMs: 5000,
-    targetBytes: 1_500_000,
-    vapxPersonalized: false,
-    globalMarquee: false,
-    r2AssetPath: '/gift-assets/ember_1080.mp4',
-  },
-  {
-    code: 'sieu_xe_neon',
-    name: 'Siêu Xe Thể Thao Neon',
-    diamonds: 1999,
-    renderer: 'vap',
-    durationMs: 7000,
-    targetBytes: 3_000_000,
-    vapxPersonalized: true,
-    vapxSlots: ['[sender_avatar]', '[sender_name]'],
-    globalMarquee: false,
-    r2AssetPath: '/gift-assets/solar_1080.mp4',
-  },
-  {
-    code: 'rong_anh_sang',
-    name: 'Rồng Ánh Sáng Radio',
-    diamonds: 4999,
-    renderer: 'vap',
-    durationMs: 9000,
-    targetBytes: 4_500_000,
-    vapxPersonalized: true,
-    vapxSlots: ['[sender_avatar]', '[sender_name]'],
-    globalMarquee: true,
-    r2AssetPath: '/gift-assets/void_1080.mp4',
-  },
-]);
+/** v7.3: the legacy VAP/PAG route is re-pointed at the five catalog gifts. */
+export const VAP_PAG_SIGNATURE_GIFTS = Object.freeze(
+  GIFT_CATALOG.map((g) => ({
+    code: g.id,
+    name: g.name,
+    diamonds: g.price,
+    renderer: g.renderType === 'COMBO_TOAST' || g.renderType === 'MINI_ANIMATION' ? 'pag' : 'vap',
+    durationMs: g.durationMs,
+    targetBytes: 0,
+    vapxPersonalized: g.renderType === 'ULTIMATE_VIP_VFX',
+    vapxSlots: g.renderType === 'ULTIMATE_VIP_VFX' ? ['[sender_avatar]', '[sender_name]'] : [],
+    globalMarquee: g.renderType === 'ULTIMATE_VIP_VFX',
+    r2AssetPath: g.audioAsset,
+  })),
+);
 
 export const IAP_PACKAGES_V6 = Object.freeze([
   { packageId: 'pkg_20k', grossVnd: 20_000, diamonds: 135, productId: 'diamonds_135' },

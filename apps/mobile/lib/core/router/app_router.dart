@@ -2,8 +2,6 @@ import 'package:flutter/material.dart';
 
 import '../../features/auth/login_page.dart';
 import '../../features/home/create_room_page.dart';
-import '../../features/gift/gift_preview_page.dart';
-import '../../features/gift/painted/painted_preview_page.dart';
 import '../../features/legal/disclaimer_page.dart';
 import '../../features/live/live_room_page.dart';
 import '../../features/notifications/notifications_page.dart';
@@ -32,17 +30,23 @@ import '../../features/shell/main_shell.dart';
 /// single place to reason about navigation.
 abstract final class AppRouter {
   static Route<dynamic>? onGenerateRoute(RouteSettings settings) {
-    // A QA deep-link carries a query string (`/#/dev/painted?code=phaohoa`).
+    // A QA deep-link carries a query string (`/#/path?key=value`).
     // The route table is keyed by path only, so strip the query and hand it to
     // the page as its argument.
     var name = settings.name ?? Routes.splash;
-    Map<String, String> deepLinkQuery = const <String, String>{};
     final qIndex = name.indexOf('?');
     if (qIndex >= 0) {
-      deepLinkQuery = Uri.splitQueryString(name.substring(qIndex + 1));
       name = name.substring(0, qIndex);
     }
     final args = settings.arguments;
+
+    // Deep-links such as `/rooms/<id>` or `/live/<id>` open the live room directly.
+    if (name.startsWith('/rooms/') || name.startsWith('/live/')) {
+      final rest = name.startsWith('/rooms/') ? name.substring(7) : name.substring(6);
+      if (rest.isNotEmpty && rest != 'room' && rest != 'create' && !rest.contains('/')) {
+        return liveRoomRoute(LiveRoomArgs(roomId: rest));
+      }
+    }
 
     Widget page;
     switch (name) {
@@ -56,15 +60,6 @@ abstract final class AppRouter {
         page = const MainShell();
         break;
 
-      // ---- developer / QA: watch the gift effect without a live room
-      case Routes.giftPreview:
-        page = const GiftPreviewPage();
-        break;
-      case Routes.paintedPreview:
-        page = PaintedPreviewPage(
-          code: args is String ? args : deepLinkQuery['code'],
-        );
-        break;
 
       // ---- live
       case Routes.liveRoom:

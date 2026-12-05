@@ -155,7 +155,7 @@ test('double-entry ledger: posting, invariants, audit and drift detection', asyn
     expectOk(
       await server.api<{ balance: number }>('POST', `/api/v1/rooms/${normalRoomId}/gifts`, {
         token: user.accessToken,
-        body: { giftCode: 'aurora' }, // P = 100 → R = 60
+        body: { giftCode: 'gift_countryside_couple' }, // P = 100 → R = 60
       }),
       'gift to normal receiver',
     );

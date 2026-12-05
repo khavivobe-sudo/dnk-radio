@@ -188,7 +188,10 @@ export class PresenceStore {
     }
     const removed = room.delete(userId);
     const count = this.count(roomId);
-    if (count === 0) this.scheduleFinalize(roomId);
+    // Finalize only when EVERY occupant (including hidden DJ and ghost admins)
+    // has left; otherwise the last listener leaving wipes the live DJ's
+    // presence 30 s later and causes roomReaper to end an active broadcast.
+    if (room.size === 0) this.scheduleFinalize(roomId);
     return { added: false, removed, count };
   }
 
@@ -319,7 +322,7 @@ export class PresenceStore {
     const timer = setTimeout(() => {
       this.finalizeTimers.delete(roomId);
       const room = this.rooms.get(roomId);
-      if (room && this.count(roomId) === 0) {
+      if (room && room.size === 0) {
         this.rooms.delete(roomId);
         const lastCount = room.size;
         logger.debug('presence_room_finalized', { roomId, lastCount });

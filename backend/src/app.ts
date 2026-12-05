@@ -322,6 +322,7 @@ export function createApp(deps: CreateAppDeps): Express {
   // applies to the route itself and not to every `/feed` request.
   api.use('/feed/community', createCommunityFeedRateLimit(config));
   api.use('/rooms/:id/gifts', writeLimit);
+  api.use('/gifts/send', writeLimit);
   api.use('/posts', writeLimit);
   api.use('/stories', writeLimit);
   api.use('/conversations', writeLimit);

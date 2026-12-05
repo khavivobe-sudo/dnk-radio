@@ -38,7 +38,8 @@ import { createHmac } from 'node:crypto';
 import type { Db } from '../db/types.ts';
 import type { DbDriver } from '../config.ts';
 import { iso, nowMs } from '../lib/clock.ts';
-import { ApiError, ErrorCodes, badRequest, notFound } from '../lib/errors.ts';
+import { ApiError, ErrorCodes, badRequest, badRequestCode, notFound } from '../lib/errors.ts';
+import { COMBO_WINDOW_MS as _CW, HOST_REVENUE_SHARE_RATIO, comboWindowMs, isValidGiftId } from '../config/giftCatalog.ts';
 import { uuid, uuidv7 } from '../lib/ids.ts';
 import { isAdminRole } from '../lib/roles.ts';
 import { incCounter, setGauge } from '../lib/metrics.ts';
@@ -85,7 +86,7 @@ import {
   release,
 } from './giftPipeline/idempotency.ts';
 import { enforceGiftRateLimits } from './giftPipeline/rateLimit.ts';
-import { combos, recentGifts } from './giftPipeline/stores.ts';
+import { recentGifts } from './giftPipeline/stores.ts';
 import { RECENT_GIFTS_MAX, giftTopic } from './giftPipeline/keys.ts';
 
 /**
@@ -95,7 +96,7 @@ import { RECENT_GIFTS_MAX, giftTopic } from './giftPipeline/keys.ts';
  */
 const GIFT_FANOUT_BUFFER_MS = 600;
 /** The receiver's share of the paid diamonds, only when the receiver is the host. */
-const RECEIVER_SHARE = 0.6;
+const RECEIVER_SHARE = HOST_REVENUE_SHARE_RATIO;
 /** Lucky-multiplier payout ceiling, so a whale combo can never mint unbounded promo credit. */
 const LUCKY_BONUS_CAP = 100_000;
 
@@ -247,9 +248,52 @@ function isUniqueViolation(err: unknown): boolean {
   return typeof message === 'string' && message.includes('UNIQUE constraint failed');
 }
 
-/** The combo bucket a rapid-tap sequence shares. */
-function comboBucket(senderId: string, roomId: string, giftCode: string): string {
-  return `${senderId}\u0000${roomId}\u0000${giftCode}`;
+/** v7.3 server-side combo key: `roomId:senderId:receiverId:giftId`. */
+export function comboKeyOf(roomId: string, senderId: string, receiverId: string, giftId: string): string {
+  return `${roomId}:${senderId}:${receiverId}:${giftId}`;
+}
+
+interface ComboEntry {
+  count: number;
+  expiresAt: number;
+  lastEventId: string;
+}
+const _comboWindows = new Map<string, ComboEntry>();
+let _comboSweeper: NodeJS.Timeout | null = null;
+
+function ensureComboSweeper(): void {
+  if (_comboSweeper) return;
+  _comboSweeper = setInterval(() => {
+    const now = nowMs();
+    for (const [key, entry] of _comboWindows) {
+      if (entry.expiresAt <= now) _comboWindows.delete(key);
+    }
+    if (_comboWindows.size === 0 && _comboSweeper) {
+      clearInterval(_comboSweeper);
+      _comboSweeper = null;
+    }
+  }, Math.max(250, Math.min(_CW, comboWindowMs())));
+  _comboSweeper.unref?.();
+}
+
+/** Test seam: forget all combo windows. */
+export function resetGiftCombos(): void {
+  _comboWindows.clear();
+}
+
+/**
+ * Adds `quantity` to the sender's combo for this (room, sender, receiver, gift).
+ * Each send extends the window by COMBO_WINDOW_MS; after the TTL the count restarts.
+ * Called once per committed event id (replays never reach here).
+ */
+function bumpCombo(key: string, quantity: number, eventId: string): number {
+  const now = nowMs();
+  const current = _comboWindows.get(key);
+  const base = current && current.expiresAt > now ? current.count : 0;
+  const count = base + quantity;
+  _comboWindows.set(key, { count, expiresAt: now + comboWindowMs(), lastEventId: eventId });
+  ensureComboSweeper();
+  return count;
 }
 
 /**
@@ -324,16 +368,16 @@ function parseEnvelope(payload: string): OutboxEnvelope | null {
  * paid gift that has already committed. The fallback is counted so it is
  * visible, not silent.
  */
-function resolveComboCount(senderId: string, roomId: string, giftCode: string, eventId: string): number {
+function resolveComboCount(comboKey: string, quantity: number, eventId: string): number {
   try {
-    return combos.bump(eventId, comboBucket(senderId, roomId, giftCode));
+    return bumpCombo(comboKey, quantity, eventId);
   } catch (err) {
     incCounter('dnk_gift_combo_fallback_total');
     logger.warn('gift_combo_fallback', {
       eventId,
       error: err instanceof Error ? err.message : 'unknown',
     });
-    return 1;
+    return quantity;
   }
 }
 
@@ -371,6 +415,35 @@ async function writeRecentGift(roomId: string, eventId: string, at: number): Pro
   }
 }
 
+/** The v7.3 `gift:received` socket payload (contract). */
+export function giftReceivedPayload(event: GiftEventDto): Record<string, unknown> {
+  const slim = (u: UserPublicDto) => ({ id: u.id, displayName: u.displayName, avatarUrl: u.avatarUrl ?? null });
+  return {
+    roomId: event.roomId,
+    eventId: event.eventId,
+    giftId: event.gift.code,
+    gift: event.gift,
+    sender: slim(event.sender),
+    receiver: slim(event.receiver),
+    quantity: event.count,
+    comboKey: event.comboKey,
+    comboCount: event.comboCount,
+    serverTimestamp: event.serverTimeMs,
+  };
+}
+
+/** Response body of POST /gifts/send (superset of the legacy SendGiftResult). */
+export function giftSendResponse(result: SendGiftResult): Record<string, unknown> {
+  return {
+    ok: true,
+    ...result,
+    comboKey: result.event.comboKey,
+    comboCount: result.event.comboCount,
+    transactionId: result.transaction.id,
+    serverTimestamp: result.event.serverTimeMs,
+  };
+}
+
 export async function sendGift(
   db: Db,
   sender: UserRow,
@@ -385,6 +458,9 @@ export async function sendGift(
   const comboSeq = comboSeqRaw !== null && Number.isFinite(comboSeqRaw) ? Math.max(1, Math.min(9_999, Math.trunc(comboSeqRaw))) : null;
 
   // ---- BƯỚC 0: validation -------------------------------------------------
+  if (!isValidGiftId(input.giftCode)) {
+    throw badRequestCode('Món quà này không tồn tại hoặc đã ngừng bán', ErrorCodes.INVALID_GIFT);
+  }
   const meta = await giftMeta(db, input.giftCode);
   const gift = await db.one<GiftRow>('SELECT * FROM gifts WHERE code = ? AND enabled = 1', [input.giftCode]);
   if (!gift) {
@@ -469,7 +545,7 @@ export async function sendGift(
       const discountPct = unlimited ? 0 : tierForPoints(vipBefore).discountPct;
       const total = Math.max(1, Math.ceil((baseTotal * (100 - discountPct)) / 100));
       if (!unlimited && senderBalance < total) {
-        throw new ApiError(402, ErrorCodes.INSUFFICIENT_DIAMONDS, 'Không đủ kim cương', {
+        throw new ApiError(402, ErrorCodes.INSUFFICIENT_COINS, undefined, {
           required: total,
           balance: senderBalance,
         });
@@ -655,8 +731,9 @@ export async function sendGift(
     // ---- BƯỚC 4: post-commit ---------------------------------------------
     if (trimmedKey) markCommitted(sender.id, trimmedKey, outcome.eventId, outcome.outboxEventId);
 
-    const comboCount = resolveComboCount(sender.id, roomId, gift.code, outcome.eventId);
-    const event: GiftEventDto = { ...outcome.result.event, comboCount };
+    const comboKey = comboKeyOf(roomId, sender.id, receiverId, gift.code);
+    const comboCount = resolveComboCount(comboKey, count, outcome.eventId);
+    const event: GiftEventDto = { ...outcome.result.event, comboCount, comboKey };
     const result: SendGiftResult = { ...outcome.result, event };
 
     const envelope: OutboxEnvelope = {
@@ -678,6 +755,7 @@ export async function sendGift(
 
     try {
       emitRoom(roomId, 'gift:event', result.event);
+      emitRoom(roomId, 'gift:received', giftReceivedPayload(result.event));
     } catch (err) {
       // A publish failure is not a failed gift: the outbox row stays PENDING and
       // reconciliation republishes it.

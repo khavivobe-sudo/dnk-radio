@@ -30,6 +30,7 @@ class AuthState extends ChangeNotifier {
     required this.settings,
   }) {
     api.onAuthLost = _onAuthLost;
+    api.onTokenRefreshed = (_) => refreshSocketAuth();
     _socketSubs.add(socket.onMap('vip:update').listen(_onVipUpdate));
     _socketSubs.add(socket.onMap('vip:upgraded').listen(_onVipUpgraded));
   }

@@ -277,14 +277,14 @@ test('A sends a gift → B receives notification:new(type=gift) with actor', asy
   const gift = expectOk(
     await server.api('POST', `/api/v1/rooms/${roomId}/gifts`, {
       token: alice.accessToken,
-      body: { giftCode: 'aurora', receiverId: bob.user.id },
+      body: { giftCode: 'gift_countryside_couple', receiverId: bob.user.id },
     }),
     'send gift',
   );
   const notification = await giftNotification;
   assert.equal(notification.type, 'gift');
   assert.equal(notification.actor.id, alice.user.id);
-  assert.equal(notification.data.giftCode, 'aurora');
+  assert.equal(notification.data.giftCode, 'gift_countryside_couple');
   assert.equal(notification.data.count, 1);
   assert.equal(notification.data.eventId, gift.event.eventId);
 });

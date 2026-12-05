@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 
 import '../config/app_config.dart';
+import '../../features/gift/gift_models.dart' show GiftSendResponse;
 import '../config/server_config.dart';
 import '../models/models.dart';
 import '../state/connectivity_state.dart';
@@ -79,6 +80,9 @@ class ApiClient {
 
   /// Called when the session can no longer be recovered (refresh failed).
   void Function()? onAuthLost;
+
+  /// Called whenever token refresh rotates the access token so realtime sockets stay synced.
+  void Function(String accessToken)? onTokenRefreshed;
 
   String? get accessToken => _access;
   String? get refreshToken => _refresh;
@@ -448,6 +452,7 @@ class ApiClient {
           refreshToken: res['refreshToken'] as String? ?? _refresh,
         );
         await store.saveSession(accessToken: _access!, refreshToken: _refresh);
+        onTokenRefreshed?.call(_access!);
         return true;
       }
       return false;
@@ -1104,7 +1109,7 @@ class ApiClient {
 
   // =========================================================== gifts
   Future<List<GiftDef>> giftCatalog() async {
-    final r = _asJson(await _send('GET', '/api/v1/gifts/catalog', auth: true));
+    final r = _asJson(await _send('GET', '/api/v1/gifts', auth: true));
     return _list(r, 'items').map((e) => GiftDef.fromJson(_asJson(e))).toList();
   }
 
@@ -1128,42 +1133,30 @@ class ApiClient {
     }
   }
 
-  Future<GiftSendResult> sendGift(
-    String roomId, {
-    required String giftCode,
-    String? receiverId,
-    int count = 1,
-    String? comboId,
-    int? comboSeq,
+  /// `POST /api/v1/gifts/send` (v7.3). Server de-dupes by [clientRequestId].
+  Future<GiftSendResponse> sendGiftV73({
+    required String roomId,
+    required String receiverId,
+    required String giftId,
+    required int quantity,
+    required String clientRequestId,
   }) async {
-    final key = comboId == null
-        ? 'gift-${DateTime.now().microsecondsSinceEpoch}'
-        : 'combo-$comboId-${comboSeq ?? 1}';
     final r = _asJson(
       await _send(
         'POST',
-        '/api/v1/rooms/$roomId/gifts',
+        '/api/v1/gifts/send',
         body: {
-          'giftCode': giftCode,
+          'roomId': roomId,
           'receiverId': receiverId,
-          'count': count,
-          'comboId': ?comboId,
-          'comboSeq': ?comboSeq,
+          'giftId': giftId,
+          'quantity': quantity,
+          'clientRequestId': clientRequestId,
         },
-        headers: {'Idempotency-Key': key},
+        headers: {'Idempotency-Key': clientRequestId},
       ),
     );
-    final vip = r['vip'] is Map ? _m(r['vip']) : const <String, dynamic>{};
-    return GiftSendResult(
-      event: GiftEvent.fromJson(_asJson(r['event'])),
-      balance: (r['balance'] as num?)?.toInt() ?? 0,
-      unlimited: r['unlimited'] == true,
-      vipTier: (vip['tierAfter'] as num?)?.toInt(),
-      vipPoints: (vip['pointsAfter'] as num?)?.toInt(),
-      vipUpgraded: vip['upgraded'] == true,
-    );
+    return GiftSendResponse.fromJson(r);
   }
-
   // =========================================================== wallet
   Future<WalletInfo> wallet() async =>
       WalletInfo.fromJson(_asJson(await _send('GET', '/api/v1/wallet')));
@@ -1691,33 +1684,6 @@ class ApiClient {
   );
 
   // ---- Dual-Ledger IAP, VAP/PAG 3D Gifts & DJ Star Cashout (KYC 18+) ----
-  Future<List<Map<String, dynamic>>> fetchVapPagGiftCatalog() async {
-    final r = _asJson(
-      await _send('GET', '/api/v1/v6/gifts/vap-pag-catalog', auth: false),
-    );
-    return _list(r, 'items').map(_asJson).toList();
-  }
-
-  Future<Map<String, dynamic>> sendVapPagGift({
-    required String roomId,
-    required String receiverId,
-    required String giftCode,
-    int count = 1,
-    required String idempotencyKey,
-  }) async => _asJson(
-    await _send(
-      'POST',
-      '/api/v1/v6/gifts/vap-pag/send',
-      body: {
-        'roomId': roomId,
-        'receiverId': receiverId,
-        'giftCode': giftCode,
-        'count': count,
-        'idempotencyKey': idempotencyKey,
-      },
-    ),
-  );
-
   Future<Map<String, dynamic>> verifyIapReceipt({
     required String store,
     required String productId,
@@ -1976,26 +1942,6 @@ class AuthResult {
     expiresInSec: (j['expiresInSec'] as num?)?.toInt(),
     devCode: j['devCode'] as String?,
   );
-}
-
-class GiftSendResult {
-  GiftSendResult({
-    required this.event,
-    required this.balance,
-    required this.unlimited,
-    this.vipTier,
-    this.vipPoints,
-    this.vipUpgraded = false,
-  });
-
-  final GiftEvent event;
-  final int balance;
-  final bool unlimited;
-
-  /// Server-computed VIP state after this purchase (null for unlimited admins).
-  final int? vipTier;
-  final int? vipPoints;
-  final bool vipUpgraded;
 }
 
 class TopupResult {

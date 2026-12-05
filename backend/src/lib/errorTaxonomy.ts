@@ -36,6 +36,8 @@ export const ERROR_STATUS: Readonly<Record<string, number>> = {
   [ErrorCodes.ACCOUNT_BANNED]: 403,
   [ErrorCodes.DEVICE_BLOCKED]: 403,
   [ErrorCodes.INSUFFICIENT_DIAMONDS]: 402,
+  [ErrorCodes.INSUFFICIENT_COINS]: 402,
+  [ErrorCodes.INVALID_GIFT]: 400,
   [ErrorCodes.ROOM_ENDED]: 410,
   [ErrorCodes.STREAM_STOPPED]: 410,
   [ErrorCodes.ROOM_FULL]: 409,

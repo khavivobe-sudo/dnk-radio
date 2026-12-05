@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../../core/api/api_exception.dart';
+import '../../core/api/api_client.dart' show RankingUserEntry;
 import '../../core/app_services.dart';
 import '../../core/models/models.dart';
 import '../../core/router/routes.dart';
@@ -25,7 +26,9 @@ import '../settings/dnk_drawer.dart';
 import 'arched_window.dart';
 import 'courtyard_presence.dart';
 import 'daily_ritual.dart';
+import 'lobby_facade.dart';
 import 'lobby_refresh.dart';
+import 'lobby_room_card.dart';
 
 /// The lobby: a calm, arched live-room list in front of one big lit window.
 ///
@@ -76,6 +79,7 @@ class _HomePageState extends State<HomePage> {
   List<Room> _rooms = const [];
   List<ScheduledRoom> _upcoming = const [];
   final Set<String> _remindingIds = <String>{};
+  List<RankingUserEntry> _djs = const [];
   String? _selectedTopic; // null = Tất cả; otherwise LiveCategory.code slug
   String _selectedSort = 'popular'; // popular | new | listeners
   String? _cursor;
@@ -377,6 +381,16 @@ class _HomePageState extends State<HomePage> {
     }
   }
 
+  Future<void> _loadDjs() async {
+    try {
+      final djs = await context.api.djRankings(limit: 10);
+      if (!mounted) return;
+      setState(() => _djs = djs);
+    } catch (error) {
+      debugPrint('lobby dj rail failed: $error');
+    }
+  }
+
   Future<void> _loadStreak() async {
     final streak = await DailyRitual.load();
     if (!mounted) return;
@@ -417,6 +431,7 @@ class _HomePageState extends State<HomePage> {
         _loading = false;
         _error = null;
       });
+      unawaited(_loadDjs());
     } on ApiException catch (e) {
       if (!mounted) return;
       setState(() {
@@ -559,8 +574,10 @@ class _HomePageState extends State<HomePage> {
                   ),
                   slivers: [
                     _appBar(user),
-                    if (_loading && _rooms.isEmpty)
-                      ..._skeletonSlivers()
+                    if (_loading && _rooms.isEmpty) ...[
+                      const SliverToBoxAdapter(child: LobbyFacadeSkeleton()),
+                      ..._skeletonSlivers(),
+                    ]
                     else if (_error != null && _rooms.isEmpty)
                       SliverFillRemaining(
                         hasScrollBody: false,
@@ -568,10 +585,15 @@ class _HomePageState extends State<HomePage> {
                       )
                     else ...[
                       const SliverToBoxAdapter(child: SizedBox(height: 4)),
+                      _heroSliver(),
                       _followRail(),
-                      if (_upcoming.isNotEmpty) _upcomingStrip(),
                       _ritualStrip(),
+                      ..._liveNowSlivers(),
+                      _categoryTilesSliver(),
+                      ..._djRailSlivers(),
+                      if (_upcoming.isNotEmpty) _upcomingStrip(),
                       _sectionHeader(),
+                      _filterBarSliver(),
                       _roomList(),
                       SliverToBoxAdapter(child: _footer()),
                     ],
@@ -592,11 +614,12 @@ class _HomePageState extends State<HomePage> {
     return SliverAppBar(
       pinned: true,
       toolbarHeight: 64,
+      leadingWidth: 44,
       backgroundColor: Colors.transparent,
       surfaceTintColor: Colors.transparent,
       elevation: 0,
       scrolledUnderElevation: 0,
-      titleSpacing: 4,
+      titleSpacing: 0,
       // MD3 top app bar: the surface is transparent at rest and a
       // surface-container wash fades in as content scrolls beneath it — the
       // scrolled-under state the spec describes, done with brand ink so the
@@ -675,7 +698,7 @@ class _HomePageState extends State<HomePage> {
                         color: DnkColors.success.withValues(alpha: 0.9),
                       ),
                       const SizedBox(width: 4),
-                      Text(
+                      Flexible(child: Text(
                         '${_presence.totalOnline} đang online',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
@@ -687,9 +710,9 @@ class _HomePageState extends State<HomePage> {
                           fontWeight: FontWeight.w500,
                           color: DnkColors.textTertiary,
                         ),
-                      ),
+                      )),
                     ] else
-                      const Text(
+                      const Flexible(child: Text(
                         'ngôi nhà âm nhạc',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
@@ -700,7 +723,7 @@ class _HomePageState extends State<HomePage> {
                           letterSpacing: 0.6,
                           color: DnkColors.textTertiary,
                         ),
-                      ),
+                      )),
                   ],
                 ),
               ],
@@ -983,7 +1006,7 @@ class _HomePageState extends State<HomePage> {
 
   // ------------------------------------------------------------------- rooms
   Widget _sectionHeader() {
-    final count = _rooms.length;
+    final count = _visibleRooms.length;
     return SliverToBoxAdapter(
       child: AnimatedBuilder(
         animation: _headerFade,
@@ -1035,7 +1058,7 @@ class _HomePageState extends State<HomePage> {
                                     color: DnkColors.gold,
                                   ),
                                   const SizedBox(width: 6),
-                                  Text(
+                                  Flexible(child: Text(
                                     count == 0
                                         ? 'Chưa có phòng nào đang phát sóng'
                                         : '$count phòng đang phát sóng',
@@ -1044,7 +1067,7 @@ class _HomePageState extends State<HomePage> {
                                       fontSize: 12,
                                       color: DnkColors.textTertiary,
                                     ),
-                                  ),
+                                  )),
                                 ],
                               ),
                               if (!_presence.isEmpty)
@@ -1095,48 +1118,7 @@ class _HomePageState extends State<HomePage> {
                 padding: EdgeInsets.only(left: 16, top: 8),
                 child: AnimatedGoldHairline(width: 56, thickness: 1.1),
               ),
-              const SizedBox(height: 10),
-              SizedBox(
-                height: 40,
-                child: ListView.separated(
-                  scrollDirection: Axis.horizontal,
-                  padding: const EdgeInsets.symmetric(horizontal: 16),
-                  itemCount: LiveCategories.all.length + 1,
-                  separatorBuilder: (_, _) => const SizedBox(width: 8),
-                  itemBuilder: (context, index) {
-                    if (index == 0) {
-                      return FilterPill(
-                        label: 'Tất cả',
-                        selected: _selectedTopic == null,
-                        onTap: () => _selectTopic(null),
-                      );
-                    }
-                    final cat = LiveCategories.all[index - 1];
-                    return FilterPill(
-                      label: cat.label,
-                      selected: _selectedTopic == cat.code,
-                      onTap: () => _selectTopic(cat.code),
-                    );
-                  },
-                ),
-              ),
-              const SizedBox(height: 8),
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 16),
-                child: Wrap(
-                  spacing: 6,
-                  runSpacing: 6,
-                  children: [
-                    for (final option in _sortOptions)
-                      _SortPill(
-                        label: option.label,
-                        selected: _selectedSort == option.code,
-                        onTap: () => _selectSort(option.code),
-                      ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 12),
+              const SizedBox(height: 4),
             ],
           ),
         ),
@@ -1193,6 +1175,165 @@ class _HomePageState extends State<HomePage> {
     );
   }
 
+  // ------------------------------------------------------------ facade slivers
+  Room? get _heroRoom {
+    final live = _visibleRooms.where((r) => r.isOnAir).toList();
+    if (live.isEmpty) return null;
+    live.sort((a, b) => b.listenerCount.compareTo(a.listenerCount));
+    return live.first;
+  }
+
+  Widget _heroSliver() {
+    final show = _upcoming.isEmpty ? null : _upcoming.first;
+    return SliverToBoxAdapter(
+      child: LobbyHeroCarousel(
+        topRoom: _selectedTopic == null ? _heroRoom : null,
+        nextShow: show,
+        topDj: _djs.isEmpty ? null : _djs.first,
+        remindBusy: show != null && _remindingIds.contains(show.id),
+        onOpenRoom: _openRoom,
+        onToggleRemind: _toggleUpcomingReminder,
+        onOpenProfile: (u) {
+          Haptics.tap();
+          AppNav.push(Routes.userProfile, args: u.id);
+        },
+        onCreateRoom: _openCreateRoom,
+        onOpenSearch: _openSearch,
+      ),
+    );
+  }
+
+  List<Widget> _liveNowSlivers() {
+    if (_selectedTopic != null) return const [];
+    final hero = _heroRoom;
+    final list = _visibleRooms.where((r) => r.isOnAir && r.id != hero?.id).toList()
+      ..sort((a, b) => b.listenerCount.compareTo(a.listenerCount));
+    if (list.isEmpty) return const [];
+    return [
+      const SliverToBoxAdapter(
+        child: LobbySectionTitle(title: 'Đang sôi động', subtitle: 'Phòng đang có nhiều người nghe', icon: Icons.local_fire_department_rounded),
+      ),
+      SliverToBoxAdapter(child: LobbyLiveNowRail(rooms: list.take(8).toList(growable: false), onOpen: _openRoom)),
+    ];
+  }
+
+  Widget _categoryTilesSliver() {
+    return SliverToBoxAdapter(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const LobbySectionTitle(title: 'Khám phá theo chủ đề', icon: Icons.explore_rounded),
+          LobbyCategoryTiles(
+            selected: _selectedTopic,
+            onSelect: (code) {
+              unawaited(_selectTopic(code));
+              _revealList();
+            },
+          ),
+        ],
+      ),
+    );
+  }
+
+  List<Widget> _djRailSlivers() {
+    if (_djs.isEmpty) return const [];
+    return [
+      const SliverToBoxAdapter(
+        child: LobbySectionTitle(title: 'DJ nổi bật tuần này', icon: Icons.emoji_events_rounded),
+      ),
+      SliverToBoxAdapter(
+        child: LobbyDjRail(
+          entries: _djs,
+          onOpen: (u) {
+            Haptics.tap();
+            AppNav.push(Routes.userProfile, args: u.id);
+          },
+        ),
+      ),
+    ];
+  }
+
+  Widget _filterBarSliver() {
+    return SliverPersistentHeader(
+      pinned: true,
+      delegate: LobbyFilterBarDelegate(
+        topPadding: 0,
+        selectedTopic: _selectedTopic,
+        selectedSort: _selectedSort,
+        sortOptions: _sortOptions,
+        onTopic: _selectTopic,
+        onSort: _selectSort,
+      ),
+    );
+  }
+
+  void _revealList() {
+    final ctx = _headerKey.currentContext;
+    if (ctx == null) return;
+    unawaited(
+      Scrollable.ensureVisible(
+        ctx,
+        duration: const Duration(milliseconds: 380),
+        curve: Curves.easeOutCubic,
+        alignment: 0.0,
+      ),
+    );
+  }
+
+  void _openUpcomingSheet() {
+    Haptics.tap();
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: DnkColors.surface,
+      isScrollControlled: true,
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 16, 16, 20),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              const Text('Sắp lên sóng', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800)),
+              const SizedBox(height: 10),
+              if (_upcoming.isEmpty) ...[
+                const Text(
+                  'Chưa có chương trình nào được lên lịch. Hãy là người đầu tiên đặt lịch cho cả nhà chờ nghe.',
+                  style: TextStyle(fontSize: 12.5, color: DnkColors.textSecondary, height: 1.45),
+                ),
+                const SizedBox(height: 14),
+                PrimaryButton(
+                  label: 'Tạo phòng / đặt lịch',
+                  icon: Icons.event_rounded,
+                  onPressed: () {
+                    Navigator.of(ctx).pop();
+                    _openCreateRoom();
+                  },
+                ),
+              ] else
+                for (final show in _upcoming.take(6))
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: Text(show.title, maxLines: 1, overflow: TextOverflow.ellipsis),
+                    subtitle: Text(
+                      '${show.scheduledAt.day.toString().padLeft(2, '0')}/${show.scheduledAt.month.toString().padLeft(2, '0')} · '
+                      '${show.scheduledAt.hour.toString().padLeft(2, '0')}:${show.scheduledAt.minute.toString().padLeft(2, '0')} · ${show.categoryLabel}',
+                    ),
+                    trailing: Icon(
+                      show.subscribedByMe ? Icons.notifications_active_rounded : Icons.notifications_none_rounded,
+                      color: DnkColors.goldBright,
+                    ),
+                    onTap: () {
+                      Navigator.of(ctx).pop();
+                      _toggleUpcomingReminder(show);
+                    },
+                  ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _roomList() {
     final visible = _visibleRooms;
     if (visible.isEmpty) {
@@ -1200,38 +1341,35 @@ class _HomePageState extends State<HomePage> {
           ? null
           : LiveCategories.labelOf(_selectedTopic);
       return SliverToBoxAdapter(
-        child: EmptyState(
-          icon: Icons.podcasts_rounded,
+        child: LobbyEmptyState(
           title: topicLabel == null ? 'Chưa có phòng Live nào' : 'Chưa có phòng thuộc chủ đề này',
           message: topicLabel == null
               ? 'Hãy là người mở sóng đầu tiên hôm nay và mời cả nhà cùng nghe.'
               : 'Thử chọn danh mục khác hoặc tự mở phòng mới cho chủ đề $topicLabel.',
-          actionLabel: 'Tạo phòng Live',
-          onAction: _openCreateRoom,
+          onCreate: _openCreateRoom,
+          onSchedule: _openUpcomingSheet,
         ),
       );
     }
     return SliverPadding(
-      padding: const EdgeInsets.fromLTRB(16, 0, 16, 0),
+      padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
       sliver: SliverList.builder(
         itemCount: visible.length,
         itemBuilder: (context, index) {
           final room = visible[index];
           return Padding(
             padding: EdgeInsets.only(
-              bottom: index == visible.length - 1 ? 0 : 10,
+              bottom: index == visible.length - 1 ? 0 : 12,
             ),
             child: DnkRise(
-              // 38 ms apart, capped at 6 so a long list never feels slow to
-              // settle. Replaces the older uniform FadeSlideIn sweep.
               delay: Duration(milliseconds: 38 * (index % 6)),
               offset: 16,
               scaleFrom: 0.985,
               child: GestureDetector(
                 onLongPress: () => _showRoomAiPreview(room),
-                child: ArchedListRow(
+                child: LobbyRoomCard(
                   room: room,
-                  index: index,
+                  featured: index == 0,
                   onTap: () => _openRoom(room),
                 ),
               ),
@@ -1241,7 +1379,6 @@ class _HomePageState extends State<HomePage> {
       ),
     );
   }
-
   List<Widget> _skeletonSlivers() {
     return [
       const SliverToBoxAdapter(child: SizedBox(height: 14)),
@@ -1269,7 +1406,7 @@ class _HomePageState extends State<HomePage> {
         ),
       );
     }
-    if (!_hasMore && _rooms.isNotEmpty) {
+    if (!_hasMore && _visibleRooms.isNotEmpty) {
       return Padding(
         padding: const EdgeInsets.symmetric(vertical: 18),
         child: Column(
@@ -1291,53 +1428,6 @@ class _HomePageState extends State<HomePage> {
   }
 }
 
-/// Compact Spoon/Hakuna sort pill (`Phổ biến · Mới lên sóng · Đông người nghe`).
-class _SortPill extends StatelessWidget {
-  const _SortPill({
-    required this.label,
-    required this.selected,
-    required this.onTap,
-  });
-
-  final String label;
-  final bool selected;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    return GestureDetector(
-      onTap: onTap,
-      behavior: HitTestBehavior.opaque,
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 160),
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4.5),
-        decoration: BoxDecoration(
-          color: selected
-              ? DnkColors.gold.withValues(alpha: 0.16)
-              : DnkColors.surface2.withValues(alpha: 0.45),
-          borderRadius: BorderRadius.circular(DnkRadius.pill),
-          border: Border.all(
-            color: selected
-                ? DnkColors.gold.withValues(alpha: 0.55)
-                : DnkColors.borderSoft,
-          ),
-        ),
-        child: Text(
-          label,
-          style: TextStyle(
-            fontFamily: 'BeVietnamPro',
-            fontSize: 11,
-            fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
-            color: selected ? DnkColors.goldBright : DnkColors.textTertiary,
-            height: 1.1,
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-/// Horizontal card in the Home "Sắp lên sóng" strip with "Nhắc tôi" toggle.
 class _UpcomingShowCard extends StatelessWidget {
   const _UpcomingShowCard({
     required this.schedule,
@@ -1724,7 +1814,9 @@ class _TopIconButton extends StatelessWidget {
         onTap();
       },
       tooltip: tooltip,
-      visualDensity: VisualDensity.standard,
+      visualDensity: VisualDensity.compact,
+      padding: const EdgeInsets.all(6),
+      constraints: const BoxConstraints(minWidth: 36, minHeight: 40),
       style: IconButton.styleFrom(
         foregroundColor: Md3.onSurface,
         highlightColor: Md3.onSurface.withValues(alpha: Md3.statePressed),
@@ -1732,7 +1824,7 @@ class _TopIconButton extends StatelessWidget {
       icon: Stack(
         clipBehavior: Clip.none,
         children: [
-          Icon(icon, size: 22, color: DnkColors.textPrimary),
+          Icon(icon, size: 21, color: DnkColors.textPrimary),
           if (badgeCount > 0)
             Positioned(
               right: -6,

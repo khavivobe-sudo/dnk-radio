@@ -186,7 +186,7 @@ test('a real gift appears in the courtyard ticker and does not change presence',
   const gift = expectOk(
     await server.api('POST', `/api/v1/rooms/${roomId}/gifts`, {
       token: listener.accessToken,
-      body: { giftCode: 'aurora', receiverId: dj.user.id },
+      body: { giftCode: 'gift_countryside_couple', receiverId: dj.user.id },
     }),
     'send gift',
   );
@@ -203,9 +203,9 @@ test('a real gift appears in the courtyard ticker and does not change presence',
   // Read the expected name from the catalogue: hard-coding it went stale when the
   // gift was renamed by the catalogue rewrite.
   const cat = expectOk(await server.api('GET', '/api/v1/gifts/catalog'), 'catalog');
-  const aurora = (cat.items as any[]).find((g) => g.code === 'aurora');
+  const aurora = (cat.items as any[]).find((g) => g.code === 'gift_countryside_couple');
   assert.ok(aurora, 'aurora must be in the catalogue');
-  assert.equal(item.gift.code, 'aurora');
+  assert.equal(item.gift.code, 'gift_countryside_couple');
   assert.equal(item.gift.name, aurora.name);
   assert.equal(item.id, gift.event.eventId);
   assert.ok(item.text.includes(aurora.name), item.text);

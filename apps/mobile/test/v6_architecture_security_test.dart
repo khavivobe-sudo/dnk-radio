@@ -4,7 +4,6 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:dnk_radio/core/models/models.dart';
 import 'package:dnk_radio/features/chat/dm_models.dart';
 import 'package:dnk_radio/features/chat/dm_widgets.dart';
-import 'package:dnk_radio/features/gift/vap_pag_gift_queue.dart';
 import 'package:dnk_radio/features/live/v6_highload_room_engine.dart';
 import 'package:dnk_radio/features/live/widgets/seat_widget.dart';
 import 'package:dnk_radio/features/social/v6_social_retention_widgets.dart';
@@ -156,72 +155,6 @@ void main() {
   });
 
   group('v6.0 Sequential GPU-Safe VAP/PAG Gift Queue & Following Bar Live Dot', () {
-    test('VapPagGiftPlaybackQueue plays max 1 VAP video at a time and orders pending by value', () {
-      final queue = VapPagGiftPlaybackQueue();
-      final marquees = <String>[];
-      final sub = queue.globalMarqueeStream.stream.listen((e) => marquees.add(e.giftCode));
-
-      queue.enqueue(
-        const VapPagGiftPlayRequest(
-          eventId: 'e1',
-          giftCode: 'phao_hoa_sai_gon',
-          giftName: 'Pháo Hoa Đêm Sài Gòn',
-          diamonds: 499,
-          renderer: AlphaGiftRenderer.vap,
-          durationMs: 5000,
-          senderId: 'u1',
-          senderDisplayName: 'Lan',
-          enqueuedAtMs: 100,
-        ),
-      );
-      queue.enqueue(
-        const VapPagGiftPlayRequest(
-          eventId: 'e2',
-          giftCode: 'sieu_xe_neon',
-          giftName: 'Siêu Xe Thể Thao Neon',
-          diamonds: 1999,
-          renderer: AlphaGiftRenderer.vap,
-          durationMs: 7000,
-          senderId: 'u2',
-          senderDisplayName: 'Minh',
-          senderAvatarUrl: 'https://cdn.dnkradio.app/a.webp',
-          vapxPersonalized: true,
-          enqueuedAtMs: 110,
-        ),
-      );
-      queue.enqueue(
-        const VapPagGiftPlayRequest(
-          eventId: 'e3',
-          giftCode: 'rong_anh_sang',
-          giftName: 'Rồng Ánh Sáng',
-          diamonds: 4999,
-          renderer: AlphaGiftRenderer.vap,
-          durationMs: 9000,
-          senderId: 'u3',
-          senderDisplayName: 'Hùng',
-          globalMarquee: true,
-          enqueuedAtMs: 120,
-        ),
-      );
-
-      // e1 started immediately; e3 (4999) must jump ahead of e2 (1999) in the pending queue!
-      expect(queue.activeVapGift.value?.giftCode, 'phao_hoa_sai_gon');
-      expect(queue.pendingVapCount, 2);
-
-      queue.completeCurrentVap();
-      expect(queue.activeVapGift.value?.giftCode, 'rong_anh_sang');
-
-      queue.completeCurrentVap();
-      expect(queue.activeVapGift.value?.giftCode, 'sieu_xe_neon');
-      expect(
-        queue.activeVapGift.value?.vapxSlotPayload['[sender_name]'],
-        'Minh',
-      );
-
-      sub.cancel();
-      queue.dispose();
-    });
-
     testWidgets('FollowingLiveDotBar jumps directly to /live/room on 1 tap', (tester) async {
       String? jumpedRoomId;
       await tester.pumpWidget(

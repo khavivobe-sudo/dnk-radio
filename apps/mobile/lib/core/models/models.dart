@@ -495,32 +495,58 @@ class GiftDef {
     this.soundUrl,
     this.rarity = 'common',
     this.enabled = true,
+    this.renderType = 'COMBO_TOAST',
+    this.durationMs = 3000,
+    this.priority = 1,
+    this.audioVolume = 0.4,
   });
 
   final String code;
   final String name;
   final String? description;
+
+  /// Price in diamonds (UI: "xu"). 1 diamond == 1 xu.
   final int diamonds;
   final String emoji;
-  final String effect; // none | chang_e_fullscreen | sparkle
+  final String effect;
   final String? soundUrl;
   final String rarity;
   final bool enabled;
 
-  bool get isLegendary => rarity == 'legendary';
-  bool get hasFullscreenEffect => effect != 'none' && effect.isNotEmpty;
+  /// COMBO_TOAST | MINI_ANIMATION | FULLSCREEN_ALPHA_VFX | ULTIMATE_VIP_VFX.
+  final String renderType;
+  final int durationMs;
+  final int priority;
+  final double audioVolume;
 
-  factory GiftDef.fromJson(Map<String, dynamic> j) => GiftDef(
-        code: _s(j['code']),
-        name: _s(j['name']),
-        description: _sn(j['description']),
-        diamonds: _i(j['diamonds'], 1),
-        emoji: _s(j['emoji'], '🎁'),
-        effect: _s(j['effect'], 'none'),
-        soundUrl: _sn(j['soundUrl']),
-        rarity: _s(j['rarity'], 'common'),
-        enabled: _b(j['enabled'], true),
-      );
+  /// New-contract aliases.
+  String get id => code;
+  int get price => diamonds;
+
+  bool get isLegendary => rarity == 'legendary' || renderType == 'ULTIMATE_VIP_VFX';
+  bool get hasFullscreenEffect => renderType != 'COMBO_TOAST';
+
+  /// Tolerant parsing: accepts `code` or `id`, `diamonds` or `price`.
+  factory GiftDef.fromJson(Map<String, dynamic> j) {
+    final code = _s(j['code']).isNotEmpty ? _s(j['code']) : _s(j['id']);
+    final dia = j['diamonds'] ?? j['price'];
+    final vol = j['audioVolume'];
+    return GiftDef(
+      code: code,
+      name: _s(j['name']),
+      description: _sn(j['description']),
+      diamonds: _i(dia, 1),
+      emoji: _s(j['emoji'], '🎁'),
+      effect: _s(j['effect'], 'none'),
+      soundUrl: _sn(j['soundUrl']),
+      rarity: _s(j['rarity'], 'common'),
+      enabled: _b(j['enabled'], true),
+      renderType: _s(j['renderType'], 'COMBO_TOAST'),
+      durationMs: _i(j['durationMs'], 3000),
+      priority: _i(j['priority'], 1),
+      audioVolume: vol is num ? vol.toDouble() : 0.4,
+    );
+  }
 }
 
 class GiftEvent {
@@ -532,9 +558,11 @@ class GiftEvent {
     required this.receiver,
     required this.startsAtMs,
     this.count = 1,
-    this.durationMs = 12000,
+    this.durationMs = 3000,
     this.comboId,
     this.comboSeq,
+    this.comboKey,
+    this.comboCount,
     this.paidDiamonds = 0,
     this.discountPct = 0,
     this.bonusMultiplier = 1,
@@ -546,11 +574,15 @@ class GiftEvent {
   final GiftDef gift;
   final User sender;
   final User receiver;
-  final int startsAtMs; // server epoch ms — the synchronization anchor
+  final int startsAtMs;
   final int count;
   final int durationMs;
   final String? comboId;
   final int? comboSeq;
+
+  /// Server combo key `roomId:senderId:receiverId:giftId` + authoritative count.
+  final String? comboKey;
+  final int? comboCount;
   final int paidDiamonds;
   final int discountPct;
   final int bonusMultiplier;
@@ -558,24 +590,32 @@ class GiftEvent {
 
   bool get isLucky => bonusMultiplier > 1;
 
-  factory GiftEvent.fromJson(Map<String, dynamic> j) => GiftEvent(
-        eventId: _s(j['eventId']),
-        roomId: _s(j['roomId']),
-        gift: GiftDef.fromJson(_map(j['gift'])),
-        sender: User.fromJson(_map(j['sender'])),
-        receiver: User.fromJson(_map(j['receiver'])),
-        startsAtMs: _i(j['startsAtMs']),
-        count: _i(j['count'], 1),
-        durationMs: _i(j['durationMs'], 12000),
-        comboId: _sn(j['comboId']),
-        comboSeq: _in(j['comboSeq']),
-        paidDiamonds: _i(j['paidDiamonds']),
-        discountPct: _i(j['discountPct']),
-        bonusMultiplier: _i(j['bonusMultiplier'], 1),
-        luckyBonusDiamonds: _i(j['luckyBonusDiamonds']),
-      );
+  /// Parses both the new `gift:received` payload and the REST `event` object.
+  factory GiftEvent.fromJson(Map<String, dynamic> j) {
+    final gift = GiftDef.fromJson(_map(j['gift']));
+    final qty = _i(j['quantity'] ?? j['count'], 1);
+    return GiftEvent(
+      eventId: _s(j['eventId']),
+      roomId: _s(j['roomId']),
+      gift: gift.code.isEmpty && _s(j['giftId']).isNotEmpty
+          ? GiftDef.fromJson({..._map(j['gift']), 'id': j['giftId']})
+          : gift,
+      sender: User.fromJson(_map(j['sender'])),
+      receiver: User.fromJson(_map(j['receiver'])),
+      startsAtMs: _i(j['startsAtMs'] ?? j['serverTimestamp']),
+      count: qty < 1 ? 1 : qty,
+      durationMs: _i(j['durationMs'], gift.durationMs),
+      comboId: _sn(j['comboId']),
+      comboSeq: _in(j['comboSeq']),
+      comboKey: _sn(j['comboKey']),
+      comboCount: _in(j['comboCount']),
+      paidDiamonds: _i(j['paidDiamonds']),
+      discountPct: _i(j['discountPct']),
+      bonusMultiplier: _i(j['bonusMultiplier'], 1),
+      luckyBonusDiamonds: _i(j['luckyBonusDiamonds']),
+    );
+  }
 }
-
 // --------------------------------------------------------------------------- wallet
 class Transaction {
   const Transaction({

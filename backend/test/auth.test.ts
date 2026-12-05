@@ -36,40 +36,11 @@ test('config exposes the live gift catalogue', async () => {
   assert.equal(body.minAppVersion, '1.0.0');
   assert.equal(body.features.webrtcMesh, true);
   assert.equal(body.features.livekit, false);
-  // v5.1.0: six rendered clips + four client-rendered scenes (Hằng Nga, plus
-  // the three painted gifts added with the PAG request). The count is asserted,
-  // not a >= floor, because a gift silently disappearing from /config is exactly
-  // the regression worth catching.
+  // v7.3: exactly the five contract gifts.
   assert.ok(Array.isArray(body.gifts), 'config must carry a gifts array');
-  assert.equal(body.gifts.length, 34, 'config must expose all thirty-four gifts');
-  assert.deepEqual(
-    body.gifts.map((gift: any) => gift.code),
-    // Price ascending across the 3-tier Virtual Gift Ladder (Small → Medium → Luxury).
-    [
-      'hoahong', 'timbay', 'bongbay_tinhyeu', 'hopnhan_nho',
-      'aurora', 'canhdong', 'canhdong_gio', 'crystal', 'mua_saobang', 'ember',
-      'hoiuc_muathu', 'phaohoa', 'halo', 'capdoi_tinhyeu', 'chuyendoita', 'solar',
-      'phaohoa_ruc_ro', 'totinh_langman', 'hangngamua', 'thienduong_cotich', 'void',
-      'sieuxe_neon', 'vutru_nganha', 'duthuyen_hoanggia', 'rong_anhsang', 'dnk_universe', 'hangnga',
-      // v7.0.0 - three alpha vector gifts appended above the ladder.
-      'tang_hoa', 'soi_trang', 'co_trang_mua',
-      // v8.0.0
-      'hoa_anh_dao', 'cau_vong_sao', 'phao_dang', 'den_long',
-    ],
-  );
-  // Split by how the client is told to render it, not by a hardcoded code list:
-  // a painted gift must say so (no tier URLs, `puppet` renderer) or the app
-  // waits forever for a clip that does not exist; every other gift must carry
-  // its tier URLs so the app can preload.
-  const paintedGifts = body.gifts.filter((gift: any) => gift.painted === true);
-  assert.equal(paintedGifts.length, 4, 'four gifts are client-rendered scenes');
-  for (const gift of paintedGifts) {
-    assert.equal(gift.renderer, 'puppet', `${gift.code} must not claim a video renderer`);
-  }
-  for (const gift of body.gifts.filter((gift: any) => gift.painted !== true)) {
-    assert.equal(gift.renderer, 'video', `${gift.code}: config must mark it as a video gift`);
-    assert.ok(gift.assetTiers?.high?.videoUrl, `${gift.code}: config must carry tier URLs so the app can preload`);
-  }
+  assert.equal(body.gifts.length, 5, 'config must expose exactly five gifts');
+  assert.deepEqual(body.gifts.map((gift: any) => gift.code), ['gift_flower', 'gift_bicycle', 'gift_fireworks', 'gift_countryside_couple', 'gift_campfire_meteor_vip']);
+  assert.deepEqual(body.gifts.map((gift: any) => gift.price), [1, 10, 100, 200, 1000]);
   assert.equal(typeof body.legalDisclaimer, 'string');
   assert.ok(body.legalDisclaimer.length > 20);
 });

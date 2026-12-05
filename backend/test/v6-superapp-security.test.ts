@@ -272,16 +272,16 @@ test('Dual-Ledger IAP + Same-Team +5% Star Bonus + KYC 18+ Cashout + Zero-Trust 
       body: {
         roomId: 'room_live_1',
         receiverId: dj.user.id,
-        giftCode: 'rong_anh_sang',
-        count: 4,
+        giftCode: 'gift_campfire_meteor_vip',
+        count: 20,
         idempotencyKey: 'idem_dragon_gift_001',
       },
     }),
     'send 4x dragon',
   );
-  assert.equal(giftRes.diamondCost, 19_996);
-  assert.equal(giftRes.teamBonusStars, Math.ceil(19_996 * 0.05));
-  assert.equal(giftRes.receiverStarsAfter, 19_996 + Math.ceil(19_996 * 0.05)); // 20,996 Stars >= 20,000 threshold!
+  assert.equal(giftRes.diamondCost, 20_000);
+  assert.equal(giftRes.teamBonusStars, Math.ceil(20_000 * 0.05));
+  assert.equal(giftRes.receiverStarsAfter, 20_000 + Math.ceil(20_000 * 0.05)); // 21,000 Stars >= 20,000 threshold!
 
   // 4. Cashout blocked before 18+ KYC; succeeds after 18+ KYC (20,000 Stars * 50 VND = 1,000,000 VND)
   const noKycCo = await server.api('POST', '/api/v1/v6/wallet/stars/cashout', {
@@ -318,7 +318,7 @@ test('Dual-Ledger IAP + Same-Team +5% Star Bonus + KYC 18+ Cashout + Zero-Trust 
     'request star cashout',
   );
   assert.equal(co.payoutVnd, 1_000_000);
-  assert.equal(co.starsRemaining, 996);
+  assert.equal(co.starsRemaining, 1_000);
 
   // 5. Mobile user token CANNOT access Zero-Trust Admin Portal endpoints (`aud` isolation)
   const mobileAttack = await server.api('GET', '/api/v1/admin-portal/overview', {

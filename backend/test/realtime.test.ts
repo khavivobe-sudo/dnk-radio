@@ -232,14 +232,14 @@ test('gift sent over REST broadcasts gift:event to the room', async () => {
   expectOk(
     await server.api('POST', `/api/v1/rooms/${room.id}/gifts`, {
       token: bob.accessToken,
-      body: { giftCode: 'solar', receiverId: dj.user.id },
+      body: { giftCode: 'gift_campfire_meteor_vip', receiverId: dj.user.id },
     }),
     'send gift',
   );
   const event = await giftPromise;
   assert.equal(event.roomId, room.id);
-  assert.equal(event.gift.code, 'solar');
-  assert.equal(event.gift.effect, 'video_solar');
+  assert.equal(event.gift.code, 'gift_campfire_meteor_vip');
+  assert.equal(event.gift.renderType, 'ULTIMATE_VIP_VFX');
   assert.equal(event.sender.id, bob.user.id);
   assert.equal(event.count, 1);
   assert.ok(event.startsAtMs > Date.now() - 1000, 'startsAtMs is a server epoch-ms timestamp');

@@ -869,7 +869,7 @@ describe('DNK Radio v7.2 Backend Live suite', () => {
         body: {
           roomId: room.id,
           receiverId: dj.user.id,
-          giftCode: 'cafe_sua_da',
+          giftCode: 'gift_bicycle',
           count: 2,
           idempotencyKey: `v72-vap-${Date.now()}`,
         },
@@ -956,7 +956,7 @@ describe('DNK Radio v7.2 Backend Live suite', () => {
     const sentWhale = expectOk(
       await server.api('POST', `/api/v1/rooms/${room.id}/gifts`, {
         token: whale.accessToken,
-        body: { giftCode: 'solar', receiverId: dj.user.id, count: 1 },
+        body: { giftCode: 'gift_campfire_meteor_vip', receiverId: dj.user.id, count: 1 },
       }),
       'whale send solar',
     );
@@ -968,7 +968,7 @@ describe('DNK Radio v7.2 Backend Live suite', () => {
     const sentFan2 = expectOk(
       await server.api('POST', `/api/v1/rooms/${room.id}/gifts`, {
         token: fan2.accessToken,
-        body: { giftCode: 'aurora', receiverId: dj.user.id, count: 1 },
+        body: { giftCode: 'gift_countryside_couple', receiverId: dj.user.id, count: 1 },
       }),
       'fan2 send aurora',
     );

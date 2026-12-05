@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import '../../../core/models/models.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/widgets/common.dart';
+import '../../gift/gift_target_registry.dart';
 import 'mic_level_bar.dart';
 import 'speaking_ring.dart';
 
@@ -93,7 +94,9 @@ class SeatView extends StatelessWidget {
     final hostMuted = seat.hostMuted;
     final ringSize = compact ? 54.0 : 66.0;
     final avatarSize = compact ? 44.0 : 54.0;
-    return Stack(
+    return GiftTargetAnchor(
+      userId: user.id,
+      child: Stack(
       clipBehavior: Clip.none,
       alignment: Alignment.center,
       children: [
@@ -132,7 +135,7 @@ class SeatView extends StatelessWidget {
           ),
         ),
       ],
-    );
+    ));
   }
 
   Widget _locked() {

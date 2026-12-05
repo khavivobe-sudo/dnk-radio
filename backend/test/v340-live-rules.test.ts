@@ -304,7 +304,7 @@ test('gift announcements track session totals, milestones and top gifters', () =
 
   announceGift({
     roomId,
-    giftCode: 'aurora',
+    giftCode: 'gift_countryside_couple',
     giftName: 'Trái tim rung động',
     emoji: '❤️',
     rarity: 'common',
@@ -321,7 +321,7 @@ test('gift announcements track session totals, milestones and top gifters', () =
 
   announceGift({
     roomId,
-    giftCode: 'halo',
+    giftCode: 'gift_countryside_couple',
     giftName: 'Rồng vàng thịnh vượng',
     emoji: '🐉',
     rarity: 'legendary',
@@ -340,7 +340,7 @@ test('gift announcements track session totals, milestones and top gifters', () =
   // session state is what is asserted here.
   announceGift({
     roomId,
-    giftCode: 'halo',
+    giftCode: 'gift_countryside_couple',
     giftName: 'Rồng vàng thịnh vượng',
     emoji: '🐉',
     rarity: 'legendary',
@@ -359,7 +359,7 @@ test('announcement state is per-room and resettable', () => {
   resetAllAnnouncements();
   announceGift({
     roomId: 'room-a',
-    giftCode: 'crystal',
+    giftCode: 'gift_fireworks',
     giftName: 'Hoa sen nở',
     emoji: '🪷',
     rarity: 'epic',
