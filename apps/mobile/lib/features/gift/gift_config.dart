@@ -74,7 +74,7 @@ const List<GiftDef> kGiftCatalog = <GiftDef>[
     emoji: '🌠',
     rarity: 'legendary',
     renderType: kRenderUltimate,
-    durationMs: 15000,
+    durationMs: 12000,
     priority: 10,
     audioVolume: 0.65,
   ),

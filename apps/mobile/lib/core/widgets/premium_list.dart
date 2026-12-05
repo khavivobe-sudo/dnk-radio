@@ -72,12 +72,9 @@ class ArchThumb extends StatelessWidget {
             child: DecoratedBox(
               decoration: BoxDecoration(
                 borderRadius: radius,
-                border: Border(
-                  top: BorderSide(color: color.withValues(alpha: 0.55)),
-                  left: BorderSide(color: palette.borderSoft),
-                  right: BorderSide(color: palette.borderSoft),
-                  bottom: BorderSide(color: palette.borderSoft),
-                ),
+                // Uniform colour (a rounded box asserts on mixed side colours);
+                // the gilded arch hint below still tints the curved head.
+                border: Border.all(color: palette.borderSoft),
                 boxShadow: [
                   BoxShadow(
                     color: color.withValues(alpha: 0.12),

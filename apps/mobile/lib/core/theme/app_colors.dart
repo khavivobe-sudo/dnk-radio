@@ -117,14 +117,13 @@ abstract final class Md3 {
   static const double statePressed = 0.12;
   static const double stateDragged = 0.16;
 
-  /// MD3 emphasised motion: fast start, long settle. Used for navigation
-  /// indicators and anything that must read as "the system moved, not a page".
-  static const Duration emphasized = Duration(milliseconds: 340);
-  static const Curve emphasizedCurve = Cubic(0.2, 0.0, 0.0, 1.0);
+  /// HarmonyOS-tuned emphasised motion: immediate 0ms launch + velvety settle.
+  static const Duration emphasized = Duration(milliseconds: 400);
+  static const Curve emphasizedCurve = Cubic(0.20, 0.90, 0.15, 1.0);
 
-  /// MD3 standard motion for state changes.
-  static const Duration standard = Duration(milliseconds: 200);
-  static const Curve standardCurve = Cubic(0.2, 0.0, 0.0, 1.0);
+  /// Smooth fluid motion for state changes & micro-transitions.
+  static const Duration standard = Duration(milliseconds: 300);
+  static const Curve standardCurve = Cubic(0.20, 0.90, 0.15, 1.0);
 
   /// Filled-button shape radius (MD3 "full").
   static const double shapeFull = 999;

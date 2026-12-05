@@ -52,13 +52,21 @@ class _AudioplayersGiftPlayer implements GiftPlayer {
   AudioPlayer get _player =>
       _p ??= AudioPlayer()..setReleaseMode(ReleaseMode.stop);
 
+  bool _played = false;
+
   @override
-  Future<void> preload(String assetPath) =>
-      _player.setSource(AssetSource(assetPath));
+  Future<void> preload(String assetPath) async {
+    await _player.setSource(AssetSource(assetPath));
+    // Silent until the ramp raises it: set ONCE here, not before every start.
+    await _player.setVolume(0);
+    _played = false;
+  }
 
   @override
   Future<void> start() async {
-    await _player.seek(Duration.zero);
+    // A fresh preloaded source is already at 0; only rewind after a previous play.
+    if (_played) await _player.seek(Duration.zero);
+    _played = true;
     await _player.resume();
   }
 
@@ -117,10 +125,12 @@ class GiftAudioEngine {
     if (_disposed || muted) return;
     if (_ramps.containsKey(giftId)) return; // already playing (flower combos)
     try {
+      final primed = _players.containsKey(giftId);
       final p = _players[giftId] ?? (_players[giftId] = _factory());
+      // Preloaded players are already silent: no extra await before start.
+      if (!primed) await p.setVolume(0);
       final sw = Stopwatch()..start();
-      await p.setVolume(0);
-      await p.start();
+      final started = p.start();
       _ramps[giftId] = Timer.periodic(
         const Duration(milliseconds: kGiftRampStepMs),
         (t) async {
@@ -138,6 +148,7 @@ class GiftAudioEngine {
           } catch (_) {}
         },
       );
+      await started;
     } catch (e) {
       debugPrint('GiftAudioEngine: play $giftId failed: $e');
       _ramps.remove(giftId)?.cancel();
@@ -147,7 +158,9 @@ class GiftAudioEngine {
   Future<void> _end(String giftId) async {
     _ramps.remove(giftId)?.cancel();
     try {
-      await _players[giftId]?.stop();
+      final p = _players[giftId];
+      await p?.stop();
+      await p?.setVolume(0); // keep primed-silent for the next start
     } catch (_) {}
   }
 

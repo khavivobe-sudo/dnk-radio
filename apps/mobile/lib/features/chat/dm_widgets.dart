@@ -1280,6 +1280,28 @@ class _WavePainter extends CustomPainter {
       oldDelegate.progress != progress || oldDelegate.active != active;
 }
 
+/// Tells bubbles whether they sit at the start / end of a run of consecutive
+/// messages from one sender, so they can join corners and show a single tail.
+class DmBubbleGrouping extends InheritedWidget {
+  const DmBubbleGrouping({
+    super.key,
+    required this.first,
+    required this.last,
+    required super.child,
+  });
+
+  final bool first;
+  final bool last;
+
+  static DmBubbleGrouping of(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<DmBubbleGrouping>() ??
+      const DmBubbleGrouping(first: true, last: true, child: SizedBox.shrink());
+
+  @override
+  bool updateShouldNotify(DmBubbleGrouping old) =>
+      first != old.first || last != old.last;
+}
+
 class _BubbleShell extends StatelessWidget {
   const _BubbleShell({
     required this.mine,
@@ -1293,6 +1315,10 @@ class _BubbleShell extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final grouping = DmBubbleGrouping.of(context);
+    final near = Radius.circular(grouping.first ? 18 : 5);
+    final nearBottom = Radius.circular(grouping.last ? 3 : 5);
+    const far = Radius.circular(18);
     return AnimatedContainer(
       duration: DnkDurations.normal,
       padding: const EdgeInsets.fromLTRB(12, 9, 12, 7),
@@ -1309,10 +1335,10 @@ class _BubbleShell extends StatelessWidget {
                 colors: [StreamPalette.paper, StreamPalette.paperWarm],
               ),
         borderRadius: BorderRadius.only(
-          topLeft: const Radius.circular(18),
-          topRight: const Radius.circular(18),
-          bottomLeft: Radius.circular(mine ? 18 : 5),
-          bottomRight: Radius.circular(mine ? 5 : 18),
+          topLeft: mine ? far : near,
+          topRight: mine ? near : far,
+          bottomLeft: mine ? far : nearBottom,
+          bottomRight: mine ? nearBottom : far,
         ),
         border: Border.all(
           color: highlighted

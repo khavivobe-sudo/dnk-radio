@@ -43,6 +43,7 @@ class MainShell extends StatefulWidget {
 class _MainShellState extends State<MainShell>
     with SingleTickerProviderStateMixin {
   late int _index = _normalise(widget.initialIndex);
+  int _tabDirection = 1;
   int _goLiveNonce = 0;
 
   /// True for a short window after a tab switch: the MD3 active indicator
@@ -51,17 +52,16 @@ class _MainShellState extends State<MainShell>
   Timer? _activatingTimer;
 
   /// Tab-switch choreography. An [IndexedStack] keeps every page alive (scroll
-  /// positions, audio, sockets), but swapping its index snaps — so the stack
-  /// rises and settles on each switch instead. Runs once per tap, 260 ms, with
-  /// no cost at rest; skipped entirely under reduce-motion.
+  /// positions, audio, sockets), and swapping its index plays a silky HarmonyOS-
+  /// style directional glide + subtle zoom settle (380 ms, zero input lag).
   late final AnimationController _switchFx = AnimationController(
     vsync: this,
-    duration: const Duration(milliseconds: 260),
+    duration: const Duration(milliseconds: 380),
     value: 1,
   );
   late final Animation<double> _switchEase = CurvedAnimation(
     parent: _switchFx,
-    curve: Curves.easeOutCubic,
+    curve: const Cubic(0.20, 0.90, 0.15, 1.0),
   );
 
   /// Shared DM inbox — feeds the message badge on the Community destination.
@@ -210,6 +210,9 @@ class _MainShellState extends State<MainShell>
     // navigational action, and a sound on every tab press gets tiring fast. The
     // haptic tap above is the feedback; the ambient bed is kept alive by wake().
     _flashActivating();
+    final prevSlot = _tabs.indexOf(_index);
+    final nextSlot = _tabs.indexOf(i);
+    _tabDirection = nextSlot >= prevSlot ? 1 : -1;
     final reduced = MediaQuery.maybeOf(context)?.disableAnimations ?? false;
     if (!reduced) _switchFx.forward(from: 0);
     setState(() => _index = i);
@@ -246,10 +249,13 @@ class _MainShellState extends State<MainShell>
               final t = _switchEase.value;
               if (t >= 0.999) return child!;
               return Opacity(
-                opacity: (0.55 + 0.45 * t).clamp(0.0, 1.0),
+                opacity: (0.18 + 0.82 * t).clamp(0.0, 1.0),
                 child: Transform.translate(
-                  offset: Offset(0, 10 * (1 - t)),
-                  child: child,
+                  offset: Offset(22.0 * _tabDirection * (1 - t), 6.0 * (1 - t)),
+                  child: Transform.scale(
+                    scale: 0.974 + 0.026 * t,
+                    child: child,
+                  ),
                 ),
               );
             },

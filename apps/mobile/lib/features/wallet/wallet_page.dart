@@ -865,15 +865,19 @@ class _PackageCard extends StatelessWidget {
                 ),
                 const SizedBox(width: 5),
                 Expanded(
-                  child: CountUpText(
-                    value: package.total,
-                    formatter: formatThousands,
-                    duration: const Duration(milliseconds: 700),
-                    style: const TextStyle(
-                      fontFamily: 'BeVietnamPro',
-                      fontSize: 17,
-                      fontWeight: FontWeight.w800,
-                      color: DnkColors.goldBright,
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    alignment: Alignment.centerLeft,
+                    child: CountUpText(
+                      value: package.total,
+                      formatter: formatThousands,
+                      duration: const Duration(milliseconds: 700),
+                      style: const TextStyle(
+                        fontFamily: 'BeVietnamPro',
+                        fontSize: 17,
+                        fontWeight: FontWeight.w800,
+                        color: DnkColors.goldBright,
+                      ),
                     ),
                   ),
                 ),

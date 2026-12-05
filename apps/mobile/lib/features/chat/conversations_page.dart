@@ -1,3 +1,4 @@
+﻿import 'package:cached_network_image/cached_network_image.dart';
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -805,10 +806,14 @@ class _ConversationRow extends StatelessWidget {
                 const SizedBox(height: 4),
                 Row(
                   children: [
-                    if (last?.isImage == true || last?.isVoice == true) ...[
+                    if (last?.isImage == true ||
+                        last?.isVoice == true ||
+                        last?.isSticker == true) ...[
                       Icon(
                         last!.isImage
                             ? Icons.photo_rounded
+                            : last.isSticker
+                            ? Icons.emoji_emotions_rounded
                             : Icons.mic_rounded,
                         size: 12,
                         color: unread > 0
@@ -938,10 +943,13 @@ class _GroupAvatar extends StatelessWidget {
                     ),
                   ),
                 )
-              : Image.network(
-                  context.api.absoluteUrl(url),
+              : CachedNetworkImage(
+                  imageUrl: context.api.absoluteUrl(url),
                   fit: BoxFit.cover,
-                  errorBuilder: (_, _, _) => Center(
+                  memCacheWidth: 96,
+                  memCacheHeight: 96,
+                  fadeInDuration: const Duration(milliseconds: 150),
+                  errorWidget: (_, _, _) => Center(
                     child: Text(
                       initials,
                       style: TextStyle(

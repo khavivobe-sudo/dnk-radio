@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
@@ -7,6 +8,7 @@ import '../../core/api/api_exception.dart';
 import '../../core/app_services.dart';
 import '../../core/audio/ambient_sound.dart';
 import '../../core/router/routes.dart';
+import '../../core/services/realtime_notification_service.dart';
 import '../../core/state/app_settings.dart';
 import '../../core/state/auth_state.dart';
 import '../../services/audio/mic_profile.dart' show LatencyMode;
@@ -324,6 +326,20 @@ class _SettingsPageState extends State<SettingsPage> {
                   settings.setNotifications(v);
                 },
               ),
+              if (!kIsWeb)
+                ListenableBuilder(
+                  listenable: RealtimeNotificationService.instance,
+                  builder: (context, _) => _switchRow(
+                    icon: Icons.push_pin_outlined,
+                    title: 'Thanh trạng thái nhanh',
+                    subtitle: 'Ghim số phòng live và tin chưa đọc trên thanh thông báo. Mặc định TẮT, chỉ bật khi bạn muốn.',
+                    value: RealtimeNotificationService.instance.quickBarEnabled,
+                    onChanged: (v) {
+                      Haptics.tap();
+                      unawaited(RealtimeNotificationService.instance.setZaloQuickBarEnabled(v));
+                    },
+                  ),
+                ),
             ],
           ),
           _dayPhaseSection(context, dayState, palette),

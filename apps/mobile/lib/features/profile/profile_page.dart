@@ -355,34 +355,46 @@ class _ProfilePageState extends State<ProfilePage>
     final user = _user ?? auth.user;
     final palette = DayPhaseScope.paletteOf(context);
     return Scaffold(
-      backgroundColor: palette.ink,
+      extendBodyBehindAppBar: true,
+      backgroundColor: StreamPalette.night0,
       appBar: AppBar(
-        backgroundColor: palette.ink,
+        backgroundColor: StreamPalette.night0.withValues(alpha: 0.40),
         surfaceTintColor: Colors.transparent,
         elevation: 0,
+        titleSpacing: 4,
+        leadingWidth: 42,
         leading: IconButton(
           onPressed: _openMenu,
           tooltip: 'Menu',
+          visualDensity: VisualDensity.compact,
           icon: const Icon(
             Icons.menu_rounded,
-            size: 23,
+            size: 22,
             color: StreamPalette.paperEdge,
           ),
         ),
-        title: Text(
-          'Vườn của tôi',
-          style: InkType.serif(18, color: StreamPalette.paper),
+        title: FittedBox(
+          fit: BoxFit.scaleDown,
+          alignment: Alignment.centerLeft,
+          child: Text(
+            'Vườn của tôi',
+            maxLines: 1,
+            style: InkType.serif(17.5, color: StreamPalette.paper),
+          ),
         ),
         actions: [
           IconButton(
             onPressed: () => openDmInbox(context),
             tooltip: 'Tin nhắn',
+            visualDensity: VisualDensity.compact,
+            padding: const EdgeInsets.all(6),
+            constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
             icon: Stack(
               alignment: Alignment.center,
               children: [
                 const Icon(
                   Icons.chat_bubble_outline_rounded,
-                  size: 20,
+                  size: 19,
                   color: StreamPalette.paperEdge,
                 ),
                 if ((_dm?.unreadTotal ?? 0) > 0)
@@ -390,8 +402,8 @@ class _ProfilePageState extends State<ProfilePage>
                     right: 0,
                     top: 0,
                     child: Container(
-                      width: 9,
-                      height: 9,
+                      width: 8,
+                      height: 8,
                       decoration: BoxDecoration(
                         shape: BoxShape.circle,
                         color: DnkColors.live,
@@ -408,27 +420,36 @@ class _ProfilePageState extends State<ProfilePage>
           IconButton(
             onPressed: _openEdit,
             tooltip: 'Sửa ảnh đại diện / ảnh bìa / tiểu sử',
+            visualDensity: VisualDensity.compact,
+            padding: const EdgeInsets.all(6),
+            constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
             icon: const Icon(
               Icons.manage_accounts_rounded,
-              size: 21,
+              size: 20,
               color: DnkColors.goldBright,
             ),
           ),
           IconButton(
             onPressed: _shareProfile,
             tooltip: 'Chia sẻ hồ sơ',
+            visualDensity: VisualDensity.compact,
+            padding: const EdgeInsets.all(6),
+            constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
             icon: const Icon(
               Icons.ios_share_rounded,
-              size: 20,
+              size: 19,
               color: StreamPalette.paperEdge,
             ),
           ),
           IconButton(
             onPressed: _openSettings,
             tooltip: 'Cài đặt',
+            visualDensity: VisualDensity.compact,
+            padding: const EdgeInsets.all(6),
+            constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
             icon: const Icon(
               Icons.tune_rounded,
-              size: 21,
+              size: 20,
               color: StreamPalette.paperEdge,
             ),
           ),
@@ -439,7 +460,7 @@ class _ProfilePageState extends State<ProfilePage>
         color: palette.accent,
         backgroundColor: palette.surface2,
         strokeWidth: 2.2,
-        displacement: 46,
+        displacement: 86,
         onRefresh: () async {
           await auth.refreshUser();
           await _load(silent: true);
@@ -448,31 +469,37 @@ class _ProfilePageState extends State<ProfilePage>
         child: user == null
             ? const _ProfileShellSkeleton()
             : Stack(
+                fit: StackFit.expand,
                 children: [
-                  // The swing girl is a fixed backdrop: it never scrolls away, it
-                  // only dims so the content sliding over it stays readable.
-                  Positioned(
-                    left: 0,
-                    right: 0,
-                    top: 0,
-                    height: kProfileGardenHeight,
+                  // TRUE FULL-SCREEN FIXED LIVING BACKGROUND:
+                  // Stays 100% locked in place & alive behind the entire profile
+                  // page no matter how far you scroll up or down!
+                  Positioned.fill(
                     child: IgnorePointer(
                       child: RepaintBoundary(
-                        child: AnimatedBuilder(
-                          animation: _scroll,
-                          builder: (context, child) {
-                            final off = _scroll.hasClients ? _scroll.offset : 0.0;
-                            final o = (1 - off / kProfileGardenHeight).clamp(0.16, 1.0);
-                            return Opacity(opacity: o, child: child);
-                          },
-                          child: GardenScene(
-                            height: kProfileGardenHeight,
-                            followers: _followerCount,
-                            posts: _postsCount,
-                            diamonds: user.isUnlimitedDiamonds ? 1000 : (user.diamonds ?? 0),
-                            streak: _streak,
-                          ),
+                        child: GardenScene(
+                          fullScreen: true,
+                          followers: _followerCount,
+                          posts: _postsCount,
+                          diamonds: user.isUnlimitedDiamonds ? 1000 : (user.diamonds ?? 0),
+                          streak: _streak,
                         ),
+                      ),
+                    ),
+                  ),
+                  // Gentle adaptive dark-velvet readability veil (keeps the fixed
+                  // background visibly alive while keeping cards/posts razor-sharp).
+                  Positioned.fill(
+                    child: IgnorePointer(
+                      child: AnimatedBuilder(
+                        animation: _scroll,
+                        builder: (context, _) {
+                          final off = _scroll.hasClients ? _scroll.offset : 0.0;
+                          final tint = (0.04 + (off / 420.0) * 0.28).clamp(0.04, 0.34);
+                          return ColoredBox(
+                            color: StreamPalette.night0.withValues(alpha: tint),
+                          );
+                        },
                       ),
                     ),
                   ),
@@ -482,6 +509,9 @@ class _ProfilePageState extends State<ProfilePage>
                   parent: BouncingScrollPhysics(),
                 ),
                 slivers: [
+                  SliverToBoxAdapter(
+                    child: SizedBox(height: MediaQuery.paddingOf(context).top + kToolbarHeight),
+                  ),
                   SliverToBoxAdapter(
                     child: ProfileGardenHeader(
                       user: user,
@@ -526,11 +556,12 @@ class _ProfilePageState extends State<ProfilePage>
 
   Widget _profileTabBar() {
     return Container(
-      margin: const EdgeInsets.only(top: 12),
-      decoration: const BoxDecoration(
+      margin: const EdgeInsets.only(top: 14),
+      decoration: BoxDecoration(
+        color: StreamPalette.night0.withValues(alpha: 0.62),
         border: Border(
-          top: BorderSide(color: DnkColors.borderSoft),
-          bottom: BorderSide(color: DnkColors.borderSoft),
+          top: BorderSide(color: DnkColors.gold.withValues(alpha: 0.20)),
+          bottom: BorderSide(color: DnkColors.gold.withValues(alpha: 0.16)),
         ),
       ),
       child: TabBar(
@@ -548,7 +579,7 @@ class _ProfilePageState extends State<ProfilePage>
           Tab(icon: Icon(Icons.grid_on_rounded, size: 18), text: 'Bài viết'),
           Tab(
             icon: Icon(Icons.person_pin_outlined, size: 18),
-            text: 'Được gắn thẻ',
+            text: 'Gắn thẻ',
           ),
           Tab(
             icon: Icon(Icons.bookmark_border_rounded, size: 18),
@@ -706,35 +737,38 @@ class _ProfilePageState extends State<ProfilePage>
         step: const Duration(milliseconds: 55),
         initialDelay: const Duration(milliseconds: 120),
         children: [
-          Row(
-            children: [
-              ProfileGardenStat(
-                value: _postsCount,
-                label: 'Bài viết',
-                icon: Icons.grid_on_rounded,
-              ),
-              const SizedBox(width: 8),
-              ProfileGardenStat(
-                value: _followerCount,
-                label: 'Người theo dõi',
-                icon: Icons.people_outline_rounded,
-                onTap: () => _openConnections(followers: true),
-              ),
-              const SizedBox(width: 8),
-              ProfileGardenStat(
-                value: _followingCount,
-                label: 'Đang theo dõi',
-                icon: Icons.person_add_alt_outlined,
-                onTap: () => _openConnections(followers: false),
-              ),
-              const SizedBox(width: 8),
-              ProfileGardenStat(
-                value: _streak,
-                label: 'Ngày sáng',
-                icon: Icons.local_fire_department_outlined,
-                highlight: _streak > 0,
-              ),
-            ],
+          IntrinsicHeight(
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                ProfileGardenStat(
+                  value: _postsCount,
+                  label: 'Bài viết',
+                  icon: Icons.grid_on_rounded,
+                ),
+                const SizedBox(width: 8),
+                ProfileGardenStat(
+                  value: _followerCount,
+                  label: 'Người theo dõi',
+                  icon: Icons.people_outline_rounded,
+                  onTap: () => _openConnections(followers: true),
+                ),
+                const SizedBox(width: 8),
+                ProfileGardenStat(
+                  value: _followingCount,
+                  label: 'Đang theo dõi',
+                  icon: Icons.person_add_alt_outlined,
+                  onTap: () => _openConnections(followers: false),
+                ),
+                const SizedBox(width: 8),
+                ProfileGardenStat(
+                  value: _streak,
+                  label: 'Ngày sáng',
+                  icon: Icons.local_fire_department_outlined,
+                  highlight: _streak > 0,
+                ),
+              ],
+            ),
           ),
           const SizedBox(height: 12),
           _vipCard(user),
@@ -823,9 +857,9 @@ class _ProfilePageState extends State<ProfilePage>
             begin: Alignment.topLeft,
             end: Alignment.bottomRight,
             colors: [
-              tier.color.withValues(alpha: 0.20),
-              DnkColors.surface2,
-              DnkColors.ink2,
+              tier.color.withValues(alpha: 0.24),
+              StreamPalette.night0.withValues(alpha: 0.72),
+              DnkColors.ink2.withValues(alpha: 0.74),
             ],
           ),
           border: Border.all(color: tier.color.withValues(alpha: 0.38)),
@@ -912,9 +946,9 @@ class _ProfilePageState extends State<ProfilePage>
               begin: Alignment.topLeft,
               end: Alignment.bottomRight,
               colors: [
-                Color(0xFF2A1F13),
-                Color(0xFF191320),
-                DnkColors.surface2,
+                Color(0xC02A1F13),
+                Color(0xB8191320),
+                Color(0xB4120F1C),
               ],
             ),
             border: Border.all(color: DnkColors.gold.withValues(alpha: 0.35)),
@@ -1210,7 +1244,7 @@ class _ActionTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Material(
-      color: DnkColors.surface2,
+      color: StreamPalette.night0.withValues(alpha: 0.66),
       borderRadius: BorderRadius.circular(DnkRadius.md),
       child: InkWell(
         onTap: () {
@@ -1222,7 +1256,7 @@ class _ActionTile extends StatelessWidget {
           padding: const EdgeInsets.symmetric(vertical: 11),
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(DnkRadius.md),
-            border: Border.all(color: DnkColors.borderSoft),
+            border: Border.all(color: DnkColors.gold.withValues(alpha: 0.18)),
           ),
           child: Column(
             children: [

@@ -88,7 +88,9 @@ class GiftSender {
         clientRequestId: nextClientRequestId(),
       ));
       _inflight--;
-      if (!(res.unlimited || unlimited)) balance.value = res.balance;
+      // Trust the server balance only when no other tap is still in flight;
+      // otherwise it would erase those taps' optimistic deductions (flicker/refund).
+      if (!(res.unlimited || unlimited) && _inflight == 0) balance.value = res.balance;
       unlimited = res.unlimited || unlimited;
       return GiftSendOutcome(GiftSendStatus.ok, response: res);
     } catch (e) {

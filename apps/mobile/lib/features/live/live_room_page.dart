@@ -22,6 +22,7 @@ import '../../core/widgets/brand.dart';
 import '../../core/widgets/common.dart';
 import '../../core/widgets/premium_motion.dart';
 import '../../features/gift/gift_exports.dart';
+import '../gift/vfx/plates.dart' show PlateCache;
 import '../chat/dm_entry.dart';
 import '../chat/dm_recorder.dart';
 import '../social/decree147_gate.dart';
@@ -180,6 +181,9 @@ class _LiveRoomViewState extends State<_LiveRoomView> {
       // Preload the 5 gift WAVs + icons before the first gift can arrive.
       unawaited(controller.giftAudio.preload());
       unawaited(preloadGiftIcons(context));
+      // Decode the 3 full-screen VFX plates now so the first gift a receiver
+      // gets never hitches on image decode.
+      unawaited(PlateCache.preloadAll());
       // 15-minute "sắp lên sóng" reminder for scheduled rooms.
       _scheduleReminderSub?.cancel();
       _scheduleReminderSub = controller.scheduleReminders.listen((schedule) {
@@ -1884,12 +1888,6 @@ class _LiveRoomViewState extends State<_LiveRoomView> {
                 children: [
                   Expanded(child: _chatInput(controller)),
                   const SizedBox(width: 6),
-                  RoundActionButton(
-                    icon: Icons.image_outlined,
-                    tooltip: 'Gửi ảnh',
-                    onTap: _sendImage,
-                  ),
-                  const SizedBox(width: 6),
                   HeartActionButton(controller: controller),
                   const SizedBox(width: 6),
                   RoundActionButton(
@@ -2175,7 +2173,7 @@ class _LiveRoomViewState extends State<_LiveRoomView> {
     }
     return Container(
       height: 42,
-      padding: const EdgeInsets.symmetric(horizontal: 14),
+      padding: const EdgeInsets.only(left: 14, right: 8),
       decoration: BoxDecoration(
         color: DnkColors.ink.withValues(alpha: 0.5),
         borderRadius: BorderRadius.circular(DnkRadius.pill),
@@ -2204,23 +2202,47 @@ class _LiveRoomViewState extends State<_LiveRoomView> {
               ),
             ),
           ),
-          GestureDetector(
-            onLongPressStart: (_) => _startVoiceRecording(controller),
-            onLongPressEnd: (_) => _stopVoiceRecording(controller, send: true),
-            onLongPressCancel: () => _stopVoiceRecording(controller, send: false),
-            behavior: HitTestBehavior.opaque,
-            child: const Padding(
-              padding: EdgeInsets.only(left: 8),
-              child: Icon(Icons.mic_none_rounded, size: 19, color: DnkColors.gold),
-            ),
-          ),
-          GestureDetector(
-            onTap: _sendChat,
-            behavior: HitTestBehavior.opaque,
-            child: const Padding(
-              padding: EdgeInsets.only(left: 6),
-              child: Icon(Icons.send_rounded, size: 18, color: DnkColors.gold),
-            ),
+          // One trailing slot that morphs: image + mic while the field is empty,
+          // a single send button while typing - so the text field always keeps
+          // enough width on a 360dp phone next to heart / gift / seat-mic.
+          ListenableBuilder(
+            listenable: _chatController,
+            builder: (context, _) {
+              final typing = _chatController.text.trim().isNotEmpty;
+              if (typing) {
+                return GestureDetector(
+                  onTap: _sendChat,
+                  behavior: HitTestBehavior.opaque,
+                  child: const Padding(
+                    padding: EdgeInsets.all(8),
+                    child: Icon(Icons.send_rounded, size: 20, color: DnkColors.gold),
+                  ),
+                );
+              }
+              return Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  GestureDetector(
+                    onTap: _sendImage,
+                    behavior: HitTestBehavior.opaque,
+                    child: const Padding(
+                      padding: EdgeInsets.all(7),
+                      child: Icon(Icons.image_outlined, size: 20, color: DnkColors.gold),
+                    ),
+                  ),
+                  GestureDetector(
+                    onLongPressStart: (_) => _startVoiceRecording(controller),
+                    onLongPressEnd: (_) => _stopVoiceRecording(controller, send: true),
+                    onLongPressCancel: () => _stopVoiceRecording(controller, send: false),
+                    behavior: HitTestBehavior.opaque,
+                    child: const Padding(
+                      padding: EdgeInsets.all(7),
+                      child: Icon(Icons.mic_none_rounded, size: 20, color: DnkColors.gold),
+                    ),
+                  ),
+                ],
+              );
+            },
           ),
         ],
       ),

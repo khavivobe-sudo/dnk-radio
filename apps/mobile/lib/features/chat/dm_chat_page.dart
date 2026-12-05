@@ -1,4 +1,4 @@
-import 'dart:async';
+﻿import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show Clipboard, ClipboardData;
@@ -95,7 +95,10 @@ class _DmChatPageState extends State<DmChatPage> with WidgetsBindingObserver {
   bool _sending = false;
   Object? _error;
 
-  bool _peerTyping = false;
+  // Typing + recording ticks are isolated notifiers so they never rebuild
+  // the whole screen / message list.
+  final ValueNotifier<bool> _peerTyping = ValueNotifier<bool>(false);
+  final ValueNotifier<int> _recordTick = ValueNotifier<int>(0);
   bool _peerOnline = false;
   DateTime? _peerLastSeen;
   bool _showJumpToBottom = false;
@@ -143,6 +146,8 @@ class _DmChatPageState extends State<DmChatPage> with WidgetsBindingObserver {
     }
     _subs.clear();
     _peerTypingTimer?.cancel();
+    _peerTyping.dispose();
+    _recordTick.dispose();
     _presenceTimer?.cancel();
     _typingStopTimer?.cancel();
     _markReadTimer?.cancel();
@@ -386,10 +391,10 @@ class _DmChatPageState extends State<DmChatPage> with WidgetsBindingObserver {
     if (userId == _myId) return;
     final typing = payload['isTyping'] == true;
     _peerTypingTimer?.cancel();
-    setState(() => _peerTyping = typing);
+    _peerTyping.value = typing;
     if (typing) {
       _peerTypingTimer = Timer(const Duration(seconds: 4), () {
-        if (mounted) setState(() => _peerTyping = false);
+        if (mounted) _peerTyping.value = false;
       });
     }
   }
@@ -732,7 +737,8 @@ class _DmChatPageState extends State<DmChatPage> with WidgetsBindingObserver {
       _recordClock?.cancel();
       _recordClock = Timer.periodic(const Duration(seconds: 1), (_) {
         if (!mounted) return;
-        setState(() => _recordSeconds++);
+        _recordSeconds++;
+        _recordTick.value = _recordSeconds;
         if (_recordSeconds >= 60) _finishRecording();
       });
     } catch (error) {
@@ -1227,12 +1233,36 @@ class _DmChatPageState extends State<DmChatPage> with WidgetsBindingObserver {
   List<Widget> _timeline() {
     final widgets = <Widget>[];
     DmMessage? previous;
-    for (final message in _messages) {
+    for (var i = 0; i < _messages.length; i++) {
+      final message = _messages[i];
+      final next = i + 1 < _messages.length ? _messages[i + 1] : null;
       final createdAt = message.createdAt;
-      if (createdAt != null && !dmSameDay(previous?.createdAt, createdAt)) {
-        widgets.add(DmDaySeparator(label: dmDayLabel(createdAt)));
+      final startsDay =
+          createdAt != null && !dmSameDay(previous?.createdAt, createdAt);
+      final first = previous == null ||
+          startsDay ||
+          previous.senderId != message.senderId;
+      final last = next == null ||
+          next.senderId != message.senderId ||
+          !dmSameDay(createdAt, next.createdAt);
+      if (startsDay) {
+        widgets.add(
+          RepaintBoundary(
+            key: ValueKey<String>('day-${message.id}'),
+            child: DmDaySeparator(label: dmDayLabel(createdAt)),
+          ),
+        );
       }
-      widgets.add(_messageRow(message));
+      widgets.add(
+        RepaintBoundary(
+          key: ValueKey<String>('msg-${message.id}'),
+          child: DmBubbleGrouping(
+            first: first,
+            last: last,
+            child: _messageRow(message, showAvatar: last, tight: !last),
+          ),
+        ),
+      );
       previous = message;
     }
     if (_loadingOlder) {
@@ -1252,20 +1282,14 @@ class _DmChatPageState extends State<DmChatPage> with WidgetsBindingObserver {
         ),
       );
     }
-    if (_peerTyping) {
-      widgets.add(
-        Padding(
-          padding: const EdgeInsets.only(top: 4, bottom: 6),
-          child: DmTypingBubble(
-            name: widget.conversation.otherUser?.displayName,
-          ),
-        ),
-      );
-    }
     return widgets;
   }
 
-  Widget _messageRow(DmMessage message) {
+  Widget _messageRow(
+    DmMessage message, {
+    bool showAvatar = true,
+    bool tight = false,
+  }) {
     final mine = message.senderId == _myId;
     final other = widget.conversation.otherUser;
     final isMediaImage = message.isImage;
@@ -1319,12 +1343,15 @@ class _DmChatPageState extends State<DmChatPage> with WidgetsBindingObserver {
       crossAxisAlignment: CrossAxisAlignment.end,
       children: [
         if (!mine) ...[
-          DnkAvatar(
-            imageUrl: _api.absoluteUrl(other?.avatarUrl),
-            initials: other?.initials ?? '?',
-            size: 27,
-            borderColor: DnkColors.borderSoft,
-          ),
+          if (showAvatar)
+            DnkAvatar(
+              imageUrl: _api.absoluteUrl(other?.avatarUrl),
+              initials: other?.initials ?? '?',
+              size: 27,
+              borderColor: DnkColors.borderSoft,
+            )
+          else
+            const SizedBox(width: 27),
           const SizedBox(width: 7),
         ],
         Flexible(
@@ -1380,7 +1407,10 @@ class _DmChatPageState extends State<DmChatPage> with WidgetsBindingObserver {
         if (mine) const SizedBox(width: 2),
       ],
     );
-    return Padding(padding: const EdgeInsets.only(bottom: 8), child: row);
+    return Padding(
+      padding: EdgeInsets.only(bottom: tight ? 2 : 8),
+      child: row,
+    );
   }
 
   @override
@@ -1455,8 +1485,10 @@ class _DmChatPageState extends State<DmChatPage> with WidgetsBindingObserver {
                       ),
                       const SizedBox(width: 5),
                       Flexible(
-                        child: Text(
-                          _peerTyping
+                        child: ValueListenableBuilder<bool>(
+                          valueListenable: _peerTyping,
+                          builder: (context, typingNow, _) => Text(
+                          typingNow
                               ? 'đang nhập…'
                               : '@${other?.username ?? 'nguoi_dung'} · ${_presenceLabel()}',
                           maxLines: 1,
@@ -1464,12 +1496,13 @@ class _DmChatPageState extends State<DmChatPage> with WidgetsBindingObserver {
                           style: TextStyle(
                             fontFamily: 'BeVietnamPro',
                             fontSize: 10.5,
-                            color: _peerTyping
+                            color: typingNow
                                 ? DnkColors.goldBright
                                 : _peerOnline
                                     ? DnkColors.success
                                     : DnkColors.textTertiary,
                           ),
+                        ),
                         ),
                       ),
                     ],
@@ -1634,9 +1667,27 @@ class _DmChatPageState extends State<DmChatPage> with WidgetsBindingObserver {
                           keyboardDismissBehavior:
                               ScrollViewKeyboardDismissBehavior.onDrag,
                           padding: const EdgeInsets.fromLTRB(12, 10, 12, 6),
-                          itemCount: timeline.length,
-                          itemBuilder: (context, index) =>
-                              timeline[timeline.length - 1 - index],
+                          itemCount: timeline.length + 1,
+                          itemBuilder: (context, index) {
+                            if (index == 0) {
+                              return ValueListenableBuilder<bool>(
+                                valueListenable: _peerTyping,
+                                builder: (context, typing, _) => typing
+                                    ? Padding(
+                                        padding: const EdgeInsets.only(
+                                          top: 4,
+                                          bottom: 6,
+                                        ),
+                                        child: DmTypingBubble(
+                                          name: widget
+                                              .conversation.otherUser?.displayName,
+                                        ),
+                                      )
+                                    : const SizedBox.shrink(),
+                              );
+                            }
+                            return timeline[timeline.length - index];
+                          },
                         ),
                         if (_showJumpToBottom)
                           Positioned(
@@ -1802,12 +1853,9 @@ class _DmChatPageState extends State<DmChatPage> with WidgetsBindingObserver {
         decoration: BoxDecoration(
           color: DnkColors.surface2,
           borderRadius: BorderRadius.circular(10),
-          border: Border(
-            left: const BorderSide(color: DnkColors.gold, width: 2.4),
-            top: BorderSide(color: DnkColors.borderSoft),
-            right: BorderSide(color: DnkColors.borderSoft),
-            bottom: BorderSide(color: DnkColors.borderSoft),
-          ),
+          // Uniform colour: Flutter asserts on a rounded box whose border
+          // sides differ in colour.
+          border: Border.all(color: DnkColors.gold.withValues(alpha: 0.45)),
         ),
         child: Row(
           children: [
@@ -1866,7 +1914,6 @@ class _DmChatPageState extends State<DmChatPage> with WidgetsBindingObserver {
   }
 
   Widget _inputBar() {
-    final hasText = _input.text.trim().isNotEmpty;
     final editing = _editing != null;
     return Row(
       children: [
@@ -1921,7 +1968,6 @@ class _DmChatPageState extends State<DmChatPage> with WidgetsBindingObserver {
               textInputAction: TextInputAction.send,
               onSubmitted: (_) => _sendText(),
               onChanged: (value) {
-                setState(() {});
                 if (value.trim().isEmpty) {
                   _stopTyping();
                 } else {
@@ -1951,8 +1997,38 @@ class _DmChatPageState extends State<DmChatPage> with WidgetsBindingObserver {
             ),
           ),
         ),
-        if (hasText || _uploading)
-          GestureDetector(
+        ListenableBuilder(
+          listenable: _input,
+          builder: (context, _) => _sendMicSlot(editing),
+        ),
+      ],
+    );
+  }
+
+  /// Send <-> mic morph. Only this slot rebuilds on keystrokes (no
+  /// screen-wide setState while typing).
+  Widget _sendMicSlot(bool editing) {
+    final hasText = _input.text.trim().isNotEmpty;
+    final reduce = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
+    return AnimatedSwitcher(
+      duration: reduce ? Duration.zero : const Duration(milliseconds: 160),
+      transitionBuilder: (child, animation) => ScaleTransition(
+        scale: animation,
+        child: FadeTransition(opacity: animation, child: child),
+      ),
+      child: KeyedSubtree(
+        key: ValueKey<int>(
+          (hasText || _uploading) ? 1 : (editing ? 2 : 3),
+        ),
+        child: _sendMicInner(editing, hasText),
+      ),
+    );
+  }
+
+  Widget _sendMicInner(bool editing, bool hasText) {
+    return (hasText || _uploading)
+        ? GestureDetector(
+            key: const ValueKey<String>('dm-send-button'),
             onTap: _uploading ? null : _sendText,
             child: Container(
               width: 42,
@@ -1978,10 +2054,11 @@ class _DmChatPageState extends State<DmChatPage> with WidgetsBindingObserver {
                     ),
             ),
           )
-        else if (editing)
-          const SizedBox(width: 42)
-        else
-          GestureDetector(
+        : editing
+        ? const SizedBox(width: 42)
+        : GestureDetector(
+            key: const ValueKey<String>('dm-mic-button'),
+            onTap: () => showSnack(context, 'Giữ nút micro để ghi âm.'),
             onLongPressStart: (_) => _startRecording(),
             onLongPressMoveUpdate: (details) =>
                 _updateRecordingDrag(details.localOffsetFromOrigin),
@@ -2002,12 +2079,15 @@ class _DmChatPageState extends State<DmChatPage> with WidgetsBindingObserver {
                 color: DnkColors.goldBright,
               ),
             ),
-          ),
-      ],
-    );
+          );
   }
 
-  Widget _recordingBar() {
+  Widget _recordingBar() => ValueListenableBuilder<int>(
+        valueListenable: _recordTick,
+        builder: (context, _, _) => _recordingBarBody(),
+      );
+
+  Widget _recordingBarBody() {
     final progress = (_recordSeconds / 60).clamp(0.0, 1.0);
     return Row(
       children: [

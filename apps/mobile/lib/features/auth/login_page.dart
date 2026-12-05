@@ -735,13 +735,13 @@ class _LoginPageState extends State<LoginPage> with SingleTickerProviderStateMix
           children: [
             AutofillGroup(
               child: AnimatedSize(
-                duration: const Duration(milliseconds: 320),
-                curve: Curves.easeOutCubic,
+                duration: const Duration(milliseconds: 380),
+                curve: const Cubic(0.20, 0.90, 0.15, 1.0),
                 alignment: Alignment.topCenter,
                 child: AnimatedSwitcher(
-                  duration: const Duration(milliseconds: 240),
-                  switchInCurve: Curves.easeOut,
-                  switchOutCurve: Curves.easeIn,
+                  duration: const Duration(milliseconds: 320),
+                  switchInCurve: const Cubic(0.20, 0.90, 0.15, 1.0),
+                  switchOutCurve: Curves.easeOut,
                   layoutBuilder: (current, previous) => Stack(
                     alignment: Alignment.topCenter,
                     children: [...previous, ?current],
@@ -754,7 +754,11 @@ class _LoginPageState extends State<LoginPage> with SingleTickerProviderStateMix
                       child: child,
                     ),
                   ),
-                  child: register ? _registerFields(busy) : _loginFields(busy),
+                  child: Padding(
+                    key: ValueKey<bool>(register),
+                    padding: const EdgeInsets.only(top: 8),
+                    child: register ? _registerFields(busy) : _loginFields(busy),
+                  ),
                 ),
               ),
             ),

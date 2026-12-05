@@ -113,155 +113,141 @@ class ProfileGardenHeader extends StatelessWidget {
               ),
             ),
           ),
-          // readability scrim behind the identity block (top-left → fades out)
+          // Top translucent smoked-glass identity card so user info reads crisply
+          // while leaving a clear scenic window below for the swinging beauty!
           Positioned(
-            left: 0,
-            right: 0,
-            top: 0,
-            height: 190,
-            child: IgnorePointer(
-              child: DecoratedBox(
-                decoration: BoxDecoration(
-                  gradient: LinearGradient(
-                    begin: Alignment.topCenter,
-                    end: Alignment.bottomCenter,
-                    colors: [
-                      StreamPalette.night0.withValues(alpha: 0.62),
-                      StreamPalette.night0.withValues(alpha: 0.30),
-                      Colors.transparent,
-                    ],
-                    stops: const [0.0, 0.6, 1.0],
-                  ),
+            left: 16,
+            right: 16,
+            top: 10,
+            child: Container(
+              padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+              decoration: BoxDecoration(
+                color: StreamPalette.night0.withValues(alpha: pinnedScene ? 0.54 : 0.42),
+                borderRadius: BorderRadius.circular(22),
+                border: Border.all(
+                  color: DnkColors.gold.withValues(alpha: 0.26),
+                  width: 0.85,
                 ),
+                boxShadow: [
+                  BoxShadow(
+                    color: Colors.black.withValues(alpha: 0.28),
+                    blurRadius: 18,
+                    offset: const Offset(0, 6),
+                  ),
+                ],
               ),
-            ),
-          ),          Positioned(
-            left: 20,
-            right: 20,
-            top: 18,
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Container(
-                  padding: const EdgeInsets.all(3),
-                  decoration: BoxDecoration(
-                    shape: BoxShape.circle,
-                    gradient: DnkColors.goldGradient,
-                    boxShadow: [
-                      BoxShadow(
-                        color: DnkColors.gold.withValues(alpha: 0.35),
-                        blurRadius: 22,
-                        spreadRadius: 2,
-                      ),
-                    ],
-                  ),
-                  child: DnkAvatar(
-                    imageUrl: avatarUrlBuilder(user.avatarUrl),
-                    initials: user.initials,
-                    size: 74,
-                    live: user.isLive,
-                    borderColor: DnkColors.ink,
-                  ),
-                ),
-                const SizedBox(width: 14),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        children: [
-                          // The name takes whatever space is left after the badge,
-                          // not a fixed share: a long name must ellipsise rather than
-                          // push the badge out of the Row. (Before this, the rigid
-                          // badge caused a 2.8 px overflow on a normal-length name.)
-                          Expanded(
-                            child: Text(
-                              user.displayName,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: InkType.serif(
-                                22,
-                                color: StreamPalette.paper,
-                              ),
-                            ),
-                          ),
-                          if (user.isAdmin) ...[
-                            const SizedBox(width: 7),
-                            // The badge keeps its intrinsic width but may shrink when
-                            // the name is very long and unbreakable (a rigid child here
-                            // was what overflowed the Row).
-                            Flexible(
-                              fit: FlexFit.loose,
-                              child: RoleBadge(role: user.role),
-                            ),
-                          ],
-                        ],
-                      ),
-                      const SizedBox(height: 3),
-                      Text(
-                        '@${user.username}',
-                        style: InkType.caption.copyWith(
-                          color: StreamPalette.paperEdge,
-                        ),
-                      ),
-                      if ((user.bio ?? '').trim().isNotEmpty) ...[
-                        const SizedBox(height: 7),
-                        Text(
-                          user.bio!.trim(),
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                          style: InkType.body.copyWith(
-                            fontSize: 12.5,
-                            height: 1.45,
-                            color: StreamPalette.paper.withValues(alpha: 0.86),
-                          ),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Container(
+                    padding: const EdgeInsets.all(2.5),
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      gradient: DnkColors.goldGradient,
+                      boxShadow: [
+                        BoxShadow(
+                          color: DnkColors.gold.withValues(alpha: 0.35),
+                          blurRadius: 18,
+                          spreadRadius: 1.5,
                         ),
                       ],
-                      const SizedBox(height: 8),
-                      // LevelBadge + streak chip are both intrinsic-width, and the
-                      // streak chip grows a dot per day (capped at 4). In a narrow
-                      // column that pair can exceed the available width, which
-                      // overflows a plain Row. Wrap is the honest fix: on a wide
-                      // layout nothing changes, on a narrow one the chip drops to
-                      // its own line instead of painting past the edge.
-                      Wrap(
-                        spacing: 6,
-                        runSpacing: 4,
-                        crossAxisAlignment: WrapCrossAlignment.center,
-                        children: [
-                          LevelBadge(level: user.level),
-                          ProfileStreakChip(streak: streak),
-                        ],
-                      ),
-                    ],
+                    ),
+                    child: DnkAvatar(
+                      imageUrl: avatarUrlBuilder(user.avatarUrl),
+                      initials: user.initials,
+                      size: 66,
+                      live: user.isLive,
+                      borderColor: DnkColors.ink,
+                    ),
                   ),
-                ),
-              ],
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                user.displayName,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: InkType.serif(
+                                  20,
+                                  color: StreamPalette.paper,
+                                ),
+                              ),
+                            ),
+                            if (user.isAdmin) ...[
+                              const SizedBox(width: 7),
+                              Flexible(
+                                fit: FlexFit.loose,
+                                child: RoleBadge(role: user.role),
+                              ),
+                            ],
+                          ],
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          '@${user.username}',
+                          style: InkType.caption.copyWith(
+                            color: StreamPalette.paperEdge,
+                          ),
+                        ),
+                        if ((user.bio ?? '').trim().isNotEmpty) ...[
+                          const SizedBox(height: 5),
+                          Text(
+                            user.bio!.trim(),
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: InkType.body.copyWith(
+                              fontSize: 12,
+                              height: 1.4,
+                              color: StreamPalette.paper.withValues(alpha: 0.88),
+                            ),
+                          ),
+                        ],
+                        const SizedBox(height: 7),
+                        Wrap(
+                          spacing: 6,
+                          runSpacing: 4,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          children: [
+                            LevelBadge(level: user.level),
+                            ProfileStreakChip(streak: streak),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
             ),
           ),
-          // soft vignette so the garden caption always reads cleanly
-          Positioned(
-            left: 0,
-            right: 0,
-            bottom: 0,
-            height: 68,
-            child: IgnorePointer(
-              child: DecoratedBox(
-                decoration: BoxDecoration(
-                  gradient: LinearGradient(
-                    begin: Alignment.topCenter,
-                    end: Alignment.bottomCenter,
-                    colors: [
-                      Colors.transparent,
-                      StreamPalette.night0.withValues(alpha: 0.72),
-                      StreamPalette.night0.withValues(alpha: 0.95),
-                    ],
-                    stops: const [0.0, 0.55, 1.0],
+          // Soft bottom gradient veil only when painting the standalone header
+          if (!pinnedScene)
+            Positioned(
+              left: 0,
+              right: 0,
+              bottom: 0,
+              height: 68,
+              child: IgnorePointer(
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      begin: Alignment.topCenter,
+                      end: Alignment.bottomCenter,
+                      colors: [
+                        Colors.transparent,
+                        StreamPalette.night0.withValues(alpha: 0.72),
+                        StreamPalette.night0.withValues(alpha: 0.95),
+                      ],
+                      stops: const [0.0, 0.55, 1.0],
+                    ),
                   ),
                 ),
               ),
             ),
-          ),
           // The edit pill sits low in the scene so the swing, tree and stream
           // stay visible between the name block and the button.
           Positioned(
@@ -473,21 +459,23 @@ class ProfileGardenStat extends StatelessWidget {
         scale: 0.95,
         haptic: false,
         child: Container(
-          padding: const EdgeInsets.symmetric(vertical: 9, horizontal: 6),
+          constraints: const BoxConstraints(minHeight: 74),
+          padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 6),
           decoration: BoxDecoration(
-            color: StreamPalette.night2.withValues(alpha: 0.62),
-            borderRadius: BorderRadius.circular(14),
+            color: StreamPalette.night0.withValues(alpha: 0.66),
+            borderRadius: BorderRadius.circular(15),
             border: Border.all(
               color: highlight
-                  ? DnkColors.gold.withValues(alpha: 0.45)
-                  : StreamPalette.paperEdge.withValues(alpha: 0.20),
+                  ? DnkColors.gold.withValues(alpha: 0.48)
+                  : DnkColors.gold.withValues(alpha: 0.18),
             ),
           ),
           child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
             children: [
               Icon(
                 icon,
-                size: 13,
+                size: 14,
                 color: highlight
                     ? DnkColors.goldBright
                     : StreamPalette.paperEdge,
@@ -504,12 +492,16 @@ class ProfileGardenStat extends StatelessWidget {
                   color: highlight ? DnkColors.goldBright : StreamPalette.paper,
                 ),
               ),
-              const SizedBox(height: 2),
-              Text(
-                label,
-                style: InkType.caption.copyWith(
-                  fontSize: 9.5,
-                  color: StreamPalette.paperEdge.withValues(alpha: 0.8),
+              const SizedBox(height: 3),
+              FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  style: InkType.caption.copyWith(
+                    fontSize: 9.5,
+                    color: StreamPalette.paperEdge.withValues(alpha: 0.85),
+                  ),
                 ),
               ),
             ],

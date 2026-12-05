@@ -67,7 +67,7 @@ class _RipplePainter extends CustomPainter {
         ..blendMode = BlendMode.plus
         ..style = PaintingStyle.stroke
         ..strokeWidth = 5.5 * (1 - lt) + 1.4
-        ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 3)
+        ..maskFilter = blurMask(3)
         ..color = withA(col, a);
       canvas.drawCircle(c, r, paint);
     }
@@ -157,7 +157,7 @@ class _PetalPainter extends CustomPainter {
         final cMain = k % 3 == 0 ? gold : (k.isEven ? pink : roseDeep);
         canvas.drawPath(
           petal,
-          Paint()
+          pooledPaint()
             ..blendMode = BlendMode.plus
             ..shader = ui.Gradient.radial(
               const Offset(0, -2),
@@ -187,7 +187,7 @@ class _PetalPainter extends CustomPainter {
             ..cubicTo(-rad * 0.9, -rad * 0.2, -rad * 0.75, -rad * 1.1, 0, -2);
           canvas.drawPath(
             rp,
-            Paint()
+            pooledPaint()
               ..blendMode = BlendMode.plus
               ..color = withA(layer == 0 ? roseDeep : const Color(0xFFFFEEF5), layer == 0 ? 0.82 : 0.95),
           );

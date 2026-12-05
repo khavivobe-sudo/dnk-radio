@@ -14,7 +14,7 @@ const _dur = {
   'gift_bicycle': 5000,
   'gift_fireworks': 7000,
   'gift_countryside_couple': 8000,
-  'gift_campfire_meteor_vip': 15000,
+  'gift_campfire_meteor_vip': 12000,
 };
 
 Future<ui.Image> _render(String id, double t, {int w = 270, int h = 480}) async {

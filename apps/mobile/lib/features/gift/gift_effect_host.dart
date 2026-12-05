@@ -10,14 +10,17 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import '../../core/app_services.dart' show Haptics;
 import '../../core/models/models.dart';
 import 'gift_audio_engine.dart';
 import 'gift_config.dart';
 import 'gift_coordinator.dart';
+import 'gift_density_governor.dart';
 import 'gift_effect_queue.dart';
 import 'gift_flying_trajectory.dart';
 import 'gift_target_registry.dart';
 import 'vfx/gift_vfx.dart';
+import 'vfx/vip_timeline.dart';
 
 class GiftEffectHost extends StatefulWidget {
   const GiftEffectHost({
@@ -63,6 +66,7 @@ class _GiftEffectHostState extends State<GiftEffectHost> with SingleTickerProvid
   void initState() {
     super.initState();
     _vfx.addStatusListener(_onVfxStatus);
+    _vfx.addListener(_hapticTick);
     _bind();
   }
 
@@ -104,9 +108,37 @@ class _GiftEffectHostState extends State<GiftEffectHost> with SingleTickerProvid
     if (identical(item, _playing)) return;
     setState(() => _playing = item);
     _vfx.duration = Duration(milliseconds: item.durationMs);
+    GiftDensityGovernor.instance.attach();
+    _beatIdx = 0;
+    _lastBeatSec = -1;
+    _revealed = false;
+    // Audio request first: native start latency is the larger of the two.
+    unawaited(_audio(item.giftId, item.durationMs));
     _vfx.forward(from: 0);
     widget.onEffectStart?.call(item);
-    unawaited(_audio(item.giftId, item.durationMs));
+  }
+
+  int _beatIdx = 0;
+  double _lastBeatSec = -1;
+  bool _revealed = false;
+
+  /// VIP gift: light taps on the audible heartbeat, a strong pulse at the map
+  /// reveal. Driven by the same controller as the visuals (one timeline).
+  void _hapticTick() {
+    final item = _playing;
+    if (item == null || item.giftId != kGiftMeteorVip) return;
+    final sec = _vfx.value * item.durationMs / 1000.0;
+    while (_beatIdx < kVipBeatSeconds.length && kVipBeatSeconds[_beatIdx] <= sec) {
+      final b = kVipBeatSeconds[_beatIdx++];
+      if (b - _lastBeatSec >= 0.3) {
+        _lastBeatSec = b;
+        Haptics.impact();
+      }
+    }
+    if (!_revealed && sec >= kVipRevealSec) {
+      _revealed = true;
+      Haptics.heavy();
+    }
   }
 
   void _onVfxStatus(AnimationStatus s) {
@@ -167,6 +199,7 @@ class _GiftEffectHostState extends State<GiftEffectHost> with SingleTickerProvid
     _flights.clear();
     _flightGeometry.clear();
     // Stop sounds; the engine itself is owned (and disposed) by the room.
+    GiftDensityGovernor.instance.detach();
     unawaited(widget.audio?.stopAll() ?? Future<void>.value());
     super.dispose();
   }

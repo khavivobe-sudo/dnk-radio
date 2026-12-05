@@ -1,3 +1,4 @@
+import '../gift_density_governor.dart';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
@@ -14,9 +15,10 @@ class BicycleScene extends VfxScene {
   static const _gold = Color(0xFFFFE6A8);
 
   Offset _pos(double t, Size s) {
+    final eased = lerp(t, smoothstep(0.0, 1.0, t), 0.25);
     return Offset(
-      lerp(s.width * 0.11, s.width * 0.89, t),
-      s.height * 0.48 + math.sin(t * math.pi * 3) * s.height * 0.022,
+      lerp(s.width * 0.11, s.width * 0.89, eased),
+      s.height * 0.48 + math.sin(eased * math.pi * 3) * s.height * 0.022,
     );
   }
 
@@ -61,7 +63,7 @@ class BicycleScene extends VfxScene {
       canvas.scale(sc, sc * (0.45 + 0.55 * math.sin(t * 16 + p).abs()));
       canvas.drawOval(
         Rect.fromCenter(center: Offset.zero, width: 7.5, height: 4.2),
-        Paint()
+        pooledPaint()
           ..blendMode = BlendMode.plus
           ..color = withA(p.isEven ? _pink : _gold, (1 - age) * 0.85),
       );
@@ -100,13 +102,13 @@ class BicycleScene extends VfxScene {
     final spin = t * math.pi * 2 * 9;
     final ca = spin * 0.5; // crank rotation
 
-    Paint stroke(double w, Color col, double a, {double blur = 0, BlendMode mode = BlendMode.plus}) => Paint()
+    Paint stroke(double w, Color col, double a, {double blur = 0, BlendMode mode = BlendMode.plus}) => pooledPaint()
       ..blendMode = mode
       ..style = PaintingStyle.stroke
       ..strokeCap = StrokeCap.round
       ..strokeJoin = StrokeJoin.round
       ..strokeWidth = w
-      ..maskFilter = blur > 0 ? MaskFilter.blur(BlurStyle.normal, blur) : null
+      ..maskFilter = blur > 0 ? blurMask(blur) : null
       ..color = withA(col, a);
 
     // Warm vintage headlight beam shining ahead
@@ -119,7 +121,7 @@ class BicycleScene extends VfxScene {
       ..close();
     c.drawPath(
       beam,
-      Paint()
+      pooledPaint()
         ..blendMode = BlendMode.plus
         ..shader = ui.Gradient.linear(
           lamp,
@@ -217,7 +219,7 @@ class BicycleScene extends VfxScene {
       ..close();
     c.drawPath(
       skirt,
-      Paint()
+      pooledPaint()
         ..shader = ui.Gradient.linear(
           shoulder,
           const Offset(-20, -15),
@@ -267,18 +269,18 @@ class BicycleScene extends VfxScene {
       ..moveTo(riderHead.dx - 2, riderHead.dy - 2)
       ..cubicTo(-14, riderHead.dy + 1, -24, riderHead.dy + 6 + w1 * 0.5, -33, riderHead.dy + 9 - w1 * 0.4);
     c.drawPath(hair, stroke(4.0, const Color(0xFF281838), 0.95, mode: BlendMode.srcOver));
-    c.drawCircle(riderHead, 5.2, Paint()..color = const Color(0xFFFFE8DF));
+    c.drawCircle(riderHead, 5.2, pooledPaint()..color = const Color(0xFFFFE8DF));
     // Cute woven sun-hat with pink ribbon
     c.drawOval(
       Rect.fromCenter(center: riderHead.translate(-1.2, -3.6), width: 15.5, height: 4.2),
-      Paint()..color = const Color(0xFFF6D9A8),
+      pooledPaint()..color = const Color(0xFFF6D9A8),
     );
     c.drawArc(
       Rect.fromCenter(center: riderHead.translate(-1.0, -3.8), width: 9.5, height: 6.5),
       math.pi,
       math.pi,
       true,
-      Paint()..color = const Color(0xFFFFEAC2),
+      pooledPaint()..color = const Color(0xFFFFEAC2),
     );
 
     // Wicker front basket overflowing with glowing roses
@@ -368,7 +370,7 @@ class FireworksScene extends VfxScene {
         canvas.drawCircle(
           target,
           (14 + 125 * st) * sc,
-          Paint()
+          pooledPaint()
             ..blendMode = BlendMode.plus
             ..style = PaintingStyle.stroke
             ..strokeWidth = (2.4 * (1 - st) + 0.4) * sc
@@ -379,7 +381,7 @@ class FireworksScene extends VfxScene {
     }
 
     // Floating golden brocade embers
-    for (var i = 0; i < 34; i++) {
+    for (var i = 0; i < GiftDensityGovernor.instance.scale(34); i++) {
       final st = hash(i + 700) * 0.72 + 0.08;
       final age = (t - st) / 0.28;
       if (age < 0 || age > 1) continue;

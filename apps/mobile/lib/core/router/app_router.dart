@@ -155,22 +155,42 @@ abstract final class AppRouter {
   static PageRoute<T> _build<T>(Widget page, RouteSettings settings) {
     return PageRouteBuilder<T>(
       settings: settings,
-      transitionDuration: const Duration(milliseconds: 300),
-      reverseTransitionDuration: const Duration(milliseconds: 220),
+      transitionDuration: const Duration(milliseconds: 440),
+      reverseTransitionDuration: const Duration(milliseconds: 360),
       pageBuilder: (_, _, _) => page,
       transitionsBuilder: (context, animation, secondaryAnimation, child) =>
           buildArchCurtainTransition(context, animation, secondaryAnimation, child),
     );
   }
 
-  /// A dark scrim route for the immersive live room (no slide, instant audio).
+  /// A silky fluid zoom-fade route for the immersive live room (0 ms audio start).
   static Route<dynamic> liveRoomRoute(LiveRoomArgs args) => PageRouteBuilder(
     settings: const RouteSettings(name: Routes.liveRoom),
-    transitionDuration: const Duration(milliseconds: 260),
+    transitionDuration: const Duration(milliseconds: 400),
+    reverseTransitionDuration: const Duration(milliseconds: 320),
     pageBuilder: (_, _, _) => LiveRoomPage(args: args),
-    transitionsBuilder: (_, animation, _, child) => FadeTransition(
-      opacity: animation,
-      child: ColoredBox(color: DnkColors.ink, child: child),
-    ),
+    transitionsBuilder: (context, animation, _, child) {
+      final reduced = MediaQuery.maybeOf(context)?.disableAnimations ?? false;
+      if (reduced) return ColoredBox(color: DnkColors.ink, child: child);
+      final eased = CurvedAnimation(
+        parent: animation,
+        curve: ArchCurtainPageTransitionsBuilder.harmonyCurve,
+        reverseCurve: ArchCurtainPageTransitionsBuilder.harmonyReverseCurve,
+      );
+      return AnimatedBuilder(
+        animation: eased,
+        child: ColoredBox(color: DnkColors.ink, child: child),
+        builder: (_, c) {
+          final p = eased.value;
+          return Opacity(
+            opacity: p.clamp(0.0, 1.0),
+            child: Transform.translate(
+              offset: Offset(0, (1.0 - p) * 24),
+              child: Transform.scale(scale: 0.955 + 0.045 * p, child: c),
+            ),
+          );
+        },
+      );
+    },
   );
 }

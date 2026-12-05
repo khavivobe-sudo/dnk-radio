@@ -13,11 +13,17 @@ import '../../core/models/models.dart';
 import 'gift_combo.dart';
 import 'gift_config.dart';
 import 'gift_effect_queue.dart';
+import 'vfx/vip_timeline.dart';
 
 class VipRibbonData {
-  const VipRibbonData({required this.eventId, required this.text});
+  const VipRibbonData({
+    required this.eventId,
+    required this.text,
+    this.durationMs = kVipDurationMs,
+  });
   final String eventId;
   final String text;
+  final int durationMs;
 }
 
 class GiftCoordinator {
@@ -98,6 +104,7 @@ class GiftCoordinator {
         eventId: e.eventId,
         text: '🌟 ${e.sender.displayName} vừa thắp sáng bầu trời bằng '
             'Vũ Điệu Sao Băng tặng cho ${e.receiver.displayName}!',
+        durationMs: gift.durationMs,
       );
     }
     _accepted.add(e);

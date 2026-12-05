@@ -205,8 +205,10 @@ class _PressableScaleState extends State<PressableScale> {
             },
       child: AnimatedScale(
         scale: _down && interactive ? widget.scale : 1,
-        duration: widget.duration,
-        curve: Curves.easeOutCubic,
+        duration: _down
+            ? widget.duration
+            : Duration(milliseconds: (widget.duration.inMilliseconds * 2.1).round().clamp(220, 340)),
+        curve: _down ? Curves.easeOutCubic : const Cubic(0.20, 0.90, 0.15, 1.0),
         child: widget.child,
       ),
     );

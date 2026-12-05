@@ -1,3 +1,4 @@
+import '../gift_density_governor.dart';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
@@ -73,7 +74,7 @@ class CountrysideScene extends VfxScene {
       final top = (_ridge(w * 0.5, w, l, t) - 0.04) * h;
       canvas.drawPath(
         path,
-        Paint()
+        pooledPaint()
           ..shader = ui.Gradient.linear(
             Offset(0, top),
             Offset(0, h * 0.92),
@@ -87,16 +88,16 @@ class CountrysideScene extends VfxScene {
       }
       canvas.drawPath(
         rim,
-        Paint()
+        pooledPaint()
           ..blendMode = BlendMode.plus
           ..style = PaintingStyle.stroke
           ..strokeWidth = 5 * sc
-          ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 4)
+          ..maskFilter = blurMask(4)
           ..color = withA(_sun, 0.30 - l * 0.06),
       );
       canvas.drawPath(
         rim,
-        Paint()
+        pooledPaint()
           ..blendMode = BlendMode.plus
           ..style = PaintingStyle.stroke
           ..strokeWidth = 1.1 * sc
@@ -145,7 +146,7 @@ class CountrysideScene extends VfxScene {
         ..close();
       canvas.drawPath(
         p,
-        Paint()
+        pooledPaint()
           ..blendMode = BlendMode.plus
           ..shader = ui.Gradient.linear(
             sun,
@@ -206,7 +207,7 @@ class CountrysideScene extends VfxScene {
       ..blendMode = BlendMode.plus
       ..style = PaintingStyle.stroke
       ..strokeCap = StrokeCap.round;
-    for (var i = 0; i < 68; i++) {
+    for (var i = 0; i < GiftDensityGovernor.instance.scale(68); i++) {
       final fx = w * (0.12 + 0.76 * hash(i + 410));
       final base = (meadowBaseY - 12 * sc + hash(i + 420) * 36 * sc).clamp(h * 0.56, h * 0.88);
       final hgt = (16 + 20 * hash(i + 430)) * sc;
@@ -227,7 +228,7 @@ class CountrysideScene extends VfxScene {
     }
 
     // 4. 135 Pulsing golden fireflies dancing across the meadow
-    for (var i = 0; i < 135; i++) {
+    for (var i = 0; i < GiftDensityGovernor.instance.scale(135); i++) {
       final fx = hash(i + 100), fy = hash(i + 200);
       final o = Offset(
         w * (0.12 + 0.76 * fx) + math.sin(t * 5.5 + i * 1.3) * 14 * sc,
@@ -239,7 +240,7 @@ class CountrysideScene extends VfxScene {
     }
 
     // 5. 30 Drifting glowing dandelion seeds
-    for (var i = 0; i < 30; i++) {
+    for (var i = 0; i < GiftDensityGovernor.instance.scale(30); i++) {
       final ph = (t * (0.68 + hash(i) * 0.5) + hash(i + 40)) % 1.0;
       final o = Offset(
         lerp(w * 0.12, w * 0.88, ph) + math.sin(ph * 12 + i) * 6 * sc,
@@ -273,7 +274,7 @@ class CountrysideScene extends VfxScene {
       ..style = PaintingStyle.stroke
       ..strokeCap = StrokeCap.round
       ..strokeWidth = 2.6 * s
-      ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 2)
+      ..maskFilter = blurMask(2)
       ..color = withA(_gold, 0.85);
     final fill = Paint()..color = body;
 

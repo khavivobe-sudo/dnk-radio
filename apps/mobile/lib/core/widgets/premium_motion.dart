@@ -11,14 +11,14 @@ import '../theme/app_colors.dart';
 /// transforms (opacity + offset + scale only, so the layer can be rasterised
 /// once), and no implicit animation that rebuilds a whole page.
 abstract final class DnkMotion {
-  static const Duration fast = Duration(milliseconds: 160);
-  static const Duration base = Duration(milliseconds: 260);
-  static const Duration slow = Duration(milliseconds: 460);
+  static const Duration fast = Duration(milliseconds: 200);
+  static const Duration base = Duration(milliseconds: 340);
+  static const Duration slow = Duration(milliseconds: 540);
   static const Duration ambient = Duration(milliseconds: 9000);
 
-  static const Curve enter = Cubic(0.22, 1, 0.36, 1);
-  static const Curve exit = Cubic(0.4, 0, 0.9, 0.4);
-  static const Curve spring = Cubic(0.34, 1.56, 0.64, 1);
+  static const Curve enter = Cubic(0.20, 0.90, 0.15, 1.0);
+  static const Curve exit = Cubic(0.32, 0.72, 0.0, 1.0);
+  static const Curve spring = Cubic(0.22, 1.18, 0.36, 1.0);
 }
 
 /// Fades and lifts a child into place once, with an optional stagger delay.

@@ -1,4 +1,4 @@
-/// VIPMeteorRibbon — golden sparkle ribbon sliding from the top for 15 s.
+/// VIPMeteorRibbon — golden sparkle ribbon sliding from the top for 12 s.
 library;
 
 import 'dart:math' as math;
@@ -7,8 +7,10 @@ import 'package:flutter/material.dart';
 
 import 'gift_config.dart';
 import 'gift_coordinator.dart';
+import 'vfx/vip_timeline.dart';
 
-const int kVipRibbonMs = 15000;
+/// Same length as the VIP effect so the banner leaves together with it.
+const int kVipRibbonMs = kVipDurationMs;
 
 class VIPMeteorRibbon extends StatefulWidget {
   const VIPMeteorRibbon({super.key, required this.coordinator, this.durationMs = kVipRibbonMs});
@@ -45,6 +47,7 @@ class _VIPMeteorRibbonState extends State<VIPMeteorRibbon> with SingleTickerProv
       return;
     }
     if (_data?.eventId == d.eventId && _c.isAnimating) return;
+    _c.duration = Duration(milliseconds: d.durationMs);
     setState(() => _data = d);
     _c.forward(from: 0);
   }
@@ -65,18 +68,19 @@ class _VIPMeteorRibbonState extends State<VIPMeteorRibbon> with SingleTickerProv
         child: AnimatedBuilder(
           animation: _c,
           builder: (_, _) {
-            final ms = _c.value * widget.durationMs;
+            final totalMs = _data?.durationMs ?? widget.durationMs;
+            final ms = _c.value * totalMs;
             final inT = (ms / 600).clamp(0.0, 1.0);
-            final outT = ((widget.durationMs - ms) / 600).clamp(0.0, 1.0);
+            final outT = ((totalMs - ms) / 600).clamp(0.0, 1.0);
             final slide = Curves.easeOutBack.transform(math.min(inT, 1)) * Curves.easeIn.transform(outT);
             return FractionalTranslation(
               translation: Offset(0, -1.2 * (1 - slide)),
               child: Opacity(
                 opacity: math.min(inT, outT).clamp(0.0, 1.0),
                 child: CustomPaint(
-                  foregroundPainter: _SparklePainter(_c.value * widget.durationMs / 1000),
+                  foregroundPainter: _SparklePainter(_c.value * totalMs / 1000),
                   child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 9),
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
                     decoration: BoxDecoration(
                       borderRadius: BorderRadius.circular(14),
                       gradient: const LinearGradient(
@@ -90,12 +94,11 @@ class _VIPMeteorRibbonState extends State<VIPMeteorRibbon> with SingleTickerProv
                     child: Text(
                       d.text,
                       textAlign: TextAlign.center,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
+                      maxLines: 3,
                       style: const TextStyle(
                         color: Color(0xFFFFE9A8),
                         fontWeight: FontWeight.w800,
-                        fontSize: 13,
+                        fontSize: 12.5,
                         height: 1.25,
                       ),
                     ),

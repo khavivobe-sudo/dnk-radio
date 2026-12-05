@@ -45,6 +45,7 @@ Color mix(Color a, Color b, double t) => Color.lerp(a, b, t)!;
 Color withA(Color c, double a) => c.withValues(alpha: a.clamp(0.0, 1.0));
 
 final Paint _p = Paint();
+final Paint _sp = Paint();
 
 /// Soft additive glow dot built from stacked circles (no shader/blur alloc).
 void glowDot(Canvas c, Offset o, double r, Color col, double a) {
@@ -65,7 +66,7 @@ void glowDot(Canvas c, Offset o, double r, Color col, double a) {
 /// Additive streak with gradient tail (tail -> head).
 void streak(Canvas c, Offset tail, Offset head, double w, Color col, double a) {
   if (a <= 0.003) return;
-  final paint = Paint()
+  final paint = _sp
     ..blendMode = BlendMode.plus
     ..strokeCap = StrokeCap.round
     ..strokeWidth = w
@@ -83,9 +84,10 @@ void streak(Canvas c, Offset tail, Offset head, double w, Color col, double a) {
 
 void star4(Canvas c, Offset o, double r, Color col, double a) {
   if (a <= 0.003) return;
-  final paint = Paint()
+  final paint = _sp
     ..blendMode = BlendMode.plus
     ..strokeCap = StrokeCap.round
+    ..shader = null
     ..strokeWidth = math.max(0.6, r * 0.14)
     ..color = withA(col, a);
   c.drawLine(o.translate(-r, 0), o.translate(r, 0), paint);
@@ -120,6 +122,36 @@ void softGlow(Canvas c, Offset o, double rx, double ry, Color col, double a,
   c.restore();
 }
 
+// ---- allocation-free Paint / MaskFilter pools (visuals identical to `Paint()`) ----
+final List<Paint> _ring = List<Paint>.generate(16, (_) => Paint());
+int _ringAt = 0;
+
+/// A reset, default-state [Paint] from a 16-slot ring. Use it exactly like
+/// `Paint()` for a paint that is consumed immediately by a draw call.
+Paint pooledPaint() {
+  final p = _ring[_ringAt];
+  _ringAt = (_ringAt + 1) & 15;
+  return p
+    ..color = const Color(0xFF000000)
+    ..blendMode = BlendMode.srcOver
+    ..style = PaintingStyle.fill
+    ..strokeWidth = 0
+    ..strokeCap = StrokeCap.butt
+    ..strokeJoin = StrokeJoin.miter
+    ..strokeMiterLimit = 4
+    ..shader = null
+    ..maskFilter = null
+    ..colorFilter = null
+    ..imageFilter = null
+    ..filterQuality = FilterQuality.none
+    ..invertColors = false;
+}
+
+final Map<int, MaskFilter> _blurs = <int, MaskFilter>{};
+
+/// Cached `MaskFilter.blur(BlurStyle.normal, sigma)` (sigma quantised to 0.01).
+MaskFilter blurMask(double sigma) =>
+    _blurs.putIfAbsent((sigma * 100).round(), () => MaskFilter.blur(BlurStyle.normal, sigma));
 /// Paints [scene] then applies envelope fade and elliptical vignette.
 abstract class VfxScene {
   void paint(Canvas canvas, Size size, double t);
@@ -139,6 +171,18 @@ class VfxPainter extends CustomPainter {
   final VfxScene scene;
   final Animation<double> progress;
   final int durationMs;
+  final Paint _layer = Paint();
+  late final Paint _mask = _makeMask();
+
+  Paint _makeMask() => Paint()
+    ..blendMode = BlendMode.dstOut
+    ..shader = ui.Gradient.radial(Offset.zero, scene.vignetteRadius, const [
+      Color(0x00000000),
+      Color(0x00000000),
+      Color(0x59000000),
+      Color(0xBF000000),
+      Color(0xFF000000),
+    ], const [0, 0.65, 0.8, 0.92, 1]);
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -147,28 +191,13 @@ class VfxPainter extends CustomPainter {
     final env = vfxEnvelope(t, durationMs);
     if (env <= 0.001) return;
     final rect = Offset.zero & size;
-    canvas.saveLayer(rect, Paint()..color = withA(const Color(0xFFFFFFFF), env));
+    canvas.saveLayer(rect, _layer..color = withA(const Color(0xFFFFFFFF), env));
     scene.paint(canvas, size, t);
     // vignette: erase towards edges
     canvas.save();
     canvas.translate(size.width / 2, size.height / 2);
     canvas.scale(size.width / 2, size.height / 2);
-    final k = scene.vignetteRadius;
-    final mask = Paint()
-      ..blendMode = BlendMode.dstOut
-      ..shader = ui.Gradient.radial(Offset.zero, k, [
-        const Color(0x00000000),
-        const Color(0x00000000),
-        const Color(0x59000000),
-        const Color(0xBF000000),
-        const Color(0xFF000000),
-      ], [
-        0,
-        0.65,
-        0.8,
-        0.92,
-        1
-      ]);
+    final mask = _mask;
     canvas.drawRect(const Rect.fromLTRB(-1.2, -1.2, 1.2, 1.2), mask);
     canvas.restore();
     canvas.restore();

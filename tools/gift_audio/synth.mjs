@@ -1,10 +1,10 @@
-﻿// DNK Radio gift audio synthesiser. Usage: node tools/gift_audio/synth.mjs
+// DNK Radio gift audio synthesiser. Usage: node tools/gift_audio/synth.mjs
 // Pure Node, writes 16-bit stereo 32 kHz WAV files to apps/mobile/assets/gifts/audio/
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const SR = 32000;
+const SR = Number(process.env.SR) || 32000;
 const TAU = Math.PI * 2;
 const OUT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../apps/mobile/assets/gifts/audio');
 const PEAK = Math.pow(10, -3 / 20);
@@ -263,81 +263,236 @@ function countryside() {
   writeWav('gift_countryside_couple', c);
 }
 
-// ---------- 5. campfire + meteor VIP (15 s) ----------
+// ---------- 5. campfire + meteor VIP (12 s, 4-Act "Việt Nam" flagship) ----------
+// Timeline is shared verbatim with apps/mobile/lib/features/gift/vfx/vip_timeline.dart:
+// Act I (0.0–2.8 s), Act II (2.8–6.2 s), Act III (6.2–8.8 s), Act IV (8.8–12.0 s);
+// accelerating heartbeat 0.6–8.2 s (0.88 s -> 0.30 s), settled 1.15 Hz 8.8–11.8 s.
+function flute(freq, dur, r) { // sáo trúc: breathy bamboo flute + grace pitch scoop + vibrato
+  const n = Math.round(dur * SR), o = new Float32Array(n), nz = noise(n, r), bp = biquad('bp', Math.min(freq * 2, 7000), 3.2);
+  let ph = 0;
+  for (let i = 0; i < n; i++) {
+    const t = i / SR;
+    const scoop = 1 - 0.014 * Math.exp(-t / 0.032);
+    const vib = 1 + 0.0065 * Math.sin(TAU * 5.3 * t) * Math.min(1, t / 0.32);
+    ph += TAU * freq * scoop * vib / SR;
+    const e = Math.min(1, t / 0.075) * Math.min(1, (dur - t) / 0.22);
+    o[i] = (Math.sin(ph) + 0.20 * Math.sin(2 * ph) + 0.065 * Math.sin(3 * ph) + 0.075 * bp(nz[i])) * e;
+  }
+  return o;
+}
+function danTranh(freq, dur, r) { // Đàn Tranh: Vietnamese plucked silk zither
+  const body = karplus(freq, dur, 0.72, r);
+  const shimmer = partials(freq, Math.min(dur, 0.9), [[1, 0.35, 0.8], [2, 0.24, 0.45], [3, 0.14, 0.28], [4, 0.07, 0.18]], 0.55, 0.0018);
+  for (let i = 0; i < shimmer.length && i < body.length; i++) body[i] = body[i] * 0.78 + shimmer[i] * 0.42;
+  return body;
+}
+function kalimba(freq) { return partials(freq, 1.15, [[1, 1, 1], [2, 0.14, 0.38], [6.27, 0.10, 0.12]], 0.95, 0.002); }
+function thump() { // soft warm heartbeat body
+  const n = Math.round(0.28 * SR), o = new Float32Array(n); let ph = 0;
+  for (let i = 0; i < n; i++) { const t = i / SR, f = 46 + 44 * Math.exp(-t * 26); ph += TAU * f / SR; o[i] = Math.sin(ph) * Math.exp(-t * 13.5) * Math.min(1, t / 0.004); }
+  return o;
+}
+function trongHoi(fBase, r) { // Trống Hội: festive Vietnamese drum hit + woody attack
+  const n = Math.round(0.32 * SR), o = new Float32Array(n), nz = noise(n, r), bp = biquad('bp', 1450, 2.2);
+  let ph = 0;
+  for (let i = 0; i < n; i++) {
+    const t = i / SR;
+    const f = fBase * (0.62 + 0.75 * Math.exp(-t * 24));
+    ph += TAU * f / SR;
+    const skin = (Math.sin(ph) + 0.28 * Math.sin(ph * 1.59)) * Math.exp(-t * 11.5);
+    const snap = bp(nz[i]) * Math.exp(-t * 48) * 0.55;
+    o[i] = (skin + snap) * Math.min(1, t / 0.0025);
+  }
+  return o;
+}
+function trongDongGong(r) { // Trống Đồng Đông Sơn: deep resonant bronze gong reveal bloom
+  const dur = 3.1, n = Math.round(dur * SR), o = new Float32Array(n);
+  // Fundamental G2 (98 Hz) + C3 (130.81 Hz) warm bronze shell + inharmonic bronze sheen
+  const modes = [
+    [98.0, 0.72, 2.7], [130.81, 0.85, 2.9], [196.0, 0.42, 2.4],
+    [261.63, 0.34, 2.2], [358.4, 0.22, 1.85], [452.0, 0.16, 1.55],
+    [643.5, 0.10, 1.25], [812.0, 0.06, 0.95],
+  ];
+  for (const [f0, amp, dec] of modes) {
+    let ph = r() * TAU;
+    const k = 4.6 / dec;
+    for (let i = 0; i < n; i++) {
+      const t = i / SR;
+      const bend = 1 + 0.012 * Math.exp(-t * 9);
+      const swell = Math.min(1, t / 0.018) * (0.85 + 0.15 * Math.sin(TAU * 1.8 * t));
+      ph += TAU * f0 * bend / SR;
+      o[i] += Math.sin(ph) * amp * Math.exp(-k * t) * swell;
+    }
+  }
+  // Soft velvet mallet bloom
+  const nz = noise(Math.round(0.35 * SR), r), lp = biquad('lp', 650, 0.7);
+  for (let i = 0; i < nz.length; i++) {
+    const t = i / SR;
+    o[i] += lp(nz[i]) * Math.exp(-t * 14) * Math.min(1, t / 0.008) * 0.45;
+  }
+  return o;
+}
 function campfire() {
-  const D = 15, r = rng(55), c = mk(D), n = Math.round(D * SR);
-  // phase 1: crackling fire 0-6 (fades under phase 2 to quiet embers)
-  const rumble = noise(n, r), rl = biquad('lp', 160, 0.7);
-  for (let i = 0; i < n; i++) { const t = i / SR; const v = rl(rumble[i]) * 1.6 * (t < 6 ? 1 : Math.max(0.25, 1 - (t - 6) / 4)); c[0][i] += v * 0.6; c[1][i] += v * 0.6; }
-  for (let k = 0; k < 150; k++) {
-    const t0 = r() * 8.5, big = r() > 0.85, len = Math.round((big ? 0.012 : 0.004 + r() * 0.006) * SR);
-    const g = new Float32Array(len), bp = biquad('bp', 1200 + r() * 3000, 1.5);
+  const D = 12, r = rng(55), c = mk(D);
+  const SCALE = [60, 62, 64, 67, 69, 72, 74, 76, 79, 81, 84, 86, 88]; // C major pentatonic
+  const LAUNCH = 6.2, REVEAL = 8.8;
+
+  // Accelerating heartbeat beats: EXACT same formula as vip_timeline.dart (0.6 s -> 8.2 s)
+  const beats = [];
+  {
+    let t = 0.6;
+    while (t <= 8.2 + 1e-9) {
+      beats.push(t);
+      const p = Math.max(0, Math.min(1, (t - 0.6) / (8.2 - 0.6)));
+      const interval = Math.max(0.30, Math.min(0.88, 0.88 - 0.58 * Math.pow(p, 0.85)));
+      t += interval;
+    }
+  }
+
+  // ── Pads across all 4 Acts: Am9 -> Fmaj7 -> C -> G -> Fmaj7 -> Gsus4 -> Cadd9 (Act IV resolve)
+  const chords = [
+    [0.0, [45, 57, 60, 64, 67], 0.22],
+    [1.8, [41, 53, 57, 60, 64], 0.26],
+    [3.3, [48, 55, 60, 64, 67], 0.30],
+    [4.9, [43, 55, 59, 62, 67], 0.33],
+    [6.2, [41, 53, 57, 60, 67], 0.36],
+    [7.4, [43, 55, 60, 62, 67], 0.40],
+    [REVEAL, [48, 55, 60, 64, 67, 74, 79], 0.58], // Lush Cadd9 orchestral resolve!
+  ];
+  chords.forEach(([t0, ch, g], b) => {
+    const isFinale = b === chords.length - 1;
+    const end = isFinale ? D : chords[b + 1][0] + 0.55;
+    const dur = Math.max(0.8, end - t0);
+    ch.forEach((m, i) => {
+      const pan = -0.68 + (i / Math.max(1, ch.length - 1)) * 1.36;
+      addAt(c, t0, pad(mtof(m), dur, isFinale ? 0.22 : 0.75, isFinale ? 1.15 : 0.85, 0.42, r), g, pan);
+    });
+  });
+
+  // ── Act I & II: soft warm campfire crackle embers (0.5–6.2 s)
+  for (let k = 0; k < 48; k++) {
+    const t0 = 0.4 + r() * 5.8, len = Math.round((0.004 + r() * 0.005) * SR), g = new Float32Array(len), bp = biquad('bp', 1500 + r() * 3000, 1.5);
     for (let i = 0; i < len; i++) g[i] = bp(r() * 2 - 1) * Math.exp(-i / len * 5);
-    addAt(c, t0, g, (big ? 0.9 : 0.35) * (t0 < 6 ? 1 : 0.4), r() * 1.6 - 0.8);
+    addAt(c, t0, g, 0.16, r() * 1.6 - 0.8);
   }
-  // strummed acoustic guitar (Am F C G), 0.4-6.4
-  const chords = [[45, 52, 57, 60, 64], [41, 48, 53, 57, 60], [48, 55, 60, 64, 67], [43, 50, 55, 59, 62]];
-  for (let b = 0; b < 4; b++) {
-    const t0 = 0.5 + b * 1.6;
-    chords[b].forEach((m, i) => addAt(c, t0 + i * 0.022, karplus(mtof(m), 1.9, 0.5, r), 0.45, -0.3 + i * 0.12));
-    chords[b].forEach((m, i) => addAt(c, t0 + 0.8 + (4 - i) * 0.02, karplus(mtof(m + 12 * (i === 0 ? 0 : 0)), 1.2, 0.5, r), 0.25, 0.2 - i * 0.1));
+
+  // ── Accelerating heartbeat (lub-dub) across 0.6–8.2 s
+  beats.forEach((b, k) => {
+    const prog = k / Math.max(1, beats.length - 1);
+    const g = 0.24 + 0.34 * prog;
+    addAt(c, b, thump(), g, 0);
+    addAt(c, b + Math.max(0.11, 0.17 - 0.05 * prog), thump(), g * 0.55, 0);
+  });
+
+  // ── Act IV settled warm heartbeat tail at 1.15 Hz (8.8–11.8 s, matches vipHeartbeat)
+  for (let t = REVEAL; t < 11.75; t += 1 / 1.15) {
+    const tailFade = t > 11.1 ? 0.55 : 1.0;
+    addAt(c, t, thump(), 0.34 * tailFade, 0);
+    addAt(c, t + 0.19, thump(), 0.20 * tailFade, 0);
   }
-  // soft rhythmic handclaps on beats 2 & 4 (75 BPM-ish 0.8 s) 0.8-6
-  for (let t = 0.9; t < 6.2; t += 0.8) {
-    for (let j = 0; j < 3; j++) {
-      const len = Math.round(0.012 * SR), g = new Float32Array(len), bp = biquad('bp', 1500 + j * 500, 1.2);
-      for (let i = 0; i < len; i++) g[i] = bp(r() * 2 - 1) * Math.exp(-i / len * 4);
-      const tail = new Float32Array(Math.round(0.05 * SR)); const bt = biquad('bp', 1100, 1);
-      for (let i = 0; i < tail.length; i++) tail[i] = bt(r() * 2 - 1) * Math.exp(-i / SR * 55) * 0.3;
-      addAt(c, t + j * 0.011, g, 0.18, (j - 1) * 0.4); addAt(c, t + j * 0.011 + 0.01, tail, 0.1, (j - 1) * 0.4);
+
+  // ── Act I & II: Đàn Tranh + Kalimba pentatonic arpeggios (0.4–6.5 s)
+  const motif = [4, 5, 7, 8, 7, 5, 4, 2, 4, 5, 7, 9];
+  {
+    let t = 0.42, k = 0;
+    while (t < LAUNCH + 0.35) {
+      const step = t < 2.8 ? 0.38 : (t < 4.8 ? 0.28 : 0.21);
+      const deg = motif[k % motif.length] + (t > 4.2 && k % 4 === 3 ? 2 : 0);
+      const f = mtof(SCALE[Math.min(SCALE.length - 1, deg)]);
+      const pan = -0.45 + 0.90 * ((k % 5) / 4);
+      if (k % 2 === 0) {
+        addAt(c, t, danTranh(f, 1.5, r), 0.24 + 0.12 * Math.min(1, t / 5.0), pan);
+      } else {
+        addAt(c, t, kalimba(f), 0.26 + 0.14 * Math.min(1, t / 5.0), -pan * 0.8);
+      }
+      t += step; k++;
     }
   }
-  // hummed vowel-ish pad: formant-filtered saws, 1-7 s (fades out as strings enter)
-  [[45, 0], [52, 0.3], [57, 0.6]].forEach(([m, d]) => {
-    const p = pad(mtof(m + 12), 6.5, 1.8, 2.2, 0.8, r); const f1 = biquad('bp', 500, 4), f2 = biquad('bp', 1000, 5);
-    const hum = p.map((v) => (f1(v) * 2 + f2(v) * 1.2 + v * 0.3)); addAt(c, 0.7 + d, hum, 0.5, d - 0.3);
-  });
-  // phase 2 (6-15): strings swell
-  const prog = [[57, 60, 64, 69], [53, 57, 60, 65], [48, 55, 60, 64], [55, 59, 62, 67], [57, 60, 64, 72]];
-  prog.forEach((ch, b) => {
-    const t0 = 5.8 + b * 1.9, dur = b === 4 ? 15 - t0 : 3.2;
-    const gain = 0.18 + 0.38 * Math.min(1, (t0 - 5.8) / 6);
-    ch.forEach((m, i) => { addAt(c, t0, pad(mtof(m), dur, 1.2, 1.2, 0.55, r), gain, -0.7 + i * 0.45); if (i < 2) addAt(c, t0, pad(mtof(m - 12), dur, 1.4, 1.2, 0.4, r), gain * 0.8, 0); });
-  });
-  // piano arpeggios (struck: partials + hammer), swelling
-  let k = 0;
-  for (let t = 6.2; t < 13.6; t += 0.2, k++) {
-    const ch = prog[Math.min(4, Math.floor((t - 5.8) / 1.9))], seq = [0, 1, 2, 3, 2, 1][k % 6];
-    const m = ch[seq] + 12 + (t > 10 ? 12 * (k % 6 === 3 ? 1 : 0) : 0), vel = 0.3 + 0.7 * Math.min(1, (t - 6.2) / 6);
-    const p = partials(mtof(m), 1.6, [[1, 1, 1], [2, 0.45, 0.7], [3, 0.25, 0.5], [4, 0.12, 0.35], [5, 0.06, 0.3]], 0.9, 0.002, 0.0006);
-    addAt(c, t, p, 0.42 * vel, -0.4 + (seq / 3) * 0.8);
+
+  // ── Act I–III: Expressive Vietnamese pentatonic Sáo Trúc melody phrases
+  const fluteNotes = [
+    // Act I (0.0–2.8 s): gentle moonlit opening
+    [0.85, 69, 0.95, 0.26], [1.90, 72, 0.65, 0.28], [2.55, 74, 0.95, 0.30],
+    // Act II (2.8–6.2 s): soaring bonfire & meteor phrases
+    [3.55, 76, 0.65, 0.34], [4.20, 79, 0.85, 0.36], [5.05, 76, 0.50, 0.34], [5.55, 74, 0.65, 0.35],
+    // Act III (6.2–8.8 s): rising lantern ascension
+    [6.30, 76, 0.55, 0.36], [6.90, 79, 0.60, 0.38], [7.55, 81, 0.62, 0.40], [8.18, 84, 0.52, 0.42],
+  ];
+  fluteNotes.forEach(([t0, m, d, g], i) =>
+    addAt(c, t0, flute(mtof(m), d + 0.12, r), g, 0.22 + 0.14 * ((i % 3) - 1)),
+  );
+  // Act IV (8.8–12.0 s): Triumphant held high Sáo Trúc resolve note (C6 + gentle D6 ornament)
+  addAt(c, REVEAL + 0.06, flute(mtof(84), 2.35, r), 0.44, 0.08);
+  addAt(c, REVEAL + 1.55, flute(mtof(86), 0.52, r), 0.22, -0.15);
+  addAt(c, REVEAL + 2.02, flute(mtof(84), 0.95, r), 0.26, 0.12);
+
+  // ── Act II (2.8–6.2 s): Airy meteor shimmer whooshes + crystal star glints
+  [[2.85, 0.65, -0.55], [3.55, 0.80, 0.45], [4.25, 0.92, -0.40], [4.95, 1.05, 0.50], [5.55, 1.15, -0.30], [6.02, 1.10, 0.35]]
+    .forEach(([t0, g, pan]) => {
+      const len = Math.round(0.85 * SR), L = new Float32Array(len), nl = noise(len, r);
+      let bl = biquad('bp', 6200, 2.6), last = 0;
+      for (let i = 0; i < len; i++) {
+        if (i - last > 64) { bl = biquad('bp', 6400 * Math.pow(0.14, i / len), 2.6); last = i; }
+        const e = Math.sin(Math.PI * Math.pow(i / len, 0.62)) ** 2;
+        L[i] = bl(nl[i]) * e;
+      }
+      addAt(c, t0, L, 0.26 * g, pan);
+      addAt(c, t0 + 0.18, partials(mtof(91 + Math.floor(r() * 5)), 0.7, GLASS, 0.45), 0.09 * g, pan * 0.8);
+    });
+
+  // ── Act III (6.2–8.8 s): Driving Trống Hội + bamboo clack + ascending golden bell roll
+  {
+    let tt = LAUNCH, kk = 0;
+    while (tt < REVEAL - 0.08) {
+      const p = (tt - LAUNCH) / (REVEAL - LAUNCH);
+      const note = SCALE[Math.min(SCALE.length - 1, 3 + Math.floor(p * 9))];
+      const bellMidi = note + 12 > 98 ? note : note + 12;
+      addAt(c, tt, partials(mtof(bellMidi), 0.95, BELL, 0.82), 0.14 + 0.24 * p, -0.55 + (kk % 5) * 0.27);
+      // Trống Hội drum hits accelerating cleanly
+      addAt(c, tt, trongHoi(118 + 26 * (kk % 2), r), 0.22 + 0.26 * p, (kk % 2) ? 0.22 : -0.22);
+      // Crisp bamboo-clack (phách tre) accent
+      const len = Math.round(0.012 * SR), clack = new Float32Array(len), bp = biquad('bp', 1850 + 850 * (kk % 3), 3.2);
+      for (let i = 0; i < len; i++) clack[i] = bp(r() * 2 - 1) * Math.exp(-i / len * 6);
+      addAt(c, tt, clack, 0.42 + 0.42 * p, (kk % 2) ? 0.42 : -0.42);
+      tt += Math.max(0.055, 0.24 - 0.185 * p * p);
+      kk++;
+    }
   }
-  // harp glissandos (rapid up-runs on A minor pentatonic)
-  [[7.6, 0], [10.2, 5], [12.3, 7]].forEach(([t0, off]) => {
-    const sc = [57, 60, 62, 64, 67, 69, 72, 74, 76, 79, 81, 84];
-    for (let i = 0; i < sc.length; i++) addAt(c, t0 + i * 0.045, karplus(mtof(sc[i] + 0 * off), 1.8, 0.6, r), 0.3, -0.6 + 1.2 * i / sc.length);
-  });
-  // shooting-star whooshes: widened bandpassed noise sweeps high -> low
-  [[8.2, 1], [10.8, 1.3], [12.6, 1.6]].forEach(([t0, g]) => {
-    const len = Math.round(1.1 * SR), L = new Float32Array(len), R = new Float32Array(len), nl = noise(len, r), nr = noise(len, r);
-    let fl = 6000, bl = biquad('bp', fl, 3), lastUpd = 0, fr = biquad('bp', fl, 3);
+
+  // ── Act III (6.1–8.76 s): Rising harmonic shimmer riser building real dopamine
+  {
+    const a = 6.1, len = Math.round((REVEAL - 0.04 - a) * SR), o = new Float32Array(len), nz = noise(len, r);
+    let bq = biquad('bp', 2400, 4.2), lu = 0, ph1 = 0, ph2 = 0;
     for (let i = 0; i < len; i++) {
-      if (i - lastUpd > 64) { const t = i / len, f = 6500 * Math.pow(0.12, t); bl = biquad('bp', f, 2.5); fr = biquad('bp', f * 1.06, 2.5); lastUpd = i; }
-      const e = Math.sin(Math.PI * Math.pow(i / len, 0.6)) ** 2;
-      L[i] = bl(nl[i]) * e; R[i] = fr(nr[i]) * e;
+      const p = i / len;
+      if (i - lu > 64) { bq = biquad('bp', 2400 + 5800 * p, 4.2); lu = i; }
+      ph1 += TAU * (480 + 2300 * p * p) / SR;
+      ph2 += TAU * (720 + 3450 * p * p) / SR;
+      const tailDip = i > len - 1200 ? (len - i) / 1200 : 1;
+      o[i] = (bq(nz[i]) * 1.55 + 0.08 * Math.sin(ph1) + 0.04 * Math.sin(ph2)) * p * p * tailDip;
     }
-    // sparkly head glide
-    let ph = 0; for (let i = 0; i < len; i++) { const t = i / len, f = 4800 * Math.pow(0.2, t); ph += TAU * f / SR; const v = Math.sin(ph) * 0.1 * Math.sin(Math.PI * t) ** 2; L[i] += v; R[i] += v; }
-    const s0 = Math.round(t0 * SR);
-    const flip = t0 > 10 ? -1 : 1;
-    for (let i = 0; i < len; i++) { const p = i / len; const pl = flip > 0 ? 1 - p : p, pr = 1 - pl; c[0][s0 + i] += L[i] * g * 0.55 * (0.4 + pl); c[1][s0 + i] += R[i] * g * 0.55 * (0.4 + pr); }
+    addAt(c, a, o, 0.52, 0);
+  }
+
+  // ── Act IV (8.80 s): Deep Resonant Trống Đồng / Bronze Gong Reveal Bloom + Wind-Chime Cascade
+  addAt(c, REVEAL, trongDongGong(r), 0.72, -0.06);
+  addAt(c, REVEAL + 0.015, trongDongGong(r), 0.64, 0.08);
+
+  // Shimmering resolved Cadd9 bell & Đàn Tranh reveal arpeggio
+  [72, 74, 76, 79, 84, 86, 88].forEach((m, i) => {
+    addAt(c, REVEAL + i * 0.045, partials(mtof(m), 2.5, BELL, 2.0), 0.21, -0.66 + i * 0.22);
+    addAt(c, REVEAL + 0.02 + i * 0.04, danTranh(mtof(m), 2.0, r), 0.16, 0.60 - i * 0.20);
   });
-  // final shimmering bell chord
-  [81, 84, 88, 93].forEach((m, i) => addAt(c, 12.9 + i * 0.06, partials(mtof(m), 2.0, BELL, 1.6), 0.18, -0.5 + i * 0.33));
-  master(c, D, { rev: [2.2, 0.5] });
+
+  // Cascading wind-chime golden sparkles drifting across Act IV (8.95–11.35 s)
+  for (let q = 0; q < 38; q++) {
+    const tt = REVEAL + 0.15 + q * 0.058 + r() * 0.03;
+    if (tt > 11.45) break;
+    const m = SCALE[5 + Math.floor(r() * 8)] + 12 * (r() > 0.55 ? 1 : 0);
+    addAt(c, tt, partials(mtof(Math.min(m, 100)), 1.1, BELL, 0.75), 0.11 * Math.exp(-q / 26), r() * 1.8 - 0.9);
+  }
+
+  master(c, D, { rev: [2.8, 0.52] });
   writeWav('gift_campfire_meteor_vip', c);
 }
-
-flower(); bicycle(); fireworks(); countryside(); campfire();
-
-
+if (process.argv[2] === 'vip') campfire(); else { flower(); bicycle(); fireworks(); countryside(); campfire(); }

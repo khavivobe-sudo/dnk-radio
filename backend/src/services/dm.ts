@@ -435,7 +435,7 @@ async function assertParticipant(
 async function unreadCount(db: Db, conversationId: string, participant: ParticipantRow): Promise<number> {
   const row = await db.one<{ c: number }>(
     `SELECT COUNT(*) AS c FROM dm_messages
-     WHERE conversation_id = ? AND sender_id <> ?
+     WHERE conversation_id = ? AND sender_id <> ? AND deleted_at IS NULL
        AND created_at > COALESCE((SELECT created_at FROM dm_messages WHERE id = ?), 0)`,
     [conversationId, participant.user_id, participant.last_read_message_id],
   );

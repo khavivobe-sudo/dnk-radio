@@ -70,6 +70,16 @@ class DmInboxState extends ChangeNotifier {
     _subs.add(socket.onMap('dm:new').listen(_onNewMessage));
     _subs.add(socket.onMap('dm:typing').listen(_onTyping));
     _subs.add(socket.onMap('conversation:update').listen(_onConversationUpdate));
+    _subs.add(socket.onMap('dm:update').listen(_onMessageUpdated));
+  }
+
+  /// A message was edited / unsent. When it is unsent, the inbox preview and the
+  /// unread badge must not keep counting it, so re-read the (cheap) server truth.
+  void _onMessageUpdated(Map<String, dynamic> payload) {
+    if (_disposed) return;
+    final message = DmMessage.tryParse(payload['message']);
+    if (message == null || !message.isDeleted) return;
+    unawaited(refresh(silent: true));
   }
 
   void _onConversationUpdate(Map<String, dynamic> payload) {

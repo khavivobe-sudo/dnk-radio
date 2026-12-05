@@ -1408,14 +1408,13 @@ class LobbyFilterBarDelegate extends SliverPersistentHeaderDelegate {
                           fontWeight: FontWeight.w700,
                           color: DnkColors.textPrimary)),
                   const SizedBox(width: 8),
-                  Flexible(
+                  Expanded(
                     child: Text(
-                        liveCount == 0 ? 'chưa có phòng' : '$liveCount phòng${onlineCount > 0 ? ' · $onlineCount trong sân' : ''}',
+                        liveCount == 0 ? 'chưa có phòng' : '$liveCount phòng${onlineCount > 0 ? ' · $onlineCount online' : ''}',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: const TextStyle(fontFamily: 'BeVietnamPro', fontSize: 11, color: DnkColors.textTertiary)),
                   ),
-                  const Spacer(),
                   if (onRefresh != null)
                     IconButton(
                       onPressed: onRefresh,

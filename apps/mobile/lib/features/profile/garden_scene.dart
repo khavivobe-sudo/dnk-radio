@@ -23,6 +23,7 @@ class GardenScene extends StatefulWidget {
     required this.streak,
     this.height = 300,
     this.living = true,
+    this.fullScreen = false,
     this.fixedSeconds,
   });
 
@@ -33,8 +34,12 @@ class GardenScene extends StatefulWidget {
   final double height;
 
   /// Paint the living night scene (tree, swing, stream, shooting stars).
-  /// alse keeps the original quiet garden backdrop.
+  /// `false` keeps the original quiet garden backdrop.
   final bool living;
+
+  /// When `true`, expands to fill the entire viewport as a fixed full-screen
+  /// ambient backdrop (used behind the scrolling Profile page).
+  final bool fullScreen;
 
   /// Freezes the scene at this second (tests / golden review only).
   final double? fixedSeconds;
@@ -79,25 +84,37 @@ class _GardenSceneState extends State<GardenScene>
 
   @override
   Widget build(BuildContext context) {
+    final painted = RepaintBoundary(
+      child: CustomPaint(
+        painter: widget.living
+            ? _LivingPainter(
+                time: _sway,
+                cache: _cache,
+                animate: !streamReduceMotion(context),
+                fullScreen: widget.fullScreen,
+                fixed: widget.fixedSeconds,
+              )
+            : null,
+        foregroundPainter: widget.living
+            ? null
+            : _GardenPainter(
+                backdrop: !widget.living,
+                sway: _sway,
+                animate: !streamReduceMotion(context),
+                followers: widget.followers,
+                posts: widget.posts,
+                diamonds: widget.diamonds,
+                streak: widget.streak,
+              ),
+      ),
+    );
+    if (widget.fullScreen) {
+      return SizedBox.expand(child: painted);
+    }
     return SizedBox(
       height: widget.height,
       width: double.infinity,
-      child: RepaintBoundary(
-        child: CustomPaint(
-          painter: widget.living ? _LivingPainter(time: _sway, cache: _cache, animate: !streamReduceMotion(context), fixed: widget.fixedSeconds) : null,
-          foregroundPainter: widget.living
-              ? null
-              : _GardenPainter(
-                  backdrop: !widget.living,
-                  sway: _sway,
-                  animate: !streamReduceMotion(context),
-                  followers: widget.followers,
-                  posts: widget.posts,
-                  diamonds: widget.diamonds,
-                  streak: widget.streak,
-                ),
-        ),
-      ),
+      child: painted,
     );
   }
 }
@@ -747,41 +764,34 @@ class _Fly {
   final int kx, ky, kp;
 }
 
-/// 76 deterministic multi-depth fireflies across swing, stream, bridge & canopy.
+/// 14 restrained, softly breathing fireflies tucked along the distant stream
+/// and outer tree canopy (kept clear of the swinging beauty so she stays crisp).
 final List<_Fly> _flies = () {
-  final r = math.Random(17);
+  final r = math.Random(29);
   final out = <_Fly>[];
-  for (var i = 0; i < 76; i++) {
+  for (var i = 0; i < 14; i++) {
     double bx, by, ax, ay, sz;
-    final g = i % 12;
-    if (g < 4) {
-      // Orbiting the fairy swing
-      bx = 0.55 + (r.nextDouble() - 0.5) * 0.24;
-      by = 0.56 + (r.nextDouble() - 0.5) * 0.22;
-      ax = 0.035 + r.nextDouble() * 0.035;
-      ay = 0.022 + r.nextDouble() * 0.025;
-      sz = 0.75 + r.nextDouble() * 0.75;
-    } else if (g < 7) {
-      // Skimming the winding stream & lotus lanterns
-      bx = 0.08 + r.nextDouble() * 0.36;
-      by = 0.64 + r.nextDouble() * 0.28;
-      ax = 0.03 + r.nextDouble() * 0.04;
-      ay = 0.015 + r.nextDouble() * 0.02;
-      sz = 0.65 + r.nextDouble() * 0.80;
-    } else if (g < 10) {
-      // Among the blossoming boughs & palace lanterns
-      bx = 0.58 + r.nextDouble() * 0.38;
-      by = 0.22 + r.nextDouble() * 0.44;
-      ax = 0.03 + r.nextDouble() * 0.035;
-      ay = 0.02 + r.nextDouble() * 0.03;
-      sz = 0.55 + r.nextDouble() * 0.70;
+    if (i < 6) {
+      // Gently skimming the left winding stream & lotus banks
+      bx = 0.07 + r.nextDouble() * 0.28;
+      by = 0.65 + r.nextDouble() * 0.25;
+      ax = 0.022 + r.nextDouble() * 0.024;
+      ay = 0.012 + r.nextDouble() * 0.015;
+      sz = 0.52 + r.nextDouble() * 0.36;
+    } else if (i < 11) {
+      // Drifting softly among the far right canopy boughs
+      bx = 0.76 + r.nextDouble() * 0.20;
+      by = 0.26 + r.nextDouble() * 0.38;
+      ax = 0.020 + r.nextDouble() * 0.022;
+      ay = 0.014 + r.nextDouble() * 0.018;
+      sz = 0.48 + r.nextDouble() * 0.34;
     } else {
-      // Distant misty valley pinpoints
-      bx = 0.05 + r.nextDouble() * 0.90;
-      by = 0.44 + r.nextDouble() * 0.42;
-      ax = 0.04 + r.nextDouble() * 0.04;
-      ay = 0.02 + r.nextDouble() * 0.025;
-      sz = 0.45 + r.nextDouble() * 0.55;
+      // A few distant valley glints far from the foreground
+      bx = 0.14 + r.nextDouble() * 0.24;
+      by = 0.46 + r.nextDouble() * 0.16;
+      ax = 0.024 + r.nextDouble() * 0.022;
+      ay = 0.012 + r.nextDouble() * 0.014;
+      sz = 0.42 + r.nextDouble() * 0.28;
     }
     out.add(
       _Fly(
@@ -789,9 +799,9 @@ final List<_Fly> _flies = () {
         by,
         ax,
         ay,
-        2 + r.nextInt(5),
-        2 + r.nextInt(5),
-        3 + r.nextInt(6),
+        2 + r.nextInt(3),
+        2 + r.nextInt(3),
+        2 + r.nextInt(4),
         r.nextDouble() * _tau,
         sz,
         r.nextDouble(),
@@ -806,12 +816,14 @@ class _LivingPainter extends CustomPainter {
     required this.time,
     required this.cache,
     required this.animate,
+    this.fullScreen = false,
     this.fixed,
   }) : super(repaint: time);
 
   final Animation<double> time;
   final _LivingCache cache;
   final bool animate;
+  final bool fullScreen;
   final double? fixed;
 
   // Zoomed-out swing pivot on the sweeping left bough of the ancient tree.
@@ -861,7 +873,7 @@ class _LivingPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant _LivingPainter old) =>
-      old.animate != animate || old.fixed != fixed;
+      old.animate != animate || old.fixed != fixed || old.fullScreen != fullScreen;
 
   // ------------------------------------------------------------------ red sky lanterns rising from the far mountains
   void _risingRedLanterns(Canvas canvas, Size size, double s) {
@@ -984,18 +996,17 @@ class _LivingPainter extends CustomPainter {
           stops: const [0.0, 0.38, 1.0],
         ).createShader(Rect.fromCircle(center: mc, radius: mr * 5.0)),
     );
-    c.drawCircle(
-      mc,
-      mr,
+    final crescent = Path.combine(
+      PathOperation.difference,
+      Path()..addOval(Rect.fromCircle(center: mc, radius: mr)),
+      Path()..addOval(Rect.fromCircle(center: mc.translate(mr * 0.42, -mr * 0.16), radius: mr * 0.88)),
+    );
+    c.drawPath(
+      crescent,
       Paint()
         ..shader = const RadialGradient(
-          colors: [Color(0xFFFFFBEF), Color(0xFFEAD9BA)],
+          colors: [Color(0xFFFFFCEF), Color(0xFFFFE4A8)],
         ).createShader(Rect.fromCircle(center: mc, radius: mr)),
-    );
-    c.drawCircle(
-      mc.translate(mr * 0.38, -mr * 0.15),
-      mr * 0.88,
-      Paint()..color = const Color(0xFF13113A),
     );
     return rec.endRecording();
   }
@@ -1771,138 +1782,148 @@ class _LivingPainter extends CustomPainter {
     }
   }
 
-  // ------------------------------------------------------------------ swing & celestial cổ trang fairy
+  // ------------------------------------------------------------------ swing & cổ trang mỹ nhân
   void _swingAndFairy(Canvas canvas, Size size, double s) {
     final h = size.height;
     // 9 smooth pendulum cycles per 36 s loop (4.0 s per full swing)
     final phase = s / 4.0 * _tau;
-    final theta = 0.27 * math.sin(phase) + 0.012 * math.sin(phase * 2);
-    final omega = 0.27 * math.cos(phase);
+    final theta = 0.25 * math.sin(phase) + 0.010 * math.sin(phase * 2);
+    final omega = 0.25 * math.cos(phase);
     final pivot = _p(size, _pivotX, _pivotY);
-    final len = h * _ropeLen;
+    final len = fullScreen ? math.min(h * 0.165, 118.0) : h * _ropeLen;
+    final fScale = fullScreen ? (size.width / 395.0).clamp(0.76, 1.05) * 0.84 : 0.78;
+    const ropeLocalX = 11.2;
+    final ropeX = ropeLocalX * fScale;
 
     canvas.save();
     canvas.translate(pivot.dx, pivot.dy);
     canvas.rotate(theta);
     final seat = Offset(0, len);
 
-    // Ethereal celestial aura around the fairy
+    // Radiant golden aura (hào quang màu vàng) breathing softly with her swing
+    final auraPulse = 0.5 + 0.5 * math.sin(phase * 2);
+    final auraCenter = seat.translate(0, -10 * fScale);
     canvas.drawCircle(
-      seat.translate(-2, -22),
-      58,
+      auraCenter,
+      78 * fScale,
       Paint()
-        ..shader = ui.Gradient.radial(seat.translate(-2, -22), 58, [
-          const Color(0xFFFFE6B8).withValues(alpha: 0.16),
-          const Color(0xFFD8B8FF).withValues(alpha: 0.08),
+        ..shader = ui.Gradient.radial(auraCenter, 78 * fScale, [
+          const Color(0xFFFFE57F).withValues(alpha: 0.34 + 0.16 * auraPulse),
+          const Color(0xFFFFC14D).withValues(alpha: 0.18 + 0.10 * auraPulse),
+          const Color(0xFFFF7DB8).withValues(alpha: 0.10 + 0.06 * auraPulse),
           Colors.transparent,
-        ], const [0.0, 0.5, 1.0]),
+        ], const [0.0, 0.34, 0.64, 1.0]),
+    );
+    // Soft diffused golden outer glow breathing gently around her silhouette
+    canvas.drawOval(
+      Rect.fromCenter(center: auraCenter.translate(0, 8 * fScale), width: 92 * fScale, height: 104 * fScale),
+      Paint()
+        ..shader = ui.Gradient.radial(auraCenter.translate(0, 8 * fScale), 52 * fScale, [
+          const Color(0xFFFFEE96).withValues(alpha: 0.16 + 0.12 * auraPulse),
+          const Color(0xFFFFC95E).withValues(alpha: 0.10 + 0.08 * auraPulse),
+          Colors.transparent,
+        ], const [0.0, 0.55, 1.0]),
     );
 
-    // Slender silk-gold swing ropes + climbing blossom vines wrapped on ropes!
+    // Slender silk-gold swing ropes + delicate blossom vines aligned to her hands
     final rope = Paint()
-      ..strokeWidth = 1.25
+      ..strokeWidth = 1.25 * fScale
       ..strokeCap = StrokeCap.round
-      ..color = const Color(0xFFD7BC92);
-    // Far rope (behind the fairy)
-    canvas.drawLine(const Offset(11, 0), seat.translate(11, 0), rope);
-    for (var i = 1; i <= 6; i++) {
-      final ry = len * (i / 7.0);
-      final side = (i + 1).isEven ? 1.8 : -1.8;
+      ..color = const Color(0xFFE0C496);
+    // Far (right) rope
+    canvas.drawLine(Offset(ropeX, 0), seat.translate(ropeX, 0), rope);
+    for (var i = 1; i <= 5; i++) {
+      final ry = len * (i / 6.5);
+      final side = (i + 1).isEven ? 1.8 * fScale : -1.8 * fScale;
       canvas.drawCircle(
-        Offset(11.0 + side, ry),
-        1.3,
-        Paint()..color = i.isEven ? const Color(0xFFFFAFCB) : const Color(0xFF5FA896),
+        Offset(ropeX + side, ry),
+        1.25 * fScale,
+        Paint()..color = i.isEven ? const Color(0xFFFFB2CE) : const Color(0xFF63AD99),
       );
     }
 
-    // Carved rosewood swing seat drawn UNDER the fairy's hips & billowing skirt!
+    // Carved rosewood swing board drawn right beneath her hips & flowing skirt
     final board = RRect.fromRectAndRadius(
-      Rect.fromCenter(center: seat.translate(0, 1.5), width: 32, height: 3.8),
-      const Radius.circular(2),
+      Rect.fromCenter(center: seat.translate(0, 1.6 * fScale), width: 32 * fScale, height: 3.8 * fScale),
+      Radius.circular(2 * fScale),
     );
     canvas.drawRRect(board, Paint()..color = const Color(0xFF5C3828));
     canvas.drawLine(
-      seat.translate(-14.5, 0.2),
-      seat.translate(14.5, 0.2),
+      seat.translate(-14.5 * fScale, 0.3 * fScale),
+      seat.translate(14.5 * fScale, 0.3 * fScale),
       Paint()
-        ..strokeWidth = 0.75
-        ..color = const Color(0xFFFFE2AC).withValues(alpha: 0.72),
+        ..strokeWidth = 0.75 * fScale
+        ..color = const Color(0xFFFFE5B0).withValues(alpha: 0.75),
     );
 
-    // Near rope upper span (from bough down to her gripping hand; lower tail tucked under sleeve)
-    canvas.drawLine(const Offset(-11, 0), seat.translate(-11, 0), rope);
+    // Near (left) rope drawn BEFORE her near hand so her fingers clearly grip it!
+    canvas.drawLine(Offset(-ropeX, 0), seat.translate(-ropeX, 0), rope);
     for (var i = 1; i <= 5; i++) {
-      final ry = len * (i / 7.0);
-      final side = i.isEven ? 1.8 : -1.8;
+      final ry = len * (i / 6.5);
+      final side = i.isEven ? 1.8 * fScale : -1.8 * fScale;
       canvas.drawCircle(
-        Offset(-11.0 + side, ry),
-        1.3,
-        Paint()..color = i.isEven ? const Color(0xFFFFAFCB) : const Color(0xFF5FA896),
+        Offset(-ropeX + side, ry),
+        1.25 * fScale,
+        Paint()..color = i.isEven ? const Color(0xFFFFB2CE) : const Color(0xFF63AD99),
       );
     }
 
-    // Draw the celestial cổ trang fairy sitting ON the swing (her multi-layer skirt drapes over the board!)
+    // Draw the graceful cổ trang mỹ nhân sitting ON the swing with both hands
+    // mathematically locked onto the ropes at (-ropeLocalX, ...) & (+ropeLocalX, ...).
     canvas.save();
     canvas.translate(seat.dx, seat.dy);
-    canvas.scale(0.74);
-    _drawCelestialFairy(canvas, s, phase, theta, omega);
+    canvas.scale(fScale);
+    _drawCelestialFairy(canvas, s, phase, theta, omega, ropeLocalX);
     canvas.restore();
 
     canvas.restore();
   }
 
-  /// Ethereal cổ trang fairy/angel with 3-layer billowing hanfu, celestial wings,
-  /// pibo silk ribbon, golden hairpin, and long hair draped over one front shoulder.
-  void _drawCelestialFairy(Canvas c, double s, double phase, double theta, double omega) {
-    const porcelain = Color(0xFFFFEBDD);
-    const porcelainShade = Color(0xFFE0B8B2);
-    const hairDark = Color(0xFF140E26);
-    const hairMid = Color(0xFF332552);
+  /// Graceful cổ trang mỹ nhân (no wings, no sideways tentacles):
+  /// both porcelain arms & hands clearly gripping the two swing ropes, natural
+  /// downward-draped silk sleeves, refined porcelain features, long glossy dark
+  /// hair over one front shoulder, and a wide luminous rose-pink glowing skirt
+  /// bathed in a warm golden aura.
+  void _drawCelestialFairy(
+    Canvas c,
+    double s,
+    double phase,
+    double theta,
+    double omega,
+    double ropeX,
+  ) {
+    const porcelain = Color(0xFFFFEEE2);
+    const porcelainShade = Color(0xFFE5BEB8);
+    const hairDark = Color(0xFF130D24);
+    const hairMid = Color(0xFF342454);
 
-    // Multi-harmonic cloth lag: when swinging forward (omega > 0 or < 0),
-    // the skirt & ribbons billow smoothly behind with cascading phase delay!
     final lag1 = math.sin(phase - 0.85);
     final lag2 = math.sin(phase - 1.55);
     final lag3 = math.sin(phase - 2.20);
     final breeze = math.sin(s / _loop * _tau * 14);
-    final windX = lag1 * 9.5 + lag2 * 5.5 + breeze * 1.4;
-    final windTip = lag2 * 13.0 + lag3 * 6.5 + breeze * 2.2;
-    final lean = -theta * 0.28;
+    final windX = lag1 * 8.8 + lag2 * 4.8 + breeze * 1.2;
+    final windTip = lag2 * 12.2 + lag3 * 5.8 + breeze * 2.0;
+    final lean = -theta * 0.16;
 
-    // 1. Back flowing celestial *pibo* silk ribbon (dải lụa phi thiên phía sau)
-    final piboBack = Path()
-      ..moveTo(5, -36)
-      ..cubicTo(
-        18 + windX * 0.6,
-        -46 - lag1 * 4,
-        30 + windTip * 0.9,
-        -34 + breeze * 2,
-        42 + windTip * 1.25,
-        -42 - lag2 * 6,
-      );
-    for (final spec in const [
-      [5.5, 0.18, Color(0xFFFFD8EC)],
-      [2.6, 0.52, Color(0xFFBEE8FF)],
-      [1.0, 0.85, Color(0xFFFFF4D2)],
-    ]) {
-      c.drawPath(
-        piboBack,
-        Paint()
-          ..style = PaintingStyle.stroke
-          ..strokeCap = StrokeCap.round
-          ..strokeWidth = spec[0] as double
-          ..color = (spec[2] as Color).withValues(alpha: spec[1] as double),
-      );
+    // Transform a fixed rope grip point (seat-space) into the gently leaned
+    // upper-body frame so her hands NEVER drift off the ropes!
+    Offset toBodySpace(Offset seatPt) {
+      final dx = seatPt.dx;
+      final dy = seatPt.dy + 18.0;
+      final cs = math.cos(-lean);
+      final sn = math.sin(-lean);
+      return Offset(dx * cs - dy * sn, -18.0 + dx * sn + dy * cs);
     }
 
-    // 2. (wings removed - the fairy is a plain beauty on the swing)
+    final rightGrip = toBodySpace(Offset(ropeX, -30.5));
+    final leftGrip = toBodySpace(Offset(-ropeX, -28.0));
 
-    // 3. Long flowing back ink-silk hair (graceful S-curve trailing the swing)
+    // 1. Long flowing back ink-silk hair (graceful S-curve trailing the swing)
     final backHair = Path()
-      ..moveTo(-6, -55)
-      ..cubicTo(-2, -62, 6.5, -61, 8.2, -52)
-      ..cubicTo(11 + windX * 0.28, -40, 12 + windTip * 0.45, -25, 15 + windTip * 0.62, -11)
-      ..cubicTo(10 + windTip * 0.48, -10, 6 + windX * 0.32, -21, 3, -36)
+      ..moveTo(-5.8, -54)
+      ..cubicTo(-1.5, -62, 6.8, -61, 8.5, -51.5)
+      ..cubicTo(11.2 + windX * 0.28, -39, 12.2 + windTip * 0.42, -24, 15.2 + windTip * 0.56, -10)
+      ..cubicTo(10.0 + windTip * 0.44, -9, 6.2 + windX * 0.30, -20, 3.0, -35)
       ..close();
     final hairShader = const LinearGradient(
       begin: Alignment.topLeft,
@@ -1911,51 +1932,53 @@ class _LivingPainter extends CustomPainter {
     ).createShader(const Rect.fromLTWH(-12, -64, 42, 60));
     c.drawPath(backHair, Paint()..shader = hairShader);
 
-    // 4. Dainty cổ trang embroidered silk slippers peeking right under the moving skirt hem
-    final hemSlipX = -10.5 + windTip * 0.82;
+    // 2. Dainty cổ trang embroidered silk slippers peeking under the moving hem
+    final hemSlipX = -10.5 + windTip * 0.78;
     for (final (ox, oy, shade) in [
-      (hemSlipX + 4.8, 31.2, const Color(0xFFD9A7C0)),
-      (hemSlipX - 1.2, 32.4, const Color(0xFFFDE6F1)),
+      (hemSlipX + 4.8, 32.5, const Color(0xFFE0A7C2)),
+      (hemSlipX - 1.2, 33.8, const Color(0xFFFFEAF4)),
     ]) {
       final shoe = Path()
-        ..moveTo(ox + 4.2, oy - 2.0)
-        ..quadraticBezierTo(ox - 1.5, oy + 2.2, ox - 5.8, oy - 0.4)
-        ..quadraticBezierTo(ox - 6.8, oy - 2.6, ox - 4.2, oy - 2.5)
-        ..lineTo(ox + 3.8, oy - 2.4)
+        ..moveTo(ox + 4.0, oy - 1.8)
+        ..quadraticBezierTo(ox - 1.5, oy + 2.1, ox - 5.6, oy - 0.3)
+        ..quadraticBezierTo(ox - 6.6, oy - 2.4, ox - 4.0, oy - 2.3)
+        ..lineTo(ox + 3.6, oy - 2.2)
         ..close();
       c.drawPath(shoe, Paint()..color = shade);
     }
 
-    // 5. THREE-LAYER BILLOWING CỔ TRANG HANFU SKIRT (váy cổ trang đung đưa mềm mại)
-    // Glowing pink skirt with a golden halo that breathes with the swing.
+    // 3. WIDE LUMINOUS ROSE-PINK BILLOWING HANFU SKIRT + GOLDEN AURA
     final glowPulse = 0.5 + 0.5 * math.sin(phase * 2);
+    // Golden sunlit halo hugging her billowing rose-pink skirt
     c.drawOval(
-      Rect.fromCenter(center: Offset(windX * 0.4 - 2, 8), width: 98, height: 74),
+      Rect.fromCenter(center: Offset(windX * 0.38 - 2, 10), width: 122, height: 90),
       Paint()
-        ..shader = ui.Gradient.radial(Offset(windX * 0.4 - 2, 8), 49, [
-          const Color(0xFFFFD36B).withValues(alpha: 0.30 + 0.16 * glowPulse),
-          const Color(0xFFFF7FB5).withValues(alpha: 0.20 + 0.12 * glowPulse),
+        ..shader = ui.Gradient.radial(Offset(windX * 0.38 - 2, 10), 61, [
+          const Color(0xFFFFEA85).withValues(alpha: 0.44 + 0.18 * glowPulse),
+          const Color(0xFFFFC252).withValues(alpha: 0.24 + 0.10 * glowPulse),
+          const Color(0xFFFF82B8).withValues(alpha: 0.14 + 0.08 * glowPulse),
           Colors.transparent,
-        ], const [0.0, 0.55, 1.0]),
+        ], const [0.0, 0.36, 0.68, 1.0]),
     );
     c.save();
     c.translate(0, -18);
-    c.scale(1.28, 1.08);
+    c.scale(1.36, 1.12);
     c.translate(0, 18);
-    // Layer A — Deep moonlit-amethyst inner underskirt (trails furthest)
-    final hemY = 29.0;
+    const hemY = 29.0;
+
+    // Layer A — Deep rose-lotus inner underskirt
     final innerSkirt = Path()
       ..moveTo(-6, -18)
-      ..cubicTo(-14, -6, -24 + windX * 0.5, 12, -26 + windTip * 0.75, hemY + 2)
+      ..cubicTo(-14.5, -6, -24.5 + windX * 0.5, 12, -27 + windTip * 0.75, hemY + 2.5)
       ..cubicTo(
         -12 + windTip * 0.9,
-        hemY + 7 + breeze * 1.2,
+        hemY + 7.5 + breeze * 1.2,
         8 + windTip * 1.05,
-        hemY + 5 - breeze,
-        22 + windTip * 1.15,
-        hemY - 2,
+        hemY + 5.5 - breeze,
+        23 + windTip * 1.12,
+        hemY - 1.5,
       )
-      ..cubicTo(17 + windX * 0.65, 10, 11, -6, 6, -18)
+      ..cubicTo(17.5 + windX * 0.62, 10, 11, -6, 6, -18)
       ..close();
     c.drawPath(
       innerSkirt,
@@ -1963,23 +1986,23 @@ class _LivingPainter extends CustomPainter {
         ..shader = const LinearGradient(
           begin: Alignment.topCenter,
           end: Alignment.bottomCenter,
-          colors: [Color(0xFFFF9CC8), Color(0xFFD94C93)],
-        ).createShader(const Rect.fromLTWH(-32, -20, 68, 56)),
+          colors: [Color(0xFFFFA8D0), Color(0xFFE04894)],
+        ).createShader(const Rect.fromLTWH(-34, -20, 72, 58)),
     );
 
-    // Layer B — Lotus-blush pleated silk *ruqun* (middle flowing skirt)
+    // Layer B — Luminous lotus-pink pleated silk ruqun (middle flowing skirt)
     final midSkirt = Path()
       ..moveTo(-6.5, -19)
-      ..cubicTo(-15, -7, -25 + windX * 0.45, 9, -28 + windX * 0.85, hemY - 1)
+      ..cubicTo(-15.5, -7, -26 + windX * 0.45, 9, -29 + windX * 0.85, hemY - 0.5)
       ..cubicTo(
         -16 + windTip * 0.8,
-        hemY + 5 - breeze,
+        hemY + 5.5 - breeze,
         2 + windTip * 0.9,
-        hemY + 6 + breeze * 1.1,
-        18 + windTip * 0.95,
-        hemY - 3,
+        hemY + 6.5 + breeze * 1.1,
+        19 + windTip * 0.95,
+        hemY - 2.5,
       )
-      ..cubicTo(15 + windX * 0.5, 8, 10, -7, 6.5, -19)
+      ..cubicTo(15.5 + windX * 0.5, 8, 10, -7, 6.5, -19)
       ..close();
     c.drawPath(
       midSkirt,
@@ -1987,41 +2010,41 @@ class _LivingPainter extends CustomPainter {
         ..shader = const LinearGradient(
           begin: Alignment.topLeft,
           end: Alignment.bottomRight,
-          colors: [Color(0xFFFFC2DD), Color(0xFFFF6FAE), Color(0xFFC23C85)],
-        ).createShader(const Rect.fromLTWH(-32, -20, 64, 54)),
+          colors: [Color(0xFFFFD8EA), Color(0xFFFF7CB9), Color(0xFFD64591)],
+        ).createShader(const Rect.fromLTWH(-34, -20, 68, 56)),
     );
 
-    // Flowing cổ trang vertical silk pleats that fan & sway with windTip
+    // Flowing vertical silk pleats
     final pleatPaint = Paint()
       ..style = PaintingStyle.stroke
-      ..strokeWidth = 0.65
-      ..color = const Color(0xFF7D4E7D).withValues(alpha: 0.36);
-    for (var i = -3; i <= 3; i++) {
-      final f = i / 3.0;
-      final topX = f * 5.2;
-      final botX = f * 18.0 + windTip * 0.82 - 4.0;
-      final botY = hemY + 2.0 - f.abs() * 2.5;
+      ..strokeWidth = 0.6
+      ..color = const Color(0xFFB33875).withValues(alpha: 0.30);
+    for (var i = -4; i <= 4; i++) {
+      final f = i / 4.0;
+      final topX = f * 5.4;
+      final botX = f * 19.5 + windTip * 0.82 - 3.8;
+      final botY = hemY + 2.5 - f.abs() * 2.4;
       c.drawPath(
         Path()
           ..moveTo(topX, -18)
-          ..quadraticBezierTo(topX * 1.8 + windX * 0.35, 4, botX, botY),
+          ..quadraticBezierTo(topX * 1.85 + windX * 0.35, 4, botX, botY),
         pleatPaint,
       );
     }
 
-    // Layer C — Sheer pearl-moonlight *sha* gauze overskirt (áo sa mỏng lấp lánh bên ngoài)
+    // Layer C — Glowing pearl-gold sheer overskirt catching the golden aura
     final sheerSkirt = Path()
       ..moveTo(-7, -19)
-      ..cubicTo(-17, -9, -28 + windX * 0.55, 5, -31 + windX * 0.95, hemY - 6)
+      ..cubicTo(-17.5, -9, -29 + windX * 0.55, 5, -32 + windX * 0.95, hemY - 5.5)
       ..cubicTo(
         -18 + windTip * 0.7,
-        hemY + 1 + breeze,
+        hemY + 1.5 + breeze,
         0 + windTip * 0.85,
-        hemY + 2 - breeze,
-        16 + windTip * 1.0,
-        hemY - 7,
+        hemY + 2.5 - breeze,
+        17 + windTip * 1.0,
+        hemY - 6.5,
       )
-      ..cubicTo(14 + windX * 0.45, 4, 9, -9, 7, -19)
+      ..cubicTo(14.5 + windX * 0.45, 4, 9, -9, 7, -19)
       ..close();
     c.drawPath(
       sheerSkirt,
@@ -2030,52 +2053,122 @@ class _LivingPainter extends CustomPainter {
           begin: Alignment.topCenter,
           end: Alignment.bottomCenter,
           colors: [
-            const Color(0xFFFFFDFB).withValues(alpha: 0.72),
-            const Color(0xFFFBE9F2).withValues(alpha: 0.46),
-            const Color(0xFFE6D4FF).withValues(alpha: 0.22),
+            const Color(0xFFFFFDF9).withValues(alpha: 0.76),
+            const Color(0xFFFFCCE4).withValues(alpha: 0.52),
+            const Color(0xFFFFE59A).withValues(alpha: 0.34),
           ],
-        ).createShader(const Rect.fromLTWH(-34, -20, 66, 48)),
+        ).createShader(const Rect.fromLTWH(-36, -20, 70, 50)),
     );
-    // Gold-embroidered wavy hem along the sheer overskirt
+    // Glowing golden embroidered hem trim
     c.drawPath(
       Path()
-        ..moveTo(-31 + windX * 0.95, hemY - 6)
+        ..moveTo(-32 + windX * 0.95, hemY - 5.5)
         ..cubicTo(
           -18 + windTip * 0.7,
-          hemY + 1 + breeze,
+          hemY + 1.5 + breeze,
           0 + windTip * 0.85,
-          hemY + 2 - breeze,
-          16 + windTip * 1.0,
-          hemY - 7,
+          hemY + 2.5 - breeze,
+          17 + windTip * 1.0,
+          hemY - 6.5,
         ),
       Paint()
         ..style = PaintingStyle.stroke
-        ..strokeWidth = 0.95
-        ..color = const Color(0xFFFFE6A8).withValues(alpha: 0.78),
+        ..strokeWidth = 1.15
+        ..color = Color.lerp(const Color(0xFFFFE28A), const Color(0xFFFFF7D6), glowPulse)!
+            .withValues(alpha: 0.88),
     );
     c.restore();
 
-    // 6. Upper body (leans gently into the swing arc)
+    // Subtle golden sparkle motes glowing gently near her flowing pink skirt hem
+    for (var i = 0; i < 6; i++) {
+      final u = i / 5.0;
+      final sx = (-26 + 52 * u) + windTip * 0.85 + math.sin(s * 2.2 + i * 1.9) * 3.0;
+      final sy = 20.0 + (i.isEven ? 6.0 : -3.0) + math.cos(s * 1.9 + i) * 2.5;
+      final tw = 0.45 + 0.55 * (0.5 + 0.5 * math.sin(s * 4.0 + i * 2.1));
+      c.drawCircle(
+        Offset(sx, sy),
+        3.2,
+        Paint()..color = const Color(0xFFFFE07D).withValues(alpha: 0.24 * tw),
+      );
+      c.drawCircle(
+        Offset(sx, sy),
+        1.0,
+        Paint()..color = const Color(0xFFFFFBE6).withValues(alpha: 0.85 * tw),
+      );
+    }
+
+    // 4. Upper body (leans subtly into the swing arc)
     c.save();
     c.translate(0, -18);
     c.rotate(lean);
     c.translate(0, 18);
 
-    // Far wide cổ trang sleeve gripping the right rope
+    // 4a. FAR (RIGHT) ARM + NATURAL DRAPING SILK SLEEVE + HAND GRIPPING RIGHT ROPE
+    final rShoulder = const Offset(4.8, -35.0);
+    final rElbow = Offset((rShoulder.dx + rightGrip.dx) * 0.52, -29.0);
+    // Soft silk bell-sleeve draping cleanly DOWNWARD from her forearm (never sideways!)
     final farSleeve = Path()
-      ..moveTo(4, -35)
-      ..quadraticBezierTo(10, -39, 13.5, -43)
-      ..quadraticBezierTo(15 + windX * 0.25, -32, 9 + windX * 0.35, -25)
-      ..quadraticBezierTo(5, -28, 4, -35)
+      ..moveTo(rShoulder.dx, rShoulder.dy - 1.5)
+      ..quadraticBezierTo(rElbow.dx, rElbow.dy - 1.5, rightGrip.dx - 1.2, rightGrip.dy + 1.0)
+      ..cubicTo(
+        rightGrip.dx - 0.5 + windX * 0.14,
+        rightGrip.dy + 10.5,
+        rElbow.dx + 1.5 + windX * 0.20,
+        rElbow.dy + 11.0,
+        rShoulder.dx + 0.5,
+        -22.5,
+      )
       ..close();
-    c.drawPath(farSleeve, Paint()..color = const Color(0xFFE8C8DC).withValues(alpha: 0.82));
+    c.drawPath(
+      farSleeve,
+      Paint()
+        ..shader = const LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [Color(0xFFFFEBF4), Color(0xFFF3B3D2)],
+        ).createShader(Rect.fromPoints(rShoulder, rightGrip.translate(4, 14))),
+    );
+    // Slender porcelain right forearm reaching cleanly to grip the right rope
+    final armPaint = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeCap = StrokeCap.round
+      ..strokeWidth = 2.35
+      ..color = porcelain;
+    c.drawPath(
+      Path()
+        ..moveTo(rShoulder.dx, rShoulder.dy)
+        ..quadraticBezierTo(rElbow.dx, rElbow.dy, rightGrip.dx, rightGrip.dy),
+      armPaint,
+    );
+    // Delicate right hand & fingers visibly wrapping around the right rope
+    c.drawRRect(
+      RRect.fromRectAndRadius(
+        Rect.fromCenter(center: rightGrip, width: 3.4, height: 3.8),
+        const Radius.circular(1.6),
+      ),
+      Paint()..color = porcelain,
+    );
+    c.drawLine(
+      rightGrip.translate(-1.2, -0.7),
+      rightGrip.translate(1.2, -0.7),
+      Paint()
+        ..strokeWidth = 0.45
+        ..color = porcelainShade,
+    );
+    c.drawLine(
+      rightGrip.translate(-1.2, 0.7),
+      rightGrip.translate(1.2, 0.7),
+      Paint()
+        ..strokeWidth = 0.45
+        ..color = porcelainShade,
+    );
 
-    // Crossed cổ trang *jiaoling* (giao lĩnh) bodice
+    // 4b. Crossed cổ trang *jiaoling* (giao lĩnh) silk bodice
     final bodice = Path()
-      ..moveTo(-6.2, -36)
-      ..cubicTo(-2, -38.5, 3, -38.5, 6.0, -36)
-      ..lineTo(5.8, -19)
-      ..lineTo(-5.8, -19)
+      ..moveTo(-5.8, -36.0)
+      ..cubicTo(-2.0, -38.4, 2.5, -38.4, 5.6, -36.0)
+      ..lineTo(5.3, -19.0)
+      ..lineTo(-5.3, -19.0)
       ..close();
     c.drawPath(
       bodice,
@@ -2083,130 +2176,174 @@ class _LivingPainter extends CustomPainter {
         ..shader = const LinearGradient(
           begin: Alignment.topCenter,
           end: Alignment.bottomCenter,
-          colors: [Color(0xFFFFF5F8), Color(0xFFECC6DA)],
+          colors: [Color(0xFFFFF7FA), Color(0xFFF6C8DF)],
         ).createShader(const Rect.fromLTWH(-7, -39, 14, 20)),
     );
-    // Crossed silk collar trim (cổ áo chéo cổ trang)
     final collar = Paint()
       ..style = PaintingStyle.stroke
-      ..strokeWidth = 1.2
-      ..color = const Color(0xFFD96B94);
-    c.drawLine(const Offset(-4.2, -37), const Offset(2.2, -24), collar);
-    c.drawLine(const Offset(3.8, -37), const Offset(-0.5, -29), collar);
+      ..strokeWidth = 1.15
+      ..color = const Color(0xFFE05E92);
+    c.drawLine(const Offset(-4.0, -37), const Offset(2.0, -24), collar);
+    c.drawLine(const Offset(3.6, -37), const Offset(-0.4, -29), collar);
 
-    // High Empire crimson-gold waist sash + swaying jade pendant + trailing ribbons
+    // High Empire rose-gold waist sash + tiny jade pendant + soft vertical waist ribbons
     final sash = RRect.fromRectAndRadius(
-      Rect.fromCenter(center: const Offset(0, -20), width: 12.6, height: 3.8),
-      const Radius.circular(2),
+      Rect.fromCenter(center: const Offset(0, -19.8), width: 12.0, height: 3.6),
+      const Radius.circular(1.8),
     );
     c.drawRRect(
       sash,
       Paint()
         ..shader = const LinearGradient(
-          colors: [Color(0xFFE0527A), Color(0xFFB8335E)],
+          colors: [Color(0xFFEC5B8A), Color(0xFFC43466)],
         ).createShader(sash.outerRect),
     );
-    // Swaying jade *yupei* ornament & long silk waist streamers
-    for (final d in [-1.5, 2.0]) {
+    // Gold sash trim line
+    c.drawLine(
+      const Offset(-5.4, -19.8),
+      const Offset(5.4, -19.8),
+      Paint()
+        ..strokeWidth = 0.55
+        ..color = const Color(0xFFFFE6A0).withValues(alpha: 0.75),
+    );
+    // Soft vertical waist ribbons draping down the skirt front (never sticking out)
+    for (final d in [-1.4, 1.8]) {
       c.drawPath(
         Path()
-          ..moveTo(d, -18.5)
-          ..quadraticBezierTo(d + windX * 0.45, -4, d + windTip * 0.85, 13),
+          ..moveTo(d, -18.2)
+          ..quadraticBezierTo(d + windX * 0.35, -3, d + windTip * 0.72, 14),
         Paint()
           ..style = PaintingStyle.stroke
           ..strokeCap = StrokeCap.round
-          ..strokeWidth = 1.15
-          ..color = const Color(0xFFF2789F).withValues(alpha: 0.85),
+          ..strokeWidth = 1.1
+          ..color = const Color(0xFFFF88B5).withValues(alpha: 0.82),
       );
     }
-    c.drawCircle(Offset(windX * 0.22, -12), 1.7, Paint()..color = const Color(0xFF7CE8C8));
+    c.drawCircle(Offset(windX * 0.18, -12.2), 1.5, Paint()..color = const Color(0xFF88F0D2));
 
-    // Slender porcelain neck
+    // 4c. Slender porcelain neck
     c.drawRRect(
-      RRect.fromRectAndRadius(const Rect.fromLTWH(-3.0, -44.5, 4.2, 8.2), const Radius.circular(2)),
+      RRect.fromRectAndRadius(const Rect.fromLTWH(-2.6, -44.2, 4.0, 8.0), const Radius.circular(2)),
       Paint()..color = porcelain,
     );
 
-    // Delicate 3/4 porcelain head & serene fairy expression
-    final headRect = Rect.fromCenter(center: const Offset(-1.5, -51.5), width: 13.0, height: 15.2);
-    // Soft moonlit halo ring behind head
+    // 4d. EXQUISITE MỸ NHÂN FACE (delicate tapered chin, gentle eyes, soft blush)
+    // Soft warm moonlight halo ring behind her head
     c.drawCircle(
-      const Offset(-0.5, -52),
-      12.5,
+      const Offset(-0.6, -51.8),
+      13.5,
       Paint()
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 0.8
-        ..color = const Color(0xFFFFECA8).withValues(alpha: 0.38),
+        ..shader = ui.Gradient.radial(const Offset(-0.6, -51.8), 13.5, [
+          const Color(0xFFFFE9A8).withValues(alpha: 0.24),
+          Colors.transparent,
+        ]),
     );
-    c.drawOval(
-      headRect,
+    final face = Path()
+      ..moveTo(-1.4, -59.0)
+      ..cubicTo(4.6, -59.0, 5.2, -52.5, 4.2, -48.0)
+      ..cubicTo(3.2, -44.6, 0.2, -43.5, -1.6, -43.5)
+      ..cubicTo(-3.8, -43.6, -6.5, -45.2, -7.2, -48.6)
+      ..cubicTo(-8.0, -53.0, -6.8, -59.0, -1.4, -59.0)
+      ..close();
+    c.drawPath(
+      face,
       Paint()
         ..shader = const LinearGradient(
           begin: Alignment.topLeft,
           end: Alignment.bottomRight,
-          colors: [Color(0xFFFFF4EC), porcelain, porcelainShade],
-        ).createShader(headRect),
+          colors: [Color(0xFFFFF8F2), porcelain, porcelainShade],
+        ).createShader(const Rect.fromLTWH(-8, -60, 14, 17)),
     );
-    // Sweeping cổ trang cloud-chignon & silky bangs (full seamless crown)
+
+    // Sculpted silky crown hair & soft parted bangs
     final crownHair = Path()
-      ..moveTo(-8.2, -51.5)
-      ..cubicTo(-8.8, -60.5, 4.8, -61.5, 6.4, -50.5)
-      ..cubicTo(6.8, -47.0, 3.5, -53.5, 0.2, -55.2)
-      ..cubicTo(-3.2, -56.0, -6.2, -54.5, -8.2, -51.5)
+      ..moveTo(-7.8, -50.8)
+      ..cubicTo(-8.5, -60.8, 5.4, -61.8, 6.4, -50.2)
+      ..cubicTo(6.6, -47.2, 3.6, -53.2, 0.4, -55.0)
+      ..cubicTo(-2.8, -55.8, -5.8, -54.0, -7.8, -50.8)
       ..close();
     c.drawPath(crownHair, Paint()..shader = hairShader);
-    // High cổ trang topknot chignon (búi tóc tiên nữ cổ trang)
+    // Elegant double-loop cổ trang chignon
     c.drawOval(
-      Rect.fromCenter(center: const Offset(2.6, -60.2), width: 7.5, height: 5.2),
+      Rect.fromCenter(center: const Offset(2.2, -60.4), width: 7.8, height: 5.2),
+      Paint()..shader = hairShader,
+    );
+    c.drawOval(
+      Rect.fromCenter(center: const Offset(-1.2, -59.8), width: 5.2, height: 3.8),
       Paint()..shader = hairShader,
     );
 
-    // Serene closed eyelashes, rosy blush & gentle smile
+    // Refined willow brows, soft expressive eyes with moonlight sparkle, peach blush & cherry smile
+    final brow = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeCap = StrokeCap.round
+      ..strokeWidth = 0.55
+      ..color = const Color(0xFF3A2438);
+    c.drawArc(const Rect.fromLTWH(-6.4, -54.0, 3.2, 1.4), math.pi + 0.3, math.pi - 0.6, false, brow);
+    c.drawArc(const Rect.fromLTWH(-1.6, -53.9, 2.8, 1.3), math.pi + 0.3, math.pi - 0.6, false, brow);
+
+    // Expressive dark-velvet almond eyes with tiny starlight catchlights
+    final eyePaint = Paint()..color = const Color(0xFF28172E);
+    c.drawOval(const Rect.fromLTWH(-6.0, -52.2, 2.5, 1.7), eyePaint);
+    c.drawOval(const Rect.fromLTWH(-1.3, -52.1, 2.2, 1.6), eyePaint);
+    // Soft upper lash curve
     final lash = Paint()
       ..style = PaintingStyle.stroke
       ..strokeCap = StrokeCap.round
-      ..strokeWidth = 0.75
-      ..color = const Color(0xFF362032);
-    c.drawArc(const Rect.fromLTWH(-6.8, -52.2, 3.6, 2.0), 0.15, math.pi * 0.75, false, lash);
-    c.drawArc(const Rect.fromLTWH(-1.2, -52.0, 2.8, 1.8), 0.15, math.pi * 0.75, false, lash);
-    c.drawCircle(const Offset(-4.8, -49.2), 2.0, Paint()..color = const Color(0xFFFF8DA8).withValues(alpha: 0.34));
-    c.drawArc(
-      const Rect.fromLTWH(-5.2, -48.3, 3.8, 2.2),
-      0.2,
-      math.pi * 0.6,
-      false,
-      Paint()
-        ..style = PaintingStyle.stroke
-        ..strokeCap = StrokeCap.round
-        ..strokeWidth = 0.75
-        ..color = const Color(0xFFD15878),
+      ..strokeWidth = 0.65
+      ..color = const Color(0xFF1F1024);
+    c.drawArc(const Rect.fromLTWH(-6.4, -52.5, 3.2, 1.6), math.pi + 0.15, math.pi - 0.3, false, lash);
+    c.drawArc(const Rect.fromLTWH(-1.6, -52.4, 2.8, 1.5), math.pi + 0.15, math.pi - 0.3, false, lash);
+    // Tiny white sparkle in eyes
+    c.drawCircle(const Offset(-5.1, -51.6), 0.45, Paint()..color = Colors.white);
+    c.drawCircle(const Offset(-0.5, -51.5), 0.42, Paint()..color = Colors.white);
+
+    // Soft rose cheek blush & cherry-blossom lips
+    c.drawOval(
+      Rect.fromCenter(center: const Offset(-5.2, -49.2), width: 2.8, height: 1.7),
+      Paint()..color = const Color(0xFFFF88A8).withValues(alpha: 0.34),
+    );
+    c.drawOval(
+      Rect.fromCenter(center: const Offset(0.6, -49.0), width: 2.2, height: 1.4),
+      Paint()..color = const Color(0xFFFF88A8).withValues(alpha: 0.28),
+    );
+    c.drawPath(
+      Path()
+        ..moveTo(-3.9, -46.8)
+        ..quadraticBezierTo(-2.6, -45.6, -1.2, -46.7)
+        ..quadraticBezierTo(-2.6, -47.3, -3.9, -46.8)
+        ..close(),
+      Paint()..color = const Color(0xFFE05A7E),
     );
 
-    // Golden cổ trang floral hairpin + swaying pearl *buyao* (trâm cài tóc đính ngọc đung đưa)
-    const pinPos = Offset(4.2, -58.5);
-    c.drawCircle(pinPos, 2.2, Paint()..color = const Color(0xFFFFDF85));
-    c.drawCircle(pinPos, 0.9, Paint()..color = const Color(0xFFFF85A8));
-    final pearlX = pinPos.dx + windX * 0.18;
+    // Golden lotus hairpin + swaying pearl *buyao* (trâm cài tóc đính ngọc)
+    const pinPos = Offset(4.0, -58.6);
+    c.drawCircle(pinPos, 2.3, Paint()..color = const Color(0xFFFFE188));
+    c.drawCircle(pinPos, 0.95, Paint()..color = const Color(0xFFFF78A4));
+    final pearlX = pinPos.dx + windX * 0.16;
     c.drawLine(
       pinPos,
-      Offset(pearlX, pinPos.dy + 6.5),
+      Offset(pearlX, pinPos.dy + 6.4),
       Paint()
         ..strokeWidth = 0.55
         ..color = const Color(0xFFFFE6A3),
     );
-    c.drawCircle(Offset(pearlX, pinPos.dy + 7.2), 1.1, Paint()..color = const Color(0xFFFFFBF0));
+    c.drawCircle(Offset(pearlX, pinPos.dy + 7.2), 1.15, Paint()..color = const Color(0xFFFFFBF0));
 
-    // Near wide billowing fairy sleeve (tay áo rộng rủ mềm mại khi nắm dây xích đu)
+    // 4e. NEAR (LEFT) ARM + NATURAL DOWNWARD BELL SLEEVE + HAND GRIPPING LEFT ROPE
+    final lShoulder = const Offset(-4.8, -34.8);
+    final lElbow = Offset((lShoulder.dx + leftGrip.dx) * 0.54, -27.2);
+    // Soft luminous silk bell sleeve hanging cleanly DOWNWARD from her left forearm
     final nearSleeve = Path()
-      ..moveTo(-4.5, -34.5)
-      ..quadraticBezierTo(-9.5, -34, -13.0, -38.5)
+      ..moveTo(lShoulder.dx, lShoulder.dy - 1.4)
+      ..quadraticBezierTo(lElbow.dx, lElbow.dy - 1.5, leftGrip.dx + 1.4, leftGrip.dy + 1.0)
       ..cubicTo(
-        -14.0 + windX * 0.25,
-        -25,
-        -9.5 + windX * 0.45,
-        -17,
-        -4.5 + windX * 0.35,
-        -21,
+        leftGrip.dx + 1.2 + windX * 0.16,
+        leftGrip.dy + 11.5,
+        lElbow.dx + 1.0 + windX * 0.24,
+        lElbow.dy + 13.0,
+        lShoulder.dx + 0.8,
+        -21.0,
       )
       ..close();
     c.drawPath(
@@ -2216,85 +2353,84 @@ class _LivingPainter extends CustomPainter {
           begin: Alignment.topCenter,
           end: Alignment.bottomCenter,
           colors: [
-            const Color(0xFFFFF8FB).withValues(alpha: 0.92),
-            const Color(0xFFF0C6DC).withValues(alpha: 0.78),
+            const Color(0xFFFFFAFC).withValues(alpha: 0.95),
+            const Color(0xFFFFC5DF).withValues(alpha: 0.86),
           ],
-        ).createShader(const Rect.fromLTWH(-16, -40, 16, 24)),
+        ).createShader(Rect.fromPoints(lShoulder, leftGrip.translate(-4, 15))),
     );
     c.drawPath(
       nearSleeve,
       Paint()
         ..style = PaintingStyle.stroke
         ..strokeWidth = 0.65
-        ..color = const Color(0xFFFFE6B0).withValues(alpha: 0.65),
+        ..color = const Color(0xFFFFE4A4).withValues(alpha: 0.72),
     );
-    // Dainty hand gripping the left rope
-    c.drawCircle(const Offset(-13.2, -39.2), 1.6, Paint()..color = porcelain);
-
-    // 7. SIGNATURE DETAIL: Long glossy silk hair draped forward over ONE shoulder!
-    final frontHair = Path()
-      ..moveTo(0.8, -56.5)
-      ..cubicTo(5.0, -54, 5.6, -47, 4.4, -40)
-      ..cubicTo(5.2 + windX * 0.22, -31, 4.2 + windX * 0.42, -21, 5.4 + windTip * 0.48, -9)
-      ..cubicTo(2.8 + windTip * 0.42, -11, 0.8 + windX * 0.30, -16, -0.6 + windX * 0.20, -24)
-      ..cubicTo(-1.0 + windX * 0.12, -33, -1.6, -41, -0.8, -48)
-      ..cubicTo(-0.2, -52, 0.0, -55, 0.8, -56.5)
-      ..close();
-    c.drawPath(frontHair, Paint()..shader = hairShader);
-    // Glossy moonlight & firefly silk hair highlights
+    // Slender porcelain left forearm clearly connecting shoulder -> elbow -> left rope!
     c.drawPath(
       Path()
-        ..moveTo(1.6, -52)
-        ..cubicTo(3.0, -44, 3.0 + windX * 0.22, -32, 3.8 + windTip * 0.42, -13),
+        ..moveTo(lShoulder.dx, lShoulder.dy)
+        ..quadraticBezierTo(lElbow.dx, lElbow.dy, leftGrip.dx, leftGrip.dy),
+      armPaint,
+    );
+    // Delicate left hand & curled fingers painted OVER the left rope!
+    c.drawRRect(
+      RRect.fromRectAndRadius(
+        Rect.fromCenter(center: leftGrip, width: 3.6, height: 4.0),
+        const Radius.circular(1.7),
+      ),
+      Paint()..color = porcelain,
+    );
+    c.drawLine(
+      leftGrip.translate(-1.3, -0.8),
+      leftGrip.translate(1.3, -0.8),
+      Paint()
+        ..strokeWidth = 0.45
+        ..color = porcelainShade,
+    );
+    c.drawLine(
+      leftGrip.translate(-1.3, 0.7),
+      leftGrip.translate(1.3, 0.7),
+      Paint()
+        ..strokeWidth = 0.45
+        ..color = porcelainShade,
+    );
+
+    // 4f. SIGNATURE DETAIL: Glossy dark silk hair draped forward over ONE shoulder
+    final frontHair = Path()
+      ..moveTo(0.8, -56.2)
+      ..cubicTo(4.8, -53.8, 5.4, -46.8, 4.2, -39.8)
+      ..cubicTo(5.0 + windX * 0.20, -31, 4.0 + windX * 0.36, -21, 5.0 + windTip * 0.42, -9.5)
+      ..cubicTo(2.5 + windTip * 0.36, -11.5, 0.8 + windX * 0.26, -16.5, -0.5 + windX * 0.18, -24.0)
+      ..cubicTo(-0.9 + windX * 0.10, -33.0, -1.4, -41.0, -0.6, -48.0)
+      ..cubicTo(-0.1, -52.0, 0.1, -54.8, 0.8, -56.2)
+      ..close();
+    c.drawPath(frontHair, Paint()..shader = hairShader);
+    // Glossy moonlight & golden aura hair highlights
+    c.drawPath(
+      Path()
+        ..moveTo(1.5, -51.5)
+        ..cubicTo(2.8, -43.5, 2.8 + windX * 0.20, -31.5, 3.6 + windTip * 0.36, -13.5),
       Paint()
         ..style = PaintingStyle.stroke
         ..strokeCap = StrokeCap.round
         ..strokeWidth = 0.65
-        ..color = const Color(0xFFD6C6FF).withValues(alpha: 0.58),
+        ..color = const Color(0xFFD6C8FF).withValues(alpha: 0.56),
     );
     c.drawPath(
       Path()
-        ..moveTo(-0.4, -42)
-        ..cubicTo(-0.6, -34, 0.4 + windX * 0.22, -24, 1.2 + windX * 0.32, -16),
+        ..moveTo(-0.3, -41.5)
+        ..cubicTo(-0.5, -33.5, 0.4 + windX * 0.20, -23.5, 1.1 + windX * 0.28, -16.0),
       Paint()
         ..style = PaintingStyle.stroke
         ..strokeCap = StrokeCap.round
         ..strokeWidth = 0.6
-        ..color = const Color(0xFFFFD998).withValues(alpha: 0.72),
-    );
-
-    // Front loop of the celestial *pibo* silk ribbon draping gracefully past her arm
-    final piboFront = Path()
-      ..moveTo(-5.5, -35)
-      ..cubicTo(
-        -15 + windX * 0.3,
-        -26,
-        -20 + windX * 0.65,
-        -12,
-        -25 + windTip * 0.95,
-        2 + breeze * 1.5,
-      );
-    c.drawPath(
-      piboFront,
-      Paint()
-        ..style = PaintingStyle.stroke
-        ..strokeCap = StrokeCap.round
-        ..strokeWidth = 2.0
-        ..color = const Color(0xFFC9ECFF).withValues(alpha: 0.55),
-    );
-    c.drawPath(
-      piboFront,
-      Paint()
-        ..style = PaintingStyle.stroke
-        ..strokeCap = StrokeCap.round
-        ..strokeWidth = 0.75
-        ..color = const Color(0xFFFFF3C8).withValues(alpha: 0.80),
+        ..color = const Color(0xFFFFDC96).withValues(alpha: 0.72),
     );
 
     c.restore();
   }
 
-  // ------------------------------------------------------------------ fireflies & drifting petals
+  // ------------------------------------------------------------------ restrained poetic fireflies & drifting petals
   void _fireflies(Canvas canvas, Size size, double s) {
     final w = size.width, h = size.height;
     final ph = s / _loop * _tau;
@@ -2302,27 +2438,25 @@ class _LivingPainter extends CustomPainter {
     for (final f in _flies) {
       final x = w * f.bx +
           w * f.ax * math.sin(ph * f.kx + f.phase) +
-          w * f.ax * 0.38 * math.sin(ph * (f.kx + 3) + f.phase * 2);
+          w * f.ax * 0.32 * math.sin(ph * (f.kx + 2) + f.phase * 2);
       final y = h * f.by + h * f.ay * math.cos(ph * f.ky + f.phase * 1.3);
-      final pulse = math.pow(0.5 + 0.5 * math.sin(ph * f.kp + f.phase), 1.5).toDouble();
-      final a = 0.25 + 0.75 * pulse;
-      final col = Color.lerp(const Color(0xFFFFE46B), const Color(0xFFB4FF6E), f.hue)!;
+      final pulse = math.pow(0.5 + 0.5 * math.sin(ph * f.kp + f.phase), 1.8).toDouble();
+      final a = 0.18 + 0.70 * pulse;
+      final col = Color.lerp(const Color(0xFFFFEA99), const Color(0xFFFFD180), f.hue)!;
       final o = Offset(x, y);
-      p.color = col.withValues(alpha: 0.055 * a);
-      canvas.drawCircle(o, 10.5 * f.size, p);
-      p.color = col.withValues(alpha: 0.14 * a);
-      canvas.drawCircle(o, 6.2 * f.size, p);
-      p.color = col.withValues(alpha: 0.40 * a);
+      p.color = col.withValues(alpha: 0.045 * a);
+      canvas.drawCircle(o, 7.5 * f.size, p);
+      p.color = col.withValues(alpha: 0.16 * a);
       canvas.drawCircle(o, 3.6 * f.size, p);
-      p.color = const Color(0xFFFFFCE0).withValues(alpha: 0.60 + 0.40 * pulse);
-      canvas.drawCircle(o, 1.35 * f.size, p);
+      p.color = const Color(0xFFFFFCE8).withValues(alpha: 0.48 + 0.42 * pulse);
+      canvas.drawCircle(o, 1.15 * f.size, p);
 
-      // Shimmering reflection when flying over the stream
+      // Soft reflection when drifting above the stream
       if (y > h * 0.60 && y < h * 0.96) {
         final u = ((y - h * 0.60) / (h * 0.37)).clamp(0.0, 1.0);
         if (x > _edgeL(size, u).dx && x < _edgeR(size, u).dx) {
-          p.color = col.withValues(alpha: 0.32 * a);
-          canvas.drawOval(Rect.fromCenter(center: o.translate(0, 6), width: 6.5 * f.size, height: 1.9), p);
+          p.color = col.withValues(alpha: 0.22 * a);
+          canvas.drawOval(Rect.fromCenter(center: o.translate(0, 5.5), width: 5.0 * f.size, height: 1.5), p);
         }
       }
     }

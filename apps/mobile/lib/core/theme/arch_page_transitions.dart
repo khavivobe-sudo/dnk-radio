@@ -13,11 +13,16 @@ import '../theme/day_phase.dart';
 class ArchCurtainPageTransitionsBuilder extends PageTransitionsBuilder {
   const ArchCurtainPageTransitionsBuilder();
 
-  @override
-  Duration get transitionDuration => const Duration(milliseconds: 300);
+  /// HarmonyOS-style silky spring deceleration: instant response on frame 1,
+  /// long velvety glide to rest with zero abrupt snap.
+  static const Curve harmonyCurve = Cubic(0.20, 0.90, 0.15, 1.0);
+  static const Curve harmonyReverseCurve = Cubic(0.32, 0.72, 0.0, 1.0);
 
   @override
-  Duration get reverseTransitionDuration => const Duration(milliseconds: 220);
+  Duration get transitionDuration => const Duration(milliseconds: 440);
+
+  @override
+  Duration get reverseTransitionDuration => const Duration(milliseconds: 360);
 
   @override
   Widget buildTransitions<T>(
@@ -74,13 +79,13 @@ class _ArchCurtainTransition extends StatefulWidget {
 class _ArchCurtainTransitionState extends State<_ArchCurtainTransition> {
   late final Animation<double> _enter = CurvedAnimation(
     parent: widget.animation,
-    curve: Curves.easeOutCubic,
-    reverseCurve: Curves.easeInCubic,
+    curve: ArchCurtainPageTransitionsBuilder.harmonyCurve,
+    reverseCurve: ArchCurtainPageTransitionsBuilder.harmonyReverseCurve,
   );
   late final Animation<double> _exit = CurvedAnimation(
     parent: widget.secondaryAnimation,
-    curve: Curves.easeOutCubic,
-    reverseCurve: Curves.easeInCubic,
+    curve: ArchCurtainPageTransitionsBuilder.harmonyCurve,
+    reverseCurve: ArchCurtainPageTransitionsBuilder.harmonyReverseCurve,
   );
 
   @override
@@ -98,13 +103,16 @@ class _ArchCurtainTransitionState extends State<_ArchCurtainTransition> {
         final p = _enter.value;
         final covered = _exit.value;
 
-        // This page is being covered by another arch: recede softly.
+        // This page is being covered by another screen: recede with silky depth.
         if (covered > 0.001) {
           return Opacity(
-            opacity: (1.0 - 0.55 * covered).clamp(0.0, 1.0),
-            child: Transform.scale(
-              scale: 1.0 - 0.035 * covered,
-              child: child,
+            opacity: (1.0 - 0.45 * covered).clamp(0.0, 1.0),
+            child: Transform.translate(
+              offset: Offset(0, -10.0 * covered),
+              child: Transform.scale(
+                scale: 1.0 - 0.052 * covered,
+                child: child,
+              ),
             ),
           );
         }
@@ -120,10 +128,13 @@ class _ArchCurtainTransitionState extends State<_ArchCurtainTransition> {
             ClipPath(
               clipper: _ArchCurtainClipper(rrect),
               child: Opacity(
-                opacity: (0.25 + 0.75 * p).clamp(0.0, 1.0),
+                opacity: (0.12 + 0.88 * p).clamp(0.0, 1.0),
                 child: Transform.translate(
-                  offset: Offset(0, (1.0 - p) * 26),
-                  child: child,
+                  offset: Offset(0, (1.0 - p) * 32),
+                  child: Transform.scale(
+                    scale: 0.945 + 0.055 * p,
+                    child: child,
+                  ),
                 ),
               ),
             ),

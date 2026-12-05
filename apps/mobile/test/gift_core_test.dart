@@ -44,7 +44,7 @@ void main() {
         'gift_campfire_meteor_vip',
       ]);
       expect(kGiftCatalog.map((g) => g.price), [1, 10, 100, 200, 1000]);
-      expect(kGiftCatalog.map((g) => g.durationMs), [3000, 5000, 7000, 8000, 15000]);
+      expect(kGiftCatalog.map((g) => g.durationMs), [3000, 5000, 7000, 8000, 12000]);
       expect(kGiftCatalog.map((g) => g.priority), [1, 2, 3, 4, 10]);
       expect(kGiftCatalog.map((g) => g.audioVolume), [0.30, 0.40, 0.50, 0.55, 0.65]);
       expect(kGiftCatalog.map((g) => g.renderType), [
