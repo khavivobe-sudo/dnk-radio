@@ -1,7 +1,7 @@
-name: dnk_radio
-description: "DNK Radio — Live audio, real people, real-time."
+﻿name: dnk_radio
+description: "DNK Radio â€” Live audio, real people, real-time."
 publish_to: 'none'
-version: 7.4.0+77
+version: 7.5.0+78
 environment:
   sdk: ^3.13.0
 
@@ -28,7 +28,7 @@ dependencies:
   collection: ^1.19.1
   wakelock_plus: ^1.8.2
   flutter_svg: ^2.3.0
-  # Gói B (LUỒNG 3): full-screen gift video renderer. The painted Chang'e puppet
+  # GÃ³i B (LUá»’NG 3): full-screen gift video renderer. The painted Chang'e puppet
   # stays as the low-tier / failed-download fallback.
   video_player: ^2.11.1
   file_picker: ^13.3.3
