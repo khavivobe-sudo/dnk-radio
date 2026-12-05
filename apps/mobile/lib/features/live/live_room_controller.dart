@@ -2695,6 +2695,40 @@ class LiveRoomController extends ChangeNotifier implements LiveAudioSession, Hea
     ));
   }
 
+  int _showcaseSeq = 0;
+  String? _showcaseGiftCode;
+  int _showcaseComboCount = 0;
+  int _showcaseLastMs = 0;
+
+  /// Plays the full gift VFX + combo banner + VIP ribbon + synth audio locally
+  /// (used for `Xem thử` preview and when a solo host tests gifts alone in room).
+  void showcaseGift(GiftDef gift, {int quantity = 1}) {
+    if (_disposed) return;
+    final cfg = giftById(gift.code) ?? resolveGift(gift);
+    final now = DateTime.now().millisecondsSinceEpoch;
+    if (_showcaseGiftCode == cfg.code && (now - _showcaseLastMs) <= kComboWindowMs) {
+      _showcaseComboCount += quantity;
+    } else {
+      _showcaseGiftCode = cfg.code;
+      _showcaseComboCount = quantity;
+    }
+    _showcaseLastMs = now;
+    final sender = me ?? const User(id: 'local-me', username: 'me', displayName: 'Bạn');
+    final receiver = _room?.dj ?? sender;
+    _ingestGift(GiftEvent(
+      eventId: 'showcase-$roomId-$now-${_showcaseSeq++}',
+      roomId: roomId,
+      gift: cfg,
+      sender: sender,
+      receiver: receiver,
+      startsAtMs: now,
+      count: quantity,
+      durationMs: cfg.durationMs,
+      comboKey: 'showcase:$roomId:${cfg.code}',
+      comboCount: _showcaseComboCount,
+    ));
+  }
+
   void _ingestGift(GiftEvent event) {
     if (_disposed) return;
     if (!giftCoordinator.ingest(event)) return; // dedupe: REST echo + socket

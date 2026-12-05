@@ -16,6 +16,7 @@ import 'package:dnk_radio/core/storage/local_store.dart';
 import 'package:dnk_radio/core/theme/app_theme.dart';
 import 'package:dnk_radio/features/home/home_page.dart';
 import 'package:dnk_radio/features/home/lobby_facade.dart';
+import 'package:dnk_radio/features/shell/app_nav_bar.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -174,20 +175,19 @@ void main() {
   });
   setUp(() => LivePresence.instance.reset());
 
-  testWidgets('populated lobby renders without overflow and screenshots', (t) async {
+  testWidgets('populated lobby renders clean room list directly without upper clutter', (t) async {
     _pin(t);
     final e = await _env(rooms: _rooms(), schedule: true, djs: true);
     await t.pumpWidget(_app(e.services, e.auth));
     await _settle(t);
     expect(t.takeException(), isNull);
-    expect(find.text('NỔI BẬT HÔM NAY'), findsWidgets);
-    expect(find.text('Đang sôi động'), findsOneWidget);
+    expect(find.text('Phòng Live đang mở'), findsOneWidget);
+    expect(find.text('NỔI BẬT HÔM NAY'), findsNothing);
+    expect(find.text('Đang sôi động'), findsNothing);
+    expect(find.text('Khám phá theo chủ đề'), findsNothing);
+    expect(find.text('Đêm Bolero cho người xa quê'), findsOneWidget);
     await _snap(t, 'populated_top');
-    await t.drag(find.byType(CustomScrollView), const Offset(0, -700));
-    await _settle(t);
-    expect(t.takeException(), isNull);
-    await _snap(t, 'populated_mid');
-    await t.drag(find.byType(CustomScrollView), const Offset(0, -900));
+    await t.drag(find.byType(CustomScrollView), const Offset(0, -500));
     await _settle(t);
     expect(t.takeException(), isNull);
     await _snap(t, 'populated_list');
@@ -229,17 +229,16 @@ void main() {
     await t.pumpWidget(const SizedBox());
   });
 
-  testWidgets('category tile filters through the API topic param', (t) async {
+  testWidgets('topic pill filters through the API topic param', (t) async {
     _pin(t);
     final e = await _env(rooms: _rooms(), djs: true);
     await t.pumpWidget(_app(e.services, e.auth));
     await _settle(t);
-    final tile = find.bySemanticsLabel('Chủ đề Bolero');
-    expect(tile, findsOneWidget);
-    await t.ensureVisible(tile);
-    await t.tap(tile);
+    final pill = find.text('Tâm sự đêm khuya').first;
+    expect(pill, findsOneWidget);
+    await t.tap(pill);
     await _settle(t);
-    expect(e.api.topicCalls.contains('bolero'), isTrue);
+    expect(e.api.topicCalls.contains('tam_su'), isTrue);
     expect(t.takeException(), isNull);
     await t.pumpWidget(const SizedBox());
   });
@@ -249,14 +248,50 @@ void main() {
     final e = await _env(rooms: _rooms(), djs: true);
     await t.pumpWidget(_app(e.services, e.auth));
     await _settle(t);
-    await t.drag(find.byType(CustomScrollView), const Offset(0, -750));
-    await _settle(t);
     final sortPill = find.text('Mới lên sóng');
     expect(sortPill, findsOneWidget);
     await t.tap(sortPill);
     await _settle(t);
     expect(e.api.sortCalls.contains('new'), isTrue);
     expect(t.takeException(), isNull);
+    await t.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('AppNavBar renders 6 symmetrical slots with zero gap drift at 342px and 412px', (t) async {
+    const labels = ['Trang chủ', 'Dòng trôi', 'Mở sóng', 'Cộng đồng', 'Xếp hạng', 'Cá nhân'];
+    for (final width in [342.0, 412.0]) {
+      t.view.physicalSize = Size(width, 800);
+      t.view.devicePixelRatio = 1.0;
+      addTearDown(t.view.reset);
+
+      await t.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.dark(),
+          home: Scaffold(
+            bottomNavigationBar: AppNavBar(
+              index: 0,
+              bottomInset: 0,
+              onTap: (_) {},
+            ),
+          ),
+        ),
+      );
+      await t.pump(const Duration(milliseconds: 100));
+      expect(t.takeException(), isNull);
+
+      final centers = <double>[];
+      for (final label in labels) {
+        final f = find.text(label);
+        expect(f, findsOneWidget, reason: 'Missing $label at width $width');
+        centers.add(t.getCenter(f).dx);
+      }
+      final step = (width - 8.0) / 6.0;
+      for (var i = 0; i < centers.length - 1; i++) {
+        final delta = centers[i + 1] - centers[i];
+        expect((delta - step).abs(), lessThan(2.0),
+            reason: 'Uneven nav gap between ${labels[i]} and ${labels[i + 1]} at width $width: $delta vs $step');
+      }
+    }
     await t.pumpWidget(const SizedBox());
   });
 }

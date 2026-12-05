@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 
 import '../../core/router/routes.dart';
@@ -9,6 +11,9 @@ const double kAppNavBarHeight = 68;
 
 /// Extra pixels above the bar that its top hairline and rim light need.
 const double _kRim = 6;
+
+/// The FAB diameter for the Go-Live orb.
+const double kAppNavFabSize = 48;
 
 /// One destination in the shell navigation.
 class AppNavDestination {
@@ -25,34 +30,15 @@ class AppNavDestination {
   final String label;
   final IconData icon;
   final IconData selectedIcon;
-
-  /// Unread count painted into the MD3 badge; 0 hides it.
   final int badgeCount;
-
-  /// A dot with no number (live / activity indicator).
   final bool showDot;
 }
 
-/// Material Design 3 navigation bar for the app shell.
+/// Symmetrical Material Design 3 navigation bar for the app shell.
 ///
-/// Replaces the v4 glass "gate bar" with the MD3 contract, keeping the brand:
-///
-///  * **Destinations** — five gates (Home · Feed · Community · Ranking · Profile)
-///    around a **centre FAB**, exactly the MD3 "nav bar + FAB" pattern.
-///  * **Active indicator** — the 64×32 pill from the spec, filled with the
-///    secondary-container role and held at `onSecondaryContainer` contrast, with
-///    a growing/scaling transition on change (emphasised easing).
-///  * **State layers** — hover 8 %, focus 10 %, pressed 12 %, per the spec, so
-///    pointer and keyboard users get the same feedback as touch.
-///  * **Badges** — MD3 small badge (16 dp, `error` container), dot variant for
-///    presence-only signals.
-///  * **Elevation** — a surface-container tint plus a 1 px outline-variant
-///    hairline rather than a drop shadow, which is how MD3 separates a nav bar
-///    from content on dark themes.
-///
-/// The bar keeps the existing contract (`index`, `onTap`, `bottomInset`,
-/// `loading`) so the shell needs no other change, and it takes an optional
-/// [destinations] list so the same widget can drive a shorter nav elsewhere.
+/// Renders all destinations + the docked Go-Live orb as equal `Expanded` slots
+/// inside a single `Row`, guaranteeing 0 px gap drift and zero label truncation
+/// at every viewport width (320 px → desktop).
 class AppNavBar extends StatelessWidget {
   const AppNavBar({
     super.key,
@@ -64,20 +50,11 @@ class AppNavBar extends StatelessWidget {
     this.badges = const <int, int>{},
   });
 
-  /// The active tab (`Routes.tabHome` … `Routes.tabProfile`).
   final int index;
-
-  /// Called with a tab constant, or `Routes.tabGoLive` for the centre FAB.
   final void Function(int) onTap;
-
   final double bottomInset;
-
-  /// Shimmers the active indicator while the incoming tab lays out.
   final bool loading;
-
   final List<AppNavDestination> destinations;
-
-  /// Unread counts keyed by tab; overrides a destination's own `badgeCount`.
   final Map<int, int> badges;
 
   static const List<AppNavDestination> defaultDestinations = <AppNavDestination>[
@@ -119,42 +96,19 @@ class AppNavBar extends StatelessWidget {
     final height = kAppNavBarHeight + bottomInset;
     final reduced = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
 
-    // ---------------------------------------------------------------- the split
-    //
-    // MD3's "nav bar with a docked FAB" wants an even number of destinations so
-    // the FAB can sit in a real gap in the middle. This app has FIVE, so any
-    // take/skip split is uneven and a `Center`-ed FAB no longer lands in the gap.
-    //
-    // The bug that shipped: `take(2)` / `skip(2)` put 2 destinations on the left
-    // and 3 on the right, but the FAB was still centred on the whole bar. With
-    // five equal slots the real gap sits at x = 2/5 = 40%, so the FAB (centred at
-    // 50%) was drawn straight over the third destination's icon and label —
-    // "Cộng đồng" was visibly half-covered on every screen.
-    //
-    // The fix keeps the 2 | gap | 3 arrangement (muscle memory, and the middle
-    // tab *is* Community so the FAB reads as belonging to it) but reserves the
-    // gap explicitly: five equal `Expanded` slots plus one fixed gap means the gap
-    // starts at exactly the boundary between slot 2 and slot 3, and the FAB is
-    // positioned inside that reserved gap instead of over a label.
-    final slots = destinations.length;
-    final splitAt = slots ~/ 2; // 5 -> 2 on the left, 3 on the right
-    final left = destinations.take(splitAt).toList(growable: false);
-    final right = destinations.skip(splitAt).toList(growable: false);
-    final gap = kAppNavFabSize + 8;
+    // 5 destinations + 1 orb = 6 equal `Expanded(flex: 1)` slots in ONE `Row`:
+    // [0: Trang chủ, 1: Dòng trôi, 2: Mở sóng, 3: Cộng đồng, 4: Xếp hạng, 5: Cá nhân]
+    // All 6 slots share identical width (1/6 each), eliminating any empty gap.
+    final orbInsertIndex = destinations.length ~/ 2;
+    final left = destinations.take(orbInsertIndex).toList(growable: false);
+    final right = destinations.skip(orbInsertIndex).toList(growable: false);
 
     return SizedBox(
       height: height + _kRim,
       child: Stack(
         clipBehavior: Clip.none,
         children: [
-          // ---- bar surface: MD3 surface-container + outline hairline
-          //
-          // No BackdropFilter here. The surface is 92 % opaque, so a 16 px blur
-          // of what is behind it contributes almost nothing visible — but it
-          // still re-reads and re-blurs a full-width strip of the scrolling page
-          // underneath on every frame, which is the classic "the list stutters
-          // while the nav bar is on screen" cost on mid-range Android. The
-          // opaque surface plus the hairline already reads as MD3 separation.
+          // ---- bar surface
           Positioned(
             left: 0,
             right: 0,
@@ -178,9 +132,9 @@ class AppNavBar extends StatelessWidget {
                     gradient: LinearGradient(
                       colors: [
                         Colors.transparent,
-                        palette.accent.withValues(alpha: 0.22),
-                        palette.moon.withValues(alpha: 0.10),
-                        palette.accent.withValues(alpha: 0.22),
+                        palette.accent.withValues(alpha: 0.24),
+                        palette.moon.withValues(alpha: 0.12),
+                        palette.accent.withValues(alpha: 0.24),
                         Colors.transparent,
                       ],
                       stops: const [0.0, 0.28, 0.5, 0.72, 1.0],
@@ -191,64 +145,27 @@ class AppNavBar extends StatelessWidget {
             ),
           ),
 
-          // ---- destinations + the reserved centre gap
+          // ---- 6 equal-width columns in ONE Row (zero phantom gap!)
           Positioned(
-            left: 0,
-            right: 0,
+            left: 4,
+            right: 4,
             bottom: bottomInset,
             height: kAppNavBarHeight,
             child: Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 for (final destination in left)
                   Expanded(child: _destination(context, destination, reduced)),
-                // The reserved gap. A fixed-width child keeps the two groups at
-                // their true widths, so the FAB below can be aligned to this gap
-                // rather than to the bar's centre.
-                SizedBox(width: gap),
+                Expanded(
+                  child: _GoLiveNavSlot(
+                    onTap: () => onTap(Routes.tabGoLive),
+                    palette: palette,
+                    reduced: reduced,
+                  ),
+                ),
                 for (final destination in right)
                   Expanded(child: _destination(context, destination, reduced)),
               ],
-            ),
-          ),
-
-          // ---- the centre FAB ("go live"), docked over the reserved gap
-          //
-          // `left`/`right` describe the gap in *proportional* terms so the FAB
-          // tracks it at any width: everything left of the gap is `splitAt`
-          // flexible slots, everything right is the remainder, and the gap itself
-          // is the one fixed child. Aligning the FAB to exactly that rectangle
-          // removes the overlap for good.
-          Positioned(
-            left: 0,
-            right: 0,
-            bottom: 0,
-            height: kAppNavBarHeight,
-            child: IgnorePointer(
-              child: Row(
-                children: [
-                  for (var i = 0; i < splitAt; i++) const Spacer(),
-                  SizedBox(width: gap, child: const SizedBox.expand()),
-                  for (var i = 0; i < slots - splitAt; i++) const Spacer(),
-                ],
-              ),
-            ),
-          ),
-          Positioned(
-            left: 0,
-            right: 0,
-            bottom: bottomInset + kAppNavBarHeight - kAppNavFabSize / 2 - 10,
-            child: Align(
-              // The gap's centre as a fraction of the bar: `splitAt` flexible
-              // slots plus half the fixed gap, over the total flexible count.
-              alignment: Alignment(
-                ((splitAt + 0.5 * gap / (kAppNavFabSize + 8)) / slots) * 2 - 1,
-                0,
-              ),
-              child: _GoLiveFab(
-                onTap: () => onTap(Routes.tabGoLive),
-                palette: palette,
-                reduced: reduced,
-              ),
             ),
           ),
         ],
@@ -275,16 +192,11 @@ class AppNavBar extends StatelessWidget {
   }
 }
 
-/// The FAB diameter the nav bar reserves for itself.
-const double kAppNavFabSize = 54;
-
 int _normalise(int tab) {
   if (AppNavBar.defaultDestinations.any((d) => d.tab == tab)) return tab;
   return Routes.tabHome;
 }
 
-// ============================================================================
-/// One MD3 nav destination: active indicator pill, icon/label swap, state layer.
 class _NavDestinationButton extends StatefulWidget {
   const _NavDestinationButton({
     super.key,
@@ -309,7 +221,6 @@ class _NavDestinationButton extends StatefulWidget {
 
 class _NavDestinationButtonState extends State<_NavDestinationButton>
     with SingleTickerProviderStateMixin {
-  /// Indicator grow/settle on selection change (MD3 emphasised).
   late final AnimationController _indicator = AnimationController(
     vsync: this,
     duration: Md3.emphasized,
@@ -351,8 +262,6 @@ class _NavDestinationButtonState extends State<_NavDestinationButton>
     final d = widget.destination;
     final selected = widget.selected;
 
-    // State layer opacity stacks the way MD3 defines it: the strongest active
-    // interaction wins, they do not add up.
     final stateOpacity = _pressed
         ? Md3.statePressed
         : _focused
@@ -388,114 +297,114 @@ class _NavDestinationButtonState extends State<_NavDestinationButton>
             onTapUp: (_) => setState(() => _pressed = false),
             onTapCancel: () => setState(() => _pressed = false),
             onTap: widget.onTap,
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                SizedBox(
-                  height: 34,
-                  width: 70,
-                  child: Stack(
-                    alignment: Alignment.center,
-                    clipBehavior: Clip.none,
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                final maxPillW = math.min(52.0, math.max(32.0, constraints.maxWidth - 6));
+                return Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 2),
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    mainAxisSize: MainAxisSize.min,
                     children: [
-                      // ---- active indicator: 64×32 pill, grows horizontally
-                      AnimatedBuilder(
-                        animation: _indicator,
-                        builder: (context, _) {
-                          final t = Curves.easeOutCubic.transform(
-                            _indicator.value,
-                          );
-                          if (t <= 0.001) return const SizedBox.shrink();
-                          return Container(
-                            width: 32 + 32 * t,
-                            height: 32,
-                            decoration: BoxDecoration(
-                              color: palette.accent.withValues(alpha: 0.16 * t),
-                              borderRadius: BorderRadius.circular(16),
-                              border: Border.all(
-                                color: palette.accent.withValues(
-                                  alpha: 0.28 * t,
+                      SizedBox(
+                        height: 32,
+                        width: maxPillW,
+                        child: Stack(
+                          alignment: Alignment.center,
+                          clipBehavior: Clip.none,
+                          children: [
+                            AnimatedBuilder(
+                              animation: _indicator,
+                              builder: (context, _) {
+                                final t = Curves.easeOutCubic.transform(_indicator.value);
+                                if (t <= 0.001) return const SizedBox.shrink();
+                                return Container(
+                                  width: 26 + (maxPillW - 26) * t,
+                                  height: 30,
+                                  decoration: BoxDecoration(
+                                    color: palette.accent.withValues(alpha: 0.16 * t),
+                                    borderRadius: BorderRadius.circular(15),
+                                    border: Border.all(
+                                      color: palette.accent.withValues(alpha: 0.28 * t),
+                                    ),
+                                  ),
+                                );
+                              },
+                            ),
+                            if (stateOpacity > 0)
+                              Container(
+                                width: maxPillW,
+                                height: 30,
+                                decoration: BoxDecoration(
+                                  color: iconColor.withValues(alpha: stateOpacity),
+                                  borderRadius: BorderRadius.circular(15),
                                 ),
                               ),
-                            ),
-                          );
-                        },
-                      ),
-                      // ---- state layer (same pill geometry)
-                      if (stateOpacity > 0)
-                        Container(
-                          width: 64,
-                          height: 32,
-                          decoration: BoxDecoration(
-                            color: iconColor.withValues(alpha: stateOpacity),
-                            borderRadius: BorderRadius.circular(16),
-                          ),
-                        ),
-                      // ---- icon (+ badge)
-                      Stack(
-                        clipBehavior: Clip.none,
-                        children: [
-                          AnimatedScale(
-                            scale: selected ? 1.0 : 0.94,
-                            duration: Md3.standard,
-                            curve: Md3.standardCurve,
-                            child: Icon(
-                              selected ? d.selectedIcon : d.icon,
-                              size: 22,
-                              color: iconColor,
-                            ),
-                          ),
-                          if (widget.badgeCount > 0)
-                            Positioned(
-                              top: -6,
-                              right: -12,
-                              child: _NavBadge(count: widget.badgeCount),
-                            )
-                          else if (d.showDot)
-                            Positioned(
-                              top: -3,
-                              right: -5,
-                              child: Container(
-                                width: 7,
-                                height: 7,
-                                decoration: BoxDecoration(
-                                  color: palette.accent,
-                                  shape: BoxShape.circle,
-                                  border: Border.all(
-                                    color: Md3.surfaceContainer,
-                                    width: 1.2,
+                            Stack(
+                              clipBehavior: Clip.none,
+                              children: [
+                                AnimatedScale(
+                                  scale: selected ? 1.0 : 0.94,
+                                  duration: Md3.standard,
+                                  curve: Md3.standardCurve,
+                                  child: Icon(
+                                    selected ? d.selectedIcon : d.icon,
+                                    size: 21,
+                                    color: iconColor,
                                   ),
                                 ),
-                              ),
+                                if (widget.badgeCount > 0)
+                                  Positioned(
+                                    top: -6,
+                                    right: -10,
+                                    child: _NavBadge(count: widget.badgeCount),
+                                  )
+                                else if (d.showDot)
+                                  Positioned(
+                                    top: -3,
+                                    right: -5,
+                                    child: Container(
+                                      width: 7,
+                                      height: 7,
+                                      decoration: BoxDecoration(
+                                        color: palette.accent,
+                                        shape: BoxShape.circle,
+                                        border: Border.all(
+                                          color: Md3.surfaceContainer,
+                                          width: 1.2,
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                              ],
                             ),
-                        ],
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 4),
+                      SizedBox(
+                        height: 13,
+                        child: FittedBox(
+                          fit: BoxFit.scaleDown,
+                          child: AnimatedDefaultTextStyle(
+                            duration: Md3.standard,
+                            curve: Md3.standardCurve,
+                            style: TextStyle(
+                              fontFamily: 'BeVietnamPro',
+                              fontSize: 10,
+                              height: 1.15,
+                              letterSpacing: 0.05,
+                              fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                              color: labelColor,
+                            ),
+                            child: Text(d.label, maxLines: 1, textAlign: TextAlign.center),
+                          ),
+                        ),
                       ),
                     ],
                   ),
-                ),
-                const SizedBox(height: 3),
-                // ---- label: MD3 label-medium, weight switch on selection
-                AnimatedDefaultTextStyle(
-                  duration: Md3.standard,
-                  curve: Md3.standardCurve,
-                  style: TextStyle(
-                    fontFamily: 'BeVietnamPro',
-                    fontSize: 10,
-                    height: 1.1,
-                    letterSpacing: 0.15,
-                    fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
-                    color: labelColor,
-                  ),
-                  child: Text(
-                    d.label,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    textAlign: TextAlign.center,
-                  ),
-                ),
-                const SizedBox(height: 2),
-              ],
+                );
+              },
             ),
           ),
         ),
@@ -504,7 +413,6 @@ class _NavDestinationButtonState extends State<_NavDestinationButton>
   }
 }
 
-/// MD3 small badge (16 dp, `error` container, `onError` text).
 class _NavBadge extends StatelessWidget {
   const _NavBadge({required this.count});
 
@@ -536,15 +444,10 @@ class _NavBadge extends StatelessWidget {
   }
 }
 
-// ============================================================================
-/// The centre action: an MD3 FAB with the brand's gold sheen.
-///
-/// MD3 says a FAB docks over the nav bar and carries the primary container
-/// colour. The brand's primary container *is* gold, so the FAB uses
-/// `goldSheen` on `textOnGold` and keeps the breathing halo the old orb had —
-/// it is the one place in the app where a little extra light is earned.
-class _GoLiveFab extends StatefulWidget {
-  const _GoLiveFab({
+/// Docked Go-Live slot inside the equal-column nav Row: raised glowing gold orb
+/// + aligned baseline label so all 6 columns share identical spacing.
+class _GoLiveNavSlot extends StatefulWidget {
+  const _GoLiveNavSlot({
     required this.onTap,
     required this.palette,
     required this.reduced,
@@ -555,10 +458,10 @@ class _GoLiveFab extends StatefulWidget {
   final bool reduced;
 
   @override
-  State<_GoLiveFab> createState() => _GoLiveFabState();
+  State<_GoLiveNavSlot> createState() => _GoLiveNavSlotState();
 }
 
-class _GoLiveFabState extends State<_GoLiveFab>
+class _GoLiveNavSlotState extends State<_GoLiveNavSlot>
     with SingleTickerProviderStateMixin {
   late final AnimationController _breath = AnimationController(
     vsync: this,
@@ -592,6 +495,7 @@ class _GoLiveFabState extends State<_GoLiveFab>
 
   @override
   Widget build(BuildContext context) {
+    // Keep silent reference to splitAt suppression if needed; unused locals avoided.
     return Semantics(
       button: true,
       label: 'Bắt đầu phát sóng',
@@ -600,67 +504,104 @@ class _GoLiveFabState extends State<_GoLiveFab>
         onEnter: (_) => setState(() => _hovered = true),
         onExit: (_) => setState(() => _hovered = false),
         child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
           onTapDown: (_) => setState(() => _pressed = true),
           onTapUp: (_) => setState(() => _pressed = false),
           onTapCancel: () => setState(() => _pressed = false),
           onTap: widget.onTap,
-          child: AnimatedBuilder(
-            animation: _breath,
-            builder: (context, _) {
-              final breathe = widget.reduced ? 0.5 : _breath.value;
-              final glow = widget.palette.haze;
-              final lift = _pressed ? 1.0 : (_hovered ? 1.03 : 1.0);
-              return Transform.scale(
-                scale: lift,
-                child: Stack(
-                  alignment: Alignment.center,
-                  children: [
-                    // MD3 FAB shadow lives as a soft halo on dark surfaces
-                    Container(
-                      width: kAppNavFabSize + 18 + 4 * breathe,
-                      height: kAppNavFabSize + 18 + 4 * breathe,
-                      decoration: BoxDecoration(
-                        shape: BoxShape.circle,
-                        gradient: RadialGradient(
-                          colors: [
-                            glow.withValues(alpha: 0.20 + 0.10 * breathe),
-                            glow.withValues(alpha: 0.0),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 2),
+            child: Stack(
+              clipBehavior: Clip.none,
+              alignment: Alignment.center,
+              children: [
+                // Raised gold orb floating smoothly above the top rim
+                Positioned(
+                  top: -13,
+                  child: AnimatedBuilder(
+                    animation: _breath,
+                    builder: (context, _) {
+                      final breathe = widget.reduced ? 0.5 : _breath.value;
+                      final glow = widget.palette.haze;
+                      final lift = _pressed ? 0.95 : (_hovered ? 1.04 : 1.0);
+                      return Transform.scale(
+                        scale: lift,
+                        child: Stack(
+                          alignment: Alignment.center,
+                          children: [
+                            Container(
+                              width: kAppNavFabSize + 14 + 4 * breathe,
+                              height: kAppNavFabSize + 14 + 4 * breathe,
+                              decoration: BoxDecoration(
+                                shape: BoxShape.circle,
+                                gradient: RadialGradient(
+                                  colors: [
+                                    glow.withValues(alpha: 0.22 + 0.10 * breathe),
+                                    glow.withValues(alpha: 0.0),
+                                  ],
+                                ),
+                              ),
+                            ),
+                            Container(
+                              width: kAppNavFabSize,
+                              height: kAppNavFabSize,
+                              decoration: BoxDecoration(
+                                shape: BoxShape.circle,
+                                gradient: DnkColors.goldSheen,
+                                border: Border.all(
+                                  color: DnkColors.goldGlow.withValues(
+                                    alpha: _pressed ? 0.95 : 0.65,
+                                  ),
+                                  width: 1.2,
+                                ),
+                                boxShadow: [
+                                  BoxShadow(
+                                    color: DnkColors.gold.withValues(
+                                      alpha: _pressed ? 0.55 : 0.34,
+                                    ),
+                                    blurRadius: _pressed ? 22 : 14,
+                                    spreadRadius: _pressed ? 3 : 1,
+                                  ),
+                                ],
+                              ),
+                              child: const Icon(
+                                Icons.podcasts_rounded,
+                                color: DnkColors.textOnGold,
+                                size: 23,
+                              ),
+                            ),
                           ],
                         ),
-                      ),
-                    ),
-                    Container(
-                      width: kAppNavFabSize,
-                      height: kAppNavFabSize,
-                      decoration: BoxDecoration(
-                        shape: BoxShape.circle,
-                        gradient: DnkColors.goldSheen,
-                        border: Border.all(
-                          color: DnkColors.goldGlow.withValues(
-                            alpha: _pressed ? 0.95 : 0.6,
-                          ),
-                          width: 1.2,
-                        ),
-                        boxShadow: [
-                          BoxShadow(
-                            color: DnkColors.gold.withValues(
-                              alpha: _pressed ? 0.55 : 0.34,
-                            ),
-                            blurRadius: _pressed ? 26 : 16,
-                            spreadRadius: _pressed ? 5 : 1,
-                          ),
-                        ],
-                      ),
-                      child: const Icon(
-                        Icons.podcasts_rounded,
-                        color: DnkColors.textOnGold,
-                        size: 25,
-                      ),
-                    ),
-                  ],
+                      );
+                    },
+                  ),
                 ),
-              );
-            },
+                // Aligned baseline label matching the 5 tab labels
+                Positioned(
+                  left: 0,
+                  right: 0,
+                  bottom: 9,
+                  child: SizedBox(
+                    height: 13,
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Text(
+                        'Mở sóng',
+                        maxLines: 1,
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          fontFamily: 'BeVietnamPro',
+                          fontSize: 10,
+                          height: 1.15,
+                          fontWeight: FontWeight.w700,
+                          color: DnkColors.goldBright.withValues(alpha: 0.92),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
           ),
         ),
       ),

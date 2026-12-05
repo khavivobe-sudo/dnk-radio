@@ -138,11 +138,17 @@ class _GiftEffectHostState extends State<GiftEffectHost> with SingleTickerProvid
     final size = box.size;
     final toGlobal = GiftTargetRegistry.instance.centerOf(e.receiver.id);
     final fromGlobal = GiftTargetRegistry.instance.centerOf(e.sender.id);
-    final to = toGlobal != null ? box.globalToLocal(toGlobal) : size.center(Offset.zero);
+    final to = toGlobal != null
+        ? box.globalToLocal(toGlobal)
+        : Offset(size.width * 0.5, size.height * 0.24);
     final isMe = widget.localUserId != null && e.sender.id == widget.localUserId;
-    final from = fromGlobal != null
+    final selfTarget = e.sender.id == e.receiver.id;
+    final rawFrom = (!selfTarget && fromGlobal != null)
         ? box.globalToLocal(fromGlobal)
-        : (isMe ? Offset(size.width / 2, size.height - 56) : Offset(48, size.height - 150));
+        : (isMe ? Offset(size.width * 0.5, size.height - 76) : Offset(48, size.height - 150));
+    final from = (rawFrom - to).distance < 48
+        ? Offset(size.width * 0.5, size.height - 76)
+        : rawFrom;
     setState(() => _flights.add(_Flight(_flightSeq++, e)));
     _flightGeometry[_flights.last.id] = (from, to);
     while (_flights.length > 8) {

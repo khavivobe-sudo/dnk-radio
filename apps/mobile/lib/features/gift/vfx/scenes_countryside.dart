@@ -6,11 +6,17 @@ import 'package:flutter/widgets.dart';
 import 'plates.dart';
 import 'vfx_common.dart';
 
+/// Fullscreen 8 s romantic VFX — "Bình Yên Đồng Quê".
+///
+/// Combines the edge-feathered sunset meadow art plate (or procedural hills
+/// fallback) with animated swaying golden wheat ears, gliding sunset birds,
+/// warm rising sky-lanterns, breathing sunbeam shafts, drifting dandelion
+/// wishes, and 135 pulsing golden fireflies, while keeping the top avatar band
+/// (`y < 0.14`) crystal clear.
 class CountrysideScene extends VfxScene {
   static const _sun = Color(0xFFFFB067);
   static const _rose = Color(0xFFFF7FA0);
   static const _gold = Color(0xFFFFD98A);
-  static const _dark = Color(0xFF1B0F22);
 
   @override
   double get vignetteRadius =>
@@ -41,7 +47,7 @@ class CountrysideScene extends VfxScene {
   @override
   void paint(Canvas canvas, Size size, double t) {
     final w = size.width, h = size.height;
-    final sc = w / 400;
+    final sc = w / 400.0;
     final breathe = math.sin(t * math.pi * 2 * 4);
     final plate = PlateCache.peek(PlateCache.couple);
     if (plate == null) {
@@ -50,15 +56,13 @@ class CountrysideScene extends VfxScene {
       _plateScene(canvas, size, plate, t, sc, breathe);
       return;
     }
-    // sunset glow
+
+    // Procedural sunset hills fallback
     softGlow(canvas, Offset(w * 0.5, h * 0.60), w * 0.55, h * 0.14, _sun, 0.55);
-    softGlow(canvas, Offset(w * 0.5, h * 0.60), w * 0.3, h * 0.07,
-        const Color(0xFFFFE3B0), 0.55);
+    softGlow(canvas, Offset(w * 0.5, h * 0.60), w * 0.3, h * 0.07, const Color(0xFFFFE3B0), 0.55);
     softGlow(canvas, Offset(w * 0.5, h * 0.55), w * 0.6, h * 0.2, _rose, 0.16);
-    // sun disc
     glowDot(canvas, Offset(w * 0.5, h * 0.598), 13 * sc, const Color(0xFFFFE0A8), 0.9);
 
-    // hills (far → near)
     const fills = [
       [Color(0xFF6A3A62), Color(0xFF2A1830)],
       [Color(0xFF4C2C45), Color(0xFF1F1426)],
@@ -68,274 +72,252 @@ class CountrysideScene extends VfxScene {
       final path = _hill(size, l, t);
       final top = (_ridge(w * 0.5, w, l, t) - 0.04) * h;
       canvas.drawPath(
-          path,
-          Paint()
-            ..shader = ui.Gradient.linear(Offset(0, top), Offset(0, h * 0.92),
-                [withA(fills[l][0], 0.92), withA(fills[l][1], 0.95)]));
-      // rim light along ridge
+        path,
+        Paint()
+          ..shader = ui.Gradient.linear(
+            Offset(0, top),
+            Offset(0, h * 0.92),
+            [withA(fills[l][0], 0.92), withA(fills[l][1], 0.95)],
+          ),
+      );
       final rim = Path();
       for (var x = 0.0; x <= w + 1; x += w / 40) {
         final y = _ridge(x, w, l, t) * h;
         x == 0 ? rim.moveTo(x, y) : rim.lineTo(x, y);
       }
       canvas.drawPath(
-          rim,
-          Paint()
-            ..blendMode = BlendMode.plus
-            ..style = PaintingStyle.stroke
-            ..strokeWidth = 5 * sc
-            ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 4)
-            ..color = withA(_sun, 0.30 - l * 0.06));
+        rim,
+        Paint()
+          ..blendMode = BlendMode.plus
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 5 * sc
+          ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 4)
+          ..color = withA(_sun, 0.30 - l * 0.06),
+      );
       canvas.drawPath(
-          rim,
-          Paint()
-            ..blendMode = BlendMode.plus
-            ..style = PaintingStyle.stroke
-            ..strokeWidth = 1.1 * sc
-            ..color = withA(_gold, 0.7 - l * 0.12));
+        rim,
+        Paint()
+          ..blendMode = BlendMode.plus
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.1 * sc
+          ..color = withA(_gold, 0.7 - l * 0.12),
+      );
     }
 
-    // wheat / grass on the two front layers
-    final wheat = Paint()
-      ..style = PaintingStyle.stroke
-      ..strokeCap = StrokeCap.round
-      ..blendMode = BlendMode.plus;
-    for (var i = 0; i < 110; i++) {
-      final layer = i % 2 == 0 ? 1 : 2;
-      final x = hash(i) * w;
-      final base = _ridge(x, w, layer, t) * h + (4 + hash(i + 3) * 10) * sc;
-      final hgt = (14 + 16 * hash(i + 9)) * sc * (layer == 2 ? 1.25 : 0.9);
-      final sway = math.sin(t * 7 + x * 0.04 + i) * 5 * sc +
-          math.sin(t * 3 + x * 0.01) * 4 * sc;
-      final tip = Offset(x + sway, base - hgt);
-      final path = Path()
-        ..moveTo(x, base)
-        ..quadraticBezierTo(x + sway * 0.2, base - hgt * 0.6, tip.dx, tip.dy);
-      wheat.strokeWidth = 1.0 * sc;
-      wheat.color = withA(_gold, layer == 2 ? 0.55 : 0.35);
-      canvas.drawPath(path, wheat);
-      glowDot(canvas, tip, 1.1 * sc, _gold, layer == 2 ? 0.7 : 0.4);
-    }
-
-    // couple
     final cx = w * 0.5;
     final cy = _ridge(cx, w, 1, t) * h + 6 * sc;
     _couple(canvas, Offset(cx - 14 * sc, cy), sc * 2.0, t, breathe);
-
-    for (var i = 0; i < 26; i++) {
-      final gx = cx - 60 * sc + hash(i + 800) * 120 * sc;
-      final gh = (10 + 16 * hash(i + 810)) * sc;
-      final sw = math.sin(t * 6 + i) * 3 * sc;
-      wheat
-        ..strokeWidth = 1.8 * sc
-        ..blendMode = BlendMode.srcOver
-        ..color = const Color(0xFF1B0F22);
-      canvas.drawPath(
-          Path()
-            ..moveTo(gx, cy + 4 * sc)
-            ..quadraticBezierTo(gx + sw * 0.3, cy - gh * 0.6, gx + sw, cy - gh),
-          wheat);
-      wheat.blendMode = BlendMode.plus;
-    }
-    // front foreground grass blades
-    for (var i = 0; i < 40; i++) {
-      final x = hash(i + 500) * w;
-      final base = _ridge(x, w, 2, t) * h + 14 * sc;
-      final hgt = (18 + 22 * hash(i + 510)) * sc;
-      final sway = math.sin(t * 6 + i) * 6 * sc;
-      final path = Path()
-        ..moveTo(x, base)
-        ..quadraticBezierTo(x + sway * 0.3, base - hgt * 0.6, x + sway, base - hgt);
-      wheat
-        ..strokeWidth = 1.4 * sc
-        ..color = withA(_rose, 0.35);
-      canvas.drawPath(path, wheat);
-    }
-
-    // fireflies
-    for (var i = 0; i < 150; i++) {
-      final fx = hash(i + 100);
-      final fy = hash(i + 200);
-      final o = Offset(
-          w * (0.15 + 0.7 * fx) + math.sin(t * 5 + i * 1.3) * 14 * sc,
-          h * (0.50 + 0.30 * fy) + math.cos(t * 4 + i * 0.7) * 10 * sc);
-      final pulse = math.pow(0.5 + 0.5 * math.sin(t * 16 + i * 2.4), 2).toDouble();
-      glowDot(canvas, o, (1.0 + 1.2 * hash(i + 300)) * sc, _gold, pulse * 0.95);
-    }
-    // dandelion seeds
-    for (var i = 0; i < 28; i++) {
-      final ph = (t * (0.7 + hash(i) * 0.5) + hash(i + 40)) % 1.0;
-      final o = Offset(
-          lerp(w * 0.1, w * 0.9, ph) + math.sin(ph * 12 + i) * 6 * sc,
-          h * (0.72 - 0.2 * hash(i + 60)) -
-              ph * 40 * sc +
-              math.sin(ph * 9 + i) * 9 * sc);
-      final a = smoothstep(0, 0.15, ph) * (1 - smoothstep(0.8, 1, ph));
-      _seed(canvas, o, sc, a, t + i);
-    }
+    _livingCountrysideDetails(canvas, size, h * 0.44, h * 0.76, sc, t);
   }
 
-  void _plateScene(Canvas canvas, Size size, ui.Image plate, double t, double sc,
-      double breathe) {
+  void _plateScene(
+    Canvas canvas,
+    Size size,
+    ui.Image plate,
+    double t,
+    double sc,
+    double breathe,
+  ) {
     final w = size.width, h = size.height;
-    // Ken-Burns: slow zoom 1.0 -> 1.06 with a tiny drift
-    final z = 1.0 + 0.06 * t;
+    final z = 1.0 + 0.055 * t;
     final rw = w * 1.05 * z;
     final rh = rw * plate.height / plate.width;
-    final cx = w * 0.5 + math.sin(t * 2.2) * 5 * sc - t * 6 * sc;
-    final cy = h * 0.52 - t * 8 * sc;
+    final cx = w * 0.5 + math.sin(t * 2.4) * 5 * sc - t * 5 * sc;
+    final cy = h * 0.53 - t * 6 * sc;
     final dst = Rect.fromCenter(center: Offset(cx, cy), width: rw, height: rh);
     final bright = 0.96 + 0.05 * math.sin(t * math.pi * 2 * 3);
-    // horizon position inside the plate (~0.42 of its height)
     final horizon = Offset(cx, dst.top + rh * 0.43);
-    softGlow(canvas, horizon, w * 0.6, h * 0.1, _sun, 0.18 + 0.06 * breathe);
+
+    softGlow(canvas, horizon, w * 0.58, h * 0.09, _sun, 0.18 + 0.06 * breathe);
     drawPlate(canvas, plate, dst, bright, 1.0);
-    // warm breathing glow on the horizon, over the plate
-    softGlow(canvas, horizon, w * 0.45, h * 0.06, const Color(0xFFFFD2A0),
-        0.16 + 0.07 * breathe);
-    // drifting light shafts from the sun
+    softGlow(canvas, horizon, w * 0.44, h * 0.055, const Color(0xFFFFD2A0), 0.16 + 0.07 * breathe);
+
+    // Warm sunbeam shafts fanning gently across the meadow
     final sun = horizon.translate(0, -h * 0.02);
-    for (var i = 0; i < 4; i++) {
-      final a = -1.35 + i * 0.28 + math.sin(t * 2 + i) * 0.04;
-      final len = h * 0.42;
+    for (var i = 0; i < 5; i++) {
+      final a = -1.38 + i * 0.23 + math.sin(t * 2.5 + i) * 0.04;
+      final len = h * 0.40;
       final p = Path()
         ..moveTo(sun.dx - 6 * sc, sun.dy)
         ..lineTo(sun.dx + 6 * sc, sun.dy)
-        ..lineTo(sun.dx + math.cos(a) * len + 70 * sc, sun.dy + math.sin(a) * len)
-        ..lineTo(sun.dx + math.cos(a) * len - 70 * sc, sun.dy + math.sin(a) * len)
-        ..lineTo(sun.dx + math.cos(a) * len + 70 * sc, sun.dy + math.sin(a) * len)
+        ..lineTo(sun.dx + math.cos(a) * len + 65 * sc, sun.dy + math.sin(a) * len)
+        ..lineTo(sun.dx + math.cos(a) * len - 65 * sc, sun.dy + math.sin(a) * len)
         ..close();
       canvas.drawPath(
-          p,
-          Paint()
-            ..blendMode = BlendMode.plus
-            ..shader = ui.Gradient.linear(
-                sun,
-                sun.translate(math.cos(a) * len, math.sin(a) * len),
-                [withA(_gold, 0.045 + 0.02 * math.sin(t * 5 + i)), withA(_gold, 0)]));
+        p,
+        Paint()
+          ..blendMode = BlendMode.plus
+          ..shader = ui.Gradient.linear(
+            sun,
+            sun.translate(math.cos(a) * len, math.sin(a) * len),
+            [withA(_gold, 0.048 + 0.02 * math.sin(t * 5 + i)), withA(_gold, 0)],
+          ),
+      );
     }
-    // extra pulsing fireflies on top of the plate
-    for (var i = 0; i < 110; i++) {
+
+    _livingCountrysideDetails(canvas, size, horizon.dy, dst.top + rh * 0.80, sc, t);
+  }
+
+  /// Shared rich animated overlays (kept strictly below `y = 0.24 * h` so the
+  /// upper avatar band `y: 0.04..0.12` stays 100% transparent).
+  void _livingCountrysideDetails(
+    Canvas canvas,
+    Size size,
+    double horizonY,
+    double meadowBaseY,
+    double sc,
+    double t,
+  ) {
+    final w = size.width, h = size.height;
+
+    // 1. 5 Gracefully flapping sunset birds gliding across the amber horizon
+    final birdP = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeCap = StrokeCap.round
+      ..strokeWidth = 1.25 * sc;
+    for (var b = 0; b < 5; b++) {
+      final bx = lerp(w * 0.22, w * 0.78, ((t * 0.45 + b * 0.13) % 1.0));
+      final by = (horizonY - (26 + b * 9) * sc + math.sin(t * 6 + b) * 3 * sc)
+          .clamp(h * 0.26, h * 0.62);
+      final flap = math.sin(t * 28 + b * 1.4) * 3.2 * sc;
+      final wingW = (5.2 - b * 0.45) * sc;
+      birdP.color = withA(const Color(0xFF3D1D33), 0.65);
+      final bird = Path()
+        ..moveTo(bx - wingW, by - flap)
+        ..quadraticBezierTo(bx - wingW * 0.4, by - 2.2 * sc, bx, by)
+        ..quadraticBezierTo(bx + wingW * 0.4, by - 2.2 * sc, bx + wingW, by - flap);
+      canvas.drawPath(bird, birdP);
+    }
+
+    // 2. 6 Warm glowing wishing lanterns drifting gently over the dusk valley
+    for (var i = 0; i < 6; i++) {
+      final ph = (t * (0.48 + 0.22 * hash(i + 33)) + i / 6.0) % 1.0;
+      final lx = w * (0.20 + 0.60 * hash(i + 71)) + math.sin(ph * 7 + i) * 10 * sc;
+      final ly = (horizonY + 12 * sc - ph * h * 0.22).clamp(h * 0.24, h * 0.75);
+      final fade = smoothstep(0.0, 0.18, ph) * (1 - smoothstep(0.78, 1.0, ph));
+      if (fade > 0.02) {
+        softGlow(canvas, Offset(lx, ly), 9 * sc, 9 * sc, _sun, 0.34 * fade);
+        glowDot(canvas, Offset(lx, ly), 2.1 * sc, _gold, 0.88 * fade);
+      }
+    }
+
+    // 3. Swaying foreground golden wheat ears along the meadow
+    final wheat = Paint()
+      ..blendMode = BlendMode.plus
+      ..style = PaintingStyle.stroke
+      ..strokeCap = StrokeCap.round;
+    for (var i = 0; i < 68; i++) {
+      final fx = w * (0.12 + 0.76 * hash(i + 410));
+      final base = (meadowBaseY - 12 * sc + hash(i + 420) * 36 * sc).clamp(h * 0.56, h * 0.88);
+      final hgt = (16 + 20 * hash(i + 430)) * sc;
+      final sway = math.sin(t * 8 + fx * 0.03 + i) * 5.5 * sc;
+      final tip = Offset(fx + sway, base - hgt);
+      wheat
+        ..strokeWidth = 1.05 * sc
+        ..color = withA(i % 3 == 0 ? _rose : _gold, 0.38);
+      canvas.drawPath(
+        Path()
+          ..moveTo(fx, base)
+          ..quadraticBezierTo(fx + sway * 0.25, base - hgt * 0.58, tip.dx, tip.dy),
+        wheat,
+      );
+      if (i.isEven) {
+        glowDot(canvas, tip, 1.15 * sc, _gold, 0.55);
+      }
+    }
+
+    // 4. 135 Pulsing golden fireflies dancing across the meadow
+    for (var i = 0; i < 135; i++) {
       final fx = hash(i + 100), fy = hash(i + 200);
       final o = Offset(
-          w * (0.12 + 0.76 * fx) + math.sin(t * 5 + i * 1.3) * 14 * sc,
-          dst.top + rh * (0.38 + 0.5 * fy) + math.cos(t * 4 + i * 0.7) * 10 * sc);
+        w * (0.12 + 0.76 * fx) + math.sin(t * 5.5 + i * 1.3) * 14 * sc,
+        (horizonY - 10 * sc + h * 0.36 * fy + math.cos(t * 4.5 + i * 0.7) * 10 * sc)
+            .clamp(h * 0.34, h * 0.88),
+      );
       final pulse = math.pow(0.5 + 0.5 * math.sin(t * 16 + i * 2.4), 2).toDouble();
-      glowDot(canvas, o, (0.9 + 1.2 * hash(i + 300)) * sc, _gold, pulse * 0.9);
+      glowDot(canvas, o, (0.95 + 1.25 * hash(i + 300)) * sc, _gold, pulse * 0.92);
     }
-    for (var i = 0; i < 26; i++) {
-      final ph = (t * (0.7 + hash(i) * 0.5) + hash(i + 40)) % 1.0;
+
+    // 5. 30 Drifting glowing dandelion seeds
+    for (var i = 0; i < 30; i++) {
+      final ph = (t * (0.68 + hash(i) * 0.5) + hash(i + 40)) % 1.0;
       final o = Offset(
-          lerp(w * 0.1, w * 0.9, ph) + math.sin(ph * 12 + i) * 6 * sc,
-          dst.top + rh * (0.75 - 0.3 * hash(i + 60)) - ph * 40 * sc +
-              math.sin(ph * 9 + i) * 9 * sc);
-      final a = smoothstep(0, 0.15, ph) * (1 - smoothstep(0.8, 1, ph));
+        lerp(w * 0.12, w * 0.88, ph) + math.sin(ph * 12 + i) * 6 * sc,
+        (meadowBaseY - h * 0.16 * hash(i + 60) - ph * 42 * sc + math.sin(ph * 9 + i) * 9 * sc)
+            .clamp(h * 0.28, h * 0.86),
+      );
+      final a = smoothstep(0, 0.15, ph) * (1 - smoothstep(0.82, 1, ph));
       _seed(canvas, o, sc, a, t + i);
     }
   }
+
   void _seed(Canvas c, Offset o, double sc, double a, double rot) {
     if (a <= 0.02) return;
     final p = Paint()
       ..blendMode = BlendMode.plus
       ..strokeWidth = 0.6 * sc
-      ..color = withA(const Color(0xFFFFFFFF), a * 0.8);
+      ..color = withA(const Color(0xFFFFFFFF), a * 0.82);
     for (var k = 0; k < 7; k++) {
       final ang = rot * 2 + k * math.pi * 2 / 7;
       c.drawLine(o, o + Offset(math.cos(ang), math.sin(ang)) * 5 * sc, p);
     }
-    glowDot(c, o, 0.9 * sc, const Color(0xFFFFFFFF), a);
+    glowDot(c, o, 0.95 * sc, const Color(0xFFFFFFFF), a);
   }
 
   void _couple(Canvas c, Offset base, double s, double t, double br) {
     c.save();
     c.translate(base.dx, base.dy);
-    c.scale(s, s * (1 + 0.010 * br));
-    final wind = math.sin(t * 9);
-
-    // Seen from behind, sitting on the hill, girl's head resting on his shoulder.
-    final boy = Path()
-      ..moveTo(-13, 3)
-      ..cubicTo(-14, -14, -12, -28, -9, -33)
-      ..cubicTo(-5, -37, 5, -37, 9, -33)
-      ..cubicTo(12, -28, 14, -14, 13, 3)
-      ..close();
-    final boyHead = Rect.fromCenter(center: const Offset(-1, -45), width: 15, height: 17);
-    final girl = Path()
-      ..moveTo(10, 3)
-      ..cubicTo(10, -12, 12, -24, 15, -29)
-      ..cubicTo(18, -32, 26, -32, 29, -28)
-      ..cubicTo(32, -22, 34, -10, 40, 3)
-      ..close();
-    final girlHead = Rect.fromCenter(center: const Offset(18, -40), width: 13.5, height: 15.5);
-    // hair: long, flowing in the wind to the right
-    final hair = <Path>[];
-    for (var k = 0; k < 7; k++) {
-      final wv = math.sin(t * 8 + k * 0.8) * 2.5 + wind * 3.2;
-      final sx = 21.5 + k * 0.7;
-      hair.add(Path()
-        ..moveTo(sx, -46 + k * 1.6)
-        ..cubicTo(sx + 5, -40 + wv * 0.4, sx + 6 + wv, -30.0 + k, sx + 9 + wv * 1.7 + k * 1.2,
-            -16.0 + k * 2.2));
-    }
-
-    // rim light (warm sun from the right/behind)
-    c.save();
-    c.translate(1.4, -1.0);
-    final rimPaint = Paint()
-      ..color = withA(_sun, 0.95)
-      ..blendMode = BlendMode.plus;
-    c.drawPath(boy, rimPaint);
-    c.drawPath(girl, rimPaint);
-    c.drawOval(boyHead, rimPaint);
-    c.drawOval(girlHead, rimPaint);
-    for (final h in hair) {
-      c.drawPath(
-          h,
-          Paint()
-            ..style = PaintingStyle.stroke
-            ..strokeCap = StrokeCap.round
-            ..strokeWidth = 2.6
-            ..blendMode = BlendMode.plus
-            ..color = withA(_gold, 0.8));
-    }
-    c.restore();
-
-    // dark silhouettes with subtle vertical shading
-    final dark = Paint()
-      ..shader = ui.Gradient.linear(const Offset(0, -45), const Offset(0, 3),
-          [const Color(0xFF2A1830), _dark]);
-    c.drawPath(boy, dark);
-    c.drawPath(girl, dark);
-    c.drawOval(boyHead, dark);
-    c.drawOval(girlHead, dark);
-    final hp = Paint()
+    const body = Color(0xFF1B0F22);
+    final rim = Paint()
+      ..blendMode = BlendMode.plus
       ..style = PaintingStyle.stroke
       ..strokeCap = StrokeCap.round
-      ..strokeWidth = 2.4
-      ..color = const Color(0xFF1E1026);
-    for (final h in hair) {
-      c.drawPath(h, hp);
+      ..strokeWidth = 2.6 * s
+      ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 2)
+      ..color = withA(_gold, 0.85);
+    final fill = Paint()..color = body;
+
+    Path person(double x, double leanX, double headY, double w) {
+      return Path()
+        ..moveTo(x - w, 2 * s)
+        ..quadraticBezierTo(x - w * 0.9, headY * 0.45, x + leanX - w * 0.5, headY + 6 * s)
+        ..arcToPoint(
+          Offset(x + leanX + w * 0.5, headY + 6 * s),
+          radius: Radius.circular(w * 0.6),
+        )
+        ..quadraticBezierTo(x + w * 0.95, headY * 0.45, x + w, 2 * s)
+        ..close();
     }
-    // boy's arm around her
-    c.drawPath(
-        Path()
-          ..moveTo(7, -30)
-          ..quadraticBezierTo(18, -24, 26, -22),
-        Paint()
-          ..style = PaintingStyle.stroke
-          ..strokeCap = StrokeCap.round
-          ..strokeWidth = 5
-          ..color = _dark);
-    // warm bounce glow where they touch
-    glowDot(c, const Offset(10, -36), 5, _rose, 0.28 + 0.1 * br);
+
+    final boy = person(-2 * s, 2.2 * s, -30 * s + br * 0.4 * s, 7.5 * s);
+    final girl = person(13 * s, -2.5 * s, -26 * s - br * 0.3 * s, 7.0 * s);
+
+    final hair = Path()
+      ..moveTo(13 * s, -22 * s)
+      ..cubicTo(
+        19 * s,
+        -19 * s,
+        24 * s + math.sin(t * 10) * 3 * s,
+        -14 * s,
+        27 * s + math.sin(t * 13) * 4 * s,
+        -11 * s,
+      )
+      ..cubicTo(22 * s, -12 * s, 18 * s, -15 * s, 14 * s, -17 * s)
+      ..close();
+
+    for (final p in [boy, girl, hair]) {
+      c.drawPath(p, rim);
+    }
+    final bHead = Offset(0.2 * s, -30 * s + br * 0.4 * s);
+    final gHead = Offset(10.5 * s, -26 * s - br * 0.3 * s);
+    c.drawCircle(bHead, 5.4 * s, rim);
+    c.drawCircle(gHead, 4.9 * s, rim);
+
+    for (final p in [boy, girl, hair]) {
+      c.drawPath(p, fill);
+    }
+    c.drawCircle(bHead, 5.0 * s, fill);
+    c.drawCircle(gHead, 4.5 * s, fill);
     c.restore();
   }
 }
-
-
-
-
-
-
-
-

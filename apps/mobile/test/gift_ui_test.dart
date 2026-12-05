@@ -191,4 +191,47 @@ void main() {
     await tester.pumpWidget(const SizedBox());
     balance.dispose();
   });
+
+  testWidgets('solo room with onShowcase enables combo preview and auto-closes VIP VFX', (tester) async {
+    phone(tester);
+    final balance = ValueNotifier<int>(500);
+    final showcased = <String>[];
+    var closed = 0;
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: SingleChildScrollView(
+          child: LuxuryGiftDrawer(
+            gifts: const [],
+            targets: const [],
+            balance: balance,
+            onSend: (g, t) async => const GiftSendOutcome(GiftSendStatus.ok),
+            onShowcase: (g) => showcased.add(g.code),
+            onClose: () => closed++,
+          ),
+        ),
+      ),
+    ));
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(find.byKey(const ValueKey('gift-preview-btn')), findsOneWidget);
+
+    // 1. Default selected gift is Bông Hoa (COMBO_TOAST) -> stays open for rapid combo!
+    await tester.tap(find.text('Tặng'));
+    await tester.pump(const Duration(milliseconds: 60));
+    await tester.tap(find.byType(ComboRingButton));
+    await tester.pump(const Duration(milliseconds: 60));
+    expect(showcased, [kGiftFlower, kGiftFlower]);
+    expect(closed, 0);
+
+    // 2. Select Vũ Điệu Sao Băng (VIP) -> tapping Tặng showcases & auto-closes drawer!
+    await tester.tap(find.byKey(const ValueKey('gift-tile-gift_campfire_meteor_vip')));
+    await tester.pump(const Duration(milliseconds: 80));
+    await tester.tap(find.text('Tặng'));
+    await tester.pump(const Duration(milliseconds: 80));
+    expect(showcased.last, 'gift_campfire_meteor_vip');
+    expect(closed, 1);
+
+    await tester.pump(const Duration(milliseconds: 3600));
+    await tester.pumpWidget(const SizedBox());
+    balance.dispose();
+  });
 }

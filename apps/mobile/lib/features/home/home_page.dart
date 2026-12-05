@@ -73,6 +73,7 @@ class _HomePageState extends State<HomePage> {
   final ValueNotifier<double> _scrollFade = ValueNotifier<double>(0);
   final ValueNotifier<double> _headerFade = ValueNotifier<double>(1);
 
+  final bool _showUpperFacade = false;
   bool _loading = true;
   Object? _error;
   List<LiveFollow> _following = const [];
@@ -575,7 +576,7 @@ class _HomePageState extends State<HomePage> {
                   slivers: [
                     _appBar(user),
                     if (_loading && _rooms.isEmpty) ...[
-                      const SliverToBoxAdapter(child: LobbyFacadeSkeleton()),
+                      if (_showUpperFacade) const SliverToBoxAdapter(child: LobbyFacadeSkeleton()),
                       ..._skeletonSlivers(),
                     ]
                     else if (_error != null && _rooms.isEmpty)
@@ -584,14 +585,16 @@ class _HomePageState extends State<HomePage> {
                         child: ErrorPane(error: _error!, onRetry: _load),
                       )
                     else ...[
-                      const SliverToBoxAdapter(child: SizedBox(height: 4)),
-                      _heroSliver(),
-                      _followRail(),
-                      _ritualStrip(),
-                      ..._liveNowSlivers(),
-                      _categoryTilesSliver(),
-                      ..._djRailSlivers(),
-                      if (_upcoming.isNotEmpty) _upcomingStrip(),
+                      if (_showUpperFacade) ...[
+                        const SliverToBoxAdapter(child: SizedBox(height: 4)),
+                        _heroSliver(),
+                        _followRail(),
+                        _ritualStrip(),
+                        ..._liveNowSlivers(),
+                        _categoryTilesSliver(),
+                        ..._djRailSlivers(),
+                        if (_upcoming.isNotEmpty) _upcomingStrip(),
+                      ],
                       _sectionHeader(),
                       _filterBarSliver(),
                       _roomList(),
@@ -748,14 +751,6 @@ class _HomePageState extends State<HomePage> {
           tooltip: 'Thông báo',
           badgeCount: _notifications.unread,
           onTap: _openNotifications,
-        ),
-        _TopIconButton(
-          icon: Icons.refresh_rounded,
-          tooltip: 'Làm mới',
-          onTap: () {
-            Haptics.tap();
-            _load();
-          },
         ),
         Padding(
           padding: const EdgeInsets.only(left: 2, right: 12),

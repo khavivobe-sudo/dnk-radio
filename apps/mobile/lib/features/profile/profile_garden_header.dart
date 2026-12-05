@@ -89,10 +89,10 @@ class ProfileGardenHeader extends StatelessWidget {
             // (it is a transform on an already-painted subtree).
             child: ClipRect(
               child: ScrollParallax(
-                factor: 0.22,
-                maxOffset: 42,
+                factor: 0.14,
+                maxOffset: 16,
                 child: Transform.scale(
-                  scale: 1.1,
+                  scale: 1.04,
                   child: GardenScene(
                     height: kProfileGardenHeight,
                     fixedSeconds: debugSeconds,

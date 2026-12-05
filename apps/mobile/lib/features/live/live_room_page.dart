@@ -90,6 +90,7 @@ class _LiveRoomViewState extends State<_LiveRoomView> {
   bool _inviteSheetOpen = false;
   bool _seatSheetOpen = false;
   bool _effectActive = false;
+  bool _giftDrawerOpen = false;
 
   /// v3.5.0 - room background music.
   ///
@@ -800,21 +801,9 @@ class _LiveRoomViewState extends State<_LiveRoomView> {
     final controller = _controller;
     if (controller == null) return;
     Haptics.tap();
-    final targets = controller.giftTargets();
     controller.giftSender.syncIfIdle(controller.me?.diamonds, controller.me?.isUnlimitedDiamonds);
     unawaited(preloadGiftIcons(context));
-    await showLuxuryGiftDrawer(
-      context,
-      gifts: controller.gifts,
-      targets: targets,
-      excludeUserId: controller.myId,
-      balance: controller.giftSender.balance,
-      unlimited: controller.giftSender.unlimited,
-      onSend: (gift, target) => controller.sendGiftTo(gift, target.id),
-      onTopUp: () {
-        if (mounted) Navigator.of(context).pushNamed(Routes.topup);
-      },
-    );
+    if (mounted) setState(() => _giftDrawerOpen = true);
   }
 
   Future<void> _toggleMic() async {
@@ -852,11 +841,17 @@ class _LiveRoomViewState extends State<_LiveRoomView> {
   Widget build(BuildContext context) {
     final controller = _controller;
     return PopScope(
+      canPop: !_giftDrawerOpen,
       // Collapsing (back gesture, the chevron, or a PiP restore that pops) must
       // flip the shared state *before* the shell rebuilds, so the mini-player
       // bar slides up in the same frame the room disappears.
       onPopInvokedWithResult: (didPop, _) {
-        if (!didPop) return;
+        if (!didPop) {
+          if (_giftDrawerOpen && mounted) {
+            setState(() => _giftDrawerOpen = false);
+          }
+          return;
+        }
         final c = _controller;
         if (c != null && !c.isEnded && !c.isClosed) c.setRouteOpen(false);
       },
@@ -977,169 +972,209 @@ class _LiveRoomViewState extends State<_LiveRoomView> {
   Widget _buildRoom(BuildContext context, LiveRoomController controller) {
     final settings = context.watch<AppSettings>();
 
-    return GiftEffectHost(
-      coordinator: controller.giftCoordinator,
-      audio: controller.giftAudio,
-      localUserId: controller.myId,
-      muted: !settings.soundEnabled,
-      onEffectStart: (_) {
-        if (mounted) setState(() => _effectActive = true);
-      },
-      onEffectEnd: (_) {
-        if (mounted) setState(() => _effectActive = false);
-      },
-      child: AnimatedOpacity(
-        opacity: _effectActive ? 0.55 : 1,
-        duration: DnkDurations.normal,
-        child: Stack(
-          fit: StackFit.expand,
-          children: [
-            _background(controller),
-            SafeArea(
-              bottom: false,
-              child: Column(
-                children: [
-                  _topBar(controller),
-                  // v3.11 — honest reconnect state. Waits 1.5 s before
-                  // appearing so an ordinary blip never flashes a warning;
-                  // the banner is the only thing that tells the user their
-                  // audio died for a network reason rather than the app.
-                  ConnectionBanner(
-                    // Source of truth: the controller reconnect state, which it
-                    // already derives from AudioEngineState (reconnecting / live /
-                    // failed). Using isConnected alone would leave a window where
-                    // audio is down but the socket still reports connected, so the
-                    // banner would stay hidden while the room is silent.
-                    connected:
-                        controller.isConnected && !controller.isReconnecting,
-                    failed:
-                        controller.engineState == AudioEngineState.failed,
-                    retryCount: controller.retryCount,
-                    onRetry: () => unawaited(controller.retry()),
-                  ),
-                  Expanded(
-                    child: Center(
-                      // Scale down instead of overflowing on short devices.
-                      child: FittedBox(
-                        fit: BoxFit.scaleDown,
-                        child: _stage(controller),
-                      ),
-                    ),
-                  ),
-                  _chatArea(controller),
-                  _bottomBar(controller),
-                ],
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        GiftEffectHost(
+          coordinator: controller.giftCoordinator,
+          audio: controller.giftAudio,
+          localUserId: controller.myId,
+          muted: !settings.soundEnabled,
+          onEffectStart: (_) {
+            if (mounted) setState(() => _effectActive = true);
+          },
+          onEffectEnd: (_) {
+            if (mounted) setState(() => _effectActive = false);
+          },
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              AnimatedOpacity(
+                opacity: _effectActive ? 0.68 : 1.0,
+                duration: DnkDurations.normal,
+                child: _background(controller),
               ),
-            ),
-            Positioned(
-              right: 4,
-              bottom: 92,
-              child: HeartsLayer(pulses: controller.heartPulses),
-            ),
-            // v3.10.0 — floating emoji reactions. Full-height so an emoji can
-            // travel the whole stage; IgnorePointer inside keeps the tap surface
-            // belonging to the room controls underneath.
-            Positioned.fill(
-              child: FloatingReactionLayer(taps: controller.reactionTap),
-            ),
-            // v7.3 — TikTok-style combo banner stack (max 2 slots), left side,
-            // above the chat and below the seats. Pass-through touches.
-            Positioned(
-              left: 12,
-              bottom: 250,
-              child: TikTokComboBanner(coordinator: controller.giftCoordinator),
-            ),
-            // v7.3 — VIP meteor ribbon (15 s) sliding from the top.
-            Positioned(
-              top: 40,
-              left: 12,
-              right: 12,
-              child: VIPMeteorRibbon(coordinator: controller.giftCoordinator),
-            ),
-            Positioned(
-              top: 46,
-              left: 16,
-              right: 16,
-              child: IgnorePointer(
-                child: ValueListenableBuilder<String?>(
-                  valueListenable: controller.globalMarqueeBanner,
-                  builder: (context, banner, _) {
-                    if (banner == null || banner.isEmpty) return const SizedBox.shrink();
-                    return Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                      decoration: BoxDecoration(
-                        gradient: DnkColors.goldGradient,
-                        borderRadius: BorderRadius.circular(999),
-                      ),
-                      child: Text(
-                        banner,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        textAlign: TextAlign.center,
-                        style: const TextStyle(
-                          fontSize: 11.5,
-                          fontWeight: FontWeight.w800,
-                          color: DnkColors.textOnGold,
+              SafeArea(
+                bottom: false,
+                child: Column(
+                  children: [
+                    _topBar(controller),
+                    // v3.11 — honest reconnect state. Waits 1.5 s before
+                    // appearing so an ordinary blip never flashes a warning;
+                    // the banner is the only thing that tells the user their
+                    // audio died for a network reason rather than the app.
+                    ConnectionBanner(
+                      // Source of truth: the controller reconnect state, which it
+                      // already derives from AudioEngineState (reconnecting / live /
+                      // failed). Using isConnected alone would leave a window where
+                      // audio is down but the socket still reports connected, so the
+                      // banner would stay hidden while the room is silent.
+                      connected:
+                          controller.isConnected && !controller.isReconnecting,
+                      failed:
+                          controller.engineState == AudioEngineState.failed,
+                      retryCount: controller.retryCount,
+                      onRetry: () => unawaited(controller.retry()),
+                    ),
+                    Expanded(
+                      child: Center(
+                        // Scale down instead of overflowing on short devices.
+                        child: FittedBox(
+                          fit: BoxFit.scaleDown,
+                          child: _stage(controller),
                         ),
                       ),
-                    );
-                  },
+                    ),
+                    _chatArea(controller),
+                    _bottomBar(controller),
+                  ],
                 ),
               ),
-            ),
-            // v3.4.0 — live reaction toasts (gift banner / milestone /
-            // legendary / seat + mic). Placed above the stage but below the
-            // reconnect pill, and it is IgnorePointer internally so it can never
-            // eat a tap meant for the room.
-            Positioned(
-              top: 74,
-              left: 0,
-              right: 0,
-              child: LiveToastLayer(toasts: controller.liveToasts),
-            ),
-            // v3.10.0 — quick actions (share / music / queue / theme). Collapsed
-            // by default so the primary bar keeps its full width on small phones.
-            Positioned(
-              right: 8,
-              bottom: 96,
-              child: QuickActionBar(
-                actions: [
-                  QuickAction(
-                    icon: Icons.ios_share_rounded,
-                    label: 'Chia sẻ phòng',
-                    onPressed: () => showRoomShareSheet(context, controller: controller),
-                  ),
-                  QuickAction(
-                    icon: Icons.music_note_rounded,
-                    label: 'Nhạc nền',
-                    onPressed: () => _openMusicSheet(controller),
-                  ),
-                  QuickAction(
-                    icon: Icons.queue_music_rounded,
-                    label: 'Hàng chờ mic',
-                    badge: controller.canModerate ? controller.queueWaitingCount : controller.myQueuePosition,
-                    onPressed: () => showMicQueueSheet(context, controller: controller),
-                  ),
-                  if (controller.isDj)
-                    QuickAction(
-                      icon: Icons.palette_outlined,
-                      label: 'Đổi nền phòng',
-                      gold: true,
-                      onPressed: () => _pickTheme(controller),
-                    ),
-                ],
+              Positioned(
+                right: 4,
+                bottom: 92,
+                child: HeartsLayer(pulses: controller.heartPulses),
               ),
-            ),
-            if (controller.isReconnecting)
-              const Positioned(
-                top: 6,
+              // v3.10.0 — floating emoji reactions. Full-height so an emoji can
+              // travel the whole stage; IgnorePointer inside keeps the tap surface
+              // belonging to the room controls underneath.
+              Positioned.fill(
+                child: FloatingReactionLayer(taps: controller.reactionTap),
+              ),
+              Positioned(
+                top: 46,
+                left: 16,
+                right: 16,
+                child: IgnorePointer(
+                  child: ValueListenableBuilder<String?>(
+                    valueListenable: controller.globalMarqueeBanner,
+                    builder: (context, banner, _) {
+                      if (banner == null || banner.isEmpty) return const SizedBox.shrink();
+                      return Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                        decoration: BoxDecoration(
+                          gradient: DnkColors.goldGradient,
+                          borderRadius: BorderRadius.circular(999),
+                        ),
+                        child: Text(
+                          banner,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          textAlign: TextAlign.center,
+                          style: const TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w800,
+                            color: DnkColors.textOnGold,
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+                ),
+              ),
+              // v3.4.0 — live reaction toasts (gift banner / milestone /
+              // legendary / seat + mic). Placed above the stage but below the
+              // reconnect pill, and it is IgnorePointer internally so it can never
+              // eat a tap meant for the room.
+              Positioned(
+                top: 74,
                 left: 0,
                 right: 0,
-                child: Center(child: ReconnectingPill()),
+                child: LiveToastLayer(toasts: controller.liveToasts),
               ),
-          ],
+              // v3.10.0 — quick actions (share / music / queue / theme). Collapsed
+              // by default so the primary bar keeps its full width on small phones.
+              Positioned(
+                right: 8,
+                bottom: 96,
+                child: QuickActionBar(
+                  actions: [
+                    QuickAction(
+                      icon: Icons.ios_share_rounded,
+                      label: 'Chia sẻ phòng',
+                      onPressed: () => showRoomShareSheet(context, controller: controller),
+                    ),
+                    QuickAction(
+                      icon: Icons.music_note_rounded,
+                      label: 'Nhạc nền',
+                      onPressed: () => _openMusicSheet(controller),
+                    ),
+                    QuickAction(
+                      icon: Icons.queue_music_rounded,
+                      label: 'Hàng chờ mic',
+                      badge: controller.canModerate ? controller.queueWaitingCount : controller.myQueuePosition,
+                      onPressed: () => showMicQueueSheet(context, controller: controller),
+                    ),
+                    if (controller.isDj)
+                      QuickAction(
+                        icon: Icons.palette_outlined,
+                        label: 'Đổi nền phòng',
+                        gold: true,
+                        onPressed: () => _pickTheme(controller),
+                      ),
+                  ],
+                ),
+              ),
+              if (controller.isReconnecting)
+                const Positioned(
+                  top: 6,
+                  left: 0,
+                  right: 0,
+                  child: Center(child: ReconnectingPill()),
+                ),
+              // Inline LuxuryGiftDrawer sits UNDER GiftEffectHost's VFX overlay
+              // so rose petals, bicycle, fireworks, countryside & VIP meteor VFX
+              // always render 100% unobstructed ABOVE the drawer!
+              if (_giftDrawerOpen) ...[
+                Positioned.fill(
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: () => setState(() => _giftDrawerOpen = false),
+                    child: ColoredBox(
+                      color: Colors.black.withValues(alpha: 0.24),
+                    ),
+                  ),
+                ),
+                Align(
+                  alignment: Alignment.bottomCenter,
+                  child: LuxuryGiftDrawer(
+                    gifts: controller.gifts,
+                    targets: controller.giftTargets(),
+                    excludeUserId: controller.myId,
+                    balance: controller.giftSender.balance,
+                    unlimited: controller.giftSender.unlimited,
+                    onClose: () => setState(() => _giftDrawerOpen = false),
+                    onShowcase: (gift) => controller.showcaseGift(gift),
+                    onSend: (gift, target) => controller.sendGiftTo(gift, target.id),
+                    onTopUp: () {
+                      setState(() => _giftDrawerOpen = false);
+                      if (mounted) Navigator.of(context).pushNamed(Routes.topup);
+                    },
+                  ),
+                ),
+              ],
+            ],
+          ),
         ),
-      ),
+        // v7.3.1 — TikTok-style combo banner stack (max 2 slots), upper-left
+        // cleanly below VIPMeteorRibbon and above any open gift drawer.
+        Positioned(
+          left: 12,
+          top: 108,
+          child: IgnorePointer(
+            child: TikTokComboBanner(coordinator: controller.giftCoordinator),
+          ),
+        ),
+        // v7.3.1 — VIP meteor ribbon (15 s) sliding from the top at 100% brightness.
+        Positioned(
+          top: 40,
+          left: 12,
+          right: 12,
+          child: IgnorePointer(
+            child: VIPMeteorRibbon(coordinator: controller.giftCoordinator),
+          ),
+        ),
+      ],
     );
   }
 
