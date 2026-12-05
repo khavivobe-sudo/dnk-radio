@@ -481,7 +481,8 @@ class _DiamondPainter extends CustomPainter {
   bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
 }
 
-/// ADMIN / SUPER ADMIN crown badge.
+/// Zero-client-footprint stub: staff roles reside strictly in Admin Portal and
+/// never render administrative badges inside the mobile client UI.
 class RoleBadge extends StatelessWidget {
   const RoleBadge({super.key, required this.role, this.fontSize = 9.5});
 
@@ -489,42 +490,7 @@ class RoleBadge extends StatelessWidget {
   final double fontSize;
 
   @override
-  Widget build(BuildContext context) {
-    if (role != 'admin' && role != 'superadmin') return const SizedBox.shrink();
-    final isSuper = role == 'superadmin';
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-      decoration: BoxDecoration(
-        gradient: isSuper
-            ? const LinearGradient(colors: [Color(0xFFFFE7B0), DnkColors.gold, DnkColors.copper])
-            : null,
-        color: isSuper ? null : DnkColors.surface3,
-        borderRadius: BorderRadius.circular(5),
-        border: Border.all(color: DnkColors.gold.withValues(alpha: isSuper ? 0 : 0.5)),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(
-            isSuper ? Icons.workspace_premium_rounded : Icons.shield_rounded,
-            size: fontSize + 2,
-            color: isSuper ? DnkColors.textOnGold : DnkColors.gold,
-          ),
-          const SizedBox(width: 3),
-          Text(
-            isSuper ? 'SUPER ADMIN' : 'ADMIN',
-            style: TextStyle(
-              fontFamily: 'BeVietnamPro',
-              fontSize: fontSize,
-              fontWeight: FontWeight.w800,
-              letterSpacing: 0.4,
-              color: isSuper ? DnkColors.textOnGold : DnkColors.gold,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
+  Widget build(BuildContext context) => const SizedBox.shrink();
 }
 
 /// Small level pill (user level / XP tier).

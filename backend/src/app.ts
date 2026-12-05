@@ -43,6 +43,7 @@ import { createRoomsRouter } from './routes/rooms.ts';
 import { createSeatsRouter } from './routes/seats.ts';
 import { createGiftsRouter } from './routes/gifts.ts';
 import { createStickersRouter } from './routes/stickers.ts';
+import { hydrateUploadFromDb } from './services/media.ts';
 import { createWalletRouter } from './routes/wallet.ts';
 import { createMediaRouter } from './routes/media.ts';
 import { createPostsRouter } from './routes/posts.ts';
@@ -239,8 +240,28 @@ export function createApp(deps: CreateAppDeps): Express {
         },
       }),
     );
-    app.use('/uploads', (_req: Request, res: Response) => {
-      res.status(404).json({ error: { code: 'NOT_FOUND', message: 'Không tìm thấy tệp' } });
+    app.use('/uploads', (req: Request, res: Response, next: NextFunction) => {
+      if (req.method !== 'GET' && req.method !== 'HEAD') {
+        res.status(404).json({ error: { code: 'NOT_FOUND', message: 'Không tìm thấy tệp' } });
+        return;
+      }
+      hydrateUploadFromDb(db, config, req.path)
+        .then((hit) => {
+          if (!hit) {
+            res.status(404).json({ error: { code: 'NOT_FOUND', message: 'Không tìm thấy tệp' } });
+            return;
+          }
+          res.setHeader('Content-Type', hit.mimeType);
+          res.setHeader('Content-Length', String(hit.buffer.length));
+          res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+          res.setHeader('X-Content-Type-Options', 'nosniff');
+          if (req.method === 'HEAD') {
+            res.status(200).end();
+          } else {
+            res.status(200).send(hit.buffer);
+          }
+        })
+        .catch(next);
     });
   }
 

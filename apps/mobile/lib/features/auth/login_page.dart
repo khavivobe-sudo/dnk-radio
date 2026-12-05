@@ -18,16 +18,7 @@ import '../../core/widgets/brand.dart';
 import '../../core/widgets/common.dart';
 import '../../core/widgets/delight.dart';
 import '../../core/widgets/server_settings_sheet.dart';
-import '../common/google_glyph.dart';
 import '../common/motion.dart';
-import '../common/ui.dart' show GoldHairline;
-
-/// Exact copy required when the build has no Google Client ID configured.
-const String _kGoogleUnavailable =
-    'Đăng nhập Google chưa được bật trên máy chủ này. '
-    'Bạn có thể dùng email & mật khẩu bên dưới.';
-
-const String _kGoogleUnavailableTitle = 'Google chưa được bật';
 
 final RegExp _kEmailPattern = RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$');
 
@@ -38,8 +29,8 @@ enum _AuthMode { login, register }
 
 /// Brand entry screen — the arched window of DNK Radio.
 ///
-/// Exactly two ways in: Google, or email/username + password (plus an inline
-/// 6-digit email-OTP step whenever two-factor authentication is enabled).
+/// Sign in or register via email/username + password (plus an inline 6-digit
+/// email-OTP step whenever two-factor authentication is enabled).
 /// The server settings sheet is reachable by holding the version string for 2.5s.
 class LoginPage extends StatefulWidget {
   const LoginPage({super.key});
@@ -69,7 +60,6 @@ class _LoginPageState extends State<LoginPage> with SingleTickerProviderStateMix
   _AuthMode _mode = _AuthMode.login;
   bool _obscurePassword = true;
   bool _obscureConfirm = true;
-  bool _googleLoading = false;
   bool _submitting = false;
   bool _useRecoveryCode = false;
   Pending2faChallenge? _challenge2fa;
@@ -114,68 +104,6 @@ class _LoginPageState extends State<LoginPage> with SingleTickerProviderStateMix
     _confirmFocus.dispose();
     _otpFocus.dispose();
     super.dispose();
-  }
-
-  // ---------------------------------------------------------------- google
-  Future<void> _googleSignIn() async {
-    if (_googleLoading || _submitting) return;
-    FocusScope.of(context).unfocus();
-    Haptics.impact();
-    setState(() {
-      _googleLoading = true;
-      _formError = null;
-    });
-    try {
-      await context.read<AuthState>().loginWithGoogle();
-      if (!mounted) return;
-      Haptics.heavy();
-      AmbientSound.instance.wake();
-      SuccessBurst.show(context, message: 'Chào mừng trở lại!');
-      AppNav.root(Routes.shell);
-    } on TwoFactorRequiredException catch (e) {
-      if (!mounted) return;
-      _enter2faStep(e.challenge);
-    } on ApiException catch (e) {
-      if (!mounted) return;
-      if (e.code == 'GOOGLE_CANCELED') {
-        // User intentionally backed out of the Google account picker.
-        return;
-      }
-      if (e.code == 'NOT_CONFIGURED' || e.code == 'GOOGLE_NOT_CONFIGURED') {
-        _showGoogleUnavailable();
-      } else {
-        final message = _friendlyAuthError(e);
-        setState(() => _formError = message);
-        showSnack(context, message, isError: true);
-      }
-    } catch (e) {
-      if (!mounted) return;
-      debugPrint('google sign-in failed: $e');
-      const message = 'Không thể kết nối Google lúc này. Vui lòng thử lại hoặc dùng Email & mật khẩu.';
-      setState(() => _formError = message);
-      showSnack(context, message, isError: true);
-    } finally {
-      if (mounted) setState(() => _googleLoading = false);
-    }
-  }
-
-  void _showGoogleUnavailable() {
-    Haptics.impact();
-    showModalBottomSheet<void>(
-      context: context,
-      backgroundColor: Colors.transparent,
-      barrierColor: Colors.black.withValues(alpha: 0.66),
-      isScrollControlled: true,
-      useSafeArea: true,
-      builder: (sheetContext) => _GoogleUnavailableSheet(
-        onUsePassword: () {
-          Navigator.of(sheetContext).pop();
-          WidgetsBinding.instance.addPostFrameCallback((_) {
-            if (mounted) _identifierFocus.requestFocus();
-          });
-        },
-      ),
-    );
   }
 
   // ---------------------------------------------------------------- email / password
@@ -504,12 +432,8 @@ class _LoginPageState extends State<LoginPage> with SingleTickerProviderStateMix
                       FadeSlideIn(index: 1, child: _wordmark(compact)),
                       SizedBox(height: compact ? 12 : 16),
                       if (_challenge2fa == null) ...[
-                        FadeSlideIn(index: 2, child: _googleButton(auth)),
-                        SizedBox(height: compact ? 10 : 13),
-                        FadeSlideIn(index: 3, child: _orDivider()),
-                        SizedBox(height: compact ? 10 : 13),
                         FadeSlideIn(
-                          index: 4,
+                          index: 2,
                           child: _AuthModeToggle(
                             register: _mode == _AuthMode.register,
                             onChanged: (value) =>
@@ -517,11 +441,11 @@ class _LoginPageState extends State<LoginPage> with SingleTickerProviderStateMix
                           ),
                         ),
                         SizedBox(height: compact ? 8 : 10),
-                        FadeSlideIn(index: 5, child: _formCard(auth)),
+                        FadeSlideIn(index: 3, child: _formCard(auth)),
                       ] else
                         FadeSlideIn(index: 2, child: _twoFactorCard(auth, _challenge2fa!)),
                       SizedBox(height: compact ? 12 : 16),
-                      FadeSlideIn(index: 6, child: _footer()),
+                      FadeSlideIn(index: 4, child: _footer()),
                     ],
                   ),
                 ),
@@ -572,86 +496,6 @@ class _LoginPageState extends State<LoginPage> with SingleTickerProviderStateMix
             color: DnkColors.textTertiary,
           ),
         ),
-      ],
-    );
-  }
-
-  Widget _googleButton(AuthState auth) {
-    final enabled = !auth.busy && !_googleLoading;
-    return Semantics(
-      button: true,
-      enabled: enabled,
-      label: 'Tiếp tục với Google',
-      child: PressableScale(
-        onTap: enabled ? _googleSignIn : null,
-        scale: 0.985,
-        child: AnimatedOpacity(
-          duration: DnkDurations.fast,
-          opacity: enabled || _googleLoading ? 1 : 0.6,
-          child: Container(
-            height: 54,
-            decoration: BoxDecoration(
-              color: Colors.white,
-              borderRadius: BorderRadius.circular(DnkRadius.md + 3),
-              boxShadow: [
-                BoxShadow(
-                  color: Colors.black.withValues(alpha: 0.32),
-                  blurRadius: 20,
-                  offset: const Offset(0, 8),
-                ),
-              ],
-            ),
-            child: Center(
-              child: _googleLoading
-                  ? const SizedBox(
-                      width: 22,
-                      height: 22,
-                      child: CircularProgressIndicator(
-                        strokeWidth: 2.2,
-                        valueColor: AlwaysStoppedAnimation<Color>(DnkColors.ink),
-                      ),
-                    )
-                  : const Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        GoogleMark(size: 20),
-                        SizedBox(width: 12),
-                        Text(
-                          'Tiếp tục với Google',
-                          style: TextStyle(
-                            fontFamily: 'BeVietnamPro',
-                            fontSize: 15.5,
-                            fontWeight: FontWeight.w700,
-                            letterSpacing: 0.1,
-                            color: Color(0xFF1F1F1F),
-                          ),
-                        ),
-                      ],
-                    ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _orDivider() {
-    return Row(
-      children: [
-        const Expanded(child: GoldHairline(opacity: 0.30)),
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 12),
-          child: Text(
-            'hoặc',
-            style: TextStyle(
-              fontFamily: 'BeVietnamPro',
-              fontSize: 11.5,
-              letterSpacing: 2.4,
-              color: DnkColors.textTertiary.withValues(alpha: 0.9),
-            ),
-          ),
-        ),
-        const Expanded(child: GoldHairline(opacity: 0.30)),
       ],
     );
   }
@@ -875,7 +719,7 @@ class _LoginPageState extends State<LoginPage> with SingleTickerProviderStateMix
   }
 
   Widget _formCard(AuthState auth) {
-    final busy = _submitting || auth.busy || _googleLoading;
+    final busy = _submitting || auth.busy;
     final register = _mode == _AuthMode.register;
     return AnimatedGradientBorder(
       borderRadius: BorderRadius.circular(DnkRadius.lg),
@@ -1360,88 +1204,6 @@ class _ErrorBanner extends StatelessWidget {
                 height: 1.45,
                 color: DnkColors.danger,
               ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _GoogleUnavailableSheet extends StatelessWidget {
-  const _GoogleUnavailableSheet({required this.onUsePassword});
-
-  final VoidCallback onUsePassword;
-
-  @override
-  Widget build(BuildContext context) {
-    final bottomInset = MediaQuery.viewInsetsOf(context).bottom;
-    return Container(
-      padding: EdgeInsets.fromLTRB(22, 12, 22, 18 + bottomInset),
-      decoration: const BoxDecoration(
-        color: DnkColors.surface,
-        borderRadius: BorderRadius.vertical(top: Radius.circular(DnkRadius.xl)),
-        border: Border(top: BorderSide(color: DnkColors.border)),
-      ),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Center(
-            child: Container(
-              width: 38,
-              height: 4,
-              margin: const EdgeInsets.only(bottom: 18),
-              decoration: BoxDecoration(
-                color: DnkColors.border,
-                borderRadius: BorderRadius.circular(2),
-              ),
-            ),
-          ),
-          Row(
-            children: [
-              Container(
-                width: 44,
-                height: 44,
-                decoration: const BoxDecoration(color: Colors.white, shape: BoxShape.circle),
-                child: const Center(child: GoogleMark(size: 22)),
-              ),
-              const SizedBox(width: 12),
-              const Expanded(
-                child: Text(
-                  _kGoogleUnavailableTitle,
-                  style: TextStyle(
-                    fontFamily: 'BeVietnamPro',
-                    fontSize: 16.5,
-                    fontWeight: FontWeight.w700,
-                    color: DnkColors.textPrimary,
-                  ),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 14),
-          const Text(
-            _kGoogleUnavailable,
-            style: TextStyle(
-              fontFamily: 'BeVietnamPro',
-              fontSize: 13.5,
-              height: 1.6,
-              color: DnkColors.textSecondary,
-            ),
-          ),
-          const SizedBox(height: 20),
-          PrimaryButton(
-            label: 'Dùng email & mật khẩu',
-            icon: Icons.alternate_email_rounded,
-            onPressed: onUsePassword,
-          ),
-          const SizedBox(height: 4),
-          TextButton(
-            onPressed: () => Navigator.of(context).pop(),
-            child: const Text(
-              'Để sau',
-              style: TextStyle(fontSize: 13, color: DnkColors.textTertiary),
             ),
           ),
         ],

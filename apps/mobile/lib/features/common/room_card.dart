@@ -1473,45 +1473,9 @@ class _RowInfo extends StatelessWidget {
                 ),
               ),
             ),
-            if (dj != null && dj.isAdmin) ...[
-              const SizedBox(width: 5),
-              _RowAdminBadge(role: dj.role),
-            ],
           ],
         ),
       ],
-    );
-  }
-}
-
-/// Tiny brass admin marker for the compact row: crown for super admins, shield
-/// for admins — one glyph wide so the DJ name keeps its space.
-class _RowAdminBadge extends StatelessWidget {
-  const _RowAdminBadge({required this.role});
-
-  final String role;
-
-  @override
-  Widget build(BuildContext context) {
-    final superAdmin = role == 'superadmin';
-    return Container(
-      width: 16,
-      height: 16,
-      decoration: BoxDecoration(
-        gradient: superAdmin
-            ? const LinearGradient(colors: [Color(0xFFFFE7B0), DnkColors.gold])
-            : null,
-        color: superAdmin ? null : DnkColors.surface3,
-        borderRadius: BorderRadius.circular(4),
-        border: Border.all(
-          color: DnkColors.gold.withValues(alpha: superAdmin ? 0.0 : 0.55),
-        ),
-      ),
-      child: Icon(
-        superAdmin ? Icons.workspace_premium_rounded : Icons.shield_rounded,
-        size: 10,
-        color: superAdmin ? DnkColors.textOnGold : DnkColors.gold,
-      ),
     );
   }
 }

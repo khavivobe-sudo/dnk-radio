@@ -1,7 +1,7 @@
 name: dnk_radio
 description: "DNK Radio — Live audio, real people, real-time."
 publish_to: 'none'
-version: 7.3.1+76
+version: 7.4.0+77
 environment:
   sdk: ^3.13.0
 

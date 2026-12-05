@@ -1033,6 +1033,15 @@ export function ddlStatements(driver: DbDriver): string[] {
       PRIMARY KEY (schedule_id, user_id)
     )`,
     `CREATE INDEX IF NOT EXISTS idx_room_schedule_reminders_user ON room_schedule_reminders (user_id)`,
+
+    // ---- v7.4: durable media blob backing store (survives container redeploys) ---
+    `CREATE TABLE IF NOT EXISTS media_blobs (
+      relative_path TEXT PRIMARY KEY,
+      mime_type     TEXT NOT NULL,
+      size_bytes    ${BIG} NOT NULL,
+      data_b64      TEXT NOT NULL,
+      created_at    ${BIG} NOT NULL
+    )`,
   ];
 }
 

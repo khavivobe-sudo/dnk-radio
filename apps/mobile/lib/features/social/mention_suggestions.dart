@@ -418,11 +418,9 @@ class _MentionRow extends StatelessWidget {
                 ],
               ),
             ),
-            if (user.isLive || user.isAdmin)
+            if (user.isLive)
               Icon(
-                user.isAdmin
-                    ? Icons.shield_rounded
-                    : Icons.graphic_eq_rounded,
+                Icons.graphic_eq_rounded,
                 size: 14,
                 color: DnkColors.gold.withValues(alpha: 0.7),
               ),

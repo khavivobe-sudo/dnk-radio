@@ -102,9 +102,10 @@ void main() {
       expect(find.text('∞'), findsOneWidget);
     });
 
-    testWidgets('RoleBadge only renders for admins', (tester) async {
+    testWidgets('RoleBadge never exposes staff admin labels in mobile UI', (tester) async {
       await tester.pumpWidget(host(const RoleBadge(role: 'superadmin')));
-      expect(find.text('SUPER ADMIN'), findsOneWidget);
+      expect(find.text('SUPER ADMIN'), findsNothing);
+      expect(find.text('ADMIN'), findsNothing);
 
       await tester.pumpWidget(host(const RoleBadge(role: 'user')));
       expect(find.text('SUPER ADMIN'), findsNothing);

@@ -134,6 +134,13 @@ export async function startTestServer(options: StartTestServerOptions = {}): Pro
   // branch deterministically instead of calling a live provider.
   process.env.CLOUDFLARE_TURN_KEY_ID = '';
   process.env.CLOUDFLARE_TURN_API_TOKEN = '';
+  process.env.CF_TURN_KEY_ID = '';
+  process.env.CF_TURN_API_TOKEN = '';
+  process.env.CLOUDFLARE_CALLS_APP_ID = '';
+  process.env.CLOUDFLARE_CALLS_APP_SECRET = '';
+  process.env.CF_CALLS_APP_ID = '';
+  process.env.CF_CALLS_APP_SECRET = '';
+  process.env.CLOUDFLARE_CALLS_API_BASE = '';
   process.env.METERED_DOMAIN = '';
   process.env.METERED_API_KEY = '';
   process.env.TURN_URLS = '';

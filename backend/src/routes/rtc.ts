@@ -1,25 +1,22 @@
 /**
- * Server-driven ICE configuration (v3.2).
+ * Server-driven WebRTC ICE (TURN/STUN) + Cloudflare Realtime SFU signaling.
  *
- * The APK never embeds TURN credentials. Instead it asks this endpoint before
- * joining a room, so credentials can be rotated, rate-limited and revoked
- * without shipping a new build.
- *
- * Provider priority (first configured wins):
- *   1. Cloudflare Realtime TURN — 1.000 GB/month free, ephemeral credentials.
- *      CLOUDFLARE_TURN_KEY_ID + CLOUDFLARE_TURN_API_TOKEN
- *   2. Metered / Open Relay — 20 GB/month free (0,5 GB without a card).
- *      METERED_DOMAIN + METERED_API_KEY
- *   3. Static coturn — TURN_URLS (or TURN_URL) + TURN_USERNAME + TURN_CREDENTIAL
- *   4. STUN only (works on the same LAN; no relay on mobile/CGNAT)
+ * Free-Tier First, Mega-Scale Ready:
+ *  - Cloudflare Realtime TURN + SFU share 1,000 GB/month FREE egress
+ *    (~2.4M mono 48 kbps speech listener-minutes/month, $0 ingress).
+ *  - Credentials are never embedded in the mobile binary; clients request
+ *    short-lived ICE servers from `/api/v1/rtc/ice` and (for mega-rooms)
+ *    negotiate SFU sessions via `/api/v1/rtc/sfu/*`.
  */
 import { Router, type Request } from 'express';
+import { z } from 'zod';
+import { badRequest } from '../lib/errors.ts';
 import { currentUser } from '../lib/http.ts';
 import { logger } from '../lib/logger.ts';
-import { optionalAuth } from '../middleware/auth.ts';
-import { h, type RouteDeps } from './helpers.ts';
+import { parse } from '../lib/validate.ts';
+import { optionalAuth, requireAuth } from '../middleware/auth.ts';
+import { bodyOf, h, type RouteDeps } from './helpers.ts';
 
-/** `currentUser` throws for anonymous callers; ICE is safe to serve publicly. */
 function userIdOrAnonymous(req: Request): string {
   try {
     return currentUser(req)?.id ?? 'anon';
@@ -38,40 +35,79 @@ interface CachedIce {
   servers: IceServer[];
   provider: string;
   expiresAt: number;
-  identity?: string;
 }
 
 const CACHE_MS = 30 * 60 * 1000;
-
-let cache: CachedIce | null = null;
+const MAX_ICE_CACHE_ENTRIES = 2_000;
 
 const STUN_SERVERS: IceServer[] = [
   { urls: 'stun:stun.cloudflare.com:3478' },
   { urls: 'stun:stun.l.google.com:19302' },
 ];
 
-function envList(...names: string[]): string[] {
+/** Bounded multi-user LRU cache + in-flight request deduplication. */
+const iceCache = new Map<string, CachedIce>();
+const inFlightIce = new Map<string, Promise<CachedIce>>();
+let lastGoodTurn: { fingerprint: string; turn: CachedIce } | null = null;
+
+/** Exposed for unit tests to reset in-memory caches cleanly. */
+export function resetRtcCachesForTest(): void {
+  iceCache.clear();
+  inFlightIce.clear();
+  lastGoodTurn = null;
+  roomSfuTracks.clear();
+}
+
+function firstEnv(...names: string[]): string {
   for (const name of names) {
-    const value = process.env[name];
-    if (value && value.trim()) {
-      return value
-        .split(',')
-        .map((item) => item.trim())
-        .filter(Boolean);
-    }
+    const val = process.env[name]?.trim();
+    if (val) return val;
   }
-  return [];
+  return '';
+}
+
+function envList(...names: string[]): string[] {
+  const raw = firstEnv(...names);
+  if (!raw) return [];
+  return raw
+    .split(',')
+    .map((item) => item.trim())
+    .filter(Boolean);
+}
+
+function turnConfigFingerprint(): string {
+  const cfKey = firstEnv('CLOUDFLARE_TURN_KEY_ID', 'CF_TURN_KEY_ID');
+  const cfTok = firstEnv('CLOUDFLARE_TURN_API_TOKEN', 'CF_TURN_API_TOKEN');
+  const metered = firstEnv('METERED_DOMAIN');
+  const coturn = firstEnv('TURN_URLS', 'TURN_URL');
+  return `${cfKey.slice(0, 8)}|${cfTok.slice(0, 6)}|${metered}|${coturn}`;
+}
+
+export function isSfuConfigured(): boolean {
+  const appId = firstEnv('CLOUDFLARE_CALLS_APP_ID', 'CF_CALLS_APP_ID');
+  const secret = firstEnv('CLOUDFLARE_CALLS_APP_SECRET', 'CF_CALLS_APP_SECRET');
+  return appId.length > 0 && secret.length > 0;
+}
+
+function getSfuCredentials(): { appId: string; appSecret: string } | null {
+  const appId = firstEnv('CLOUDFLARE_CALLS_APP_ID', 'CF_CALLS_APP_ID');
+  const appSecret = firstEnv('CLOUDFLARE_CALLS_APP_SECRET', 'CF_CALLS_APP_SECRET');
+  if (!appId || !appSecret) return null;
+  return { appId, appSecret };
+}
+
+function getCloudflareCallsApiBase(): string {
+  return (firstEnv('CLOUDFLARE_CALLS_API_BASE') || 'https://rtc.live.cloudflare.com/v1').replace(/\/+$/, '');
 }
 
 async function cloudflareTurn(identity: string): Promise<CachedIce | null> {
-  const keyId = process.env.CLOUDFLARE_TURN_KEY_ID;
-  const token = process.env.CLOUDFLARE_TURN_API_TOKEN;
+  const keyId = firstEnv('CLOUDFLARE_TURN_KEY_ID', 'CF_TURN_KEY_ID');
+  const token = firstEnv('CLOUDFLARE_TURN_API_TOKEN', 'CF_TURN_API_TOKEN');
   if (!keyId || !token) return null;
+  const base = getCloudflareCallsApiBase();
   try {
-    // `generate-ice-servers` returns the full transport matrix (UDP/TCP 443/80,
-    // TURNS 5349) which matters on restrictive mobile networks.
     const res = await fetch(
-      `https://rtc.live.cloudflare.com/v1/turn/keys/${keyId}/credentials/generate-ice-servers`,
+      `${base}/turn/keys/${encodeURIComponent(keyId)}/credentials/generate-ice-servers`,
       {
         method: 'POST',
         headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
@@ -98,8 +134,8 @@ async function cloudflareTurn(identity: string): Promise<CachedIce | null> {
 }
 
 async function meteredTurn(): Promise<CachedIce | null> {
-  const domain = process.env.METERED_DOMAIN;
-  const apiKey = process.env.METERED_API_KEY;
+  const domain = firstEnv('METERED_DOMAIN');
+  const apiKey = firstEnv('METERED_API_KEY');
   if (!domain || !apiKey) return null;
   try {
     const res = await fetch(
@@ -117,8 +153,8 @@ async function meteredTurn(): Promise<CachedIce | null> {
 
 function staticTurn(): CachedIce | null {
   const urls = envList('TURN_URLS', 'TURN_URL');
-  const username = process.env.TURN_USERNAME;
-  const credential = process.env.TURN_CREDENTIAL;
+  const username = firstEnv('TURN_USERNAME');
+  const credential = firstEnv('TURN_CREDENTIAL');
   if (urls.length === 0 || !username || !credential) return null;
   return {
     servers: urls.map((url) => ({ urls: url, username, credential })),
@@ -127,23 +163,163 @@ function staticTurn(): CachedIce | null {
   };
 }
 
-async function resolveIce(identity: string): Promise<CachedIce> {
-  if (cache && cache.expiresAt > Date.now() && (!cache.identity || cache.identity === identity)) {
-    return cache;
+function setBoundedIceCache(key: string, value: CachedIce): void {
+  if (iceCache.has(key)) iceCache.delete(key);
+  iceCache.set(key, value);
+  while (iceCache.size > MAX_ICE_CACHE_ENTRIES) {
+    const oldestKey = iceCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    iceCache.delete(oldestKey);
   }
-  const turn = (await cloudflareTurn(identity)) ?? (await meteredTurn()) ?? staticTurn();
-  const resolved: CachedIce = {
-    servers: [...STUN_SERVERS, ...(turn?.servers ?? [])],
-    provider: turn?.provider ?? 'stun-only',
-    expiresAt: Date.now() + (turn ? CACHE_MS : 60_000),
-    identity: turn?.provider === 'cloudflare' ? identity : undefined,
-  };
-  cache = resolved;
-  return resolved;
 }
+
+async function resolveIce(identity: string): Promise<CachedIce> {
+  const fp = turnConfigFingerprint();
+  const cacheKey = `${fp}::${identity}`;
+  const now = Date.now();
+  const hit = iceCache.get(cacheKey);
+  if (hit && hit.expiresAt > now) {
+    return hit;
+  }
+
+  const pending = inFlightIce.get(cacheKey);
+  if (pending) return pending;
+
+  const task = (async (): Promise<CachedIce> => {
+    let turn = (await cloudflareTurn(identity)) ?? (await meteredTurn()) ?? staticTurn();
+    if (!turn && lastGoodTurn && lastGoodTurn.fingerprint === fp && lastGoodTurn.turn.expiresAt > Date.now()) {
+      turn = lastGoodTurn.turn;
+    }
+    if (turn) {
+      lastGoodTurn = { fingerprint: fp, turn };
+    }
+    const resolved: CachedIce = {
+      servers: [...STUN_SERVERS, ...(turn?.servers ?? [])],
+      provider: turn?.provider ?? 'stun-only',
+      expiresAt: Date.now() + (turn ? CACHE_MS : 60_000),
+    };
+    setBoundedIceCache(cacheKey, resolved);
+    return resolved;
+  })();
+
+  inFlightIce.set(cacheKey, task);
+  try {
+    return await task;
+  } finally {
+    inFlightIce.delete(cacheKey);
+  }
+}
+
+// ------------------------------------------------ Cloudflare Realtime SFU ---
+
+export type OpusBroadcastMode = 'speech_mono' | 'dj_music_stereo';
+
+/** Enforces Dual-Mode Opus + In-Band FEC + DTX directly on SDP. */
+export function tuneOpusSdp(sdp: string, mode: OpusBroadcastMode): string {
+  const lines = sdp.split(/\r?\n/);
+  let opusPt: string | null = null;
+  for (const line of lines) {
+    const m = line.match(/^a=rtpmap:(\d+)\s+opus\/48000\/2/i);
+    if (m) {
+      opusPt = m[1];
+      break;
+    }
+  }
+  if (!opusPt) return sdp;
+
+  const fmtp =
+    mode === 'dj_music_stereo'
+      ? 'minptime=10;ptime=20;useinbandfec=1;usedtx=0;stereo=1;sprop-stereo=1;maxaveragebitrate=128000'
+      : 'minptime=10;ptime=20;useinbandfec=1;usedtx=1;stereo=0;sprop-stereo=0;maxaveragebitrate=48000';
+
+  let updated = false;
+  const out = lines.map((line) => {
+    if (line.startsWith(`a=fmtp:${opusPt} `)) {
+      updated = true;
+      return `a=fmtp:${opusPt} ${fmtp}`;
+    }
+    return line;
+  });
+  if (!updated) {
+    const idx = out.findIndex((l) => l.startsWith(`a=rtpmap:${opusPt} `));
+    if (idx >= 0) out.splice(idx + 1, 0, `a=fmtp:${opusPt} ${fmtp}`);
+  }
+  return out.join('\r\n');
+}
+
+interface PublishedSfuTrack {
+  userId: string;
+  sessionId: string;
+  trackName: string;
+  mid?: string;
+  mode: OpusBroadcastMode;
+  updatedAt: number;
+}
+
+/** Active published speaker SFU tracks per live room (`roomId -> userId -> track`). */
+const roomSfuTracks = new Map<string, Map<string, PublishedSfuTrack>>();
+
+async function callCloudflareSfu(pathSuffix: string, method: 'POST' | 'PUT', body?: unknown): Promise<Record<string, unknown>> {
+  const creds = getSfuCredentials();
+  if (!creds) {
+    throw badRequest('Máy chủ chưa cấu hình Cloudflare Realtime SFU');
+  }
+  const base = getCloudflareCallsApiBase();
+  const url = `${base}/apps/${encodeURIComponent(creds.appId)}${pathSuffix}`;
+  const res = await fetch(url, {
+    method,
+    headers: {
+      authorization: `Bearer ${creds.appSecret}`,
+      ...(body !== undefined ? { 'content-type': 'application/json' } : {}),
+    },
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+    signal: AbortSignal.timeout(8_000),
+  });
+  const text = await res.text();
+  let json: Record<string, unknown> = {};
+  try {
+    json = text ? (JSON.parse(text) as Record<string, unknown>) : {};
+  } catch {
+    json = { raw: text };
+  }
+  if (!res.ok) {
+    logger.warn('rtc_cloudflare_sfu_error', { status: res.status, pathSuffix });
+    throw badRequest(`Lỗi kết nối Cloudflare SFU (${res.status})`);
+  }
+  return json;
+}
+
+const sfuPublishSchema = z.object({
+  roomId: z.string().min(1).max(120),
+  sessionId: z.string().min(1).max(200),
+  sdp: z.string().min(10).max(200_000),
+  trackName: z.string().min(1).max(120).default('mic'),
+  mid: z.string().min(1).max(32).optional(),
+  mode: z.enum(['speech_mono', 'dj_music_stereo']).default('speech_mono'),
+});
+
+const sfuSubscribeSchema = z.object({
+  sessionId: z.string().min(1).max(200),
+  tracks: z
+    .array(
+      z.object({
+        publisherSessionId: z.string().min(1).max(200),
+        trackName: z.string().min(1).max(120),
+      }),
+    )
+    .min(1)
+    .max(16),
+});
+
+const sfuRenegotiateSchema = z.object({
+  sessionId: z.string().min(1).max(200),
+  sdp: z.string().min(10).max(200_000),
+  type: z.enum(['answer', 'offer']).default('answer'),
+});
 
 export function createRtcRouter(deps: RouteDeps): Router {
   const router = Router();
+  const auth = requireAuth(deps.db);
 
   router.get(
     '/rtc/ice',
@@ -154,9 +330,116 @@ export function createRtcRouter(deps: RouteDeps): Router {
       res.json({
         iceServers: ice.servers,
         provider: ice.provider,
+        sfuAvailable: isSfuConfigured(),
         ttlMs: Math.max(0, ice.expiresAt - Date.now()),
         serverTimeMs: Date.now(),
       });
+    }),
+  );
+
+  router.get(
+    '/rtc/sfu/status',
+    optionalAuth(deps.db),
+    h(async (_req, res) => {
+      res.json({
+        enabled: isSfuConfigured(),
+        provider: isSfuConfigured() ? 'cloudflare-realtime-sfu' : 'mesh-turn',
+      });
+    }),
+  );
+
+  router.post(
+    '/rtc/sfu/session',
+    auth,
+    h(async (req, res) => {
+      const user = currentUser(req)!;
+      const [sfu, ice] = await Promise.all([
+        callCloudflareSfu('/sessions/new', 'POST'),
+        resolveIce(user.id),
+      ]);
+      res.status(201).json({
+        sessionId: sfu.sessionId,
+        iceServers: ice.servers,
+        provider: 'cloudflare-realtime-sfu',
+      });
+    }),
+  );
+
+  router.post(
+    '/rtc/sfu/tracks/publish',
+    auth,
+    h(async (req, res) => {
+      const user = currentUser(req)!;
+      const input = parse(sfuPublishSchema, bodyOf(req));
+      const tunedSdp = tuneOpusSdp(input.sdp, input.mode);
+      const out = await callCloudflareSfu(`/sessions/${encodeURIComponent(input.sessionId)}/tracks/new`, 'POST', {
+        sessionDescription: { type: 'offer', sdp: tunedSdp },
+        tracks: [
+          {
+            location: 'local',
+            trackName: input.trackName,
+            ...(input.mid ? { mid: input.mid } : {}),
+          },
+        ],
+      });
+
+      let roomMap = roomSfuTracks.get(input.roomId);
+      if (!roomMap) {
+        roomMap = new Map();
+        roomSfuTracks.set(input.roomId, roomMap);
+      }
+      roomMap.set(user.id, {
+        userId: user.id,
+        sessionId: input.sessionId,
+        trackName: input.trackName,
+        mid: input.mid,
+        mode: input.mode,
+        updatedAt: Date.now(),
+      });
+
+      res.json({
+        ...out,
+        opusMode: input.mode,
+      });
+    }),
+  );
+
+  router.get(
+    '/rtc/sfu/rooms/:roomId/tracks',
+    auth,
+    h(async (req, res) => {
+      const roomId = String(req.params.roomId ?? '').trim();
+      const map = roomSfuTracks.get(roomId);
+      const tracks = map ? Array.from(map.values()) : [];
+      res.json({ roomId, tracks });
+    }),
+  );
+
+  router.post(
+    '/rtc/sfu/tracks/subscribe',
+    auth,
+    h(async (req, res) => {
+      const input = parse(sfuSubscribeSchema, bodyOf(req));
+      const out = await callCloudflareSfu(`/sessions/${encodeURIComponent(input.sessionId)}/tracks/new`, 'POST', {
+        tracks: input.tracks.map((t) => ({
+          location: 'remote',
+          sessionId: t.publisherSessionId,
+          trackName: t.trackName,
+        })),
+      });
+      res.json(out);
+    }),
+  );
+
+  router.post(
+    '/rtc/sfu/renegotiate',
+    auth,
+    h(async (req, res) => {
+      const input = parse(sfuRenegotiateSchema, bodyOf(req));
+      const out = await callCloudflareSfu(`/sessions/${encodeURIComponent(input.sessionId)}/renegotiate`, 'PUT', {
+        sessionDescription: { type: input.type, sdp: input.sdp },
+      });
+      res.json(out);
     }),
   );
 

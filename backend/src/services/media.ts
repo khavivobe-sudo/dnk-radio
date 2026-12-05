@@ -513,55 +513,103 @@ export async function saveAndModerateUpload(
   input: SaveAndModerateUploadInput,
 ): Promise<SavedUpload> {
   const written = writeUploadFile(config, input);
-  if (!written.mime.startsWith('image/')) {
-    return written.saved;
+  if (written.mime.startsWith('image/')) {
+    const decision = await runImageModeration(config, input.buffer, input.testOverrides);
+    const now = nowMs();
+    const logId = uuid();
+    await db.run(
+      `INSERT INTO moderation_logs (
+        id, content_type, content_id, author_id, room_id, ai_model,
+        nsfw_score, toxicity_score, verdict, decree147_clause, action_taken_ms, created_at
+      ) VALUES (?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        logId,
+        `image_${written.purpose}`,
+        written.relativePath,
+        input.authorId,
+        decision.aiModel,
+        decision.nsfwScore,
+        decision.toxicityScore,
+        decision.verdict,
+        decision.decree147Clause,
+        now,
+        now,
+      ],
+    );
+
+    if (decision.verdict === 'block') {
+      try {
+        unlinkSync(written.filePath);
+      } catch {
+        // File may already be removed; still reject the upload.
+      }
+      throw new ApiError(
+        422,
+        ErrorCodes.VALIDATION_ERROR,
+        'Hình ảnh bị chặn do vi phạm tiêu chuẩn cộng đồng theo Nghị định 147/2024/NĐ-CP.',
+        {
+          moderation: {
+            logId,
+            verdict: 'block',
+            nsfwScore: decision.nsfwScore,
+            decree147Clause: decision.decree147Clause,
+          },
+        },
+      );
+    }
   }
 
-  const decision = await runImageModeration(config, input.buffer, input.testOverrides);
-  const now = nowMs();
-  const logId = uuid();
+  // Persist approved media into `media_blobs` so uploads survive stateless
+  // container redeploys (e.g. Railway / Cloud Run without an attached volume)
+  // and self-heal local disk cache on demand.
   await db.run(
-    `INSERT INTO moderation_logs (
-      id, content_type, content_id, author_id, room_id, ai_model,
-      nsfw_score, toxicity_score, verdict, decree147_clause, action_taken_ms, created_at
-    ) VALUES (?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO media_blobs (relative_path, mime_type, size_bytes, data_b64, created_at)
+     VALUES (?, ?, ?, ?, ?)
+     ON CONFLICT (relative_path) DO UPDATE SET
+       mime_type = EXCLUDED.mime_type,
+       size_bytes = EXCLUDED.size_bytes,
+       data_b64 = EXCLUDED.data_b64`,
     [
-      logId,
-      `image_${written.purpose}`,
       written.relativePath,
-      input.authorId,
-      decision.aiModel,
-      decision.nsfwScore,
-      decision.toxicityScore,
-      decision.verdict,
-      decision.decree147Clause,
-      now,
-      now,
+      written.mime,
+      input.buffer.length,
+      input.buffer.toString('base64'),
+      nowMs(),
     ],
   );
 
-  if (decision.verdict === 'block') {
-    try {
-      unlinkSync(written.filePath);
-    } catch {
-      // File may already be removed; still reject the upload.
-    }
-    throw new ApiError(
-      422,
-      ErrorCodes.VALIDATION_ERROR,
-      'Hình ảnh bị chặn do vi phạm tiêu chuẩn cộng đồng theo Nghị định 147/2024/NĐ-CP.',
-      {
-        moderation: {
-          logId,
-          verdict: 'block',
-          nsfwScore: decision.nsfwScore,
-          decree147Clause: decision.decree147Clause,
-        },
-      },
-    );
-  }
-
   return written.saved;
+}
+
+/**
+ * Self-healing fallback reader for `/uploads/*`: if a container redeploy wiped
+ * the local upload directory, fetches the approved blob from `media_blobs` and
+ * re-populates the local disk file so future reads are served straight from disk.
+ */
+export async function hydrateUploadFromDb(
+  db: Db,
+  config: Config,
+  subPath: string,
+): Promise<{ mimeType: string; buffer: Buffer } | null> {
+  const cleanSub = subPath.replace(/^\/+/, '');
+  if (!cleanSub || hasPathTraversal(`/${cleanSub}`)) return null;
+  const relativePath = `/uploads/${cleanSub}`;
+  const row = await db.one<{ mime_type: string; data_b64: string }>(
+    'SELECT mime_type, data_b64 FROM media_blobs WHERE relative_path = ?',
+    [relativePath],
+  );
+  if (!row || !row.data_b64) return null;
+  const buffer = Buffer.from(row.data_b64, 'base64');
+  const fullPath = resolveUploadPath(config.uploadDir, cleanSub);
+  if (fullPath) {
+    try {
+      mkdirSync(path.dirname(fullPath), { recursive: true });
+      writeFileSync(fullPath, buffer);
+    } catch {
+      // Read-only fs or race — still serve the buffer directly from memory.
+    }
+  }
+  return { mimeType: row.mime_type, buffer };
 }
 
 /** Resolve a stored upload path safely (prevents traversal). */
