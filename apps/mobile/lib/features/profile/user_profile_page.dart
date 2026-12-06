@@ -469,51 +469,55 @@ class _UserProfilePageState extends State<UserProfilePage>
               icon: Icons.person_off_outlined,
               title: 'Không tìm thấy người dùng',
             )
-          : ArchRefresh(
-              onRefresh: () => _load(silent: true),
-              child: CustomScrollView(
-                controller: _scroll,
-                physics: const AlwaysScrollableScrollPhysics(
-                  parent: BouncingScrollPhysics(),
-                ),
-                slivers: [
-                  SliverToBoxAdapter(
-                    child: ProfileHeader(
-                      user: user,
-                      trailing: _isMe
-                          ? null
-                          : HeaderActionPill(
-                              label: _following ? 'Đang theo dõi' : 'Theo dõi',
-                              icon: _following
-                                  ? Icons.check_rounded
-                                  : Icons.person_add_alt_1_rounded,
-                              onTap: _toggleFollow,
-                            ),
-                    ),
-                  ),
-                  SliverToBoxAdapter(child: _identity(user)),
-                  SliverToBoxAdapter(child: _userTabBar()),
-                  ..._activeTabSlivers(),
-                  if (_tabs.index == 0 && _loadingMore)
-                    const SliverToBoxAdapter(
-                      child: Padding(
-                        padding: EdgeInsets.symmetric(vertical: 18),
-                        child: Center(
-                          // Skeleton bar instead of a bare spinner: at a list
-                          // footer a spinner reads as "stuck", while the moving
-                          // shimmer reads as "more is coming". Matches the
-                          // treatment already used in `profile_page.dart`.
-                          child: DnkShimmer(width: 96, height: 10, radius: 5),
+          : Column(
+              children: [
+                // Pinned top visual showcase: shows the user's cover photo, or
+                // the living ReadingGirlScene (reading under a tree + wildflowers
+                // + golden butterflies + breeze-swept hair) when no cover is set.
+                ProfileHeader(
+                  user: user,
+                  pinned: true,
+                  trailing: _isMe
+                      ? null
+                      : HeaderActionPill(
+                          label: _following ? 'Đang theo dõi' : 'Theo dõi',
+                          icon: _following
+                              ? Icons.check_rounded
+                              : Icons.person_add_alt_1_rounded,
+                          onTap: _toggleFollow,
                         ),
+                ),
+                Expanded(
+                  child: ArchRefresh(
+                    onRefresh: () => _load(silent: true),
+                    child: CustomScrollView(
+                      controller: _scroll,
+                      physics: const AlwaysScrollableScrollPhysics(
+                        parent: BouncingScrollPhysics(),
                       ),
-                    ),
-                  SliverToBoxAdapter(
-                    child: SizedBox(
-                      height: 26 + MediaQuery.paddingOf(context).bottom,
+                      slivers: [
+                        SliverToBoxAdapter(child: _identity(user)),
+                        SliverToBoxAdapter(child: _userTabBar()),
+                        ..._activeTabSlivers(),
+                        if (_tabs.index == 0 && _loadingMore)
+                          const SliverToBoxAdapter(
+                            child: Padding(
+                              padding: EdgeInsets.symmetric(vertical: 18),
+                              child: Center(
+                                child: DnkShimmer(width: 96, height: 10, radius: 5),
+                              ),
+                            ),
+                          ),
+                        SliverToBoxAdapter(
+                          child: SizedBox(
+                            height: 26 + MediaQuery.paddingOf(context).bottom,
+                          ),
+                        ),
+                      ],
                     ),
                   ),
-                ],
-              ),
+                ),
+              ],
             ),
     );
   }
@@ -821,8 +825,8 @@ class _UserProfilePageState extends State<UserProfilePage>
               child: Text(_voiceExpanded ? 'Thu gọn' : 'Xem tất cả', style: const TextStyle(fontSize: 11.5)),
             ),
             child: AnimatedSize(
-              duration: const Duration(milliseconds: 220),
-              curve: Curves.easeOutCubic,
+              duration: const Duration(milliseconds: 380),
+              curve: const Cubic(0.20, 0.90, 0.15, 1.0),
               alignment: Alignment.topCenter,
               child: ConstrainedBox(
                 constraints: BoxConstraints(maxHeight: _voiceExpanded ? 600 : 74),

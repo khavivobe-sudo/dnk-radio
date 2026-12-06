@@ -35,9 +35,9 @@ class FadeSlideIn extends StatefulWidget {
     super.key,
     required this.child,
     this.index = 0,
-    this.duration = const Duration(milliseconds: 520),
+    this.duration = const Duration(milliseconds: 580),
     this.offset = 0.055,
-    this.curve = Curves.easeOutCubic,
+    this.curve = const Cubic(0.20, 0.90, 0.15, 1.0),
     this.animate = true,
   });
 
@@ -331,13 +331,15 @@ class _MovingBorderPainter extends CustomPainter {
       ],
       stops: const [0.0, 0.32, 0.5, 0.68, 1.0],
     );
+    // Zero-blur layered soft halo (avoids per-frame MaskFilter.blur GPU stall
+    // on mid-range Android devices while keeping the luminous golden rim).
     canvas.drawRRect(
       rrect,
       Paint()
         ..style = PaintingStyle.stroke
-        ..strokeWidth = strokeWidth * 1.7
+        ..strokeWidth = strokeWidth * 3.0
         ..shader = sweep.createShader(rect)
-        ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 2.5),
+        ..color = Colors.white.withValues(alpha: 0.28),
     );
     canvas.drawRRect(
       rrect,
@@ -767,8 +769,8 @@ class RevealOnScroll extends StatefulWidget {
     super.key,
     required this.child,
     this.offset = 22,
-    this.duration = const Duration(milliseconds: 540),
-    this.curve = Curves.easeOutCubic,
+    this.duration = const Duration(milliseconds: 600),
+    this.curve = const Cubic(0.20, 0.90, 0.15, 1.0),
     this.delay = Duration.zero,
     this.animate = true,
   });

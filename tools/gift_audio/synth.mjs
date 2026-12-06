@@ -332,6 +332,40 @@ function trongDongGong(r) { // Trống Đồng Đông Sơn: deep resonant bronze
   }
   return o;
 }
+function khenMong(freqs, dur, r) { // Khèn Mông: warm highland bamboo free-reed harmonic drone
+  const n = Math.round(dur * SR), o = new Float32Array(n);
+  const lp = biquad('lp', 2200, 0.75);
+  for (const f0 of freqs) {
+    let ph = r() * TAU;
+    for (let i = 0; i < n; i++) {
+      const t = i / SR;
+      const vib = 1 + 0.0045 * Math.sin(TAU * 4.8 * t) * Math.min(1, t / 0.28);
+      ph += TAU * f0 * vib / SR;
+      // Soft free-reed harmonic stack (warm odd + even bamboo buzz)
+      o[i] += (Math.sin(ph) * 0.62 + Math.sin(2 * ph) * 0.24 + Math.sin(3 * ph) * 0.14 + Math.sin(5 * ph) * 0.05) / freqs.length;
+    }
+  }
+  for (let i = 0; i < n; i++) {
+    const t = i / SR;
+    const envS = Math.min(1, t / 0.16) * Math.min(1, (dur - t) / 0.30);
+    o[i] = lp(o[i]) * envS;
+  }
+  return o;
+}
+function congChieng(freq, dur, r) { // Cồng Chiêng Tây Nguyên / Mường: warm highland bronze gong pulse
+  const n = Math.round(dur * SR), o = new Float32Array(n);
+  const modes = [[1.0, 0.82, 1.0], [1.498, 0.42, 0.78], [2.01, 0.24, 0.62], [2.84, 0.12, 0.44]];
+  for (const [ratio, amp, dec] of modes) {
+    let ph = r() * TAU;
+    const k = 5.2 / (dur * dec);
+    for (let i = 0; i < n; i++) {
+      const t = i / SR;
+      ph += TAU * freq * ratio * (1 + 0.008 * Math.exp(-t * 10)) / SR;
+      o[i] += Math.sin(ph) * amp * Math.exp(-k * t) * Math.min(1, t / 0.015);
+    }
+  }
+  return o;
+}
 function campfire() {
   const D = 12, r = rng(55), c = mk(D);
   const SCALE = [60, 62, 64, 67, 69, 72, 74, 76, 79, 81, 84, 86, 88]; // C major pentatonic
@@ -425,6 +459,14 @@ function campfire() {
   addAt(c, REVEAL + 0.06, flute(mtof(84), 2.35, r), 0.44, 0.08);
   addAt(c, REVEAL + 1.55, flute(mtof(86), 0.52, r), 0.22, -0.15);
   addAt(c, REVEAL + 2.02, flute(mtof(84), 0.95, r), 0.26, 0.12);
+
+  // ── Act II (2.8–6.2 s): Warm Khèn Mông highland reed swells + delicate Cồng Chiêng shimmer
+  addAt(c, 2.88, khenMong([mtof(60), mtof(67), mtof(72)], 1.45, r), 0.16, -0.32);
+  addAt(c, 4.35, khenMong([mtof(62), mtof(67), mtof(74)], 1.35, r), 0.17, 0.30);
+  addAt(c, 5.55, khenMong([mtof(60), mtof(64), mtof(67)], 1.10, r), 0.15, -0.22);
+  addAt(c, 3.10, congChieng(mtof(55), 1.65, r), 0.20, 0.38); // G3 warm bronze gong
+  addAt(c, 4.45, congChieng(mtof(52), 1.65, r), 0.21, -0.36); // E3 bronze gong
+  addAt(c, 5.65, congChieng(mtof(55), 1.70, r), 0.22, 0.28); // G3 rising into Act III
 
   // ── Act II (2.8–6.2 s): Airy meteor shimmer whooshes + crystal star glints
   [[2.85, 0.65, -0.55], [3.55, 0.80, 0.45], [4.25, 0.92, -0.40], [4.95, 1.05, 0.50], [5.55, 1.15, -0.30], [6.02, 1.10, 0.35]]

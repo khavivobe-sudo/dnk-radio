@@ -1148,7 +1148,6 @@ class _LiveRoomViewState extends State<_LiveRoomView> {
                     balance: controller.giftSender.balance,
                     unlimited: controller.giftSender.unlimited,
                     onClose: () => setState(() => _giftDrawerOpen = false),
-                    onShowcase: (gift) => controller.showcaseGift(gift),
                     onSend: (gift, target) => controller.sendGiftTo(gift, target.id),
                     onTopUp: () {
                       setState(() => _giftDrawerOpen = false);

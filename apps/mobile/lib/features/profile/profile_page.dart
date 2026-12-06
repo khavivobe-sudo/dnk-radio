@@ -1,4 +1,5 @@
 ﻿import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -36,7 +37,6 @@ import '../wallet/wallet_page.dart';
 import 'edit_profile_page.dart';
 import 'streak_store.dart';
 import 'profile_garden_header.dart';
-import 'garden_scene.dart';
 
 /// "Vườn của tôi" — my profile as a moonlit garden.
 ///
@@ -354,13 +354,19 @@ class _ProfilePageState extends State<ProfilePage>
     final auth = context.watch<AuthState>();
     final user = _user ?? auth.user;
     final palette = DayPhaseScope.paletteOf(context);
+    final mq = MediaQuery.sizeOf(context);
+    // Compact square-ish framed top showcase (kiểu hình vuông phía trên):
+    // sits behind the name/avatar card and stays 100% pinned & uncovered
+    // whenever the user scrolls stats, wallet, VIP, or posts below.
+    final pinnedHeaderH = math.min(mq.width * 0.84, mq.height * 0.42).clamp(268.0, 342.0);
     return Scaffold(
-      extendBodyBehindAppBar: true,
+      extendBodyBehindAppBar: false,
       backgroundColor: StreamPalette.night0,
       appBar: AppBar(
-        backgroundColor: StreamPalette.night0.withValues(alpha: 0.40),
+        backgroundColor: StreamPalette.night0,
         surfaceTintColor: Colors.transparent,
         elevation: 0,
+        toolbarHeight: 48,
         titleSpacing: 4,
         leadingWidth: 42,
         leading: IconButton(
@@ -456,101 +462,89 @@ class _ProfilePageState extends State<ProfilePage>
           const SizedBox(width: 4),
         ],
       ),
-      body: RefreshIndicator(
-        color: palette.accent,
-        backgroundColor: palette.surface2,
-        strokeWidth: 2.2,
-        displacement: 86,
-        onRefresh: () async {
-          await auth.refreshUser();
-          await _load(silent: true);
-          unawaited(_loadStreak());
-        },
-        child: user == null
-            ? const _ProfileShellSkeleton()
-            : Stack(
-                fit: StackFit.expand,
-                children: [
-                  // TRUE FULL-SCREEN FIXED LIVING BACKGROUND:
-                  // Stays 100% locked in place & alive behind the entire profile
-                  // page no matter how far you scroll up or down!
-                  Positioned.fill(
-                    child: IgnorePointer(
-                      child: RepaintBoundary(
-                        child: GardenScene(
-                          fullScreen: true,
-                          followers: _followerCount,
-                          posts: _postsCount,
-                          diamonds: user.isUnlimitedDiamonds ? 1000 : (user.diamonds ?? 0),
-                          streak: _streak,
+      body: user == null
+          ? const _ProfileShellSkeleton()
+          : Column(
+              children: [
+                // PINNED COMPACT SQUARE-ISH GARDEN SHOWCASE (TOP):
+                // Never scrolls away and never gets covered when swiping up/down.
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(12, 2, 12, 8),
+                  child: Container(
+                    height: pinnedHeaderH,
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(24),
+                      border: Border.all(
+                        color: DnkColors.gold.withValues(alpha: 0.28),
+                        width: 1.0,
+                      ),
+                      boxShadow: [
+                        BoxShadow(
+                          color: Colors.black.withValues(alpha: 0.45),
+                          blurRadius: 18,
+                          offset: const Offset(0, 6),
                         ),
+                      ],
+                    ),
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(23),
+                      child: ProfileGardenHeader(
+                        user: user,
+                        height: pinnedHeaderH,
+                        disableParallax: true,
+                        followers: _followerCount,
+                        posts: _postsCount,
+                        diamonds: user.diamonds ?? 0,
+                        unlimitedDiamonds: user.isUnlimitedDiamonds,
+                        streak: _streak,
+                        onCompose: _composePost,
+                        onEdit: _openEdit,
+                        editPill: _EditProfilePill(onTap: _openEdit),
+                        avatarUrlBuilder: context.api.absoluteUrl,
+                        pinnedScene: false,
                       ),
                     ),
                   ),
-                  // Gentle adaptive dark-velvet readability veil (keeps the fixed
-                  // background visibly alive while keeping cards/posts razor-sharp).
-                  Positioned.fill(
-                    child: IgnorePointer(
-                      child: AnimatedBuilder(
-                        animation: _scroll,
-                        builder: (context, _) {
-                          final off = _scroll.hasClients ? _scroll.offset : 0.0;
-                          final tint = (0.04 + (off / 420.0) * 0.28).clamp(0.04, 0.34);
-                          return ColoredBox(
-                            color: StreamPalette.night0.withValues(alpha: tint),
-                          );
-                        },
-                      ),
-                    ),
-                  ),
-                  CustomScrollView(
-                controller: _scroll,
-                physics: const AlwaysScrollableScrollPhysics(
-                  parent: BouncingScrollPhysics(),
                 ),
-                slivers: [
-                  SliverToBoxAdapter(
-                    child: SizedBox(height: MediaQuery.paddingOf(context).top + kToolbarHeight),
-                  ),
-                  SliverToBoxAdapter(
-                    child: ProfileGardenHeader(
-                      user: user,
-                      followers: _followerCount,
-                      posts: _postsCount,
-                      diamonds: user.diamonds ?? 0,
-                      unlimitedDiamonds: user.isUnlimitedDiamonds,
-                      streak: _streak,
-                      onCompose: _composePost,
-                      onEdit: _openEdit,
-                      editPill: _EditProfilePill(onTap: _openEdit),
-                      avatarUrlBuilder: context.api.absoluteUrl,
-                      pinnedScene: true,
-                    ),
-                  ),
-                  SliverToBoxAdapter(child: _gardenStats(user, auth)),
-                  SliverToBoxAdapter(child: _profileTabBar()),
-                  ..._activeTabSlivers(),
-                  if (_tabs.index == 0 && _loadingMore)
-                    const SliverToBoxAdapter(
-                      child: Padding(
-                        padding: EdgeInsets.symmetric(vertical: 18),
-                        child: Center(
-                          // Skeleton block instead of a bare spinner (Part C:
-                          // no naked `CircularProgressIndicator` in list
-                          // footers — it reads as "stuck" while the shimmer
-                          // reads as "loading").
-                          child: DnkShimmer(width: 96, height: 10, radius: 5),
-                        ),
+                // SCROLLABLE PROFILE BODY DIRECTLY BELOW THE PINNED FRAME:
+                Expanded(
+                  child: RefreshIndicator(
+                    color: palette.accent,
+                    backgroundColor: palette.surface2,
+                    strokeWidth: 2.2,
+                    displacement: 32,
+                    onRefresh: () async {
+                      await auth.refreshUser();
+                      await _load(silent: true);
+                      unawaited(_loadStreak());
+                    },
+                    child: CustomScrollView(
+                      controller: _scroll,
+                      physics: const AlwaysScrollableScrollPhysics(
+                        parent: BouncingScrollPhysics(),
                       ),
+                      slivers: [
+                        SliverToBoxAdapter(child: _gardenStats(user, auth)),
+                        SliverToBoxAdapter(child: _profileTabBar()),
+                        ..._activeTabSlivers(),
+                        if (_tabs.index == 0 && _loadingMore)
+                          const SliverToBoxAdapter(
+                            child: Padding(
+                              padding: EdgeInsets.symmetric(vertical: 18),
+                              child: Center(
+                                child: DnkShimmer(width: 96, height: 10, radius: 5),
+                              ),
+                            ),
+                          ),
+                        SliverToBoxAdapter(
+                          child: SizedBox(height: shellNavSafeBottom(context)),
+                        ),
+                      ],
                     ),
-                  SliverToBoxAdapter(
-                    child: SizedBox(height: shellNavSafeBottom(context)),
                   ),
-                ],
-              ),
+                ),
               ],
             ),
-      ),
     );
   }
 

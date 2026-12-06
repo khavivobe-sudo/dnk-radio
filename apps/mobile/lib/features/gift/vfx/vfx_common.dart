@@ -1,4 +1,5 @@
 import 'dart:math' as math;
+import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:flutter/widgets.dart';
@@ -95,15 +96,30 @@ void star4(Canvas c, Offset o, double r, Color col, double a) {
   glowDot(c, o, r * 0.22, col, a);
 }
 
-/// Big soft radial glow ellipse.
+/// Big soft radial glow ellipse backed by the pre-baked radial glow sprite
+/// (zero per-call `Paint` or `ui.Gradient.radial` allocation).
 void softGlow(Canvas c, Offset o, double rx, double ry, Color col, double a,
     {BlendMode mode = BlendMode.plus}) {
-  if (a <= 0.003) return;
+  if (a <= 0.003 || rx <= 0 || ry <= 0) return;
+  final img = VfxGlowSprites.ensure();
+  if (img != null) {
+    final dst = Rect.fromCenter(center: o, width: rx * 2, height: ry * 2);
+    c.drawImageRect(
+      img,
+      VfxGlowSprites.radialSrc,
+      dst,
+      pooledPaint()
+        ..blendMode = mode
+        ..filterQuality = FilterQuality.low
+        ..colorFilter = ColorFilter.mode(withA(col, a), BlendMode.modulate),
+    );
+    return;
+  }
   c.save();
   c.translate(o.dx, o.dy);
   c.scale(1, ry / rx);
   final r = Rect.fromCircle(center: Offset.zero, radius: rx);
-  final paint = Paint()
+  final paint = pooledPaint()
     ..blendMode = mode
     ..shader = ui.Gradient.radial(Offset.zero, rx, [
       withA(col, a),
@@ -111,7 +127,7 @@ void softGlow(Canvas c, Offset o, double rx, double ry, Color col, double a,
       withA(col, a * 0.2),
       withA(col, a * 0.05),
       withA(col, 0),
-    ], [
+    ], const [
       0,
       0.18,
       0.45,
@@ -120,6 +136,197 @@ void softGlow(Canvas c, Offset o, double rx, double ry, Color col, double a,
     ]);
   c.drawRect(r, paint);
   c.restore();
+}
+
+/// Shared 256×64 pre-baked sprite atlas for zero-blur, zero-allocation GPU
+/// particle batching (`drawRawAtlas`) and fast radial glows:
+/// - Tile 0 (0..64):   silky radial glow (`softGlow`, halos, light pools)
+/// - Tile 1 (64..128): hot teardrop ember / fire spark
+/// - Tile 2 (128..192): crisp 4-point diamond star glint
+/// - Tile 3 (192..256): soft organic smoke / mountain-mist cloud puff
+class VfxGlowSprites {
+  VfxGlowSprites._();
+
+  static const Rect radialSrc = Rect.fromLTWH(0, 0, 64, 64);
+  static const int tileRadial = 0;
+  static const int tileEmber = 1;
+  static const int tileStar = 2;
+  static const int tileMist = 3;
+
+  static ui.Image? _atlas;
+  static bool _tried = false;
+
+  static ui.Image? ensure() {
+    if (_atlas != null || _tried) return _atlas;
+    _tried = true;
+    try {
+      final rec = ui.PictureRecorder();
+      final c = Canvas(rec, const Rect.fromLTWH(0, 0, 256, 64));
+
+      // Tile 0 (0..64): Ultra-smooth radial glow matching softGlow falloff
+      const c0 = Offset(32, 32);
+      c.drawCircle(
+        c0,
+        32,
+        Paint()
+          ..shader = ui.Gradient.radial(c0, 32, const [
+            Color(0xFFFFFFFF),
+            Color(0x8CFFFFFF),
+            Color(0x33FFFFFF),
+            Color(0x0DFFFFFF),
+            Color(0x00FFFFFF),
+          ], const [0.0, 0.18, 0.45, 0.75, 1.0]),
+      );
+
+      // Tile 1 (64..128): Glowing ember spark (soft aura + bright elongated teardrop)
+      const c1 = Offset(96, 32);
+      c.drawCircle(
+        c1,
+        30,
+        Paint()
+          ..shader = ui.Gradient.radial(c1, 30, const [
+            Color(0xE6FFFFFF),
+            Color(0x66FFFFFF),
+            Color(0x18FFFFFF),
+            Color(0x00FFFFFF),
+          ], const [0.0, 0.25, 0.60, 1.0]),
+      );
+      final drop = Path()
+        ..moveTo(96, 17)
+        ..cubicTo(101.5, 25, 102.5, 35, 96, 44)
+        ..cubicTo(89.5, 35, 90.5, 25, 96, 17)
+        ..close();
+      c.drawPath(drop, Paint()..color = const Color(0xFFFFFFFF));
+
+      // Tile 2 (128..192): Sleek delicate 4-point diamond star flare + silky glow core
+      const c2 = Offset(160, 32);
+      c.drawCircle(
+        c2,
+        28,
+        Paint()
+          ..shader = ui.Gradient.radial(c2, 28, const [
+            Color(0xF0FFFFFF),
+            Color(0x66FFFFFF),
+            Color(0x18FFFFFF),
+            Color(0x00FFFFFF),
+          ], const [0.0, 0.24, 0.56, 1.0]),
+      );
+      final star = Path()
+        ..moveTo(160, 5)
+        ..quadraticBezierTo(160.8, 30.8, 187, 32)
+        ..quadraticBezierTo(160.8, 33.2, 160, 59)
+        ..quadraticBezierTo(159.2, 33.2, 133, 32)
+        ..quadraticBezierTo(159.2, 30.8, 160, 5)
+        ..close();
+      c.drawPath(star, Paint()..color = const Color(0xFFFFFFFF));
+      c.drawCircle(c2, 3.2, Paint()..color = const Color(0xFFFFFFFF));
+
+      // Tile 3 (192..256): Soft organic mist / smoke / cloud puff (multi-lobe radial)
+      const lobes = [
+        (224.0, 32.0, 26.0, 0.58),
+        (214.0, 34.0, 20.0, 0.42),
+        (235.0, 33.0, 21.0, 0.42),
+        (223.0, 25.0, 18.0, 0.36),
+      ];
+      for (final l in lobes) {
+        final center = Offset(l.$1, l.$2);
+        c.drawCircle(
+          center,
+          l.$3,
+          Paint()
+            ..shader = ui.Gradient.radial(center, l.$3, [
+              withA(const Color(0xFFFFFFFF), l.$4),
+              withA(const Color(0xFFFFFFFF), l.$4 * 0.45),
+              const Color(0x00FFFFFF),
+            ], const [0.0, 0.52, 1.0]),
+        );
+      }
+
+      final pic = rec.endRecording();
+      _atlas = pic.toImageSync(256, 64);
+      pic.dispose();
+    } catch (_) {
+      _atlas = null;
+    }
+    return _atlas;
+  }
+}
+
+/// Preallocated, zero-allocation particle batch that submits up to [capacity]
+/// sprites from [VfxGlowSprites] in ONE GPU `drawRawAtlas` call.
+class SpriteBatch {
+  SpriteBatch(this.capacity)
+      : _xf = Float32List(capacity * 4),
+        _rect = Float32List(capacity * 4),
+        _col = Int32List(capacity);
+
+  final int capacity;
+  final Float32List _xf;
+  final Float32List _rect;
+  final Int32List _col;
+  int _count = 0;
+
+  int get count => _count;
+
+  void clear() => _count = 0;
+
+  void add(
+    double x,
+    double y,
+    double radius,
+    int argb,
+    double alpha, {
+    int tile = VfxGlowSprites.tileRadial,
+    double rotation = 0.0,
+  }) {
+    if (_count >= capacity || alpha <= 0.003 || radius <= 0.05) return;
+    final k = _count++;
+    final s = radius * 2.0 / 64.0;
+    final cs = rotation == 0.0 ? s : s * math.cos(rotation);
+    final sn = rotation == 0.0 ? 0.0 : s * math.sin(rotation);
+    final i = k * 4;
+    _xf[i] = cs;
+    _xf[i + 1] = sn;
+    _xf[i + 2] = x - cs * 32.0 + sn * 32.0;
+    _xf[i + 3] = y - sn * 32.0 - cs * 32.0;
+    final left = (tile * 64).toDouble();
+    _rect[i] = left;
+    _rect[i + 1] = 0.0;
+    _rect[i + 2] = left + 64.0;
+    _rect[i + 3] = 64.0;
+    final a = (alpha.clamp(0.0, 1.0) * 255.0).round();
+    _col[k] = (a << 24) | (argb & 0x00FFFFFF);
+  }
+
+  void addColor(
+    double x,
+    double y,
+    double radius,
+    Color color,
+    double alpha, {
+    int tile = VfxGlowSprites.tileRadial,
+    double rotation = 0.0,
+  }) {
+    add(x, y, radius, color.toARGB32(), alpha, tile: tile, rotation: rotation);
+  }
+
+  void flush(Canvas canvas, {BlendMode blendMode = BlendMode.plus}) {
+    final n = _count;
+    if (n <= 0) return;
+    final img = VfxGlowSprites.ensure();
+    if (img == null) return;
+    canvas.drawRawAtlas(
+      img,
+      Float32List.sublistView(_xf, 0, n * 4),
+      Float32List.sublistView(_rect, 0, n * 4),
+      Int32List.sublistView(_col, 0, n),
+      BlendMode.modulate,
+      null,
+      pooledPaint()
+        ..blendMode = blendMode
+        ..filterQuality = FilterQuality.low,
+    );
+  }
 }
 
 // ---- allocation-free Paint / MaskFilter pools (visuals identical to `Paint()`) ----

@@ -6,21 +6,27 @@ import '../../core/state/live_presence_state.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/widgets/brand.dart';
 import '../../core/widgets/common.dart';
+import '../profile/reading_girl_scene.dart';
 import 'motion.dart';
 import 'ui.dart';
 
-/// Shared arched cover + overlapping avatar header for profile screens.
+/// Shared framed cover + overlapping avatar header for other users' profile screens.
+/// When a user has not uploaded a custom cover photo, displays the living
+/// [ReadingGirlScene] (Vietnamese beauty reading under an ancient tree in a
+/// golden wildflower meadow with fluttering butterflies & wind-swept hair).
 class ProfileHeader extends StatelessWidget {
   const ProfileHeader({
     super.key,
     required this.user,
     this.trailing,
     this.showLiveRing = true,
+    this.pinned = false,
   });
 
   final User user;
   final Widget? trailing;
   final bool showLiveRing;
+  final bool pinned;
 
   /// True when the badge should be drawn.
   ///
@@ -39,8 +45,10 @@ class ProfileHeader extends StatelessWidget {
   }
 
   Widget _buildHeader(BuildContext context) {
+    final hasCover = (user.coverUrl ?? '').trim().isNotEmpty;
+    const coverHeight = 224.0;
     return SizedBox(
-      height: 216,
+      height: 256,
       child: Stack(
         clipBehavior: Clip.none,
         children: [
@@ -48,79 +56,90 @@ class ProfileHeader extends StatelessWidget {
             top: 4,
             left: 12,
             right: 12,
-            height: 178,
+            height: coverHeight,
             child: AnimatedGradientBorder(
-              borderRadius: const BorderRadius.only(
-                topLeft: Radius.circular(104),
-                topRight: Radius.circular(104),
-                bottomLeft: Radius.circular(16),
-                bottomRight: Radius.circular(16),
-              ),
-              strokeWidth: 1.2,
-              child: ArchedPanel(
-                archRadius: 104,
-                bottomRadius: 16,
-                border: Border.all(
-                  color: DnkColors.gold.withValues(alpha: 0.22),
-                ),
-                gradient: const LinearGradient(
-                  begin: Alignment.topCenter,
-                  end: Alignment.bottomCenter,
-                  colors: [DnkColors.surface3, DnkColors.surface2],
-                ),
+              borderRadius: BorderRadius.circular(24),
+              strokeWidth: 1.15,
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(23),
                 child: Stack(
                   fit: StackFit.expand,
                   children: [
-                    ClipRect(
-                      child: ScrollParallax(
-                        factor: 0.22,
-                        maxOffset: 22,
-                        child: Transform.scale(
-                          scale: 1.12,
-                          child: RemoteImage(url: user.coverUrl),
-                        ),
-                      ),
-                    ),
+                    if (hasCover)
+                      pinned
+                          ? RemoteImage(url: context.api.absoluteUrl(user.coverUrl))
+                          : ClipRect(
+                              child: ScrollParallax(
+                                factor: 0.22,
+                                maxOffset: 22,
+                                child: Transform.scale(
+                                  scale: 1.12,
+                                  child: RemoteImage(
+                                    url: context.api.absoluteUrl(user.coverUrl),
+                                  ),
+                                ),
+                              ),
+                            )
+                    else
+                      const ReadingGirlScene(height: coverHeight),
                     const DecoratedBox(
                       decoration: BoxDecoration(
                         gradient: LinearGradient(
                           begin: Alignment.topCenter,
                           end: Alignment.bottomCenter,
-                          colors: [Color(0x33000000), Color(0xCC08060A)],
-                          stops: [0.35, 1.0],
+                          colors: [Color(0x0A000000), Color(0x9E08060A)],
+                          stops: [0.58, 1.0],
                         ),
                       ),
                     ),
                     Positioned(
-                      left: 16,
-                      right: 16,
-                      bottom: 12,
+                      left: 14,
+                      right: 14,
+                      top: 10,
                       child: Row(
                         children: [
                           if (_live) ...[
-                            const LiveDot(size: 6),
-                            const SizedBox(width: 6),
-                            const Text(
-                              'ĐANG LIVE',
-                              style: TextStyle(
-                                fontFamily: 'BeVietnamPro',
-                                fontSize: 9.5,
-                                fontWeight: FontWeight.w800,
-                                letterSpacing: 1.2,
-                                color: DnkColors.live,
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                              decoration: BoxDecoration(
+                                color: Colors.black.withValues(alpha: 0.46),
+                                borderRadius: BorderRadius.circular(999),
+                                border: Border.all(color: DnkColors.live.withValues(alpha: 0.55)),
+                              ),
+                              child: const Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  LiveDot(size: 6),
+                                  SizedBox(width: 6),
+                                  Text(
+                                    'ĐANG LIVE',
+                                    style: TextStyle(
+                                      fontFamily: 'BeVietnamPro',
+                                      fontSize: 9.5,
+                                      fontWeight: FontWeight.w800,
+                                      letterSpacing: 1.1,
+                                      color: DnkColors.live,
+                                    ),
+                                  ),
+                                ],
                               ),
                             ),
                           ],
                           const Spacer(),
-                          Text(
-                            'THÀNH VIÊN DNK',
-                            style: TextStyle(
-                              fontFamily: 'BeVietnamPro',
-                              fontSize: 8.5,
-                              fontWeight: FontWeight.w700,
-                              letterSpacing: 1.8,
-                              color: DnkColors.textTertiary.withValues(
-                                alpha: 0.8,
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3.5),
+                            decoration: BoxDecoration(
+                              color: Colors.black.withValues(alpha: 0.34),
+                              borderRadius: BorderRadius.circular(999),
+                            ),
+                            child: Text(
+                              'THÀNH VIÊN DNK',
+                              style: TextStyle(
+                                fontFamily: 'BeVietnamPro',
+                                fontSize: 8.5,
+                                fontWeight: FontWeight.w700,
+                                letterSpacing: 1.5,
+                                color: DnkColors.goldBright.withValues(alpha: 0.88),
                               ),
                             ),
                           ),
@@ -133,17 +152,17 @@ class ProfileHeader extends StatelessWidget {
             ),
           ),
           Positioned(
-            left: 24,
-            bottom: 10,
+            left: 22,
+            bottom: 4,
             child: Container(
-              padding: const EdgeInsets.all(3.5),
+              padding: const EdgeInsets.all(3.0),
               decoration: BoxDecoration(
                 shape: BoxShape.circle,
                 gradient: DnkColors.goldGradient,
                 boxShadow: [
                   BoxShadow(
-                    color: DnkColors.gold.withValues(alpha: 0.3),
-                    blurRadius: 18,
+                    color: DnkColors.gold.withValues(alpha: 0.32),
+                    blurRadius: 16,
                     spreadRadius: 1,
                   ),
                 ],
@@ -151,15 +170,15 @@ class ProfileHeader extends StatelessWidget {
               child: DnkAvatar(
                 imageUrl: context.api.absoluteUrl(user.avatarUrl),
                 initials: user.initials,
-                size: 84,
+                size: 76,
                 live: _live && showLiveRing,
                 borderColor: DnkColors.ink,
               ),
             ),
           ),
           Positioned(
-            right: 18,
-            bottom: 16,
+            right: 20,
+            bottom: 8,
             child: trailing ?? const SizedBox.shrink(),
           ),
         ],

@@ -69,7 +69,56 @@ void main() {
     expect(vipHeartbeat(12.0), 0);
   });
 
-  testWidgets('12s 4-Act VIP pumps cleanly, bounded atlas entries, exports 3 showcase PNGs', (tester) async {
+  test('60 FPS performance budget guard: zero per-frame blur, pre-baked images, bounded particles', () {
+    final highGov = GiftDensityGovernor();
+    final lowGov = GiftDensityGovernor();
+    for (var i = 0; i < 40; i++) {
+      lowGov.report(40);
+    }
+    final highScene = CampfireMeteorScene(governor: highGov);
+    final lowScene = CampfireMeteorScene(governor: lowGov);
+
+    var highAct2Particles = 0;
+    var lowAct2Particles = 0;
+
+    final sw = Stopwatch()..start();
+    for (var frame = 0; frame <= 60; frame++) {
+      final t = frame / 60.0;
+      final rec = ui.PictureRecorder();
+      highScene.paint(Canvas(rec), const Size(400, 711), t);
+      rec.endRecording().dispose();
+
+      // Hard rule: ZERO MaskFilter.blur per frame in both Act I-II & Act III-IV!
+      expect(highScene.lastFrameBlurCount, 0, reason: 'high tier blur at t=$t');
+      expect(highScene.finale.lastFrameBlurCount, 0, reason: 'finale blur at t=$t');
+      expect(highScene.lastFrameAtlasParticles, lessThanOrEqualTo(424), reason: 'bounded particle batch at t=$t');
+      expect(highScene.finale.lastDrawnEntries, lessThanOrEqualTo(420), reason: 'bounded finale atlas at t=$t');
+
+      if ((t * kVipSeconds - 4.5).abs() < 0.15) {
+        highAct2Particles = highScene.lastFrameAtlasParticles;
+      }
+
+      // During Act IV (sec >= 9.0), Act I-II village/dancers must be skipped (0 village atlas particles!)
+      if (t * kVipSeconds >= 9.0) {
+        expect(highScene.lastFrameAtlasParticles, 0, reason: 'Act I-II skipped in Act IV at t=$t');
+      }
+    }
+    sw.stop();
+
+    // Low tier renders cleanly with strictly fewer batched particles than high tier
+    final recLow = ui.PictureRecorder();
+    lowScene.paint(Canvas(recLow), const Size(400, 711), 4.5 / kVipSeconds);
+    recLow.endRecording().dispose();
+    lowAct2Particles = lowScene.lastFrameAtlasParticles;
+
+    expect(highScene.backdropImageReady, isTrue);
+    expect(highScene.finale.drumImageReady, isTrue);
+    expect(lowScene.lastFrameBlurCount, 0);
+    expect(lowAct2Particles, lessThan(highAct2Particles));
+    expect(sw.elapsedMilliseconds, lessThan(3500));
+  });
+
+  testWidgets('12s 4-Act VIP pumps cleanly, bounded atlas entries, exports 5 showcase PNGs', (tester) async {
     tester.view.physicalSize = const Size(810, 1440);
     tester.view.devicePixelRatio = 1.5;
     addTearDown(tester.view.reset);
@@ -123,19 +172,25 @@ void main() {
         prog.value = s / kVipSeconds;
         await tester.pump();
         expect(tester.takeException(), isNull);
+        expect(scene.lastFrameBlurCount, 0);
+        expect(scene.finale.lastFrameBlurCount, 0);
         expect(scene.finale.lastDrawnEntries, lessThanOrEqualTo(320 + 26 + 18 + 56));
       }
 
       // At Act IV reveal every lantern + auras + sparkles are drawn in one atlas call
-      prog.value = 9.8 / kVipSeconds;
+      prog.value = 10.0 / kVipSeconds;
       await tester.pump();
       expect(scene.finale.lastDrawnEntries, greaterThanOrEqualTo(maxN));
+      expect(scene.backdropImageReady, isTrue);
+      expect(scene.finale.drumImageReady, isTrue);
 
       if (tier == 'high') {
         const exports = [
-          (4.8, 'vip12_act2_4_8s.png'),
-          (7.4, 'vip12_act3_7_4s.png'),
-          (9.8, 'vip12_act4_9_8s.png'),
+          (4.5, 'v78_vip_act2_4_5s.png'),
+          (5.5, 'v78_vip_act2b_5_5s.png'),
+          (7.4, 'v78_vip_act3_7_4s.png'),
+          (10.0, 'v78_vip_act4_10_0s.png'),
+          (11.5, 'v78_vip_act4_11_5s.png'),
         ];
         for (final exp in exports) {
           prog.value = exp.$1 / kVipSeconds;

@@ -28,7 +28,6 @@ Future<void> showLuxuryGiftDrawer(
   String? excludeUserId,
   bool unlimited = false,
   VoidCallback? onTopUp,
-  void Function(GiftDef gift)? onShowcase,
 }) {
   return showModalBottomSheet<void>(
     context: context,
@@ -44,7 +43,6 @@ Future<void> showLuxuryGiftDrawer(
       excludeUserId: excludeUserId,
       unlimited: unlimited,
       onTopUp: onTopUp,
-      onShowcase: onShowcase,
       onClose: () => Navigator.of(sheetCtx).maybePop(),
     ),
   );
@@ -62,7 +60,6 @@ class LuxuryGiftDrawer extends StatefulWidget {
     this.unlimited = false,
     this.onTopUp,
     this.onClose,
-    this.onShowcase,
   });
 
   final List<GiftDef> gifts;
@@ -74,7 +71,6 @@ class LuxuryGiftDrawer extends StatefulWidget {
   final bool unlimited;
   final VoidCallback? onTopUp;
   final VoidCallback? onClose;
-  final void Function(GiftDef gift)? onShowcase;
 
   @override
   State<LuxuryGiftDrawer> createState() => _LuxuryGiftDrawerState();
@@ -154,24 +150,10 @@ class _LuxuryGiftDrawerState extends State<LuxuryGiftDrawer> with SingleTickerPr
     }
   }
 
-  void _previewSelected() {
-    final cb = widget.onShowcase;
-    if (cb == null) return;
-    final g = _gift;
-    cb(g);
-    _autoDismissIfCinematic(g);
-  }
-
   Future<bool> _send() async {
     final g = _gift;
     final t = _target;
     if (t == null) {
-      if (widget.onShowcase != null) {
-        if (_errorMessage != null) _setError(null);
-        widget.onShowcase!(g);
-        _autoDismissIfCinematic(g);
-        return true;
-      }
       _setError('Chưa có ai khác trên ghế để nhận quà');
       return false;
     }
@@ -227,7 +209,6 @@ class _LuxuryGiftDrawerState extends State<LuxuryGiftDrawer> with SingleTickerPr
   Widget build(BuildContext context) {
     final bottom = MediaQuery.of(context).padding.bottom;
     final targets = _selectableTargets;
-    final canShowcase = widget.onShowcase != null;
     final hasTarget = _target != null;
     return ClipRRect(
       borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
@@ -244,37 +225,7 @@ class _LuxuryGiftDrawerState extends State<LuxuryGiftDrawer> with SingleTickerPr
             children: [
               Row(
                 children: [
-                  if (canShowcase)
-                    InkWell(
-                      key: const ValueKey('gift-preview-btn'),
-                      borderRadius: BorderRadius.circular(999),
-                      onTap: _previewSelected,
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-                        decoration: BoxDecoration(
-                          color: _gold.withValues(alpha: 0.14),
-                          borderRadius: BorderRadius.circular(999),
-                          border: Border.all(color: _gold.withValues(alpha: 0.45)),
-                        ),
-                        child: const Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Icon(Icons.auto_awesome_rounded, size: 13, color: _gold),
-                            SizedBox(width: 4),
-                            Text(
-                              'Xem thử',
-                              style: TextStyle(
-                                color: _gold,
-                                fontSize: 11,
-                                fontWeight: FontWeight.w700,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    )
-                  else
-                    const SizedBox(width: 64),
+                  const SizedBox(width: 44),
                   const Spacer(),
                   Container(
                     width: 38,
@@ -284,7 +235,7 @@ class _LuxuryGiftDrawerState extends State<LuxuryGiftDrawer> with SingleTickerPr
                   const Spacer(),
                   if (widget.onClose != null)
                     SizedBox(
-                      width: 64,
+                      width: 44,
                       child: Align(
                         alignment: Alignment.centerRight,
                         child: InkWell(
@@ -299,7 +250,7 @@ class _LuxuryGiftDrawerState extends State<LuxuryGiftDrawer> with SingleTickerPr
                       ),
                     )
                   else
-                    const SizedBox(width: 64),
+                    const SizedBox(width: 44),
                 ],
               ),
               const SizedBox(height: 10),
@@ -313,20 +264,18 @@ class _LuxuryGiftDrawerState extends State<LuxuryGiftDrawer> with SingleTickerPr
                     borderRadius: BorderRadius.circular(14),
                     border: Border.all(color: _gold.withValues(alpha: 0.25)),
                   ),
-                  child: Row(
+                  child: const Row(
                     children: [
                       Icon(
-                        canShowcase ? Icons.auto_awesome_rounded : Icons.info_outline_rounded,
+                        Icons.info_outline_rounded,
                         size: 16,
                         color: _gold,
                       ),
-                      const SizedBox(width: 8),
+                      SizedBox(width: 8),
                       Expanded(
                         child: Text(
-                          canShowcase
-                              ? 'Đang mở phòng một mình · Bấm Tặng để trình diễn hiệu ứng'
-                              : 'Chưa có ai khác trên ghế để nhận quà',
-                          style: const TextStyle(color: Colors.white70, fontSize: 12, fontWeight: FontWeight.w600),
+                          'Chưa có ai khác trên ghế để nhận quà',
+                          style: TextStyle(color: Colors.white70, fontSize: 12, fontWeight: FontWeight.w600),
                         ),
                       ),
                     ],
@@ -394,7 +343,7 @@ class _LuxuryGiftDrawerState extends State<LuxuryGiftDrawer> with SingleTickerPr
                   Expanded(child: _Wallet(balance: widget.balance, unlimited: widget.unlimited)),
                   ComboRingButton(
                     resetToken: '$_giftId|$_targetId',
-                    enabled: hasTarget || canShowcase,
+                    enabled: hasTarget,
                     onSend: _send,
                   ),
                 ],

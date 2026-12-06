@@ -192,10 +192,10 @@ void main() {
     balance.dispose();
   });
 
-  testWidgets('solo room with onShowcase enables combo preview and auto-closes VIP VFX', (tester) async {
+  testWidgets('solo room removes Xem thử preview button and strictly disables sending alone', (tester) async {
     phone(tester);
     final balance = ValueNotifier<int>(500);
-    final showcased = <String>[];
+    var sent = 0;
     var closed = 0;
     await tester.pumpWidget(MaterialApp(
       home: Scaffold(
@@ -204,33 +204,29 @@ void main() {
             gifts: const [],
             targets: const [],
             balance: balance,
-            onSend: (g, t) async => const GiftSendOutcome(GiftSendStatus.ok),
-            onShowcase: (g) => showcased.add(g.code),
+            onSend: (g, t) async {
+              sent++;
+              return const GiftSendOutcome(GiftSendStatus.ok);
+            },
             onClose: () => closed++,
           ),
         ),
       ),
     ));
     await tester.pump(const Duration(milliseconds: 100));
-    expect(find.byKey(const ValueKey('gift-preview-btn')), findsOneWidget);
+    expect(find.byKey(const ValueKey('gift-preview-btn')), findsNothing);
+    expect(find.text('Xem thử'), findsNothing);
+    expect(find.byKey(const ValueKey('gift-no-target-hint')), findsOneWidget);
+    expect(find.text('Chưa có ai khác trên ghế để nhận quà'), findsOneWidget);
 
-    // 1. Default selected gift is Bông Hoa (COMBO_TOAST) -> stays open for rapid combo!
-    await tester.tap(find.text('Tặng'));
-    await tester.pump(const Duration(milliseconds: 60));
-    await tester.tap(find.byType(ComboRingButton));
-    await tester.pump(const Duration(milliseconds: 60));
-    expect(showcased, [kGiftFlower, kGiftFlower]);
-    expect(closed, 0);
-
-    // 2. Select Vũ Điệu Sao Băng (VIP) -> tapping Tặng showcases & auto-closes drawer!
+    // Selecting VIP or Flower while alone must never send or self-trigger VFX.
     await tester.tap(find.byKey(const ValueKey('gift-tile-gift_campfire_meteor_vip')));
     await tester.pump(const Duration(milliseconds: 80));
     await tester.tap(find.text('Tặng'));
     await tester.pump(const Duration(milliseconds: 80));
-    expect(showcased.last, 'gift_campfire_meteor_vip');
-    expect(closed, 1);
+    expect(sent, 0);
+    expect(closed, 0);
 
-    await tester.pump(const Duration(milliseconds: 3600));
     await tester.pumpWidget(const SizedBox());
     balance.dispose();
   });

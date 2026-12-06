@@ -1785,10 +1785,11 @@ class _LivingPainter extends CustomPainter {
   // ------------------------------------------------------------------ swing & cổ trang mỹ nhân
   void _swingAndFairy(Canvas canvas, Size size, double s) {
     final h = size.height;
-    // 9 smooth pendulum cycles per 36 s loop (4.0 s per full swing)
-    final phase = s / 4.0 * _tau;
-    final theta = 0.25 * math.sin(phase) + 0.010 * math.sin(phase * 2);
-    final omega = 0.25 * math.cos(phase);
+    // 6 velvety slow-motion pendulum cycles per 36 s loop (6.0 s per full swing)
+    // with gentle hang-time easing at both apices so motion feels dreamy & fluid.
+    final phase = s / 6.0 * _tau;
+    final theta = 0.225 * math.sin(phase) + 0.018 * math.sin(phase * 3);
+    final omega = 0.225 * math.cos(phase) + 0.054 * math.cos(phase * 3);
     final pivot = _p(size, _pivotX, _pivotY);
     final len = fullScreen ? math.min(h * 0.165, 118.0) : h * _ropeLen;
     final fScale = fullScreen ? (size.width / 395.0).clamp(0.76, 1.05) * 0.84 : 0.78;

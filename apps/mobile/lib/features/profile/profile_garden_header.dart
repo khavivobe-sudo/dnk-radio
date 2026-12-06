@@ -45,12 +45,20 @@ class ProfileGardenHeader extends StatelessWidget {
     this.avatarUrlBuilder = _identityAvatarUrl,
     this.debugSeconds,
     this.pinnedScene = false,
+    this.height = kProfileGardenHeight,
+    this.disableParallax = false,
   });
 
   /// When true the page paints the [GardenScene] itself as a fixed backdrop
   /// (so the swing girl stays put while the page scrolls) and this header only
   /// draws the identity block on top.
   final bool pinnedScene;
+
+  /// Overall height of the framed garden showcase. Defaults to [kProfileGardenHeight].
+  final double height;
+
+  /// Disables scroll parallax when the header is pinned in place outside a Scrollable.
+  final bool disableParallax;
 
   /// Freezes the scene at this second. Tests / visual review only.
   final double? debugSeconds;
@@ -79,60 +87,60 @@ class ProfileGardenHeader extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final compact = height < 350;
+    final scene = GardenScene(
+      height: height,
+      fixedSeconds: debugSeconds,
+      followers: followers,
+      posts: posts,
+      diamonds: unlimitedDiamonds ? 1000 : diamonds,
+      streak: streak,
+    );
     return SizedBox(
-      height: kProfileGardenHeight,
+      height: height,
       child: Stack(
         children: [
           Positioned.fill(
-            // The garden drifts against the scroll, so the profile reads as a
-            // scene the content moves over rather than a flat header stacked
-            // on top of a list. `ScrollParallax` is transform-only and already
-            // freezes itself under reduce-motion; no controller here.
-            //
-            // ClipRect + 1.18x overscan: the parallax translates the scene by up
-            // to 42 px, so without the scale a strip of page background would
-            // appear along the header edge. The scale hides it and costs nothing
-            // (it is a transform on an already-painted subtree).
             child: pinnedScene
                 ? const SizedBox.shrink()
-                : ClipRect(
-              child: ScrollParallax(
-                factor: 0.14,
-                maxOffset: 16,
-                child: Transform.scale(
-                  scale: 1.04,
-                  child: GardenScene(
-                    height: kProfileGardenHeight,
-                    fixedSeconds: debugSeconds,
-                    followers: followers,
-                    posts: posts,
-                    diamonds: unlimitedDiamonds ? 1000 : diamonds,
-                    streak: streak,
-                  ),
-                ),
-              ),
-            ),
+                : disableParallax
+                    ? scene
+                    : ClipRect(
+                        child: ScrollParallax(
+                          factor: 0.14,
+                          maxOffset: 16,
+                          child: Transform.scale(
+                            scale: 1.04,
+                            child: scene,
+                          ),
+                        ),
+                      ),
           ),
           // Top translucent smoked-glass identity card so user info reads crisply
           // while leaving a clear scenic window below for the swinging beauty!
           Positioned(
-            left: 16,
-            right: 16,
-            top: 10,
+            left: compact ? 12 : 16,
+            right: compact ? 12 : 16,
+            top: compact ? 8 : 10,
             child: Container(
-              padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+              padding: EdgeInsets.fromLTRB(
+                compact ? 11 : 14,
+                compact ? 8 : 12,
+                compact ? 11 : 14,
+                compact ? 8 : 12,
+              ),
               decoration: BoxDecoration(
-                color: StreamPalette.night0.withValues(alpha: pinnedScene ? 0.54 : 0.42),
-                borderRadius: BorderRadius.circular(22),
+                color: StreamPalette.night0.withValues(alpha: pinnedScene ? 0.54 : 0.40),
+                borderRadius: BorderRadius.circular(compact ? 18 : 22),
                 border: Border.all(
                   color: DnkColors.gold.withValues(alpha: 0.26),
                   width: 0.85,
                 ),
                 boxShadow: [
                   BoxShadow(
-                    color: Colors.black.withValues(alpha: 0.28),
-                    blurRadius: 18,
-                    offset: const Offset(0, 6),
+                    color: Colors.black.withValues(alpha: 0.26),
+                    blurRadius: 16,
+                    offset: const Offset(0, 5),
                   ),
                 ],
               ),
@@ -140,27 +148,27 @@ class ProfileGardenHeader extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Container(
-                    padding: const EdgeInsets.all(2.5),
+                    padding: const EdgeInsets.all(2.2),
                     decoration: BoxDecoration(
                       shape: BoxShape.circle,
                       gradient: DnkColors.goldGradient,
                       boxShadow: [
                         BoxShadow(
                           color: DnkColors.gold.withValues(alpha: 0.35),
-                          blurRadius: 18,
-                          spreadRadius: 1.5,
+                          blurRadius: 16,
+                          spreadRadius: 1.2,
                         ),
                       ],
                     ),
                     child: DnkAvatar(
                       imageUrl: avatarUrlBuilder(user.avatarUrl),
                       initials: user.initials,
-                      size: 66,
+                      size: compact ? 54 : 66,
                       live: user.isLive,
                       borderColor: DnkColors.ink,
                     ),
                   ),
-                  const SizedBox(width: 12),
+                  SizedBox(width: compact ? 10 : 12),
                   Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
