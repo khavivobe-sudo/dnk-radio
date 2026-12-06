@@ -72,8 +72,9 @@ apps/mobile/*.log
 apps/mobile/*.iml
 apps/mobile/.idea/
 
-# ---- other apps: not part of this container
-apps/admin-portal/
+# ---- other apps: keep only the runtime static Admin Portal UI (exclude tests/edge)
+apps/admin-portal/test/
+apps/admin-portal/functions/
 apps/edge-backend/
 
 # ---- published web bundle (must reach the image)
