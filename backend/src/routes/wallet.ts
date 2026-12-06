@@ -90,6 +90,7 @@ export function createWalletRouter(deps: RouteDeps): Router {
     h(async (req, res) => {
       const q = queryOf(req);
       const provided =
+        String(req.headers['signature'] ?? '') ||
         String(req.headers['x-webhook-secret'] ?? '') ||
         String(req.headers['x-sieuthicode-secret'] ?? '') ||
         (typeof q.secret === 'string' ? q.secret : '');

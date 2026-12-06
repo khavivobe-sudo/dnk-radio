@@ -106,6 +106,9 @@ export function getSieuthiCodeConfig(): SieuthiCodeConfig {
     endpointUrl = directUrl;
   } else if (token.length > 0 && password.length > 0 && account.length > 0) {
     endpointUrl = `${baseUrl}/historyapimbv3/${encodeURIComponent(password)}/${encodeURIComponent(account)}/${encodeURIComponent(token)}`;
+  } else if (token.length > 0) {
+    // api.sieuthicode.vn MBBank V1 endpoint requires only Token API (no bank password) and returns TranList + availableBalance.
+    endpointUrl = `${baseUrl}/historyapimbbank/${encodeURIComponent(token)}`;
   }
 
   return {
@@ -146,10 +149,13 @@ export function parseSieuthiCodePayload(payload: unknown): {
   const root = payload as Record<string, unknown>;
   const data = (root.data && typeof root.data === 'object' ? root.data : root) as Record<string, unknown>;
 
-  const rawBalance = data.balance ?? root.balance ?? data.currentBalance ?? null;
-  const bankBalanceVnd = rawBalance != null && Number.isFinite(Number(rawBalance)) ? Math.trunc(Number(rawBalance)) : null;
+  const rawBalance = data.balance ?? root.balance ?? data.currentBalance ?? data.availableBalance ?? null;
+  let bankBalanceVnd =
+    rawBalance != null && Number.isFinite(Number(rawBalance)) ? Math.trunc(Number(rawBalance)) : null;
 
   const rawList =
+    (Array.isArray(data.TranList) ? data.TranList : null) ??
+    (Array.isArray(root.TranList) ? root.TranList : null) ??
     (Array.isArray(data.transactions) ? data.transactions : null) ??
     (Array.isArray(data.tranList) ? data.tranList : null) ??
     (Array.isArray(data.transactionHistoryList) ? data.transactionHistoryList : null) ??
@@ -163,8 +169,13 @@ export function parseSieuthiCodePayload(payload: unknown): {
     if (!item || typeof item !== 'object') continue;
     const r = item as Record<string, unknown>;
 
-    const refId = String(r.refNo ?? r.transactionID ?? r.transactionId ?? r.id ?? r.tid ?? '').trim();
-    const desc = String(r.description ?? r.addDescription ?? r.content ?? r.remark ?? '').trim();
+    const refId = String(r.refNo ?? r.tranId ?? r.transactionID ?? r.transactionId ?? r.id ?? r.tid ?? '').trim();
+    const primaryDesc = String(r.description ?? r.content ?? r.remark ?? '').trim();
+    const extraDesc = String(r.addDescription ?? '').trim();
+    const desc =
+      primaryDesc && extraDesc && !primaryDesc.toUpperCase().includes(extraDesc.toUpperCase())
+        ? `${primaryDesc} ${extraDesc}`.trim()
+        : (primaryDesc || extraDesc);
     if (!refId || !desc) continue;
 
     // Determine incoming credit amount safely (MB Bank uses either creditAmount/debitAmount OR amount + type)
@@ -188,8 +199,14 @@ export function parseSieuthiCodePayload(payload: unknown): {
       }
     }
 
-    const rowBalRaw = r.runningBalance ?? r.availableBalance ?? bankBalanceVnd;
-    const rowBal = rowBalRaw != null && Number.isFinite(Number(rowBalRaw)) ? Math.trunc(Number(rowBalRaw)) : bankBalanceVnd;
+    const rowBalRaw = r.availableBalance ?? r.runningBalance ?? bankBalanceVnd;
+    const rowBal =
+      rowBalRaw != null && String(rowBalRaw).trim() !== '' && Number.isFinite(Number(rowBalRaw))
+        ? Math.trunc(Number(rowBalRaw))
+        : bankBalanceVnd;
+    if (bankBalanceVnd === null && rowBal !== null) {
+      bankBalanceVnd = rowBal;
+    }
 
     transactions.push({
       bankTxnId: refId.slice(0, 120),

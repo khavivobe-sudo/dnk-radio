@@ -319,7 +319,7 @@ export async function handleSieuthiCodeWebhook(db: Db, providedSecret: string, p
   }
   const parsed = parseSieuthiCodePayload(payload);
   const summary = await reconcileBankTransactions(db, parsed.transactions, 'sieuthicode_webhook', parsed.bankBalanceVnd);
-  return { ok: true, summary };
+  return { status: true, msg: 'OK', ok: true, summary };
 }
 
 export interface TopupInput {

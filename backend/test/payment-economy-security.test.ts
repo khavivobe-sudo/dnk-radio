@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 import { generateNodeTotp } from '../src/services/v6SuperApp.ts';
 import { runLedgerAudit } from '../src/services/ledger.ts';
+import { getSieuthiCodeConfig, parseSieuthiCodePayload } from '../src/services/sieuthicodeMb.ts';
 import { expectOk, startTestServer, uniqueEmail, type Session, type TestServer } from './helpers.ts';
 
 const WEBHOOK_SECRET = 'dnk-test-webhook-secret-v800';
@@ -413,4 +414,84 @@ test('6. Diamond Buyback / Cashout (30% fee, immediate deduction, race-safe, Adm
   assert.ok(hackedHolder, 'Hacked user must surface at top of Watchdog');
   assert.equal(hackedHolder.isAnomaly, true, 'Exploit balance MUST trigger isAnomaly red flag!');
   assert.ok(watchdogAfterHack.summary.anomalyUsersCount >= 1);
+});
+
+test('7. Real api.sieuthicode.vn MBBank V1 TranList + standalone token + signature webhook header', async () => {
+  // Verify standalone token builds V1 historyapimbbank/{TOKEN} without needing MB Bank password
+  const prevUrl = process.env.SIEUTHICODE_API_URL;
+  const prevTok = process.env.SIEUTHICODE_MB_TOKEN;
+  const prevPwd = process.env.SIEUTHICODE_MB_PASSWORD;
+  try {
+    delete process.env.SIEUTHICODE_API_URL;
+    delete process.env.SIEUTHICODE_MB_PASSWORD;
+    process.env.SIEUTHICODE_MB_TOKEN = 'sample-v1-token-123';
+    const cfg = getSieuthiCodeConfig();
+    assert.equal(cfg.configured, true);
+    assert.equal(cfg.endpointUrl, 'https://api.sieuthicode.vn/historyapimbbank/sample-v1-token-123');
+  } finally {
+    if (prevUrl === undefined) delete process.env.SIEUTHICODE_API_URL;
+    else process.env.SIEUTHICODE_API_URL = prevUrl;
+    if (prevTok === undefined) delete process.env.SIEUTHICODE_MB_TOKEN;
+    else process.env.SIEUTHICODE_MB_TOKEN = prevTok;
+    if (prevPwd === undefined) delete process.env.SIEUTHICODE_MB_PASSWORD;
+    else process.env.SIEUTHICODE_MB_PASSWORD = prevPwd;
+  }
+
+  // Verify real V1 TranList (capital T) + addDescription + availableBalance parsing
+  const freshUser = await server.devLogin(uniqueEmail('v8.mbbank.v1'), { displayName: 'MB V1 Fan' });
+  await server.runtime.db.run('UPDATE users SET diamonds = 0 WHERE id = ?', [freshUser.user.id]);
+  await server.runtime.db.run('DELETE FROM ledger_entries WHERE user_id = ?', [freshUser.user.id]);
+
+  const ord = expectOk(
+    await server.api<any>('POST', '/api/v1/wallet/mb-order', {
+      token: freshUser.accessToken,
+      body: { amountVnd: 10_000, idempotencyKey: 'mb-v1-real-test' },
+    }),
+    'create v1 order',
+  );
+
+  const realV1Payload = {
+    status: 'success',
+    message: 'Thành công',
+    TranList: [
+      {
+        refNo: 'FT26160751856109',
+        tranId: 'FT26160751856109',
+        postingDate: '06/12/2026 20:10:00',
+        transactionDate: '06/12/2026 20:10:00',
+        accountNo: '030903030309',
+        creditAmount: '10000',
+        debitAmount: '0',
+        currency: 'VND',
+        description: 'CUSTOMER QR',
+        addDescription: `QR ${ord.transferCode} Ma GD ACSP`,
+        availableBalance: '31246205',
+        beneficiaryAccount: '',
+        transactionType: 'BI2B',
+      },
+    ],
+  };
+
+  const parsed = parseSieuthiCodePayload(realV1Payload);
+  assert.equal(parsed.bankBalanceVnd, 31_246_205);
+  assert.equal(parsed.transactions.length, 1);
+  assert.equal(parsed.transactions[0].isCredit, true);
+  assert.equal(parsed.transactions[0].amountVnd, 10_000);
+  assert.ok(parsed.transactions[0].description.includes(ord.transferCode));
+
+  // Real api.sieuthicode.vn sends lowercase `signature` header and expects `{ status: true, msg: "OK" }`
+  const hookRes = expectOk(
+    await server.api<any>('POST', '/api/v1/wallet/webhook/sieuthicode', {
+      headers: { signature: WEBHOOK_SECRET },
+      body: realV1Payload,
+    }),
+    'real sieuthicode signature header webhook',
+  );
+  assert.equal(hookRes.status, true);
+  assert.equal(hookRes.msg, 'OK');
+  assert.equal(hookRes.summary.credited, 1);
+
+  const w = expectOk(await server.api<any>('GET', '/api/v1/wallet', { token: freshUser.accessToken }), 'v1 wallet');
+  assert.equal(w.diamonds, 10);
+  assert.equal(w.vipTier, 1);
 });
