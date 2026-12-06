@@ -43,6 +43,8 @@ COPY backend/src ./src
 # no matter what the exception says. A top-level directory is visible to both.
 COPY web-dist ./web
 COPY gift-assets ./gift-assets
+COPY apps/admin-portal/index.html apps/admin-portal/styles.css ./admin-portal/
+COPY apps/admin-portal/src ./admin-portal/src
 
 # ---- unprivileged runtime
 RUN addgroup -S dnk \
@@ -58,6 +60,7 @@ ENV HOST=0.0.0.0
 ENV SERVE_WEB=true
 ENV SERVE_WEB_DIR=/app/web
 ENV GIFT_ASSETS_DIR=/app/gift-assets
+ENV ADMIN_PORTAL_DIR=/app/admin-portal
 
 EXPOSE 8080
 

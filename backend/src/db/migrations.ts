@@ -1053,6 +1053,40 @@ export function ddlStatements(driver: DbDriver): string[] {
       created_at  ${BIG} NOT NULL
     )`,
     `CREATE INDEX IF NOT EXISTS idx_signup_ips_ip ON signup_ips (ip, created_at)`,
+
+    // ---- v7.9: Zero-Trust Admin Control Plane (Permanent IP Bans + PR Live Hosts)
+    `CREATE TABLE IF NOT EXISTS admin_ip_bans (
+      ip              TEXT PRIMARY KEY,
+      reason          TEXT NOT NULL,
+      failed_attempts INTEGER NOT NULL DEFAULT 0,
+      last_username   TEXT,
+      banned_at       ${BIG} NOT NULL,
+      banned_by       TEXT NOT NULL DEFAULT 'system_auto_firewall',
+      is_active       INTEGER NOT NULL DEFAULT 1,
+      unbanned_at     ${BIG},
+      unbanned_by     TEXT
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_admin_ip_bans_active ON admin_ip_bans (is_active, banned_at)`,
+
+    `CREATE TABLE IF NOT EXISTS admin_login_failures (
+      id         TEXT PRIMARY KEY,
+      ip         TEXT NOT NULL,
+      username   TEXT NOT NULL,
+      reason     TEXT NOT NULL,
+      created_at ${BIG} NOT NULL
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_admin_login_failures_ip_time ON admin_login_failures (ip, created_at)`,
+
+    `CREATE TABLE IF NOT EXISTS admin_pr_hosts (
+      user_id            TEXT PRIMARY KEY,
+      tier_label         TEXT NOT NULL DEFAULT 'CTV PR Khai Trương',
+      hourly_rate_vnd    INTEGER NOT NULL DEFAULT 0,
+      target_hours_daily ${driver === 'postgres' ? 'DOUBLE PRECISION' : 'REAL'} NOT NULL DEFAULT 2.0,
+      notes              TEXT NOT NULL DEFAULT '',
+      is_active          INTEGER NOT NULL DEFAULT 1,
+      updated_by         TEXT NOT NULL,
+      updated_at         ${BIG} NOT NULL
+    )`,
   ];
 }
 
@@ -1223,6 +1257,10 @@ const ADDITIVE_COLUMNS: AdditiveColumn[] = [
   { table: 'room_schedule', column: 'cover_url', sqlite: 'TEXT', postgres: 'TEXT' },
   { table: 'room_schedule', column: 'room_id', sqlite: 'TEXT', postgres: 'TEXT' },
   { table: 'seat_invites', column: 'expires_at', sqlite: 'BIGINT', postgres: 'BIGINT' },
+  // ---- v7.9: feedback resolution tracking for Admin Portal Inbox -----------
+  { table: 'feedback', column: 'admin_note', sqlite: 'TEXT', postgres: 'TEXT' },
+  { table: 'feedback', column: 'resolved_by', sqlite: 'TEXT', postgres: 'TEXT' },
+  { table: 'feedback', column: 'resolved_at', sqlite: 'BIGINT', postgres: 'BIGINT' },
 ];
 
 async function tableColumns(db: Db, table: string): Promise<Set<string>> {

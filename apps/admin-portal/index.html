@@ -3,181 +3,793 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <meta name="robots" content="noindex, nofollow" />
-  <title>DNK Radio — Zero-Trust Admin Portal (Internal)</title>
+  <meta name="robots" content="noindex, nofollow, noarchive" />
+  <title>DNK Radio — Founder Zero-Trust Operations Console</title>
   <link rel="stylesheet" href="./styles.css" />
 </head>
 <body>
-  <div class="shell">
-    <header class="topbar">
-      <div class="brand">
-        <span class="shield">🛡️</span>
+  <!-- ===================================================================== -->
+  <!-- ZERO-TRUST LOGIN GATE                                                 -->
+  <!-- ===================================================================== -->
+  <div class="auth-stage" id="login-panel">
+    <div class="auth-card">
+      <div class="auth-header">
+        <div class="emblem" aria-hidden="true">DNK</div>
         <div>
-          <h1>DNK Radio · Zero-Trust Control Plane</h1>
-          <p class="subtitle">Cloudflare Access + TOTP MFA · Tuân thủ Nghị định 147/2024/NĐ-CP · Sổ cái Bất biến</p>
+          <p class="eyebrow">ZERO-TRUST CONTROL PLANE · INTERNAL ONLY</p>
+          <h1>DNK Radio · Founder Console</h1>
+          <p class="subtitle">Cloudflare Access + Staff RBAC + TOTP 2FA · Tuân thủ NĐ 147/2024/NĐ-CP</p>
         </div>
       </div>
-      <div class="session-pill" id="session-pill">Chưa đăng nhập MFA</div>
+
+      <div class="firewall-warning" role="alert">
+        <span class="firewall-warning-icon" aria-hidden="true">⚠</span>
+        <div>
+          <strong>Cảnh báo Tường lửa:</strong> Nhập sai tài khoản / mật khẩu / TOTP quá <strong>5 lần trong 5 phút</strong> sẽ tự động <strong>CHẶN VĨNH VIỄN địa chỉ IP</strong>!
+        </div>
+      </div>
+
+      <div class="lockout-banner" id="lockout-banner" role="alert" hidden>
+        <div class="lockout-title">403 · ĐỊA CHỈ IP ĐÃ BỊ CHẶN VĨNH VIỄN</div>
+        <p id="lockout-detail">Địa chỉ IP hiện tại đã bị tường lửa cổng quản trị DNK Radio khóa vĩnh viễn do vượt ngưỡng đăng nhập sai an toàn. Liên hệ quản trị viên có IP dự phòng để gỡ chặn.</p>
+      </div>
+
+      <form id="admin-login-form" class="form-grid" novalidate>
+        <label class="field">
+          <span class="field-label">Máy chủ API quản trị</span>
+          <input id="api-base-input" type="url" placeholder="https://api.dnkradio.app" required />
+        </label>
+        <label class="field">
+          <span class="field-label">Tài khoản Staff Admin</span>
+          <input id="admin-username" type="text" autocomplete="username" placeholder="Nhập định danh quản trị nội bộ" required />
+        </label>
+        <label class="field">
+          <span class="field-label">Mật khẩu Quản trị</span>
+          <input id="admin-password" type="password" autocomplete="current-password" placeholder="••••••••••••" required />
+        </label>
+        <label class="field">
+          <span class="field-label">Mã TOTP 6 chữ số (Authenticator / YubiKey)</span>
+          <input id="admin-totp" class="input-totp" type="text" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code" placeholder="000000" required />
+        </label>
+        <button type="submit" id="login-submit-btn" class="btn btn-gold btn-lg">Xác thực Zero-Trust &amp; Mở Console</button>
+      </form>
+
+      <div id="login-error" class="error-box" role="alert" hidden></div>
+
+      <div class="auth-footer">
+        <span class="chip chip-muted">aud: dnk-admin-portal</span>
+        <span class="chip chip-muted">Token chỉ lưu trên RAM</span>
+        <span class="chip chip-muted">SHA-256 Audit Chain</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- ===================================================================== -->
+  <!-- AUTHENTICATED FOUNDER OPERATIONS CONSOLE                              -->
+  <!-- ===================================================================== -->
+  <div class="console-shell" id="console-main" hidden>
+    <header class="topbar">
+      <div class="topbar-brand">
+        <div class="emblem emblem-sm" aria-hidden="true">DNK</div>
+        <div>
+          <div class="brand-title-row">
+            <h1>DNK Radio</h1>
+            <span class="chip chip-gold">Founder Console</span>
+          </div>
+          <p class="subtitle">Zero-Trust Operations · Live Attendance &amp; Compliance</p>
+        </div>
+      </div>
+
+      <div class="topbar-actions">
+        <div class="clock-pill" id="topbar-clock" aria-label="Giờ Việt Nam">--:--:-- · --/--/----</div>
+        <label class="toggle-pill" title="Tự động cập nhật số liệu mỗi 30 giây">
+          <input type="checkbox" id="auto-refresh-toggle" checked />
+          <span>Tự làm mới 30s</span>
+        </label>
+        <button type="button" id="refresh-all-btn" class="btn btn-ghost btn-sm">Làm mới tất cả</button>
+        <div class="session-pill" id="session-pill">MFA Verified</div>
+        <button type="button" id="logout-btn" class="btn btn-danger-outline btn-sm">Đăng xuất</button>
+      </div>
     </header>
 
-    <!-- Step-up Staff Admin Login (staff_admins + TOTP 6-digit MFA) -->
-    <section class="card auth-card" id="login-panel">
-      <h2>Xác thực Quản trị viên Nội bộ (Staff RBAC + TOTP 2FA)</h2>
-      <p class="hint">
-        Cổng này tách biệt vật lý 100% khỏi ứng dụng di động (<code>aud: dnk-admin-portal</code>).
-        Mọi thao tác đều ghi vào bảng chỉ-thêm <code>admin_audit_logs</code> nối chuỗi băm SHA-256.
-      </p>
-      <form id="admin-login-form" class="form-grid">
-        <label>
-          <span>Máy chủ API quản trị</span>
-          <input id="api-base-input" type="url" value="http://localhost:8080" required />
-        </label>
-        <label>
-          <span>Tài khoản Staff Admin</span>
-          <input id="admin-username" type="text" autocomplete="username" placeholder="Nhập định danh quản trị" required />
-        </label>
-        <label>
-          <span>Mật khẩu Quản trị</span>
-          <input id="admin-password" type="password" autocomplete="current-password" required />
-        </label>
-        <label>
-          <span>Mã TOTP 6 chữ số (Authenticator / YubiKey)</span>
-          <input id="admin-totp" type="text" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" placeholder="000000" required />
-        </label>
-        <button type="submit" class="btn-primary">Đăng nhập Zero-Trust</button>
-      </form>
-      <div id="login-error" class="error-box" hidden></div>
-    </section>
+    <div class="workspace-layout">
+      <!-- Navigation Sidebar / Mobile Bar -->
+      <aside class="sidebar" aria-label="Điều hướng cổng quản trị">
+        <nav class="nav-list" role="tablist">
+          <button type="button" class="nav-tab active" role="tab" aria-selected="true" data-tab="overview">
+            <span class="nav-tab-label">1. Tổng quan &amp; Phòng Live</span>
+            <span class="nav-badge badge-emerald" id="badge-live-rooms" hidden>0</span>
+          </button>
+          <button type="button" class="nav-tab" role="tab" aria-selected="false" data-tab="live-hours">
+            <span class="nav-tab-label">2. Chấm Công &amp; CTV PR</span>
+            <span class="nav-badge badge-gold" id="badge-pr-live" hidden>0</span>
+          </button>
+          <button type="button" class="nav-tab" role="tab" aria-selected="false" data-tab="members">
+            <span class="nav-tab-label">3. Thành Viên &amp; Hồ Sơ</span>
+          </button>
+          <button type="button" class="nav-tab" role="tab" aria-selected="false" data-tab="inbox">
+            <span class="nav-tab-label">4. Báo Cáo &amp; Góp Ý</span>
+            <span class="nav-badge badge-amber" id="badge-inbox-open" hidden>0</span>
+          </button>
+          <button type="button" class="nav-tab" role="tab" aria-selected="false" data-tab="cashouts">
+            <span class="nav-tab-label">5. Duyệt Rút Sao DJ</span>
+            <span class="nav-badge badge-amber" id="badge-cashouts-pending" hidden>0</span>
+          </button>
+          <button type="button" class="nav-tab" role="tab" aria-selected="false" data-tab="firewall">
+            <span class="nav-tab-label">6. Tường Lửa Chặn IP</span>
+            <span class="nav-badge badge-crimson" id="badge-ip-bans" hidden>0</span>
+          </button>
+          <button type="button" class="nav-tab" role="tab" aria-selected="false" data-tab="economics">
+            <span class="nav-tab-label">7. Kinh Tế &amp; Quà Thật</span>
+          </button>
+          <button type="button" class="nav-tab" role="tab" aria-selected="false" data-tab="audit">
+            <span class="nav-tab-label">8. Nhật Ký SHA-256 &amp; NĐ147</span>
+          </button>
+        </nav>
 
-    <!-- Authenticated Operations Console -->
-    <main id="console-main" hidden>
-      <nav class="tabs" role="tablist">
-        <button class="tab active" data-tab="overview">1. Tổng quan &amp; Kinh tế 15%</button>
-        <button class="tab" data-tab="cashouts">2. Duyệt Rút Sao (KYC 18+)</button>
-        <button class="tab" data-tab="moderation">3. Kiểm duyệt NĐ 147 &amp; Phòng Live</button>
-        <button class="tab" data-tab="gifts">4. Quà tặng 3D VAP/PAG</button>
-        <button class="tab" data-tab="audit">5. Nhật ký Bất biến (SHA-256)</button>
-      </nav>
-
-      <!-- Tab 1: Overview & Economics -->
-      <section class="tab-pane active" id="tab-overview">
-        <div class="kpi-grid" id="kpi-grid"></div>
-        <div class="card">
-          <h3>Đối soát Kinh tế Kim cương &amp; Sao (Apple / Google Small Business 15% Tier)</h3>
-          <table class="data-table">
-            <thead>
-              <tr>
-                <th>Gói nạp IAP</th>
-                <th>Mệnh giá (VNĐ)</th>
-                <th>Kim cương cấp</th>
-                <th>Chi trả DJ tối đa (1 Sao = 50đ)</th>
-                <th>Giữ lại ở phí 30%</th>
-                <th>Giữ lại ở gói 15% Small Business</th>
-              </tr>
-            </thead>
-            <tbody id="economics-tbody"></tbody>
-          </table>
+        <div class="sidebar-meta">
+          <div class="sidebar-meta-title">An toàn phiên Zero-Trust</div>
+          <p class="sidebar-meta-copy">Mọi thao tác sửa dữ liệu bắt buộc lý do kiểm toán và ghi nối chuỗi SHA-256 không thể sửa xóa.</p>
         </div>
-      </section>
+      </aside>
 
-      <!-- Tab 2: DJ Star Cashout Approval -->
-      <section class="tab-pane" id="tab-cashouts" hidden>
-        <div class="card">
-          <div class="row-between">
-            <h3>Hàng đợi Duyệt Rút Sao DJ (Tối thiểu 20.000 Sao = 1.000.000 VNĐ · Đã KYC 18+)</h3>
-            <button id="refresh-cashouts-btn" class="btn-ghost">Làm mới</button>
+      <!-- Main Workspace -->
+      <main class="main-content">
+        <!-- =============================================================== -->
+        <!-- TAB 1: OVERVIEW & LIVE MONITOR                                  -->
+        <!-- =============================================================== -->
+        <section class="tab-pane active" id="tab-overview">
+          <div class="pane-head">
+            <div>
+              <h2>Tổng Quan Vận Hành &amp; Phòng Đang Live</h2>
+              <p class="hint">Số liệu thời gian thực từ sổ cái kép, tường lửa IP và hệ thống phòng phát sóng trực tiếp.</p>
+            </div>
           </div>
-          <table class="data-table">
-            <thead>
-              <tr>
-                <th>Mã lệnh</th>
-                <th>DJ</th>
-                <th>KYC 18+</th>
-                <th>Số Sao trừ</th>
-                <th>Thực nhận (VNĐ)</th>
-                <th>Ngân hàng</th>
-                <th>Trạng thái</th>
-                <th>Hành động (bắt buộc nhập lý do)</th>
-              </tr>
-            </thead>
-            <tbody id="cashouts-tbody"></tbody>
-          </table>
-        </div>
-      </section>
 
-      <!-- Tab 3: Decree 147 Moderation & Live Takedown -->
-      <section class="tab-pane" id="tab-moderation" hidden>
-        <div class="card">
-          <div class="row-between">
-            <h3>Trung tâm Tuân thủ Nghị định 147/2024/NĐ-CP &amp; Quyết định 874/QĐ-BTTTT</h3>
-            <button id="export-nd147-btn" class="btn-primary">Xuất Báo cáo Định kỳ (trước 25/11)</button>
+          <div class="kpi-grid" id="kpi-grid"></div>
+
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <div class="title-with-pill">
+                  <h3>Phòng Đang Live Ngay Lúc Này</h3>
+                  <span class="chip chip-emerald" id="live-rooms-count-pill">0 phòng</span>
+                </div>
+                <p class="hint">Đồng hồ đếm thời lượng live tự động cập nhật từng giây theo mốc máy chủ.</p>
+              </div>
+              <button type="button" id="refresh-live-monitor-btn" class="btn btn-ghost btn-sm">Cập nhật phòng Live</button>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Host / CTV PR</th>
+                    <th>Tiêu đề &amp; Chủ đề</th>
+                    <th>Đang phát trực tiếp</th>
+                    <th>Người nghe / Peak</th>
+                    <th>Ghế mic</th>
+                    <th>Quà &amp; Tim</th>
+                    <th>Hành động</th>
+                  </tr>
+                </thead>
+                <tbody id="live-rooms-tbody"></tbody>
+              </table>
+            </div>
           </div>
-          <p class="hint">
-            Tất cả tài khoản mở mic, đăng bài, bình luận ảnh đều bắt buộc xác thực SĐT Việt Nam (+84 OTP) và người giám hộ nếu dưới 16 tuổi.
-          </p>
-          <div id="live-rooms-admin-list" class="stack"></div>
-          <h4>Báo cáo Vi phạm &amp; Hậu kiểm AI</h4>
-          <table class="data-table">
-            <thead>
-              <tr>
-                <th>ID</th>
-                <th>Đối tượng</th>
-                <th>Lý do / Nhãn AI</th>
-                <th>Trạng thái</th>
-                <th>Xử lý</th>
-              </tr>
-            </thead>
-            <tbody id="reports-tbody"></tbody>
-          </table>
-        </div>
-      </section>
 
-      <!-- Tab 4: 3D PAG / VAP Gift Catalog -->
-      <section class="tab-pane" id="tab-gifts" hidden>
-        <div class="card">
-          <h3>Danh mục Quà tặng 3D Tách nền (Tencent PAG + VAP MP4/VAPX trên Cloudflare R2)</h3>
-          <table class="data-table">
-            <thead>
-              <tr>
-                <th>Mã quà</th>
-                <th>Tên hiển thị</th>
-                <th>Giá (💎)</th>
-                <th>Định dạng</th>
-                <th>VAPX Cá nhân hóa</th>
-                <th>Ngân sách tải R2</th>
-              </tr>
-            </thead>
-            <tbody id="gifts-tbody"></tbody>
-          </table>
-        </div>
-      </section>
-
-      <!-- Tab 5: Immutable Hash-Chained Audit Ledger -->
-      <section class="tab-pane" id="tab-audit" hidden>
-        <div class="card">
-          <div class="row-between">
-            <h3>Sổ cái Kiểm toán Chỉ-Thêm (<code>admin_audit_logs</code> · Trigger Chặn UPDATE/DELETE)</h3>
-            <button id="verify-chain-btn" class="btn-primary">Kiểm định Chuỗi Băm SHA-256</button>
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h3>Các Phiên Live Vừa Kết Thúc Hôm Nay</h3>
+                <p class="hint">Danh sách các phòng đã xuống sóng trong ngày (giờ Việt Nam UTC+7).</p>
+              </div>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Host</th>
+                    <th>Tiêu đề &amp; Chủ đề</th>
+                    <th>Khung giờ</th>
+                    <th>Thời lượng</th>
+                    <th>Peak nghe</th>
+                    <th>Quà nhận</th>
+                    <th>Lý do kết thúc</th>
+                  </tr>
+                </thead>
+                <tbody id="ended-rooms-tbody"></tbody>
+              </table>
+            </div>
           </div>
-          <div id="chain-verdict" class="verdict-banner">Chưa chạy kiểm định chuỗi băm</div>
-          <table class="data-table">
-            <thead>
-              <tr>
-                <th>Thời gian</th>
-                <th>Quản trị viên</th>
-                <th>Hành động</th>
-                <th>Đối tượng</th>
-                <th>Lý do</th>
-                <th>IP</th>
-                <th>Prev Hash → Entry Hash</th>
-              </tr>
-            </thead>
-            <tbody id="audit-tbody"></tbody>
-          </table>
-        </div>
-      </section>
-    </main>
+        </section>
+
+        <!-- =============================================================== -->
+        <!-- TAB 2: LIVE HOURS ATTENDANCE & LAUNCH PR HOST PAYROLL           -->
+        <!-- =============================================================== -->
+        <section class="tab-pane" id="tab-live-hours" hidden>
+          <div class="pane-head">
+            <div>
+              <h2>Chấm Công Giờ Live &amp; CTV PR Khai Trương</h2>
+              <p class="hint">Tính chuẩn theo múi giờ Việt Nam (UTC+7), tự động cắt mốc thời gian theo kỳ lọc và tạm tính thù lao theo giờ.</p>
+            </div>
+          </div>
+
+          <div class="card filter-card">
+            <div class="toolbar">
+              <div class="preset-group" role="group" aria-label="Chọn nhanh khoảng thời gian">
+                <button type="button" class="btn btn-ghost btn-sm preset-btn active" id="lh-preset-today" data-preset="today">Hôm nay</button>
+                <button type="button" class="btn btn-ghost btn-sm preset-btn" id="lh-preset-7d" data-preset="7d">7 ngày</button>
+                <button type="button" class="btn btn-ghost btn-sm preset-btn" id="lh-preset-30d" data-preset="30d">30 ngày</button>
+              </div>
+
+              <div class="toolbar-inputs">
+                <label class="inline-field">
+                  <span>Từ ngày</span>
+                  <input type="date" id="lh-from" />
+                </label>
+                <label class="inline-field">
+                  <span>Đến ngày</span>
+                  <input type="date" id="lh-to" />
+                </label>
+                <input type="search" id="lh-search" class="input-search" placeholder="Tìm tên, @username, SĐT, nhãn PR..." />
+                <label class="checkbox-inline">
+                  <input type="checkbox" id="lh-pr-only" />
+                  <span>Chỉ hiện CTV PR</span>
+                </label>
+              </div>
+
+              <div class="toolbar-actions">
+                <button type="button" id="lh-reload-btn" class="btn btn-ghost btn-sm">Tải lại</button>
+                <button type="button" id="lh-export-csv-btn" class="btn btn-gold btn-sm">Xuất CSV Excel (UTF-8)</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="kpi-grid kpi-grid-4" id="lh-summary-grid"></div>
+
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h3>Bảng Chấm Công Giờ Live &amp; Tạm Tính Thù Lao</h3>
+                <p class="hint" id="lh-range-label">Đang tải dữ liệu kỳ báo cáo...</p>
+              </div>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Host / CTV PR</th>
+                    <th>Trạng thái Live</th>
+                    <th>Số phiên</th>
+                    <th>Live hôm nay &amp; KPI</th>
+                    <th>Tổng giờ trong kỳ</th>
+                    <th>Peak &amp; Quà</th>
+                    <th>Lương/giờ &amp; Tạm tính</th>
+                    <th>Hành động</th>
+                  </tr>
+                </thead>
+                <tbody id="lh-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <!-- =============================================================== -->
+        <!-- TAB 3: MEMBERS DIRECTORY & DEEP INSPECTOR                       -->
+        <!-- =============================================================== -->
+        <section class="tab-pane" id="tab-members" hidden>
+          <div class="pane-head">
+            <div>
+              <h2>Thành Viên &amp; Kiểm Soát Hồ Sơ</h2>
+              <p class="hint">Tra cứu đầy đủ ngày tạo nick, trạng thái OTP Nghị định 147, KYC, ví Kim cương / Sao, thiết bị, IP và thao tác kiểm soát.</p>
+            </div>
+          </div>
+
+          <div class="card filter-card">
+            <div class="toolbar">
+              <div class="toolbar-inputs">
+                <input type="search" id="members-search" class="input-search input-search-wide" placeholder="Tìm tên, @username, email, SĐT, ID..." />
+                <select id="members-filter" aria-label="Lọc thành viên">
+                  <option value="all">Tất cả thành viên</option>
+                  <option value="live">Đang Live</option>
+                  <option value="pr">CTV PR Khai Trương</option>
+                  <option value="verified">Đã xác thực OTP (+84)</option>
+                  <option value="banned">Đang bị khóa</option>
+                  <option value="minor">Dưới 16 tuổi (NĐ 147)</option>
+                </select>
+                <select id="members-sort" aria-label="Sắp xếp thành viên">
+                  <option value="newest">Sắp xếp: Mới tạo nick</option>
+                  <option value="last_seen">Hoạt động gần nhất</option>
+                  <option value="diamonds">Nhiều Kim cương</option>
+                  <option value="stars">Nhiều Sao DJ</option>
+                  <option value="live_hours">Nhiều giờ Live</option>
+                </select>
+              </div>
+              <div class="toolbar-actions">
+                <button type="button" id="members-search-btn" class="btn btn-gold btn-sm">Lọc dữ liệu</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h3>Danh Sách Thành Viên</h3>
+                <p class="hint" id="members-total-label">Đang tải...</p>
+              </div>
+              <div class="pagination-bar">
+                <button type="button" id="members-prev-btn" class="btn btn-ghost btn-xs">← Trước</button>
+                <span id="members-page-info" class="hint">Trang 1</span>
+                <button type="button" id="members-next-btn" class="btn btn-ghost btn-xs">Sau →</button>
+              </div>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Thành viên</th>
+                    <th>Email / SĐT &amp; NĐ 147</th>
+                    <th>Ngày tạo nick</th>
+                    <th>Online gần nhất &amp; IP</th>
+                    <th>Ví 💎 &amp; ⭐</th>
+                    <th>Phiên &amp; Giờ Live</th>
+                    <th>Trạng thái</th>
+                    <th>Hành động</th>
+                  </tr>
+                </thead>
+                <tbody id="members-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <!-- =============================================================== -->
+        <!-- TAB 4: REPORTS & USER FEEDBACK INBOX                            -->
+        <!-- =============================================================== -->
+        <section class="tab-pane" id="tab-inbox" hidden>
+          <div class="pane-head">
+            <div>
+              <h2>Hộp Thư Góp Ý &amp; Báo Cáo Vi Phạm</h2>
+              <p class="hint">Kiểm duyệt SLA 24h theo Nghị định 147 và tiếp nhận phản hồi trực tiếp từ người dùng ứng dụng.</p>
+            </div>
+          </div>
+
+          <div class="subtabs" role="tablist">
+            <button type="button" class="subtab-btn active" data-subtab="reports">
+              <span>Báo cáo vi phạm</span>
+              <span class="nav-badge badge-crimson" id="subbadge-reports">0</span>
+            </button>
+            <button type="button" class="subtab-btn" data-subtab="feedback">
+              <span>Hộp thư góp ý</span>
+              <span class="nav-badge badge-gold" id="subbadge-feedback">0</span>
+            </button>
+          </div>
+
+          <!-- Reports Subpane -->
+          <div class="card" id="subpane-reports">
+            <div class="card-head">
+              <div>
+                <h3>Hàng Đợi Báo Cáo Vi Phạm</h3>
+                <p class="hint">Ưu tiên hiển thị các báo cáo chờ xử lý lên đầu.</p>
+              </div>
+              <div class="toolbar-inputs">
+                <select id="reports-status-filter" aria-label="Trạng thái báo cáo">
+                  <option value="all">Tất cả trạng thái</option>
+                  <option value="pending">Chờ xử lý</option>
+                  <option value="resolved">Đã xử lý</option>
+                  <option value="dismissed">Từ chối</option>
+                </select>
+                <select id="reports-type-filter" aria-label="Loại đối tượng">
+                  <option value="all">Tất cả đối tượng</option>
+                  <option value="user">Người dùng</option>
+                  <option value="room">Phòng Live</option>
+                  <option value="post">Bài viết</option>
+                  <option value="comment">Bình luận</option>
+                </select>
+                <button type="button" id="reports-reload-btn" class="btn btn-ghost btn-sm">Tải lại</button>
+              </div>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Thời gian</th>
+                    <th>Người báo cáo</th>
+                    <th>Đối tượng vi phạm</th>
+                    <th>Lý do, Mô tả &amp; Bằng chứng</th>
+                    <th>Trạng thái &amp; Kết quả</th>
+                    <th>Hành động</th>
+                  </tr>
+                </thead>
+                <tbody id="reports-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <!-- Feedback Subpane -->
+          <div class="card" id="subpane-feedback" hidden>
+            <div class="card-head">
+              <div>
+                <h3>Hộp Thư Góp Ý Người Dùng</h3>
+                <p class="hint">Có thể phản hồi trực tiếp và gửi thông báo về ứng dụng cho người gửi.</p>
+              </div>
+              <div class="toolbar-inputs">
+                <select id="feedback-status-filter" aria-label="Trạng thái góp ý">
+                  <option value="all">Tất cả trạng thái</option>
+                  <option value="open">Đang mở</option>
+                  <option value="reviewing">Đang xem xét</option>
+                  <option value="resolved">Đã xử lý</option>
+                  <option value="dismissed">Từ chối / Đóng</option>
+                </select>
+                <button type="button" id="feedback-reload-btn" class="btn btn-ghost btn-sm">Tải lại</button>
+              </div>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Thời gian</th>
+                    <th>Người gửi</th>
+                    <th>Tiêu đề &amp; Nội dung</th>
+                    <th>Trạng thái</th>
+                    <th>Ghi chú Admin</th>
+                    <th>Hành động</th>
+                  </tr>
+                </thead>
+                <tbody id="feedback-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <!-- =============================================================== -->
+        <!-- TAB 5: DJ STAR CASHOUT APPROVALS                                -->
+        <!-- =============================================================== -->
+        <section class="tab-pane" id="tab-cashouts" hidden>
+          <div class="pane-head">
+            <div>
+              <h2>Duyệt Rút Sao DJ (KYC 18+)</h2>
+              <p class="hint">Quy đổi 1 Sao = 50 VNĐ · Tối thiểu 20.000 Sao (1.000.000 VNĐ) · Từ chối sẽ hoàn Sao tự động trong giao dịch nguyên tử.</p>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h3>Danh Sách Lệnh Rút Sao</h3>
+              </div>
+              <div class="toolbar-inputs">
+                <select id="cashouts-status-filter" aria-label="Lọc trạng thái rút Sao">
+                  <option value="all">Tất cả lệnh</option>
+                  <option value="pending">Chờ duyệt</option>
+                  <option value="approved">Đã duyệt chi</option>
+                  <option value="rejected">Đã từ chối</option>
+                </select>
+                <button type="button" id="refresh-cashouts-btn" class="btn btn-ghost btn-sm">Tải lại</button>
+              </div>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Mã lệnh &amp; Ngày tạo</th>
+                    <th>DJ</th>
+                    <th>KYC 18+</th>
+                    <th>Số Sao trừ</th>
+                    <th>Thực nhận (VNĐ)</th>
+                    <th>Ngân hàng</th>
+                    <th>Trạng thái</th>
+                    <th>Hành động</th>
+                  </tr>
+                </thead>
+                <tbody id="cashouts-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <!-- =============================================================== -->
+        <!-- TAB 6: PERMANENT IP BAN FIREWALL                                -->
+        <!-- =============================================================== -->
+        <section class="tab-pane" id="tab-firewall" hidden>
+          <div class="pane-head">
+            <div>
+              <h2>Tường Lửa Chặn IP Vĩnh Viễn</h2>
+              <p class="hint">Bảo vệ lớp đầu tiên trước toàn bộ cổng quản trị và API quản trị.</p>
+            </div>
+          </div>
+
+          <div class="firewall-warning firewall-policy-card">
+            <span class="firewall-warning-icon" aria-hidden="true">🛡</span>
+            <div>
+              <strong>Chính sách tự động khóa IP:</strong>
+              <span id="firewall-policy-text">Nhập sai quá 5 lần trong 5 phút sẽ tự động CHẶN VĨNH VIỄN địa chỉ IP trên cả giao diện và API cổng quản trị.</span>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h3>Chặn Thủ Công Một Địa Chỉ IP</h3>
+                <p class="hint">Hệ thống tự động ngăn chặn thao tác tự khóa IP bạn đang sử dụng.</p>
+              </div>
+            </div>
+            <form id="manual-ip-ban-form" class="inline-form">
+              <input type="text" id="manual-ban-ip" placeholder="Ví dụ: 203.0.113.45 hoặc 2001:db8::1" required />
+              <input type="text" id="manual-ban-reason" placeholder="Lý do chặn vĩnh viễn (tối thiểu 3 ký tự)..." required />
+              <button type="submit" class="btn btn-danger btn-sm">Chặn IP Vĩnh Viễn</button>
+            </form>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h3>Danh Sách IP Bị Chặn &amp; Lịch Sử Gỡ Chặn</h3>
+              </div>
+              <button type="button" id="firewall-reload-btn" class="btn btn-ghost btn-sm">Tải lại</button>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Địa chỉ IP</th>
+                    <th>Trạng thái</th>
+                    <th>Số lần sai</th>
+                    <th>Tài khoản thử cuối</th>
+                    <th>Lý do chặn</th>
+                    <th>Bị chặn lúc / bởi</th>
+                    <th>Gỡ chặn</th>
+                    <th>Hành động</th>
+                  </tr>
+                </thead>
+                <tbody id="ip-bans-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h3>Lịch Sử Đăng Nhập Sai Gần Đây</h3>
+                <p class="hint">100 lần thử xác thực sai gần nhất được ghi nhận bởi tường lửa.</p>
+              </div>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Thời gian</th>
+                    <th>Địa chỉ IP</th>
+                    <th>Tài khoản thử</th>
+                    <th>Nguyên nhân</th>
+                    <th>Hành động</th>
+                  </tr>
+                </thead>
+                <tbody id="login-failures-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <!-- =============================================================== -->
+        <!-- TAB 7: REAL APP GIFTS TELEMETRY & 15% IAP ECONOMICS             -->
+        <!-- =============================================================== -->
+        <section class="tab-pane" id="tab-economics" hidden>
+          <div class="pane-head">
+            <div>
+              <h2>Kinh Tế Sổ Cái &amp; Thống Kê Quà Tặng Thật</h2>
+              <p class="hint">Dữ liệu thực tế từ bảng <code>gifts</code> / <code>gift_events</code> kết hợp mô hình biên lợi nhuận Small Business 15%.</p>
+            </div>
+          </div>
+
+          <div class="kpi-grid kpi-grid-4" id="gifts-kpi-grid"></div>
+
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h3>Thống Kê Quà Tặng Thật Trên Ứng Dụng (Bao gồm Quà VIP 1.000 Xu)</h3>
+              </div>
+              <button type="button" id="gifts-reload-btn" class="btn btn-ghost btn-sm">Tải lại</button>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Quà tặng</th>
+                    <th>Độ hiếm</th>
+                    <th>Giá (💎)</th>
+                    <th>Hiệu ứng</th>
+                    <th>Trạng thái</th>
+                    <th>Lượt gửi</th>
+                    <th>Tổng SL</th>
+                    <th>Doanh lượng (💎)</th>
+                  </tr>
+                </thead>
+                <tbody id="live-gifts-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h3>Đối Soát Kinh Tế Kim Cương &amp; Sao (Apple / Google Small Business 15% Tier)</h3>
+                <p class="hint">1 Sao = 50 VNĐ · So sánh biên lợi nhuận giữ lại giữa mức phí 30% tiêu chuẩn và gói 15% Small Business.</p>
+              </div>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Gói nạp IAP</th>
+                    <th>Mệnh giá (VNĐ)</th>
+                    <th>Kim cương cấp</th>
+                    <th>Chi trả DJ tối đa (1 Sao = 50đ)</th>
+                    <th>Giữ lại ở phí 30%</th>
+                    <th>Giữ lại ở gói 15% Small Business</th>
+                  </tr>
+                </thead>
+                <tbody id="economics-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h3>Chuẩn Kỹ Thuật Quà 3D Tách Nền (PAG / YYEVA VAP trên Cloudflare R2)</h3>
+              </div>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Mã chuẩn</th>
+                    <th>Tên hiển thị</th>
+                    <th>Giá chuẩn (💎)</th>
+                    <th>Định dạng</th>
+                    <th>VAPX Cá nhân hóa</th>
+                    <th>Ngân sách tải R2</th>
+                  </tr>
+                </thead>
+                <tbody id="signature-gifts-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <!-- =============================================================== -->
+        <!-- TAB 8: IMMUTABLE SHA-256 AUDIT LOGS & DECREE 147 REPORT         -->
+        <!-- =============================================================== -->
+        <section class="tab-pane" id="tab-audit" hidden>
+          <div class="pane-head">
+            <div>
+              <h2>Nhật Ký Kiểm Toán Bất Biến (SHA-256) &amp; Báo Cáo Nghị Định 147</h2>
+              <p class="hint">Bảo vệ bằng trigger DB <code>BEFORE UPDATE / DELETE</code> · Kiểm định toàn vẹn chuỗi băm trực tiếp bằng Web Crypto API.</p>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <div class="toolbar-inputs">
+                <input type="search" id="audit-search" class="input-search" placeholder="Lọc theo admin, hành động, đối tượng, lý do, IP..." />
+                <button type="button" id="audit-reload-btn" class="btn btn-ghost btn-sm">Tải lại</button>
+              </div>
+              <div class="toolbar-actions">
+                <button type="button" id="verify-chain-btn" class="btn btn-gold btn-sm">Kiểm định Chuỗi Băm SHA-256</button>
+                <button type="button" id="export-nd147-btn" class="btn btn-emerald btn-sm">Xuất Báo cáo Nghị định 147</button>
+              </div>
+            </div>
+
+            <div id="chain-verdict" class="verdict-banner">Chưa chạy kiểm định chuỗi băm SHA-256 — bấm nút bên trên để xác minh toàn bộ bản ghi.</div>
+
+            <div class="nd147-panel" id="nd147-summary-card" hidden>
+              <div class="nd147-header">
+                <strong>Báo cáo Tuân thủ Nghị định 147/2024/NĐ-CP</strong>
+                <span class="hint" id="nd147-generated-at"></span>
+              </div>
+              <div class="kpi-grid kpi-grid-5" id="nd147-metrics-grid"></div>
+            </div>
+
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>#</th>
+                    <th>Thời gian</th>
+                    <th>Quản trị viên</th>
+                    <th>Hành động</th>
+                    <th>Đối tượng</th>
+                    <th>Lý do kiểm toán</th>
+                    <th>IP</th>
+                    <th>Prev Hash → Entry Hash</th>
+                  </tr>
+                </thead>
+                <tbody id="audit-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
   </div>
+
+  <!-- ===================================================================== -->
+  <!-- SLIDE-OVER DEEP MEMBER INSPECTOR DRAWER                               -->
+  <!-- ===================================================================== -->
+  <div class="overlay-backdrop" id="member-drawer-backdrop" hidden></div>
+  <aside class="drawer" id="member-drawer" role="dialog" aria-modal="true" aria-labelledby="drawer-title" hidden>
+    <div class="drawer-head">
+      <div>
+        <h3 id="drawer-title">Hồ sơ thành viên</h3>
+        <p class="hint" id="drawer-subtitle"></p>
+        <div class="badge-row" id="drawer-badges"></div>
+      </div>
+      <button type="button" id="drawer-close-btn" class="btn btn-ghost btn-sm" aria-label="Đóng ngăn kéo">✕ Đóng</button>
+    </div>
+    <div class="drawer-body" id="drawer-body"></div>
+  </aside>
+
+  <!-- ===================================================================== -->
+  <!-- HOST LIVE SESSIONS MODAL                                              -->
+  <!-- ===================================================================== -->
+  <div class="modal-backdrop" id="sessions-modal-backdrop" hidden>
+    <div class="modal modal-wide" id="sessions-modal" role="dialog" aria-modal="true" aria-labelledby="sessions-modal-title">
+      <div class="modal-head">
+        <div>
+          <h3 id="sessions-modal-title">Chi tiết phiên Live</h3>
+          <p class="hint" id="sessions-modal-subtitle"></p>
+        </div>
+        <button type="button" id="sessions-modal-close" class="btn btn-ghost btn-sm" aria-label="Đóng cửa sổ">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Phòng &amp; Chủ đề</th>
+                <th>Trạng thái</th>
+                <th>Bắt đầu → Kết thúc</th>
+                <th>Thời lượng phiên</th>
+                <th>Tính trong kỳ</th>
+                <th>Peak nghe</th>
+                <th>Quà (💎)</th>
+                <th>Lý do dừng</th>
+              </tr>
+            </thead>
+            <tbody id="sessions-modal-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ===================================================================== -->
+  <!-- REUSABLE AUDITED ACTION / CONFIRMATION MODAL                          -->
+  <!-- ===================================================================== -->
+  <div class="modal-backdrop" id="action-modal-backdrop" hidden>
+    <div class="modal" id="action-modal" role="dialog" aria-modal="true" aria-labelledby="action-modal-title">
+      <div class="modal-head">
+        <div>
+          <h3 id="action-modal-title">Xác nhận thao tác</h3>
+          <p class="hint" id="action-modal-subtitle"></p>
+        </div>
+        <button type="button" id="action-modal-close" class="btn btn-ghost btn-sm" aria-label="Đóng hộp thoại">✕</button>
+      </div>
+      <form id="action-modal-form" class="modal-body" novalidate>
+        <div id="action-modal-warning" class="modal-warning" hidden></div>
+        <div id="action-modal-fields" class="form-grid"></div>
+        <div id="action-modal-error" class="error-box" hidden></div>
+        <div class="modal-foot">
+          <button type="button" id="action-modal-cancel" class="btn btn-ghost">Hủy bỏ</button>
+          <button type="submit" id="action-modal-submit" class="btn btn-gold">Xác nhận thực thi</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Toast Stack -->
+  <div class="toast-container" id="toast-container" aria-live="polite"></div>
 
   <script type="module" src="./src/portal-app.js"></script>
 </body>

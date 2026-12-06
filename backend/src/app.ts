@@ -49,7 +49,7 @@ import { createMediaRouter } from './routes/media.ts';
 import { createPostsRouter } from './routes/posts.ts';
 import { createReportsRouter } from './routes/reports.ts';
 import { createAdminRouter } from './routes/admin.ts';
-import { createAdminPortalRouter } from './routes/adminPortal.ts';
+import { createAdminIpBanMiddleware, createAdminPortalRouter } from './routes/adminPortal.ts';
 import { createLedgerRouter } from './routes/ledger.ts';
 import { createInsightsRouter } from './routes/insights.ts';
 import { createV6SuperAppRouter } from './routes/v6SuperApp.ts';
@@ -447,6 +447,55 @@ export function createApp(deps: CreateAppDeps): Express {
   }
   app.use(ops);
 
+  // ---- isolated Zero-Trust Admin Portal static host (`/admin-portal/*`) ----
+  // Completely separate from `apps/mobile` and `web-dist`. Protected FIRST by
+  // the persistent permanent IP-ban firewall, strict no-index / no-store / DENY
+  // headers, and zero client links from the consumer mobile/web app.
+  const adminPortalDir = (() => {
+    const envDir = process.env.ADMIN_PORTAL_DIR;
+    if (typeof envDir === 'string' && envDir.trim().length > 0 && existsSync(path.join(envDir.trim(), 'index.html'))) {
+      return path.resolve(envDir.trim());
+    }
+    for (const rel of [
+      path.resolve(process.cwd(), 'admin-portal'),
+      path.resolve(process.cwd(), '..', 'apps', 'admin-portal'),
+      path.resolve(process.cwd(), 'apps', 'admin-portal'),
+    ]) {
+      if (existsSync(path.join(rel, 'index.html'))) return rel;
+    }
+    return null;
+  })();
+  if (adminPortalDir) {
+    const portalFirewall = createAdminIpBanMiddleware(db, true);
+    app.use('/admin-portal', portalFirewall, (_req: Request, res: Response, next: NextFunction) => {
+      res.setHeader('X-Frame-Options', 'DENY');
+      res.setHeader('X-Robots-Tag', 'noindex, nofollow, noarchive');
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+      res.setHeader('Referrer-Policy', 'no-referrer');
+      res.setHeader(
+        'Content-Security-Policy',
+        "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: https:; connect-src 'self' https: http://localhost:* http://127.0.0.1:*; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'",
+      );
+      next();
+    });
+    app.use(
+      '/admin-portal',
+      express.static(adminPortalDir, {
+        index: 'index.html',
+        fallthrough: true,
+        setHeaders: (res) => {
+          res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+        },
+      }),
+    );
+    app.get('/admin-portal', (_req: Request, res: Response) => {
+      res.redirect(302, '/admin-portal/');
+    });
+    app.get(/^\/admin-portal\/.*$/, (_req: Request, res: Response) => {
+      res.sendFile(path.join(adminPortalDir, 'index.html'));
+    });
+    logger.info('admin_portal_served', { dir: adminPortalDir });
+  }
   // ---- optional: serve the Flutter web build from the same origin ---------
   // When `SERVE_WEB=true` (or a build/web folder is present) the API also hosts
   // the web app. One public URL then serves UI + REST + WebSocket, which means
@@ -478,7 +527,7 @@ export function createApp(deps: CreateAppDeps): Express {
     // `/health/*` and `/metrics` are explicitly excluded: those must 404 (or be
     // served by the ops router above) rather than returning an HTML app shell —
     // a Prometheus scraper parsing `index.html` is a silent monitoring outage.
-    app.get(/^\/(?!api\/|uploads\/|socket\.io\/|rt\/|health\/|metrics$|metrics\/).*/, (_req: Request, res: Response) => {
+    app.get(/^\/(?!api\/|uploads\/|socket\.io\/|rt\/|health\/|metrics$|metrics\/|admin-portal(?:$|\/)).*/, (_req: Request, res: Response) => {
       res.setHeader('Cache-Control', 'no-cache');
       res.sendFile(path.join(webDir, 'index.html'));
     });

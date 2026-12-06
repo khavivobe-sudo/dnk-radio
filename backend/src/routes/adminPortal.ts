@@ -2,25 +2,52 @@
  * Dedicated Zero-Trust Admin Portal Router (`/api/v1/admin-portal/*`)
  *
  * Strictly isolated from mobile client JWTs:
+ *  - Guarded FIRST by persistent DB Permanent IP Ban Firewall (`admin_ip_bans`):
+ *    5 failed login attempts within 5 minutes permanently blocks the offending IP
+ *    across BOTH `/admin-portal/*` and `/api/v1/admin-portal/*`.
  *  - Authenticates ONLY against `staff_admins` + 6-digit RFC 6238 TOTP MFA.
  *  - Issues short-lived tokens bound to `aud: 'dnk-admin-portal'`.
  *  - Every state-changing action writes an append-only SHA-256 hash-chained row
  *    into `admin_audit_logs` (protected by DB BEFORE UPDATE/DELETE triggers).
  */
-import { createHash, createHmac } from 'node:crypto';
+import { createHmac } from 'node:crypto';
 import { Router, type NextFunction, type Request, type Response } from 'express';
 import { z } from 'zod';
 import { nowMs } from '../lib/clock.ts';
 import { badRequest, forbidden, notFound, unauthorized } from '../lib/errors.ts';
 import { clientIp } from '../lib/http.ts';
 import { uuid } from '../lib/ids.ts';
-import { verifyPassword } from '../lib/password.ts';
-import { LoginThrottle } from '../lib/loginThrottle.ts';
-import { rateLimited } from '../lib/errors.ts';
 import { logger } from '../lib/logger.ts';
+import { verifyPassword } from '../lib/password.ts';
 import { parse } from '../lib/validate.ts';
+import {
+  ADMIN_LOGIN_MAX_FAILURES,
+  appendHashChainedAdminAudit,
+  clearAdminLoginFailures,
+  forceStopRoomFromPortal,
+  getActiveIpBan,
+  getLiveHoursReport,
+  getLiveMonitor,
+  getPortalGiftsStats,
+  getPortalMemberDetail,
+  getPortalOverview,
+  listPortalFeedback,
+  listPortalIpBans,
+  listPortalMembers,
+  listPortalReports,
+  manualBanPortalIp,
+  normalizeIp,
+  portalBanMember,
+  portalGrantDiamonds,
+  portalUnbanMember,
+  recordAdminLoginFailure,
+  resolvePortalReport,
+  unbanPortalIp,
+  updatePortalFeedbackStatus,
+  upsertPortalPrHost,
+} from '../services/adminPortalService.ts';
 import { generateNodeTotp } from '../services/v6SuperApp.ts';
-import { bodyOf, h, param, type RouteDeps } from './helpers.ts';
+import { bodyOf, h, param, queryOf, type RouteDeps } from './helpers.ts';
 
 interface AdminPortalJwtPayload {
   sub: string;
@@ -55,72 +82,10 @@ function verifyAdminPortalJwt(token: string, secret: string): AdminPortalJwtPayl
   return claims;
 }
 
-async function appendHashChainedAdminAudit(
-  db: RouteDeps['db'],
-  entry: {
-    adminId: string;
-    adminUsername: string;
-    action: string;
-    targetType: string;
-    targetId: string;
-    reason: string;
-    ipAddress: string;
-    metadata?: Record<string, unknown>;
-  },
-): Promise<string> {
-  if (entry.reason.trim().length < 3) {
-    throw badRequest('Bắt buộc ghi rõ lý do kiểm toán (tối thiểu 3 ký tự)');
-  }
-  const prev = await db.one<{ entry_hash: string }>(
-    'SELECT entry_hash FROM admin_audit_logs ORDER BY created_at DESC LIMIT 1',
-  );
-  const prevHash = prev?.entry_hash ?? 'GENESIS_AUDIT_HASH';
-  const id = `aud_${uuid()}`;
-  const createdAt = nowMs();
-  const metadataJson = entry.metadata ?? {};
-
-  const canonical = JSON.stringify({
-    prevHash,
-    id,
-    adminId: entry.adminId,
-    adminUsername: entry.adminUsername,
-    action: entry.action,
-    targetType: entry.targetType,
-    targetId: entry.targetId,
-    reason: entry.reason.trim(),
-    ipAddress: entry.ipAddress,
-    createdAt,
-    metadataJson,
-  });
-
-  const entryHash = createHash('sha256').update(canonical).digest('hex');
-
-  await db.run(
-    `INSERT INTO admin_audit_logs (
-      id, admin_id, admin_username, action, target_type, target_id, reason, ip_address, cf_ray, metadata_json, prev_hash, entry_hash, created_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?)`,
-    [
-      id,
-      entry.adminId,
-      entry.adminUsername,
-      entry.action,
-      entry.targetType,
-      entry.targetId,
-      entry.reason.trim(),
-      entry.ipAddress,
-      JSON.stringify(metadataJson),
-      prevHash,
-      entryHash,
-      createdAt,
-    ],
-  );
-  return entryHash;
-}
-
 const loginSchema = z.object({
-  username: z.string().min(3).max(40),
-  password: z.string().min(8).max(200),
-  totpCode: z.string().length(6),
+  username: z.string().min(1).max(60),
+  password: z.string().min(1).max(200),
+  totpCode: z.string().min(1).max(16),
 });
 
 const reviewCashoutSchema = z.object({
@@ -128,27 +93,136 @@ const reviewCashoutSchema = z.object({
   reason: z.string().min(3).max(500),
 });
 
+const reasonOnlySchema = z.object({
+  reason: z.string().min(3).max(500),
+});
+
+const prHostSchema = z.object({
+  isActive: z.boolean(),
+  tierLabel: z.string().max(80).optional(),
+  hourlyRateVnd: z.number().min(0).max(50_000_000).optional(),
+  targetHoursDaily: z.number().min(0).max(24).optional(),
+  notes: z.string().max(500).optional(),
+  reason: z.string().min(3).max(500),
+});
+
+const banMemberSchema = z.object({
+  reason: z.string().min(3).max(500),
+  permanent: z.boolean().optional(),
+  days: z.number().int().min(1).max(3650).optional(),
+});
+
+const grantDiamondsSchema = z.object({
+  amount: z.number().int().min(-1_000_000).max(1_000_000).refine((v) => v !== 0, 'Số kim cương phải khác 0'),
+  reason: z.string().min(3).max(500),
+});
+
+const resolveReportSchema = z.object({
+  status: z.enum(['resolved', 'dismissed']),
+  action: z.enum(['none', 'warn', 'ban_user', 'stop_room', 'delete_post']).optional(),
+  reason: z.string().min(3).max(500),
+});
+
+const feedbackStatusSchema = z.object({
+  status: z.enum(['open', 'reviewing', 'resolved', 'dismissed']),
+  adminNote: z.string().min(3).max(1000),
+  notifyUser: z.boolean().optional(),
+});
+
+const manualIpBanSchema = z.object({
+  ip: z.string().min(3).max(64),
+  reason: z.string().min(3).max(500),
+});
+
+/** Reusable Express middleware rejecting permanently banned IPs before touching auth or UI. */
+export function createAdminIpBanMiddleware(db: RouteDeps['db'], htmlMode = false) {
+  return async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    try {
+      const ip = normalizeIp(clientIp(req));
+      const ban = await getActiveIpBan(db, ip);
+      if (ban) {
+        logger.warn('admin_portal_banned_ip_rejected', { ip, path: req.originalUrl });
+        if (htmlMode) {
+          res.status(403).setHeader('Content-Type', 'text/html; charset=utf-8').send(
+            `<!doctype html><html lang="vi"><head><meta charset="utf-8"><meta name="robots" content="noindex,nofollow"><title>403 — Truy cập bị từ chối</title></head><body style="background:#08070d;color:#f5ede0;font-family:system-ui,sans-serif;display:grid;place-items:center;min-height:100vh;margin:0"><div style="max-width:460px;padding:28px;border-radius:16px;border:1px solid rgba(255,95,118,.4);background:#12101a;text-align:center"><h1 style="color:#ff7b8e;margin-top:0">403 · IP ĐÃ BỊ CHẶN VĨNH VIỄN</h1><p style="color:#c8c0b4;line-height:1.6">Địa chỉ IP này đã bị tường lửa cổng quản trị DNK Radio khóa vĩnh viễn do nhập sai thông tin xác thực quá giới hạn an toàn.</p></div></body></html>`,
+          );
+          return;
+        }
+        res.status(403).json({
+          error: {
+            code: 'IP_PERMANENTLY_BANNED',
+            message: 'Địa chỉ IP này đã bị chặn vĩnh viễn khỏi cổng quản trị DNK Radio.',
+          },
+        });
+        return;
+      }
+      next();
+    } catch (err) {
+      next(err);
+    }
+  };
+}
+
 export function createAdminPortalRouter(deps: RouteDeps): Router {
   const router = Router();
-  const throttle = new LoginThrottle(5, 10);
+  const ipBanGuard = createAdminIpBanMiddleware(deps.db, false);
+
+  // Enforce permanent IP ban FIRST on every /admin-portal/* API endpoint.
+  router.use('/admin-portal', ipBanGuard);
 
   router.post(
     '/admin-portal/auth/login',
     h(async (req, res) => {
-      const body = parse(loginSchema, bodyOf(req));
-      const ip = clientIp(req);
-      const uname = body.username.trim().toLowerCase();
-      const verdict = throttle.check(ip, uname);
-      if (!verdict.allowed) {
-        logger.warn('admin_portal_login_blocked', { ip, username: uname, reason: verdict.reason });
-        res.setHeader('Retry-After', String(verdict.retryAfterSec));
-        throw rateLimited(verdict.retryAfterSec);
-      }
-      const failed = (): never => {
-        const n = throttle.fail(ip, uname);
-        logger.warn('admin_portal_login_failed', { ip, username: uname, recentFailures: n });
+      const ip = normalizeIp(clientIp(req));
+      const rawBody = bodyOf(req);
+      const parsed = loginSchema.safeParse(rawBody);
+      if (!parsed.success) {
+        const failRes = await recordAdminLoginFailure(
+          deps.db,
+          ip,
+          String((rawBody as Record<string, unknown>)?.username ?? 'invalid_payload'),
+          'Dữ liệu đăng nhập không hợp lệ',
+        );
+        if (failRes.permanentlyBanned) {
+          res.status(403).json({
+            error: {
+              code: 'IP_PERMANENTLY_BANNED',
+              message: `IP của bạn đã bị chặn vĩnh viễn do nhập sai quá ${ADMIN_LOGIN_MAX_FAILURES} lần trong 5 phút.`,
+            },
+          });
+          return;
+        }
         throw unauthorized('Thông tin xác thực quản trị không hợp lệ');
+      }
+
+      const body = parsed.data;
+      const uname = body.username.trim().toLowerCase();
+
+      const rejectLogin = async (reason: string, publicMsg: string): Promise<void> => {
+        const failRes = await recordAdminLoginFailure(deps.db, ip, uname, reason);
+        logger.warn('admin_portal_login_failed', {
+          ip,
+          username: uname,
+          recentFailures: failRes.recentFailures,
+          permanentlyBanned: failRes.permanentlyBanned,
+        });
+        if (failRes.permanentlyBanned) {
+          res.status(403).json({
+            error: {
+              code: 'IP_PERMANENTLY_BANNED',
+              message: `IP của bạn đã bị chặn vĩnh viễn do nhập sai quá ${ADMIN_LOGIN_MAX_FAILURES} lần trong 5 phút.`,
+            },
+          });
+          return;
+        }
+        res.status(401).json({
+          error: {
+            code: 'UNAUTHORIZED',
+            message: `${publicMsg} (Còn ${failRes.remainingBeforeBan}/${ADMIN_LOGIN_MAX_FAILURES} lần thử trong 5 phút trước khi chặn IP vĩnh viễn).`,
+          },
+        });
       };
+
       const staff = await deps.db.one<{
         id: string;
         username: string;
@@ -156,32 +230,35 @@ export function createAdminPortalRouter(deps: RouteDeps): Router {
         password_hash: string;
         totp_secret: string;
         is_active: number;
-      }>('SELECT id, username, display_name, password_hash, totp_secret, is_active FROM staff_admins WHERE username = ?', [
-        body.username.trim().toLowerCase(),
-      ]);
+      }>(
+        'SELECT id, username, display_name, password_hash, totp_secret, is_active FROM staff_admins WHERE username = ?',
+        [uname],
+      );
 
       if (!staff || Number(staff.is_active) !== 1) {
-        failed();
+        await rejectLogin('Tài khoản staff_admin không tồn tại hoặc bị tắt', 'Thông tin xác thực quản trị không hợp lệ');
+        return;
       }
 
-      const pwOk = await verifyPassword(body.password, staff!.password_hash);
+      const pwOk = await verifyPassword(body.password, staff.password_hash);
       if (!pwOk) {
-        failed();
+        await rejectLogin('Sai mật khẩu quản trị', 'Thông tin xác thực quản trị không hợp lệ');
+        return;
       }
 
-      // Verify 6-digit RFC 6238 TOTP MFA (+/- 1 step window)
+      const totpClean = body.totpCode.trim();
       const now = Date.now();
       const validCodes = [
         generateNodeTotp(staff.totp_secret, now - 30_000),
         generateNodeTotp(staff.totp_secret, now),
         generateNodeTotp(staff.totp_secret, now + 30_000),
       ];
-      if (!validCodes.includes(body.totpCode.trim())) {
-        const n = throttle.fail(ip, uname);
-        logger.warn('admin_portal_totp_failed', { ip, username: uname, recentFailures: n });
-        throw unauthorized('Mã xác thực hai lớp (TOTP MFA) không chính xác');
+      if (!/^\d{6}$/.test(totpClean) || !validCodes.includes(totpClean)) {
+        await rejectLogin('Sai mã TOTP 2FA', 'Mã xác thực hai lớp (TOTP MFA) không chính xác');
+        return;
       }
-      throttle.success(uname);
+
+      await clearAdminLoginFailures(deps.db, ip);
 
       const exp = Math.floor(now / 1000) + 3600;
       const accessToken = signAdminPortalJwt(
@@ -202,7 +279,7 @@ export function createAdminPortalRouter(deps: RouteDeps): Router {
         targetType: 'staff_admin',
         targetId: staff.id,
         reason: 'Authenticated via Staff RBAC + TOTP MFA',
-        ipAddress: clientIp(req),
+        ipAddress: ip,
       });
 
       res.json({
@@ -232,35 +309,199 @@ export function createAdminPortalRouter(deps: RouteDeps): Router {
     }
   };
 
+  const staffOf = (req: Request): AdminPortalJwtPayload =>
+    (req as Request & { staffAdmin: AdminPortalJwtPayload }).staffAdmin;
+
+  // ---- 1. Overview & Live Operations Monitor ----
   router.get(
     '/admin-portal/overview',
     requirePortalMfa,
     h(async (_req, res) => {
-      const verifiedPhone = await deps.db.one<{ c: number }>(
-        'SELECT COUNT(*) AS c FROM users WHERE phone_verified_at IS NOT NULL',
-      );
-      const liveRooms = await deps.db.one<{ c: number }>(
-        "SELECT COUNT(*) AS c FROM rooms WHERE status = 'live'",
-      );
-      const pendingCo = await deps.db.one<{ c: number }>(
-        "SELECT COUNT(*) AS c FROM cashout_requests WHERE status = 'pending'",
-      );
-      const pendingRep = await deps.db.one<{ c: number }>(
-        "SELECT COUNT(*) AS c FROM reports WHERE status = 'pending'",
-      );
-      const dSum = await deps.db.one<{ s: number }>('SELECT COALESCE(SUM(amount), 0) AS s FROM ledger_entries');
-      const sSum = await deps.db.one<{ s: number }>('SELECT COALESCE(SUM(amount), 0) AS s FROM star_ledger');
-
-      res.json({
-        verifiedPhoneUsers: Number(verifiedPhone?.c ?? 0),
-        liveRooms: Number(liveRooms?.c ?? 0),
-        pendingCashouts: Number(pendingCo?.c ?? 0),
-        pendingReports: Number(pendingRep?.c ?? 0),
-        ledgerBalanced: Number(dSum?.s ?? 0) === 0 && Number(sSum?.s ?? 0) === 0,
-      });
+      res.json(await getPortalOverview(deps.db));
     }),
   );
 
+  router.get(
+    '/admin-portal/live-monitor',
+    requirePortalMfa,
+    h(async (_req, res) => {
+      res.json(await getLiveMonitor(deps.db));
+    }),
+  );
+
+  router.post(
+    '/admin-portal/rooms/:id/force-stop',
+    requirePortalMfa,
+    h(async (req, res) => {
+      const body = parse(reasonOnlySchema, bodyOf(req));
+      res.json(await forceStopRoomFromPortal(deps.db, staffOf(req), param(req, 'id'), body.reason, clientIp(req)));
+    }),
+  );
+
+  // ---- 2. Live Hours Attendance & Launch PR Host Payroll ----
+  router.get(
+    '/admin-portal/live-hours',
+    requirePortalMfa,
+    h(async (req, res) => {
+      const q = queryOf(req);
+      res.json(
+        await getLiveHoursReport(deps.db, {
+          from: typeof q.from === 'string' ? q.from : undefined,
+          to: typeof q.to === 'string' ? q.to : undefined,
+          q: typeof q.q === 'string' ? q.q : undefined,
+          prOnly: q.prOnly === 'true' || q.prOnly === '1',
+        }),
+      );
+    }),
+  );
+
+  router.put(
+    '/admin-portal/pr-hosts/:userId',
+    requirePortalMfa,
+    h(async (req, res) => {
+      const body = parse(prHostSchema, bodyOf(req));
+      res.json(await upsertPortalPrHost(deps.db, staffOf(req), param(req, 'userId'), body, clientIp(req)));
+    }),
+  );
+
+  // ---- 3. Full Member Directory & Deep Inspector ----
+  router.get(
+    '/admin-portal/members',
+    requirePortalMfa,
+    h(async (req, res) => {
+      const q = queryOf(req);
+      res.json(
+        await listPortalMembers(deps.db, {
+          q: typeof q.q === 'string' ? q.q : undefined,
+          filter: typeof q.filter === 'string' ? q.filter : undefined,
+          sort: typeof q.sort === 'string' ? q.sort : undefined,
+          limit: q.limit != null ? Number(q.limit) : undefined,
+          offset: q.offset != null ? Number(q.offset) : undefined,
+        }),
+      );
+    }),
+  );
+
+  router.get(
+    '/admin-portal/members/:id',
+    requirePortalMfa,
+    h(async (req, res) => {
+      res.json(await getPortalMemberDetail(deps.db, param(req, 'id')));
+    }),
+  );
+
+  router.post(
+    '/admin-portal/members/:id/ban',
+    requirePortalMfa,
+    h(async (req, res) => {
+      const body = parse(banMemberSchema, bodyOf(req));
+      res.json(await portalBanMember(deps.db, staffOf(req), param(req, 'id'), body, clientIp(req)));
+    }),
+  );
+
+  router.post(
+    '/admin-portal/members/:id/unban',
+    requirePortalMfa,
+    h(async (req, res) => {
+      const body = parse(reasonOnlySchema, bodyOf(req));
+      res.json(await portalUnbanMember(deps.db, staffOf(req), param(req, 'id'), body.reason, clientIp(req)));
+    }),
+  );
+
+  router.post(
+    '/admin-portal/members/:id/diamonds',
+    requirePortalMfa,
+    h(async (req, res) => {
+      const body = parse(grantDiamondsSchema, bodyOf(req));
+      res.json(await portalGrantDiamonds(deps.db, staffOf(req), param(req, 'id'), body, clientIp(req)));
+    }),
+  );
+
+  // ---- 4. Reports & User Feedback Inbox ----
+  router.get(
+    '/admin-portal/reports',
+    requirePortalMfa,
+    h(async (req, res) => {
+      const q = queryOf(req);
+      res.json(
+        await listPortalReports(deps.db, {
+          status: typeof q.status === 'string' ? q.status : undefined,
+          targetType: typeof q.targetType === 'string' ? q.targetType : undefined,
+          limit: q.limit != null ? Number(q.limit) : undefined,
+        }),
+      );
+    }),
+  );
+
+  router.post(
+    '/admin-portal/reports/:id/resolve',
+    requirePortalMfa,
+    h(async (req, res) => {
+      const body = parse(resolveReportSchema, bodyOf(req));
+      res.json(await resolvePortalReport(deps.db, staffOf(req), param(req, 'id'), body, clientIp(req)));
+    }),
+  );
+
+  router.get(
+    '/admin-portal/feedback',
+    requirePortalMfa,
+    h(async (req, res) => {
+      const q = queryOf(req);
+      res.json(
+        await listPortalFeedback(deps.db, {
+          status: typeof q.status === 'string' ? q.status : undefined,
+          limit: q.limit != null ? Number(q.limit) : undefined,
+        }),
+      );
+    }),
+  );
+
+  router.post(
+    '/admin-portal/feedback/:id/status',
+    requirePortalMfa,
+    h(async (req, res) => {
+      const body = parse(feedbackStatusSchema, bodyOf(req));
+      res.json(await updatePortalFeedbackStatus(deps.db, staffOf(req), param(req, 'id'), body, clientIp(req)));
+    }),
+  );
+
+  // ---- 5. Permanent IP Firewall Console ----
+  router.get(
+    '/admin-portal/ip-bans',
+    requirePortalMfa,
+    h(async (_req, res) => {
+      res.json(await listPortalIpBans(deps.db));
+    }),
+  );
+
+  router.post(
+    '/admin-portal/ip-bans',
+    requirePortalMfa,
+    h(async (req, res) => {
+      const body = parse(manualIpBanSchema, bodyOf(req));
+      res.json(await manualBanPortalIp(deps.db, staffOf(req), body.ip, body.reason, clientIp(req)));
+    }),
+  );
+
+  router.post(
+    '/admin-portal/ip-bans/:ip/unban',
+    requirePortalMfa,
+    h(async (req, res) => {
+      const body = parse(reasonOnlySchema, bodyOf(req));
+      res.json(await unbanPortalIp(deps.db, staffOf(req), decodeURIComponent(param(req, 'ip')), body.reason, clientIp(req)));
+    }),
+  );
+
+  // ---- 6. Real App Gift Telemetry ----
+  router.get(
+    '/admin-portal/gifts-stats',
+    requirePortalMfa,
+    h(async (_req, res) => {
+      res.json(await getPortalGiftsStats(deps.db));
+    }),
+  );
+
+  // ---- 7. Cashout Approvals (Preserved) ----
   router.get(
     '/admin-portal/cashouts',
     requirePortalMfa,
@@ -308,43 +549,45 @@ export function createAdminPortalRouter(deps: RouteDeps): Router {
     requirePortalMfa,
     h(async (req, res) => {
       const body = parse(reviewCashoutSchema, bodyOf(req));
-      const admin = (req as Request & { staffAdmin: AdminPortalJwtPayload }).staffAdmin;
+      const admin = staffOf(req);
       const coId = param(req, 'id');
       const now = nowMs();
 
-      await deps.db.tx(async (tx) => {
-        const co = await tx.one<{ id: string; user_id: string; stars_debited: number; status: string }>(
-          'SELECT id, user_id, stars_debited, status FROM cashout_requests WHERE id = ?',
-          [coId],
-        );
-        if (!co) throw notFound('Không tìm thấy lệnh rút Sao');
-        if (co.status !== 'pending') throw badRequest('Lệnh rút này đã được xử lý');
-
-        await tx.run(
-          `UPDATE cashout_requests
-              SET status = ?, reviewed_by_admin_id = ?, review_reason = ?, reviewed_at = ?
-            WHERE id = ?`,
-          [body.decision, admin.sub, body.reason.trim(), now, coId],
-        );
-
-        // Refund Stars atomically if rejected
-        if (body.decision === 'rejected') {
-          const uRow = await tx.one<{ stars: number }>('SELECT stars FROM users WHERE id = ?', [co.user_id]);
-          const nextStars = Number(uRow?.stars ?? 0) + Number(co.stars_debited);
-          const txnId = uuid();
-          await tx.run('UPDATE users SET stars = ?, updated_at = ? WHERE id = ?', [nextStars, now, co.user_id]);
-          await tx.run(
-            `INSERT INTO star_ledger (id, txn_id, account, user_id, amount, balance_after, ref_type, ref_id, idempotency_key, created_at)
-             VALUES (?, ?, 'dj_star', ?, ?, ?, 'cashout_refund', ?, NULL, ?)`,
-            [uuid(), txnId, co.user_id, Number(co.stars_debited), nextStars, coId, now],
+      await deps.db.tx(
+        async (tx) => {
+          const co = await tx.one<{ id: string; user_id: string; stars_debited: number; status: string }>(
+            'SELECT id, user_id, stars_debited, status FROM cashout_requests WHERE id = ?',
+            [coId],
           );
+          if (!co) throw notFound('Không tìm thấy lệnh rút Sao');
+          if (co.status !== 'pending') throw badRequest('Lệnh rút này đã được xử lý');
+
           await tx.run(
-            `INSERT INTO star_ledger (id, txn_id, account, user_id, amount, balance_after, ref_type, ref_id, idempotency_key, created_at)
-             VALUES (?, ?, 'system_cashout_burn', NULL, ?, NULL, 'cashout_refund', ?, NULL, ?)`,
-            [uuid(), txnId, -Number(co.stars_debited), coId, now],
+            `UPDATE cashout_requests
+                SET status = ?, reviewed_by_admin_id = ?, review_reason = ?, reviewed_at = ?
+              WHERE id = ?`,
+            [body.decision, admin.sub, body.reason.trim(), now, coId],
           );
-        }
-      }, { immediate: true });
+
+          if (body.decision === 'rejected') {
+            const uRow = await tx.one<{ stars: number }>('SELECT stars FROM users WHERE id = ?', [co.user_id]);
+            const nextStars = Number(uRow?.stars ?? 0) + Number(co.stars_debited);
+            const txnId = uuid();
+            await tx.run('UPDATE users SET stars = ?, updated_at = ? WHERE id = ?', [nextStars, now, co.user_id]);
+            await tx.run(
+              `INSERT INTO star_ledger (id, txn_id, account, user_id, amount, balance_after, ref_type, ref_id, idempotency_key, created_at)
+               VALUES (?, ?, 'dj_star', ?, ?, ?, 'cashout_refund', ?, NULL, ?)`,
+              [uuid(), txnId, co.user_id, Number(co.stars_debited), nextStars, coId, now],
+            );
+            await tx.run(
+              `INSERT INTO star_ledger (id, txn_id, account, user_id, amount, balance_after, ref_type, ref_id, idempotency_key, created_at)
+               VALUES (?, ?, 'system_cashout_burn', NULL, ?, NULL, 'cashout_refund', ?, NULL, ?)`,
+              [uuid(), txnId, -Number(co.stars_debited), coId, now],
+            );
+          }
+        },
+        { immediate: true },
+      );
 
       const entryHash = await appendHashChainedAdminAudit(deps.db, {
         adminId: admin.sub,
@@ -353,13 +596,14 @@ export function createAdminPortalRouter(deps: RouteDeps): Router {
         targetType: 'cashout_request',
         targetId: coId,
         reason: body.reason,
-        ipAddress: clientIp(req),
+        ipAddress: normalizeIp(clientIp(req)),
       });
 
       res.json({ ok: true, decision: body.decision, auditHash: entryHash });
     }),
   );
 
+  // ---- 8. Immutable Audit Ledger & Decree 147 Compliance (Preserved) ----
   router.get(
     '/admin-portal/audit-logs',
     requirePortalMfa,
@@ -377,7 +621,7 @@ export function createAdminPortalRouter(deps: RouteDeps): Router {
         prev_hash: string;
         entry_hash: string;
         created_at: number;
-      }>('SELECT * FROM admin_audit_logs ORDER BY created_at ASC LIMIT 200');
+      }>('SELECT * FROM admin_audit_logs ORDER BY created_at ASC, id ASC LIMIT 300');
 
       res.json({
         items: rows.map((r, idx) => ({

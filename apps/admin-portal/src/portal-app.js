@@ -1,5 +1,6 @@
 /**
- * Pure Logic + Browser Controller for DNK Radio Standalone Zero-Trust Admin Portal
+ * Pure Logic + Zero-XSS Executive Browser Controller
+ * DNK Radio Standalone Zero-Trust Admin Portal
  */
 
 export const SIGNATURE_3D_GIFTS = Object.freeze([
@@ -68,7 +69,6 @@ export async function verifyAuditHashChain(entries) {
   if (!Array.isArray(entries) || entries.length === 0) {
     return { valid: true, checked: 0, brokenAtId: null };
   }
-  // Entries sorted oldest -> newest
   const ordered = [...entries].sort((a, b) => Number(a.seqNo ?? a.createdAt) - Number(b.seqNo ?? b.createdAt));
   for (let i = 0; i < ordered.length; i++) {
     const cur = ordered[i];
@@ -99,44 +99,363 @@ export async function verifyAuditHashChain(entries) {
   return { valid: true, checked: ordered.length, brokenAtId: null };
 }
 
-// Browser bootstrap (skipped automatically when imported inside Node unit tests)
-if (typeof document !== 'undefined') {
-  let apiBase = 'http://localhost:8080';
-  let adminToken = '';
-  let cachedAuditEntries = [];
+/**
+ * Formats duration in seconds as `HH:MM:SS` for real-time live timers.
+ */
+export function formatDurationHms(seconds) {
+  const safe = Math.max(0, Math.floor(Number(seconds) || 0));
+  const h = Math.floor(safe / 3600);
+  const m = Math.floor((safe % 3600) / 60);
+  const s = safe % 60;
+  return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+}
 
-  const fmtVnd = (n) => `${Number(n).toLocaleString('vi-VN')} đ`;
+/**
+ * Formats duration in seconds as concise Vietnamese `Xh Yp` (or `Yp` / `<1p` / `0p`).
+ */
+export function formatDurationHoursMin(seconds) {
+  const safe = Math.max(0, Math.floor(Number(seconds) || 0));
+  if (safe === 0) return '0p';
+  const h = Math.floor(safe / 3600);
+  const m = Math.floor((safe % 3600) / 60);
+  if (h > 0) {
+    return `${h}h ${String(m).padStart(2, '0')}p`;
+  }
+  if (m === 0) return '<1p';
+  return `${m}p`;
+}
 
-  function renderStaticTables() {
-    const econBody = document.getElementById('economics-tbody');
-    if (econBody) {
-      econBody.innerHTML = IAP_UNIT_ECONOMICS_TABLE.map((r) => {
-        const e = computeRowEconomics(r.vnd, r.diamonds);
-        return `<tr>
-          <td><strong>${r.pkg}</strong></td>
-          <td>${fmtVnd(r.vnd)}</td>
-          <td>${r.diamonds.toLocaleString('vi-VN')} 💎</td>
-          <td>${fmtVnd(e.djPayout)}</td>
-          <td>${fmtVnd(e.net30)} (${e.pct30}%)</td>
-          <td><strong>${fmtVnd(e.net15)} (${e.pct15}%)</strong></td>
-        </tr>`;
-      }).join('');
+/**
+ * Validates image/screenshot URLs strictly: allows only `https://` or relative `/uploads/...`.
+ */
+export function sanitizeSafeUrl(raw) {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed || /[\u0000-\u001f\u007f]/.test(trimmed)) return null;
+  if (trimmed.startsWith('/uploads/') && !trimmed.startsWith('//')) {
+    return trimmed;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'https:') {
+      return parsed.href;
     }
+  } catch {
+    return null;
+  }
+  return null;
+}
 
-    const giftsBody = document.getElementById('gifts-tbody');
-    if (giftsBody) {
-      giftsBody.innerHTML = SIGNATURE_3D_GIFTS.map(
-        (g) => `<tr>
-          <td><code>${g.code}</code></td>
-          <td><strong>${g.name}</strong></td>
-          <td>${g.diamonds.toLocaleString('vi-VN')}</td>
-          <td>${g.renderer}</td>
-          <td>${g.vapx}</td>
-          <td>${g.budget}</td>
-        </tr>`,
-      ).join('');
+/**
+ * Neutralizes CSV formula-injection payloads (OWASP CWE-1236) and applies RFC 4180 quoting.
+ */
+function csvEscapeCell(value) {
+  if (value === null || value === undefined) return '';
+  if (typeof value === 'number') {
+    return Number.isFinite(value) ? String(value) : '';
+  }
+  let text = String(value);
+  if (/^[\t\r\n ]*[=+\-@]|^[\t\r]/.test(text)) {
+    text = `'${text}`;
+  }
+  if (/[",\r\n]/.test(text)) {
+    return `"${text.replace(/"/g, '""')}"`;
+  }
+  return text;
+}
+
+/**
+ * Generates an Excel-friendly UTF-8 BOM CSV for the Live Hours & Launch PR Payroll report.
+ */
+export function buildLiveHoursCsv(report) {
+  const fromDate = report?.fromDate ?? '';
+  const toDate = report?.toDate ?? '';
+  const hosts = Array.isArray(report?.hosts) ? report.hosts : [];
+  const periodLabel = fromDate && toDate ? `${fromDate} -> ${toDate}` : '';
+
+  const headers = [
+    'Kỳ báo cáo',
+    'Username',
+    'Tên hiển thị',
+    'Số điện thoại',
+    'Phân loại',
+    'Nhãn PR',
+    'Trạng thái Live',
+    'Số phiên',
+    'Live hôm nay (giờ)',
+    'Live hôm nay (Xh Yp)',
+    'Tổng giờ trong kỳ (giờ)',
+    'Tổng giờ trong kỳ (Xh Yp)',
+    'Mục tiêu/ngày (giờ)',
+    'KPI hôm nay',
+    'Peak người nghe',
+    'Quà nhận (KC)',
+    'Lương/giờ (VNĐ)',
+    'Tạm tính thù lao (VNĐ)',
+    'Ghi chú PR',
+  ];
+
+  const rows = [headers.map(csvEscapeCell).join(',')];
+  for (const h of hosts) {
+    const todayHours = Number(((Number(h.todayLiveSeconds) || 0) / 3600).toFixed(2));
+    const rangeHours = Number(((Number(h.rangeLiveSeconds) || 0) / 3600).toFixed(2));
+    const kpiLabel = h.isPrHost && Number(h.targetHoursDaily) > 0
+      ? (h.targetMetToday ? 'Đạt KPI' : 'Chưa đạt')
+      : '—';
+
+    const line = [
+      periodLabel,
+      h.username ?? '',
+      h.displayName ?? '',
+      h.phoneE164 ?? '',
+      h.isPrHost ? 'CTV PR' : 'Host thường',
+      h.tierLabel ?? '',
+      h.isLiveNow ? 'Đang Live' : 'Offline',
+      Number(h.sessionsCount) || 0,
+      todayHours,
+      formatDurationHoursMin(h.todayLiveSeconds),
+      rangeHours,
+      formatDurationHoursMin(h.rangeLiveSeconds),
+      Number(h.targetHoursDaily) || 0,
+      kpiLabel,
+      Number(h.peakListeners) || 0,
+      Number(h.totalGiftDiamonds) || 0,
+      Number(h.hourlyRateVnd) || 0,
+      Number(h.estimatedPayVnd) || 0,
+      h.prNotes ?? '',
+    ];
+    rows.push(line.map(csvEscapeCell).join(','));
+  }
+
+  return `\uFEFF${rows.join('\r\n')}`;
+}
+
+// ===========================================================================
+// BROWSER CONTROLLER (strictly DOM APIs — zero HTML string sinks)
+// ===========================================================================
+
+if (typeof document !== 'undefined') {
+  const VN_TZ_OFFSET_MS = 7 * 60 * 60 * 1000;
+  const DAY_MS = 24 * 60 * 60 * 1000;
+
+  const defaultApiBase =
+    typeof window !== 'undefined' &&
+    window.location &&
+    (window.location.protocol === 'http:' || window.location.protocol === 'https:')
+      ? window.location.origin
+      : 'http://localhost:8080';
+
+  // Strictly in-memory session & state (never persisted to browser storage)
+  let apiBase = defaultApiBase;
+  let adminToken = '';
+  let currentAdmin = null;
+  let serverClockOffsetMs = 0;
+
+  let activeTab = 'overview';
+  let activeInboxSubtab = 'reports';
+  let activeModalConfig = null;
+  let activeDrawerUserId = null;
+
+  let cachedOverview = null;
+  let cachedLiveHours = null;
+  let cachedCashouts = [];
+  let cachedAuditEntries = [];
+  let membersState = { offset: 0, limit: 50, total: 0 };
+
+  let tickTimerId = null;
+  let autoRefreshTimerId = null;
+  let isRefreshing = false;
+
+  // ---- Pure DOM Builders ----
+
+  function el(tag, opts = {}, ...children) {
+    const node = document.createElement(tag);
+    if (opts) {
+      if (opts.className) node.className = opts.className;
+      if (opts.id) node.id = opts.id;
+      if (opts.text != null) node.textContent = String(opts.text);
+      if (opts.title != null) node.title = String(opts.title);
+      if (opts.type != null) node.type = opts.type;
+      if (opts.name != null) node.name = opts.name;
+      if (opts.value != null) node.value = String(opts.value);
+      if (opts.placeholder != null) node.placeholder = opts.placeholder;
+      if (opts.checked != null) node.checked = Boolean(opts.checked);
+      if (opts.disabled != null) node.disabled = Boolean(opts.disabled);
+      if (opts.required != null) node.required = Boolean(opts.required);
+      if (opts.hidden != null) node.hidden = Boolean(opts.hidden);
+      if (opts.colSpan != null) node.colSpan = opts.colSpan;
+      if (opts.rows != null) node.rows = opts.rows;
+      if (opts.min != null) node.min = String(opts.min);
+      if (opts.max != null) node.max = String(opts.max);
+      if (opts.step != null) node.step = String(opts.step);
+      if (opts.ariaLabel != null) node.setAttribute('aria-label', opts.ariaLabel);
+      if (opts.dataset) {
+        for (const [k, v] of Object.entries(opts.dataset)) {
+          if (v !== undefined && v !== null) node.dataset[k] = String(v);
+        }
+      }
+      if (opts.onClick) node.addEventListener('click', opts.onClick);
+      if (opts.onChange) node.addEventListener('change', opts.onChange);
+      if (opts.onSubmit) node.addEventListener('submit', opts.onSubmit);
+    }
+    for (const child of children.flat()) {
+      if (child === null || child === undefined || child === false) continue;
+      if (typeof child === 'string' || typeof child === 'number') {
+        node.appendChild(document.createTextNode(String(child)));
+      } else {
+        node.appendChild(child);
+      }
+    }
+    return node;
+  }
+
+  function makeBadge(text, variant = 'muted') {
+    return el('span', { className: `badge badge-${variant}`, text });
+  }
+
+  function makeEmptyRow(colSpan, message) {
+    return el('tr', {}, el('td', { colSpan, className: 'empty-cell', text: message }));
+  }
+
+  function makeSafeLink(rawUrl, label = 'Xem ảnh đính kèm') {
+    const safe = sanitizeSafeUrl(rawUrl);
+    if (!safe) return null;
+    let resolvedHref = safe;
+    if (safe.startsWith('/uploads/')) {
+      const cleanBase = apiBase.replace(/\/+$/, '');
+      if (/^https:\/\//i.test(cleanBase) || /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(cleanBase)) {
+        resolvedHref = `${cleanBase}${safe}`;
+      }
+    }
+    const anchor = document.createElement('a');
+    anchor.className = 'safe-link';
+    anchor.href = resolvedHref;
+    anchor.target = '_blank';
+    anchor.rel = 'noopener noreferrer';
+    anchor.textContent = label;
+    return anchor;
+  }
+
+  // ---- Formatters (Vietnam UTC+7) ----
+
+  const fmtNum = (n) => Number(n || 0).toLocaleString('vi-VN');
+  const fmtVnd = (n) => `${fmtNum(n)} đ`;
+
+  function vnParts(ms) {
+    const d = new Date(Number(ms) + VN_TZ_OFFSET_MS);
+    return {
+      y: d.getUTCFullYear(),
+      mo: String(d.getUTCMonth() + 1).padStart(2, '0'),
+      da: String(d.getUTCDate()).padStart(2, '0'),
+      hh: String(d.getUTCHours()).padStart(2, '0'),
+      mm: String(d.getUTCMinutes()).padStart(2, '0'),
+      ss: String(d.getUTCSeconds()).padStart(2, '0'),
+    };
+  }
+
+  function formatVnYmd(ms) {
+    const p = vnParts(ms);
+    return `${p.y}-${p.mo}-${p.da}`;
+  }
+
+  function formatVnDateTime(ms, withSeconds = false) {
+    if (!ms || !Number.isFinite(Number(ms))) return '—';
+    const p = vnParts(ms);
+    return withSeconds
+      ? `${p.da}/${p.mo}/${p.y} ${p.hh}:${p.mm}:${p.ss}`
+      : `${p.da}/${p.mo}/${p.y} ${p.hh}:${p.mm}`;
+  }
+
+  function formatVnTime(ms) {
+    if (!ms || !Number.isFinite(Number(ms))) return '—';
+    const p = vnParts(ms);
+    return `${p.hh}:${p.mm}`;
+  }
+
+  function formatVnClock(ms) {
+    const p = vnParts(ms);
+    return `VN · ${p.hh}:${p.mm}:${p.ss} · ${p.da}/${p.mo}/${p.y}`;
+  }
+
+  function nowServerMs() {
+    return Date.now() + serverClockOffsetMs;
+  }
+
+  function syncServerClock(serverTimeMs) {
+    if (typeof serverTimeMs === 'number' && Number.isFinite(serverTimeMs)) {
+      serverClockOffsetMs = serverTimeMs - Date.now();
     }
   }
+
+  // ---- Toasts ----
+
+  function showToast(title, body = '', variant = 'ok') {
+    const container = document.getElementById('toast-container');
+    if (!container) return;
+    const toast = el(
+      'div',
+      { className: `toast toast-${variant}` },
+      el('div', { className: 'toast-title', text: title }),
+      body ? el('div', { className: 'toast-body', text: body }) : null,
+    );
+    container.appendChild(toast);
+    window.setTimeout(() => {
+      toast.remove();
+    }, 5000);
+  }
+
+  // ---- Permanent IP Ban Lockout Handling ----
+
+  function triggerPermanentLockout(message) {
+    clearSessionState();
+    const lockoutBanner = document.getElementById('lockout-banner');
+    const lockoutDetail = document.getElementById('lockout-detail');
+    const submitBtn = document.getElementById('login-submit-btn');
+    const errBox = document.getElementById('login-error');
+    if (errBox) errBox.hidden = true;
+    if (lockoutDetail) {
+      lockoutDetail.textContent =
+        message ||
+        'Địa chỉ IP của bạn đã bị chặn vĩnh viễn khỏi cổng quản trị DNK Radio do vượt ngưỡng nhập sai.';
+    }
+    if (lockoutBanner) lockoutBanner.hidden = false;
+    if (submitBtn) submitBtn.disabled = true;
+  }
+
+  function clearSessionState() {
+    adminToken = '';
+    currentAdmin = null;
+    cachedOverview = null;
+    cachedLiveHours = null;
+    cachedCashouts = [];
+    cachedAuditEntries = [];
+    activeDrawerUserId = null;
+
+    if (tickTimerId) {
+      window.clearInterval(tickTimerId);
+      tickTimerId = null;
+    }
+    if (autoRefreshTimerId) {
+      window.clearInterval(autoRefreshTimerId);
+      autoRefreshTimerId = null;
+    }
+
+    closeMemberDrawer();
+    closeSessionsModal();
+    closeActionModal();
+
+    const pwEl = document.getElementById('admin-password');
+    const totpEl = document.getElementById('admin-totp');
+    if (pwEl) pwEl.value = '';
+    if (totpEl) totpEl.value = '';
+
+    const loginPanel = document.getElementById('login-panel');
+    const consoleMain = document.getElementById('console-main');
+    if (consoleMain) consoleMain.hidden = true;
+    if (loginPanel) loginPanel.hidden = false;
+  }
+
+  // ---- Authenticated API Client ----
 
   async function apiFetch(path, opts = {}) {
     const res = await fetch(`${apiBase}${path}`, {
@@ -149,143 +468,2728 @@ if (typeof document !== 'undefined') {
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
-      throw new Error(data?.error?.message || data?.error?.code || `HTTP ${res.status}`);
+      const code = data?.error?.code || '';
+      const msg = data?.error?.message || code || `HTTP ${res.status}`;
+      if (res.status === 403 && code === 'IP_PERMANENTLY_BANNED') {
+        triggerPermanentLockout(msg);
+      } else if (res.status === 401) {
+        clearSessionState();
+        const errBox = document.getElementById('login-error');
+        if (errBox) {
+          errBox.textContent = 'Phiên quản trị đã hết hạn — vui lòng đăng nhập lại bằng TOTP 2FA.';
+          errBox.hidden = false;
+        }
+      }
+      const err = new Error(msg);
+      err.code = code;
+      err.status = res.status;
+      throw err;
     }
     return data;
   }
 
-  async function refreshDashboard() {
-    const overview = await apiFetch('/api/v1/admin-portal/overview');
-    const kpiGrid = document.getElementById('kpi-grid');
-    if (kpiGrid) {
-      kpiGrid.innerHTML = [
-        ['Người dùng đã xác thực SĐT (+84)', overview.verifiedPhoneUsers ?? 0],
-        ['Phòng Live đang phát', overview.liveRooms ?? 0],
-        ['Lệnh rút Sao chờ duyệt', overview.pendingCashouts ?? 0],
-        ['Báo cáo vi phạm chờ xử lý', overview.pendingReports ?? 0],
-        ['Sổ cái Kim cương & Sao cân bằng', overview.ledgerBalanced ? 'HỢP LỆ (SUM=0)' : 'CẢNH BÁO'],
-      ]
-        .map(
-          ([label, val]) =>
-            `<div class="kpi-box"><div>${label}</div><div class="val">${val}</div></div>`,
-        )
-        .join('');
+  // ---- Reusable Action Modal ----
+
+  function closeActionModal() {
+    activeModalConfig = null;
+    const backdrop = document.getElementById('action-modal-backdrop');
+    const errBox = document.getElementById('action-modal-error');
+    if (backdrop) backdrop.hidden = true;
+    if (errBox) errBox.hidden = true;
+  }
+
+  function openActionModal(config) {
+    activeModalConfig = config;
+    const backdrop = document.getElementById('action-modal-backdrop');
+    const titleEl = document.getElementById('action-modal-title');
+    const subEl = document.getElementById('action-modal-subtitle');
+    const warnEl = document.getElementById('action-modal-warning');
+    const fieldsEl = document.getElementById('action-modal-fields');
+    const errBox = document.getElementById('action-modal-error');
+    const submitBtn = document.getElementById('action-modal-submit');
+
+    if (titleEl) titleEl.textContent = config.title || 'Xác nhận thao tác';
+    if (subEl) subEl.textContent = config.subtitle || '';
+    if (warnEl) {
+      warnEl.textContent = config.warning || '';
+      warnEl.hidden = !config.warning;
+    }
+    if (errBox) errBox.hidden = true;
+    if (submitBtn) {
+      submitBtn.textContent = config.submitLabel || 'Xác nhận';
+      submitBtn.className = `btn btn-${config.submitVariant || 'gold'}`;
+      submitBtn.disabled = false;
     }
 
-    // Cashouts
-    const cashouts = await apiFetch('/api/v1/admin-portal/cashouts');
-    const coBody = document.getElementById('cashouts-tbody');
-    if (coBody) {
-      coBody.innerHTML = (cashouts.items || [])
-        .map(
-          (c) => `<tr>
-            <td><code>${c.id.slice(0, 10)}</code></td>
-            <td>${c.username || c.userId}</td>
-            <td>${c.kycVerified ? '✅ Đã KYC 18+' : '❌ Chưa KYC'}</td>
-            <td>${Number(c.starsDebited).toLocaleString('vi-VN')} ⭐</td>
-            <td><strong>${fmtVnd(c.payoutVnd)}</strong></td>
-            <td>${c.bankCode} · ${c.bankAccountMasked}</td>
-            <td>${c.status}</td>
-            <td>${
-              c.status === 'pending'
-                ? `<button class="btn-primary" data-approve-co="${c.id}">Duyệt chi</button>
-                   <button class="btn-danger" data-reject-co="${c.id}">Từ chối</button>`
-                : (c.reviewReason || '—')
-            }</td>
-          </tr>`,
-        )
-        .join('');
+    const controls = new Map();
+    const wrappers = [];
+
+    const readCurrentValues = () => {
+      const vals = {};
+      for (const f of config.fields || []) {
+        const ctrl = controls.get(f.name);
+        if (!ctrl) continue;
+        if (f.type === 'checkbox') vals[f.name] = Boolean(ctrl.checked);
+        else if (f.type === 'number') vals[f.name] = ctrl.value === '' ? 0 : Number(ctrl.value);
+        else vals[f.name] = ctrl.value;
+      }
+      return vals;
+    };
+
+    const syncVisibility = () => {
+      const vals = readCurrentValues();
+      for (const item of wrappers) {
+        if (typeof item.field.showWhen === 'function') {
+          item.wrapper.hidden = !item.field.showWhen(vals);
+        }
+      }
+    };
+
+    const fieldNodes = [];
+    for (const f of config.fields || []) {
+      let ctrl;
+      if (f.type === 'checkbox') {
+        ctrl = el('input', {
+          type: 'checkbox',
+          name: f.name,
+          checked: Boolean(f.value),
+          disabled: Boolean(f.disabled),
+          onChange: syncVisibility,
+        });
+        const labelNode = el(
+          'label',
+          { className: 'checkbox-inline' },
+          ctrl,
+          el('span', { text: f.label }),
+        );
+        const wrapper = el(
+          'div',
+          { className: 'field' },
+          labelNode,
+          f.helpText ? el('span', { className: 'hint', text: f.helpText }) : null,
+        );
+        controls.set(f.name, ctrl);
+        wrappers.push({ field: f, wrapper });
+        fieldNodes.push(wrapper);
+        continue;
+      }
+
+      if (f.type === 'select') {
+        ctrl = el(
+          'select',
+          { name: f.name, onChange: syncVisibility },
+          ...(f.options || []).map((opt) => {
+            const o = el('option', { value: opt.value, text: opt.label });
+            if (String(opt.value) === String(f.value ?? '')) o.selected = true;
+            return o;
+          }),
+        );
+      } else if (f.type === 'textarea') {
+        ctrl = el('textarea', {
+          name: f.name,
+          rows: f.rows || 3,
+          value: f.value ?? '',
+          placeholder: f.placeholder || '',
+          required: Boolean(f.required),
+        });
+      } else {
+        ctrl = el('input', {
+          type: f.type || 'text',
+          name: f.name,
+          value: f.value ?? '',
+          placeholder: f.placeholder || '',
+          required: Boolean(f.required),
+          min: f.min,
+          max: f.max,
+          step: f.step,
+        });
+      }
+
+      const wrapper = el(
+        'label',
+        { className: 'field' },
+        el('span', { className: 'field-label', text: f.label }),
+        ctrl,
+        f.helpText ? el('span', { className: 'hint', text: f.helpText }) : null,
+      );
+      controls.set(f.name, ctrl);
+      wrappers.push({ field: f, wrapper });
+      fieldNodes.push(wrapper);
     }
 
-    // Audit Logs
-    const audits = await apiFetch('/api/v1/admin-portal/audit-logs');
-    cachedAuditEntries = audits.items || [];
-    const auditBody = document.getElementById('audit-tbody');
-    if (auditBody) {
-      auditBody.innerHTML = cachedAuditEntries
-        .map(
-          (a) => `<tr>
-            <td>${new Date(a.createdAt).toLocaleString('vi-VN')}</td>
-            <td><strong>${a.adminUsername}</strong></td>
-            <td><code>${a.action}</code></td>
-            <td>${a.targetType}:${a.targetId}</td>
-            <td>${a.reason}</td>
-            <td>${a.ipAddress}</td>
-            <td><code>${String(a.prevHash).slice(0, 8)}… → ${String(a.entryHash).slice(0, 12)}…</code></td>
-          </tr>`,
-        )
-        .join('');
+    if (fieldsEl) fieldsEl.replaceChildren(...fieldNodes);
+    syncVisibility();
+    activeModalConfig._readValues = readCurrentValues;
+    if (backdrop) backdrop.hidden = false;
+  }
+
+  document.getElementById('action-modal-close')?.addEventListener('click', closeActionModal);
+  document.getElementById('action-modal-cancel')?.addEventListener('click', closeActionModal);
+  document.getElementById('action-modal-backdrop')?.addEventListener('click', (ev) => {
+    if (ev.target === ev.currentTarget) closeActionModal();
+  });
+
+  document.getElementById('action-modal-form')?.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    if (!activeModalConfig) return;
+    const errBox = document.getElementById('action-modal-error');
+    const submitBtn = document.getElementById('action-modal-submit');
+    if (errBox) errBox.hidden = true;
+
+    const values = activeModalConfig._readValues ? activeModalConfig._readValues() : {};
+    for (const f of activeModalConfig.fields || []) {
+      if (typeof f.showWhen === 'function' && !f.showWhen(values)) continue;
+      if (f.required) {
+        const v = String(values[f.name] ?? '').trim();
+        if (!v) {
+          if (errBox) {
+            errBox.textContent = `Vui lòng nhập "${f.label}".`;
+            errBox.hidden = false;
+          }
+          return;
+        }
+        if (f.minLength && v.length < f.minLength) {
+          if (errBox) {
+            errBox.textContent = `"${f.label}" cần tối thiểu ${f.minLength} ký tự.`;
+            errBox.hidden = false;
+          }
+          return;
+        }
+      }
+    }
+
+    const prevText = submitBtn ? submitBtn.textContent : '';
+    if (submitBtn) {
+      submitBtn.disabled = true;
+      submitBtn.textContent = 'Đang thực thi...';
+    }
+    try {
+      await activeModalConfig.onSubmit(values);
+      closeActionModal();
+    } catch (err) {
+      if (errBox) {
+        errBox.textContent = err.message || 'Thao tác thất bại';
+        errBox.hidden = false;
+      }
+      if (submitBtn) {
+        submitBtn.disabled = false;
+        submitBtn.textContent = prevText;
+      }
+    }
+  });
+
+  // ---- Sessions History Modal ----
+
+  function closeSessionsModal() {
+    const backdrop = document.getElementById('sessions-modal-backdrop');
+    if (backdrop) backdrop.hidden = true;
+  }
+
+  function openSessionsModal(host) {
+    const backdrop = document.getElementById('sessions-modal-backdrop');
+    const titleEl = document.getElementById('sessions-modal-title');
+    const subEl = document.getElementById('sessions-modal-subtitle');
+    const tbody = document.getElementById('sessions-modal-tbody');
+
+    if (titleEl) titleEl.textContent = `Chi tiết phiên Live · ${host.displayName} (@${host.username})`;
+    if (subEl) {
+      subEl.textContent = `Tổng ${host.sessionsCount} phiên trong kỳ · ${formatDurationHoursMin(host.rangeLiveSeconds)} (${(host.rangeLiveSeconds / 3600).toFixed(2)} giờ) · Hôm nay: ${formatDurationHoursMin(host.todayLiveSeconds)}`;
+    }
+
+    const sessions = Array.isArray(host.sessions) ? host.sessions : [];
+    if (tbody) {
+      if (sessions.length === 0) {
+        tbody.replaceChildren(makeEmptyRow(8, 'Host chưa có phiên live nào trong khoảng thời gian đã chọn.'));
+      } else {
+        tbody.replaceChildren(
+          ...sessions.map((s) => {
+            const isLive = s.status === 'live';
+            const durNode = isLive
+              ? el('span', {
+                  className: 'live-timer',
+                  text: formatDurationHms(s.durationSeconds),
+                  dataset: { liveStartedAt: s.startedAt },
+                })
+              : el('span', { className: 'mono', text: formatDurationHms(s.durationSeconds) });
+
+            return el(
+              'tr',
+              {},
+              el(
+                'td',
+                {},
+                el(
+                  'div',
+                  { className: 'cell-stack' },
+                  el('span', { className: 'cell-primary', text: s.title || 'Phòng Live' }),
+                  el('span', { className: 'cell-secondary', text: s.topic || '—' }),
+                ),
+              ),
+              el(
+                'td',
+                {},
+                isLive
+                  ? el('span', { className: 'badge badge-emerald' }, el('span', { className: 'live-dot' }), 'ĐANG LIVE')
+                  : makeBadge('Đã kết thúc', 'muted'),
+              ),
+              el(
+                'td',
+                {},
+                el(
+                  'div',
+                  { className: 'cell-stack mono' },
+                  el('span', { text: `Bắt đầu: ${formatVnDateTime(s.startedAt, true)}` }),
+                  el('span', {
+                    className: 'cell-secondary',
+                    text: s.endedAt ? `Kết thúc: ${formatVnDateTime(s.endedAt, true)}` : 'Đang phát sóng',
+                  }),
+                ),
+              ),
+              el('td', {}, durNode),
+              el('td', { className: 'num', text: formatDurationHoursMin(s.clippedRangeSeconds) }),
+              el('td', { className: 'num', text: fmtNum(s.peakListeners) }),
+              el('td', { className: 'num cell-highlight', text: `${fmtNum(s.giftDiamondTotal)} 💎` }),
+              el('td', { className: 'cell-secondary', text: s.endReason || (isLive ? '—' : 'Host tự kết thúc') }),
+            );
+          }),
+        );
+      }
+    }
+
+    if (backdrop) backdrop.hidden = false;
+  }
+
+  document.getElementById('sessions-modal-close')?.addEventListener('click', closeSessionsModal);
+  document.getElementById('sessions-modal-backdrop')?.addEventListener('click', (ev) => {
+    if (ev.target === ev.currentTarget) closeSessionsModal();
+  });
+
+  // ---- Navigation & Badges ----
+
+  function setNavBadge(id, count) {
+    const node = document.getElementById(id);
+    if (!node) return;
+    const n = Number(count) || 0;
+    node.textContent = String(n);
+    node.hidden = n <= 0;
+  }
+
+  function switchTab(tabName) {
+    activeTab = tabName;
+    document.querySelectorAll('.nav-tab').forEach((btn) => {
+      const match = btn.getAttribute('data-tab') === tabName;
+      btn.classList.toggle('active', match);
+      btn.setAttribute('aria-selected', match ? 'true' : 'false');
+    });
+    document.querySelectorAll('.tab-pane').forEach((pane) => {
+      const match = pane.id === `tab-${tabName}`;
+      pane.hidden = !match;
+      pane.classList.toggle('active', match);
+    });
+    void loadTabData(tabName);
+  }
+
+  function switchInboxSubtab(subtab) {
+    activeInboxSubtab = subtab;
+    document.querySelectorAll('.subtab-btn').forEach((btn) => {
+      btn.classList.toggle('active', btn.getAttribute('data-subtab') === subtab);
+    });
+    const repPane = document.getElementById('subpane-reports');
+    const fbPane = document.getElementById('subpane-feedback');
+    if (repPane) repPane.hidden = subtab !== 'reports';
+    if (fbPane) fbPane.hidden = subtab !== 'feedback';
+  }
+
+  // ---- Static Economics & Signature 3D Gifts Tables ----
+
+  function renderStaticEconomicsTables() {
+    const econBody = document.getElementById('economics-tbody');
+    if (econBody) {
+      econBody.replaceChildren(
+        ...IAP_UNIT_ECONOMICS_TABLE.map((r) => {
+          const e = computeRowEconomics(r.vnd, r.diamonds);
+          return el(
+            'tr',
+            {},
+            el('td', { className: 'cell-primary', text: r.pkg }),
+            el('td', { className: 'num', text: fmtVnd(r.vnd) }),
+            el('td', { className: 'num', text: `${fmtNum(r.diamonds)} 💎` }),
+            el('td', { className: 'num', text: fmtVnd(e.djPayout) }),
+            el('td', { className: 'num', text: `${fmtVnd(e.net30)} (${e.pct30}%)` }),
+            el('td', { className: 'num cell-highlight', text: `${fmtVnd(e.net15)} (${e.pct15}%)` }),
+          );
+        }),
+      );
+    }
+
+    const sigBody = document.getElementById('signature-gifts-tbody');
+    if (sigBody) {
+      sigBody.replaceChildren(
+        ...SIGNATURE_3D_GIFTS.map((g) =>
+          el(
+            'tr',
+            {},
+            el('td', {}, el('code', { text: g.code })),
+            el('td', { className: 'cell-primary', text: g.name }),
+            el('td', { className: 'num cell-highlight', text: `${fmtNum(g.diamonds)} 💎` }),
+            el('td', { text: g.renderer }),
+            el('td', { text: g.vapx }),
+            el('td', { className: 'cell-secondary', text: g.budget }),
+          ),
+        ),
+      );
     }
   }
 
-  renderStaticTables();
+  // =========================================================================
+  // TAB 1: OVERVIEW & LIVE MONITOR
+  // =========================================================================
 
-  // Tab switching
-  document.querySelectorAll('.tab').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      document.querySelectorAll('.tab').forEach((b) => b.classList.remove('active'));
-      btn.classList.add('active');
-      const target = btn.getAttribute('data-tab');
-      document.querySelectorAll('.tab-pane').forEach((pane) => {
-        const match = pane.id === `tab-${target}`;
-        pane.hidden = !match;
-        pane.classList.toggle('active', match);
-      });
+  function renderOverviewKpis(o) {
+    const grid = document.getElementById('kpi-grid');
+    if (!grid) return;
+
+    const makeKpi = ({ label, value, sub, variant = '', onClick = null }) =>
+      el(
+        'div',
+        {
+          className: `kpi-card${variant ? ` kpi-card-${variant}` : ''}${onClick ? ' kpi-card-clickable' : ''}`,
+          onClick,
+        },
+        el('div', { className: 'kpi-label', text: label }),
+        el('div', { className: `kpi-value${variant ? ` kpi-value-${variant}` : ''}`, text: value }),
+        el('div', { className: 'kpi-sub', text: sub }),
+      );
+
+    grid.replaceChildren(
+      makeKpi({
+        label: 'Tổng thành viên',
+        value: fmtNum(o.totalUsers),
+        sub: `+${fmtNum(o.newUsersToday)} hôm nay · +${fmtNum(o.newUsers7d)} (7 ngày) · ${fmtNum(o.verifiedPhoneUsers)} OTP · ${fmtNum(o.bannedUsers)} bị khóa`,
+        onClick: () => switchTab('members'),
+      }),
+      makeKpi({
+        label: 'Phòng đang Live & Người nghe',
+        value: `${fmtNum(o.liveRooms)} phòng · ${fmtNum(o.onlineListenersNow)} nghe`,
+        sub: o.liveRooms > 0 ? 'Đang phát sóng trực tuyến' : 'Chưa có phòng nào đang phát',
+        variant: o.liveRooms > 0 ? 'emerald' : '',
+      }),
+      makeKpi({
+        label: 'Tổng giờ Live hôm nay',
+        value: formatDurationHoursMin(o.totalLiveSecondsToday),
+        sub: `${fmtNum(o.activePrHostsLive)} CTV PR đang lên sóng · Ngày ${o.todayDateVn || ''}`,
+        onClick: () => switchTab('live-hours'),
+      }),
+      makeKpi({
+        label: 'Báo cáo vi phạm chờ xử lý',
+        value: fmtNum(o.pendingReports),
+        sub: 'Hàng đợi kiểm duyệt SLA 24h (NĐ 147)',
+        variant: Number(o.pendingReports) > 0 ? 'amber' : '',
+        onClick: () => {
+          switchInboxSubtab('reports');
+          switchTab('inbox');
+        },
+      }),
+      makeKpi({
+        label: 'Hộp thư góp ý đang mở',
+        value: fmtNum(o.openFeedbackCount),
+        sub: 'Thư người dùng đang mở / đang xem xét',
+        variant: Number(o.openFeedbackCount) > 0 ? 'amber' : '',
+        onClick: () => {
+          switchInboxSubtab('feedback');
+          switchTab('inbox');
+        },
+      }),
+      makeKpi({
+        label: 'Lệnh rút Sao chờ duyệt',
+        value: fmtNum(o.pendingCashouts),
+        sub: 'KYC 18+ · 1 Sao = 50 VNĐ',
+        variant: Number(o.pendingCashouts) > 0 ? 'amber' : '',
+        onClick: () => switchTab('cashouts'),
+      }),
+      makeKpi({
+        label: 'IP đang bị chặn vĩnh viễn',
+        value: fmtNum(o.activeIpBansCount),
+        sub: 'Tường lửa 5 lần sai / 5 phút',
+        variant: Number(o.activeIpBansCount) > 0 ? 'crimson' : '',
+        onClick: () => switchTab('firewall'),
+      }),
+      makeKpi({
+        label: 'Sổ cái Kim cương & Sao',
+        value: o.ledgerBalanced ? 'HỢP LỆ (SUM=0)' : 'CẢNH BÁO LỆCH',
+        sub: `${fmtNum(o.diamondsInCirculation)} 💎 · ${fmtNum(o.starsInCirculation)} ⭐ · Quà hôm nay: ${fmtNum(o.giftsTodayCount)} (${fmtNum(o.giftsTodayDiamonds)} 💎)`,
+        variant: o.ledgerBalanced ? 'emerald' : 'crimson',
+        onClick: () => switchTab('economics'),
+      }),
+    );
+
+    setNavBadge('badge-live-rooms', o.liveRooms);
+    setNavBadge('badge-pr-live', o.activePrHostsLive);
+    setNavBadge('badge-inbox-open', Number(o.pendingReports || 0) + Number(o.openFeedbackCount || 0));
+    setNavBadge('badge-cashouts-pending', o.pendingCashouts);
+    setNavBadge('badge-ip-bans', o.activeIpBansCount);
+
+    const subRep = document.getElementById('subbadge-reports');
+    const subFb = document.getElementById('subbadge-feedback');
+    if (subRep) subRep.textContent = String(o.pendingReports ?? 0);
+    if (subFb) subFb.textContent = String(o.openFeedbackCount ?? 0);
+  }
+
+  function openForceStopRoomModal(room) {
+    openActionModal({
+      title: 'Dừng phòng Live khẩn cấp',
+      subtitle: `${room.title} · Host: ${room.djDisplayName} (@${room.djUsername})`,
+      warning: 'Hành động này lập tức ngắt phòng phát sóng của Host, giải phóng ghế mic và ghi nhận vào sổ cái kiểm toán bất biến SHA-256.',
+      submitLabel: 'Dừng phòng ngay',
+      submitVariant: 'danger',
+      fields: [
+        {
+          name: 'reason',
+          label: 'Lý do dừng phòng bắt buộc (kiểm toán NĐ 147)',
+          type: 'textarea',
+          required: true,
+          minLength: 3,
+          placeholder: 'Ví dụ: Vi phạm nội dung phát sóng theo báo cáo #...',
+        },
+      ],
+      onSubmit: async (values) => {
+        const res = await apiFetch(`/api/v1/admin-portal/rooms/${encodeURIComponent(room.id)}/force-stop`, {
+          method: 'POST',
+          body: JSON.stringify({ reason: values.reason.trim() }),
+        });
+        showToast('Đã dừng phòng Live khẩn cấp', `Audit Hash: ${String(res.auditHash).slice(0, 14)}…`);
+        await Promise.all([loadOverview(), loadLiveMonitor()]);
+      },
     });
+  }
+
+  function renderLiveMonitor(data) {
+    const active = Array.isArray(data?.activeRooms) ? data.activeRooms : [];
+    const ended = Array.isArray(data?.endedTodayRooms) ? data.endedTodayRooms : [];
+
+    const countPill = document.getElementById('live-rooms-count-pill');
+    if (countPill) countPill.textContent = `${active.length} phòng đang phát`;
+
+    const activeBody = document.getElementById('live-rooms-tbody');
+    if (activeBody) {
+      if (active.length === 0) {
+        activeBody.replaceChildren(makeEmptyRow(7, 'Hiện chưa có phòng Live nào đang phát sóng.'));
+      } else {
+        activeBody.replaceChildren(
+          ...active.map((r) =>
+            el(
+              'tr',
+              {},
+              el(
+                'td',
+                {},
+                el(
+                  'div',
+                  { className: 'cell-stack' },
+                  el('button', {
+                    type: 'button',
+                    className: 'btn-link',
+                    text: r.djDisplayName,
+                    onClick: () => openMemberDrawer(r.djId),
+                  }),
+                  el('span', { className: 'cell-secondary mono', text: `@${r.djUsername}` }),
+                  r.isPrHost
+                    ? el(
+                        'div',
+                        { className: 'badge-row' },
+                        makeBadge(r.prTierLabel || 'CTV PR', 'gold'),
+                      )
+                    : null,
+                ),
+              ),
+              el(
+                'td',
+                {},
+                el(
+                  'div',
+                  { className: 'cell-stack' },
+                  el('span', { className: 'cell-primary', text: r.title }),
+                  el('div', { className: 'badge-row' }, makeBadge(r.topic || 'Radio', 'cyan')),
+                ),
+              ),
+              el(
+                'td',
+                {},
+                el(
+                  'div',
+                  { className: 'cell-stack' },
+                  el(
+                    'span',
+                    { className: 'badge badge-emerald' },
+                    el('span', { className: 'live-dot' }),
+                    el('span', {
+                      className: 'live-timer',
+                      text: formatDurationHms(r.elapsedSeconds),
+                      dataset: { liveStartedAt: r.startedAt },
+                    }),
+                  ),
+                  el('span', { className: 'cell-secondary', text: `Lên sóng: ${formatVnTime(r.startedAt)}` }),
+                ),
+              ),
+              el(
+                'td',
+                { className: 'num' },
+                el(
+                  'div',
+                  { className: 'cell-stack' },
+                  el('span', { className: 'cell-primary', text: `${fmtNum(r.listenersNow)} đang nghe` }),
+                  el('span', { className: 'cell-secondary', text: `Peak: ${fmtNum(r.peakListeners)}` }),
+                ),
+              ),
+              el('td', { className: 'num', text: `${fmtNum(r.occupiedSeats)} ghế` }),
+              el(
+                'td',
+                { className: 'num' },
+                el(
+                  'div',
+                  { className: 'cell-stack' },
+                  el('span', { className: 'cell-highlight', text: `${fmtNum(r.giftDiamondTotal)} 💎` }),
+                  el('span', { className: 'cell-secondary', text: `♥ ${fmtNum(r.likeTotal)}` }),
+                ),
+              ),
+              el(
+                'td',
+                {},
+                el(
+                  'div',
+                  { className: 'action-group' },
+                  el('button', {
+                    type: 'button',
+                    className: 'btn btn-ghost btn-xs',
+                    text: 'Hồ sơ',
+                    onClick: () => openMemberDrawer(r.djId),
+                  }),
+                  el('button', {
+                    type: 'button',
+                    className: 'btn btn-danger btn-xs',
+                    text: 'Dừng phòng khẩn cấp',
+                    onClick: () => openForceStopRoomModal(r),
+                  }),
+                ),
+              ),
+            ),
+          ),
+        );
+      }
+    }
+
+    const endedBody = document.getElementById('ended-rooms-tbody');
+    if (endedBody) {
+      if (ended.length === 0) {
+        endedBody.replaceChildren(makeEmptyRow(7, 'Chưa có phiên Live nào kết thúc trong ngày hôm nay.'));
+      } else {
+        endedBody.replaceChildren(
+          ...ended.map((r) =>
+            el(
+              'tr',
+              {},
+              el(
+                'td',
+                {},
+                el(
+                  'div',
+                  { className: 'cell-stack' },
+                  el('button', {
+                    type: 'button',
+                    className: 'btn-link',
+                    text: r.djDisplayName,
+                    onClick: () => openMemberDrawer(r.djId),
+                  }),
+                  el('span', { className: 'cell-secondary mono', text: `@${r.djUsername}` }),
+                  r.isPrHost ? el('div', { className: 'badge-row' }, makeBadge('CTV PR', 'gold')) : null,
+                ),
+              ),
+              el(
+                'td',
+                {},
+                el(
+                  'div',
+                  { className: 'cell-stack' },
+                  el('span', { className: 'cell-primary', text: r.title }),
+                  el('span', { className: 'cell-secondary', text: r.topic || '—' }),
+                ),
+              ),
+              el('td', { className: 'mono', text: `${formatVnTime(r.startedAt)} → ${formatVnTime(r.endedAt)}` }),
+              el(
+                'td',
+                {},
+                el(
+                  'div',
+                  { className: 'cell-stack' },
+                  el('span', { className: 'mono cell-primary', text: formatDurationHms(r.durationSeconds) }),
+                  el('span', { className: 'cell-secondary', text: formatDurationHoursMin(r.durationSeconds) }),
+                ),
+              ),
+              el('td', { className: 'num', text: fmtNum(r.peakListeners) }),
+              el('td', { className: 'num cell-highlight', text: `${fmtNum(r.giftDiamondTotal)} 💎` }),
+              el('td', { className: 'cell-secondary', text: r.endReason || 'Host tự kết thúc' }),
+            ),
+          ),
+        );
+      }
+    }
+  }
+
+  async function loadOverview() {
+    const data = await apiFetch('/api/v1/admin-portal/overview');
+    syncServerClock(data.serverTimeMs);
+    cachedOverview = data;
+    renderOverviewKpis(data);
+  }
+
+  async function loadLiveMonitor() {
+    const data = await apiFetch('/api/v1/admin-portal/live-monitor');
+    syncServerClock(data.serverTimeMs);
+    renderLiveMonitor(data);
+  }
+
+  // =========================================================================
+  // TAB 2: LIVE HOURS ATTENDANCE & LAUNCH PR HOST PAYROLL
+  // =========================================================================
+
+  function applyLiveHoursPreset(preset) {
+    const now = nowServerMs();
+    const toStr = formatVnYmd(now);
+    let fromStr = toStr;
+    if (preset === '7d') fromStr = formatVnYmd(now - 6 * DAY_MS);
+    if (preset === '30d') fromStr = formatVnYmd(now - 29 * DAY_MS);
+
+    const fromInput = document.getElementById('lh-from');
+    const toInput = document.getElementById('lh-to');
+    if (fromInput) fromInput.value = fromStr;
+    if (toInput) toInput.value = toStr;
+
+    document.querySelectorAll('.preset-btn').forEach((btn) => {
+      btn.classList.toggle('active', btn.getAttribute('data-preset') === preset);
+    });
+  }
+
+  function openPrHostModal(host) {
+    openActionModal({
+      title: `Thiết lập CTV PR Khai Trương · ${host.displayName}`,
+      subtitle: `@${host.username} · ID: ${host.userId}`,
+      submitLabel: 'Lưu cấu hình CTV PR',
+      submitVariant: 'gold',
+      fields: [
+        {
+          name: 'isActive',
+          label: 'Kích hoạt tư cách CTV PR Khai Trương',
+          type: 'checkbox',
+          value: true,
+          helpText: host.isPrHost
+            ? 'Host này hiện đang là CTV PR. Bỏ tích và lưu để hủy tư cách CTV PR.'
+            : 'Tích chọn để ghi nhận thành viên này là CTV PR Khai Trương và bắt đầu tính KPI/thù lao.',
+        },
+        {
+          name: 'tierLabel',
+          label: 'Nhãn nhóm / Hạng CTV PR',
+          type: 'text',
+          value: host.tierLabel || 'CTV PR Khai Trương',
+          placeholder: 'Ví dụ: PR Ca Tối · Tier A',
+        },
+        {
+          name: 'hourlyRateVnd',
+          label: 'Đơn giá thù lao / giờ (VNĐ)',
+          type: 'number',
+          min: 0,
+          max: 50000000,
+          step: 5000,
+          value: Number(host.hourlyRateVnd || 0),
+        },
+        {
+          name: 'targetHoursDaily',
+          label: 'Mục tiêu số giờ Live / ngày (KPI)',
+          type: 'number',
+          min: 0,
+          max: 24,
+          step: 0.5,
+          value: Number(host.targetHoursDaily || 2),
+        },
+        {
+          name: 'notes',
+          label: 'Ghi chú nội bộ về lịch trực / thanh toán',
+          type: 'textarea',
+          rows: 2,
+          value: host.prNotes || '',
+          placeholder: 'Ví dụ: Ca 20h-22h, chuyển khoản Chủ Nhật hằng tuần',
+        },
+        {
+          name: 'reason',
+          label: 'Lý do kiểm toán (bắt buộc)',
+          type: 'text',
+          required: true,
+          minLength: 3,
+          placeholder: 'Ví dụ: Duyệt gói CTV PR khai trương tháng này',
+        },
+      ],
+      onSubmit: async (values) => {
+        const res = await apiFetch(`/api/v1/admin-portal/pr-hosts/${encodeURIComponent(host.userId)}`, {
+          method: 'PUT',
+          body: JSON.stringify({
+            isActive: Boolean(values.isActive),
+            tierLabel: String(values.tierLabel || '').trim(),
+            hourlyRateVnd: Number(values.hourlyRateVnd || 0),
+            targetHoursDaily: Number(values.targetHoursDaily || 0),
+            notes: String(values.notes || '').trim(),
+            reason: String(values.reason || '').trim(),
+          }),
+        });
+        showToast('Đã cập nhật cấu hình CTV PR', `Audit Hash: ${String(res.auditHash).slice(0, 14)}…`);
+        await Promise.all([loadOverview(), loadLiveHours()]);
+        if (activeDrawerUserId === host.userId) {
+          await openMemberDrawer(host.userId);
+        }
+      },
+    });
+  }
+
+  function renderLiveHours(report) {
+    cachedLiveHours = report;
+    const fetchedAtMs = Date.now();
+    const s = report?.summary || {};
+    const hosts = Array.isArray(report?.hosts) ? report.hosts : [];
+
+    const rangeLabel = document.getElementById('lh-range-label');
+    if (rangeLabel) {
+      rangeLabel.textContent = `Kỳ báo cáo: ${report.fromDate} → ${report.toDate} (Hôm nay VN: ${report.todayDate}) · Hiển thị ${hosts.length} host`;
+    }
+
+    const summaryGrid = document.getElementById('lh-summary-grid');
+    if (summaryGrid) {
+      summaryGrid.replaceChildren(
+        el(
+          'div',
+          { className: 'kpi-card' },
+          el('div', { className: 'kpi-label', text: 'Tổng Host lên sóng' }),
+          el('div', { className: 'kpi-value', text: `${fmtNum(s.totalHosts)} host` }),
+          el('div', { className: 'kpi-sub', text: `${fmtNum(s.totalSessions)} phiên trong kỳ lọc` }),
+        ),
+        el(
+          'div',
+          { className: `kpi-card${Number(s.liveNowCount) > 0 ? ' kpi-card-emerald' : ''}` },
+          el('div', { className: 'kpi-label', text: 'Đang Live ngay lúc này' }),
+          el('div', {
+            className: `kpi-value${Number(s.liveNowCount) > 0 ? ' kpi-value-emerald' : ''}`,
+            text: `${fmtNum(s.liveNowCount)} phòng`,
+          }),
+          el('div', { className: 'kpi-sub', text: 'Đếm thời gian trực tiếp từng giây' }),
+        ),
+        el(
+          'div',
+          { className: 'kpi-card' },
+          el('div', { className: 'kpi-label', text: 'Tổng giờ Live trong kỳ' }),
+          el('div', { className: 'kpi-value', text: formatDurationHoursMin(s.totalRangeSeconds) }),
+          el('div', {
+            className: 'kpi-sub',
+            text: `${((Number(s.totalRangeSeconds) || 0) / 3600).toFixed(2)} giờ · Hôm nay: ${formatDurationHoursMin(s.totalTodaySeconds)}`,
+          }),
+        ),
+        el(
+          'div',
+          { className: 'kpi-card' },
+          el('div', { className: 'kpi-label', text: 'Tổng tạm tính thù lao PR' }),
+          el('div', { className: 'kpi-value', text: fmtVnd(s.totalEstimatedPayVnd) }),
+          el('div', { className: 'kpi-sub', text: `${fmtNum(s.prHostsTargetMetToday)} CTV PR đạt KPI hôm nay` }),
+        ),
+      );
+    }
+
+    const tbody = document.getElementById('lh-tbody');
+    if (!tbody) return;
+    if (hosts.length === 0) {
+      tbody.replaceChildren(makeEmptyRow(8, 'Không có Host hoặc CTV PR nào phù hợp bộ lọc trong khoảng thời gian này.'));
+      return;
+    }
+
+    tbody.replaceChildren(
+      ...hosts.map((h) => {
+        const activeSession = Array.isArray(h.sessions) ? h.sessions.find((x) => x.status === 'live') : null;
+        const statusCellContent = h.isLiveNow
+          ? el(
+              'div',
+              { className: 'cell-stack' },
+              el(
+                'span',
+                { className: 'badge badge-emerald' },
+                el('span', { className: 'live-dot' }),
+                'ĐANG LIVE · ',
+                el('span', {
+                  className: 'live-timer',
+                  text: formatDurationHms(h.currentSessionSeconds),
+                  dataset: activeSession?.startedAt
+                    ? { liveStartedAt: activeSession.startedAt }
+                    : { liveBaseSec: h.currentSessionSeconds, liveFetchedAt: fetchedAtMs },
+                }),
+              ),
+              el('span', {
+                className: 'cell-secondary',
+                text: `${h.currentRoomTitle || 'Phòng Live'} · ${fmtNum(h.currentListeners)} nghe`,
+              }),
+            )
+          : makeBadge('Offline', 'muted');
+
+        const kpiNodes = [el('span', { className: 'cell-primary num', text: formatDurationHoursMin(h.todayLiveSeconds) })];
+        if (h.isPrHost && Number(h.targetHoursDaily) > 0) {
+          const targetSec = Number(h.targetHoursDaily) * 3600;
+          const pct = Math.min(100, Math.round((Number(h.todayLiveSeconds || 0) / targetSec) * 100));
+          kpiNodes.push(
+            el('progress', { className: 'kpi-progress', max: 100, value: pct }),
+            makeBadge(
+              h.targetMetToday
+                ? `Đạt KPI (${h.targetHoursDaily}h)`
+                : `${pct}% / ${h.targetHoursDaily}h`,
+              h.targetMetToday ? 'emerald' : 'amber',
+            ),
+          );
+        }
+
+        const payCell = Number(h.hourlyRateVnd) > 0
+          ? el(
+              'div',
+              { className: 'cell-stack num' },
+              el('span', { className: 'cell-secondary', text: `${fmtVnd(h.hourlyRateVnd)}/giờ` }),
+              el('span', { className: 'cell-highlight', text: fmtVnd(h.estimatedPayVnd) }),
+            )
+          : el('span', { className: 'cell-secondary', text: '—' });
+
+        return el(
+          'tr',
+          {},
+          el(
+            'td',
+            {},
+            el(
+              'div',
+              { className: 'cell-stack' },
+              el('button', {
+                type: 'button',
+                className: 'btn-link',
+                text: h.displayName,
+                onClick: () => openMemberDrawer(h.userId),
+              }),
+              el('span', { className: 'cell-secondary mono', text: `@${h.username}${h.phoneE164 ? ` · ${h.phoneE164}` : ''}` }),
+              h.isPrHost
+                ? el(
+                    'div',
+                    { className: 'badge-row' },
+                    makeBadge('CTV PR', 'gold'),
+                    h.tierLabel ? makeBadge(h.tierLabel, 'cyan') : null,
+                  )
+                : null,
+              h.prNotes ? el('span', { className: 'cell-secondary', text: h.prNotes }) : null,
+            ),
+          ),
+          el('td', {}, statusCellContent),
+          el('td', { className: 'num cell-primary', text: fmtNum(h.sessionsCount) }),
+          el('td', {}, el('div', { className: 'cell-stack' }, ...kpiNodes)),
+          el(
+            'td',
+            {},
+            el(
+              'div',
+              { className: 'cell-stack num' },
+              el('span', { className: 'cell-primary', text: formatDurationHoursMin(h.rangeLiveSeconds) }),
+              el('span', { className: 'cell-secondary', text: `${((Number(h.rangeLiveSeconds) || 0) / 3600).toFixed(2)} giờ` }),
+            ),
+          ),
+          el(
+            'td',
+            {},
+            el(
+              'div',
+              { className: 'cell-stack num' },
+              el('span', { text: `Peak ${fmtNum(h.peakListeners)}` }),
+              el('span', { className: 'cell-highlight', text: `${fmtNum(h.totalGiftDiamonds)} 💎` }),
+            ),
+          ),
+          el('td', {}, payCell),
+          el(
+            'td',
+            {},
+            el(
+              'div',
+              { className: 'action-group' },
+              el('button', {
+                type: 'button',
+                className: 'btn btn-ghost btn-xs',
+                text: 'Xem phiên',
+                onClick: () => openSessionsModal(h),
+              }),
+              el('button', {
+                type: 'button',
+                className: 'btn btn-gold btn-xs',
+                text: 'Thiết lập CTV PR',
+                onClick: () => openPrHostModal(h),
+              }),
+            ),
+          ),
+        );
+      }),
+    );
+  }
+
+  async function loadLiveHours() {
+    const fromVal = document.getElementById('lh-from')?.value || '';
+    const toVal = document.getElementById('lh-to')?.value || '';
+    const qVal = document.getElementById('lh-search')?.value.trim() || '';
+    const prOnly = Boolean(document.getElementById('lh-pr-only')?.checked);
+
+    const qs = new URLSearchParams();
+    if (fromVal) qs.set('from', fromVal);
+    if (toVal) qs.set('to', toVal);
+    if (qVal) qs.set('q', qVal);
+    if (prOnly) qs.set('prOnly', 'true');
+
+    const report = await apiFetch(`/api/v1/admin-portal/live-hours?${qs.toString()}`);
+    syncServerClock(report.serverTimeMs);
+    renderLiveHours(report);
+  }
+
+  function exportLiveHoursCsv() {
+    if (!cachedLiveHours) {
+      showToast('Chưa có dữ liệu chấm công', 'Vui lòng tải báo cáo trước khi xuất CSV.', 'error');
+      return;
+    }
+    const csvText = buildLiveHoursCsv(cachedLiveHours);
+    const blob = new Blob([csvText], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `cham-cong-live-${cachedLiveHours.fromDate || 'report'}_den_${cachedLiveHours.toDate || 'today'}.csv`;
+    a.click();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    showToast('Đã xuất tệp CSV Excel (UTF-8 BOM)', a.download);
+  }
+
+  // =========================================================================
+  // TAB 3: MEMBERS DIRECTORY & SLIDE-OVER DEEP INSPECTOR DRAWER
+  // =========================================================================
+
+  function renderMembers(data) {
+    const items = Array.isArray(data?.items) ? data.items : [];
+    membersState.total = Number(data?.total ?? 0);
+
+    const totalLabel = document.getElementById('members-total-label');
+    const pageInfo = document.getElementById('members-page-info');
+    const prevBtn = document.getElementById('members-prev-btn');
+    const nextBtn = document.getElementById('members-next-btn');
+
+    const currentPage = Math.floor(membersState.offset / membersState.limit) + 1;
+    const totalPages = Math.max(1, Math.ceil(membersState.total / membersState.limit));
+    if (totalLabel) totalLabel.textContent = `Tổng ${fmtNum(membersState.total)} thành viên phù hợp · Hiển thị ${items.length}`;
+    if (pageInfo) pageInfo.textContent = `Trang ${currentPage} / ${totalPages}`;
+    if (prevBtn) prevBtn.disabled = membersState.offset <= 0;
+    if (nextBtn) nextBtn.disabled = membersState.offset + membersState.limit >= membersState.total;
+
+    const tbody = document.getElementById('members-tbody');
+    if (!tbody) return;
+    if (items.length === 0) {
+      tbody.replaceChildren(makeEmptyRow(8, 'Không tìm thấy thành viên nào khớp tiêu chí.'));
+      return;
+    }
+
+    tbody.replaceChildren(
+      ...items.map((u) => {
+        const nameRow = el(
+          'div',
+          { className: 'title-with-pill' },
+          u.isLiveNow ? el('span', { className: 'live-dot', title: 'Đang phát Live' }) : null,
+          el('button', {
+            type: 'button',
+            className: 'btn-link',
+            text: u.displayName || u.username,
+            onClick: () => openMemberDrawer(u.id),
+          }),
+        );
+
+        const roleBadges = el(
+          'div',
+          { className: 'badge-row' },
+          u.role && u.role !== 'user' ? makeBadge(u.role, 'cyan') : null,
+          u.isPrHost ? makeBadge(u.prTierLabel || 'CTV PR', 'gold') : null,
+          Number(u.vipTier) > 0 ? makeBadge(`VIP ${u.vipTier}`, 'gold') : null,
+          makeBadge(`Lv.${u.level || 1}`, 'muted'),
+        );
+
+        const complianceBadges = el(
+          'div',
+          { className: 'badge-row' },
+          u.phoneVerified ? makeBadge('OTP +84 ✓', 'emerald') : makeBadge('Chưa OTP', 'amber'),
+          u.kycStatus === 'verified' ? makeBadge('KYC 18+ ✓', 'emerald') : null,
+          u.isMinorUnder16
+            ? makeBadge(u.guardianVerified ? '<16 · Giám hộ ✓' : '<16 · Thiếu giám hộ', u.guardianVerified ? 'cyan' : 'crimson')
+            : null,
+        );
+
+        return el(
+          'tr',
+          {},
+          el(
+            'td',
+            {},
+            el(
+              'div',
+              { className: 'cell-stack' },
+              nameRow,
+              el('span', { className: 'cell-secondary mono', text: `@${u.username}` }),
+              roleBadges,
+            ),
+          ),
+          el(
+            'td',
+            {},
+            el(
+              'div',
+              { className: 'cell-stack' },
+              el('span', { className: 'cell-secondary', text: u.email || '—' }),
+              el('span', { className: 'mono cell-secondary', text: u.phoneE164 || 'Chưa liên kết SĐT' }),
+              complianceBadges,
+            ),
+          ),
+          el(
+            'td',
+            {},
+            el(
+              'div',
+              { className: 'cell-stack' },
+              el('span', {
+                className: 'mono cell-primary',
+                text: formatVnDateTime(u.createdAt),
+                title: formatVnDateTime(u.createdAt, true),
+              }),
+              el('span', { className: 'cell-secondary', text: `Nguồn: ${u.provider || '—'}` }),
+            ),
+          ),
+          el(
+            'td',
+            {},
+            el(
+              'div',
+              { className: 'cell-stack' },
+              el('span', { className: 'mono', text: formatVnDateTime(u.lastSeenAt) }),
+              el('span', {
+                className: 'cell-secondary mono',
+                text: `${u.lastIp || 'Chưa có IP'} · ${fmtNum(u.devicesCount)} thiết bị`,
+              }),
+            ),
+          ),
+          el(
+            'td',
+            {},
+            el(
+              'div',
+              { className: 'cell-stack num' },
+              el('span', {
+                className: 'cell-highlight',
+                text: `${u.isUnlimitedDiamonds ? '∞ Vô hạn' : fmtNum(u.diamonds)} 💎`,
+              }),
+              el('span', { className: 'cell-secondary', text: `${fmtNum(u.stars)} ⭐` }),
+            ),
+          ),
+          el(
+            'td',
+            {},
+            el(
+              'div',
+              { className: 'cell-stack num' },
+              el('span', { className: 'cell-primary', text: `${fmtNum(u.totalRoomsCount)} phiên` }),
+              el('span', { className: 'cell-secondary', text: formatDurationHoursMin(u.totalLiveSeconds) }),
+            ),
+          ),
+          el(
+            'td',
+            {},
+            u.isBanned
+              ? el(
+                  'div',
+                  { className: 'cell-stack' },
+                  makeBadge('Đang bị khóa', 'crimson'),
+                  u.banReason ? el('span', { className: 'cell-secondary', text: u.banReason }) : null,
+                )
+              : makeBadge('Hoạt động', 'emerald'),
+          ),
+          el(
+            'td',
+            {},
+            el('button', {
+              type: 'button',
+              className: 'btn btn-gold btn-xs',
+              text: 'Chi tiết',
+              onClick: () => openMemberDrawer(u.id),
+            }),
+          ),
+        );
+      }),
+    );
+  }
+
+  async function loadMembers(resetOffset = false) {
+    if (resetOffset) membersState.offset = 0;
+    const q = document.getElementById('members-search')?.value.trim() || '';
+    const filter = document.getElementById('members-filter')?.value || 'all';
+    const sort = document.getElementById('members-sort')?.value || 'newest';
+
+    const qs = new URLSearchParams({
+      filter,
+      sort,
+      limit: String(membersState.limit),
+      offset: String(membersState.offset),
+    });
+    if (q) qs.set('q', q);
+
+    const data = await apiFetch(`/api/v1/admin-portal/members?${qs.toString()}`);
+    renderMembers(data);
+  }
+
+  function closeMemberDrawer() {
+    activeDrawerUserId = null;
+    const backdrop = document.getElementById('member-drawer-backdrop');
+    const drawer = document.getElementById('member-drawer');
+    if (backdrop) backdrop.hidden = true;
+    if (drawer) drawer.hidden = true;
+  }
+
+  function makeInfoItem(label, value, isMono = false) {
+    return el(
+      'div',
+      { className: 'info-item' },
+      el('span', { className: 'info-item-label', text: label }),
+      el('span', { className: `info-item-value${isMono ? ' mono' : ''}`, text: value ?? '—' }),
+    );
+  }
+
+  function buildDrawerQuickForms(member, prHost) {
+    // 1. Grant / Deduct Diamonds
+    const diamAmountInput = el('input', {
+      type: 'number',
+      step: 1,
+      min: -1000000,
+      max: 1000000,
+      placeholder: '+500 hoặc -200',
+      required: true,
+    });
+    const diamReasonInput = el('input', {
+      type: 'text',
+      placeholder: 'Lý do cấp / trừ Kim cương (bắt buộc >= 3 ký tự)',
+      required: true,
+    });
+    const diamBtn = el('button', { type: 'submit', className: 'btn btn-gold btn-sm', text: 'Cập nhật Kim Cương' });
+    const diamForm = el(
+      'form',
+      {
+        className: 'drawer-form-card',
+        onSubmit: async (ev) => {
+          ev.preventDefault();
+          const amount = Number(diamAmountInput.value);
+          const reason = diamReasonInput.value.trim();
+          if (!Number.isInteger(amount) || amount === 0) {
+            showToast('Số Kim cương không hợp lệ', 'Nhập số nguyên khác 0.', 'error');
+            return;
+          }
+          if (reason.length < 3) {
+            showToast('Thiếu lý do kiểm toán', 'Lý do tối thiểu 3 ký tự.', 'error');
+            return;
+          }
+          diamBtn.disabled = true;
+          try {
+            const res = await apiFetch(`/api/v1/admin-portal/members/${encodeURIComponent(member.id)}/diamonds`, {
+              method: 'POST',
+              body: JSON.stringify({ amount, reason }),
+            });
+            showToast('Đã cập nhật số dư Kim cương', `Số dư mới: ${fmtNum(res.balance)} 💎 · Hash ${String(res.auditHash).slice(0, 12)}…`);
+            await Promise.all([openMemberDrawer(member.id), loadOverview(), activeTab === 'members' ? loadMembers() : Promise.resolve()]);
+          } catch (err) {
+            showToast('Lỗi cập nhật Kim cương', err.message, 'error');
+            diamBtn.disabled = false;
+          }
+        },
+      },
+      el('h4', { text: 'Cấp / Trừ Kim Cương (Sổ cái kép)' }),
+      el('div', { className: 'drawer-form-row' }, diamAmountInput, diamReasonInput),
+      el('div', { className: 'action-group' }, diamBtn),
+    );
+
+    // 2. PR Host Config
+    const prActiveCb = el('input', { type: 'checkbox', checked: Boolean(prHost?.isActive) });
+    const prTierInput = el('input', {
+      type: 'text',
+      value: prHost?.tierLabel || 'CTV PR Khai Trương',
+      placeholder: 'Nhãn CTV PR',
+    });
+    const prRateInput = el('input', {
+      type: 'number',
+      min: 0,
+      max: 50000000,
+      step: 5000,
+      value: Number(prHost?.hourlyRateVnd || 0),
+      placeholder: 'Lương/giờ (VNĐ)',
+    });
+    const prTargetInput = el('input', {
+      type: 'number',
+      min: 0,
+      max: 24,
+      step: 0.5,
+      value: Number(prHost?.targetHoursDaily ?? 2),
+      placeholder: 'Mục tiêu giờ/ngày',
+    });
+    const prNotesInput = el('input', {
+      type: 'text',
+      value: prHost?.notes || '',
+      placeholder: 'Ghi chú lịch trực / ca live',
+    });
+    const prReasonInput = el('input', {
+      type: 'text',
+      placeholder: 'Lý do kiểm toán (bắt buộc >= 3 ký tự)',
+      required: true,
+    });
+    const prBtn = el('button', { type: 'submit', className: 'btn btn-gold btn-sm', text: 'Lưu cấu hình CTV PR' });
+    const prForm = el(
+      'form',
+      {
+        className: 'drawer-form-card',
+        onSubmit: async (ev) => {
+          ev.preventDefault();
+          const reason = prReasonInput.value.trim();
+          if (reason.length < 3) {
+            showToast('Thiếu lý do kiểm toán', 'Lý do tối thiểu 3 ký tự.', 'error');
+            return;
+          }
+          prBtn.disabled = true;
+          try {
+            const res = await apiFetch(`/api/v1/admin-portal/pr-hosts/${encodeURIComponent(member.id)}`, {
+              method: 'PUT',
+              body: JSON.stringify({
+                isActive: prActiveCb.checked,
+                tierLabel: prTierInput.value.trim(),
+                hourlyRateVnd: Number(prRateInput.value || 0),
+                targetHoursDaily: Number(prTargetInput.value || 0),
+                notes: prNotesInput.value.trim(),
+                reason,
+              }),
+            });
+            showToast('Đã lưu cấu hình CTV PR', `Hash ${String(res.auditHash).slice(0, 12)}…`);
+            await Promise.all([
+              openMemberDrawer(member.id),
+              loadOverview(),
+              activeTab === 'live-hours' ? loadLiveHours() : Promise.resolve(),
+              activeTab === 'members' ? loadMembers() : Promise.resolve(),
+            ]);
+          } catch (err) {
+            showToast('Lỗi thiết lập CTV PR', err.message, 'error');
+            prBtn.disabled = false;
+          }
+        },
+      },
+      el('h4', { text: 'Thiết lập CTV PR / Lương Giờ Live' }),
+      el('label', { className: 'checkbox-inline' }, prActiveCb, el('span', { text: 'Kích hoạt CTV PR Khai Trương' })),
+      el(
+        'div',
+        { className: 'drawer-form-row' },
+        el('label', { className: 'field' }, el('span', { className: 'field-label', text: 'Nhãn PR' }), prTierInput),
+        el('label', { className: 'field' }, el('span', { className: 'field-label', text: 'Lương/giờ (VNĐ)' }), prRateInput),
+      ),
+      el(
+        'div',
+        { className: 'drawer-form-row' },
+        el('label', { className: 'field' }, el('span', { className: 'field-label', text: 'Mục tiêu giờ/ngày' }), prTargetInput),
+        el('label', { className: 'field' }, el('span', { className: 'field-label', text: 'Ghi chú' }), prNotesInput),
+      ),
+      prReasonInput,
+      el('div', { className: 'action-group' }, prBtn),
+    );
+
+    // 3. Ban / Unban Member
+    let banForm;
+    if (member.isBanned) {
+      const unbanReasonInput = el('input', {
+        type: 'text',
+        placeholder: 'Lý do mở khóa tài khoản (bắt buộc >= 3 ký tự)',
+        required: true,
+      });
+      const unbanBtn = el('button', { type: 'submit', className: 'btn btn-emerald btn-sm', text: 'Mở khóa tài khoản' });
+      banForm = el(
+        'form',
+        {
+          className: 'drawer-form-card',
+          onSubmit: async (ev) => {
+            ev.preventDefault();
+            const reason = unbanReasonInput.value.trim();
+            if (reason.length < 3) {
+              showToast('Thiếu lý do kiểm toán', 'Lý do tối thiểu 3 ký tự.', 'error');
+              return;
+            }
+            unbanBtn.disabled = true;
+            try {
+              const res = await apiFetch(`/api/v1/admin-portal/members/${encodeURIComponent(member.id)}/unban`, {
+                method: 'POST',
+                body: JSON.stringify({ reason }),
+              });
+              showToast('Đã mở khóa tài khoản', `Hash ${String(res.auditHash).slice(0, 12)}…`);
+              await Promise.all([openMemberDrawer(member.id), loadOverview(), activeTab === 'members' ? loadMembers() : Promise.resolve()]);
+            } catch (err) {
+              showToast('Lỗi mở khóa tài khoản', err.message, 'error');
+              unbanBtn.disabled = false;
+            }
+          },
+        },
+        el('h4', { text: 'Tài khoản đang bị khóa' }),
+        el('p', {
+          className: 'hint',
+          text: `Lý do khóa: ${member.banReason || '—'}${member.banExpiresAt ? ` · Hết hạn: ${formatVnDateTime(member.banExpiresAt)}` : ' · Khóa vĩnh viễn'}`,
+        }),
+        unbanReasonInput,
+        el('div', { className: 'action-group' }, unbanBtn),
+      );
+    } else {
+      const modeSelect = el(
+        'select',
+        {},
+        el('option', { value: 'permanent', text: 'Khóa vĩnh viễn' }),
+        el('option', { value: 'temporary', text: 'Tạm khóa theo số ngày' }),
+      );
+      const daysInput = el('input', { type: 'number', min: 1, max: 3650, value: 7, placeholder: 'Số ngày' });
+      const daysWrap = el('label', { className: 'field', hidden: true }, el('span', { className: 'field-label', text: 'Số ngày khóa' }), daysInput);
+      modeSelect.addEventListener('change', () => {
+        daysWrap.hidden = modeSelect.value !== 'temporary';
+      });
+      const banReasonInput = el('input', {
+        type: 'text',
+        placeholder: 'Lý do khóa tài khoản (bắt buộc >= 3 ký tự)',
+        required: true,
+      });
+      const banBtn = el('button', { type: 'submit', className: 'btn btn-danger btn-sm', text: 'Khóa tài khoản' });
+      banForm = el(
+        'form',
+        {
+          className: 'drawer-form-card',
+          onSubmit: async (ev) => {
+            ev.preventDefault();
+            const reason = banReasonInput.value.trim();
+            if (reason.length < 3) {
+              showToast('Thiếu lý do kiểm toán', 'Lý do tối thiểu 3 ký tự.', 'error');
+              return;
+            }
+            const permanent = modeSelect.value === 'permanent';
+            const days = permanent ? undefined : Math.max(1, Math.min(3650, Math.round(Number(daysInput.value || 7))));
+            banBtn.disabled = true;
+            try {
+              const res = await apiFetch(`/api/v1/admin-portal/members/${encodeURIComponent(member.id)}/ban`, {
+                method: 'POST',
+                body: JSON.stringify({ reason, permanent, ...(days ? { days } : {}) }),
+              });
+              showToast('Đã khóa tài khoản thành viên', `Hash ${String(res.auditHash).slice(0, 12)}…`);
+              await Promise.all([openMemberDrawer(member.id), loadOverview(), activeTab === 'members' ? loadMembers() : Promise.resolve()]);
+            } catch (err) {
+              showToast('Lỗi khóa tài khoản', err.message, 'error');
+              banBtn.disabled = false;
+            }
+          },
+        },
+        el('h4', { text: 'Khóa Tài Khoản Thành Viên' }),
+        el(
+          'div',
+          { className: 'drawer-form-row' },
+          el('label', { className: 'field' }, el('span', { className: 'field-label', text: 'Thời hạn' }), modeSelect),
+          daysWrap,
+        ),
+        banReasonInput,
+        el('div', { className: 'action-group' }, banBtn),
+      );
+    }
+
+    return el('div', { className: 'drawer-actions-grid' }, diamForm, prForm, banForm);
+  }
+
+  function renderDrawerTable(headers, rows, emptyMsg) {
+    return el(
+      'div',
+      { className: 'table-wrap' },
+      el(
+        'table',
+        { className: 'data-table' },
+        el('thead', {}, el('tr', {}, ...headers.map((h) => el('th', { text: h })))),
+        el('tbody', {}, ...(rows.length > 0 ? rows : [makeEmptyRow(headers.length, emptyMsg)])),
+      ),
+    );
+  }
+
+  async function openMemberDrawer(userId) {
+    activeDrawerUserId = userId;
+    const backdrop = document.getElementById('member-drawer-backdrop');
+    const drawer = document.getElementById('member-drawer');
+    const titleEl = document.getElementById('drawer-title');
+    const subEl = document.getElementById('drawer-subtitle');
+    const badgesEl = document.getElementById('drawer-badges');
+    const bodyEl = document.getElementById('drawer-body');
+
+    if (backdrop) backdrop.hidden = false;
+    if (drawer) drawer.hidden = false;
+    if (titleEl) titleEl.textContent = 'Đang tải hồ sơ thành viên...';
+    if (subEl) subEl.textContent = userId;
+    if (badgesEl) badgesEl.replaceChildren();
+    if (bodyEl) bodyEl.replaceChildren(el('p', { className: 'hint', text: 'Đang truy xuất dữ liệu từ máy chủ...' }));
+
+    try {
+      const detail = await apiFetch(`/api/v1/admin-portal/members/${encodeURIComponent(userId)}`);
+      if (activeDrawerUserId !== userId) return;
+
+      const m = detail.member;
+      const pr = detail.prHost;
+      const rooms = Array.isArray(detail.rooms) ? detail.rooms : [];
+      const txns = Array.isArray(detail.transactions) ? detail.transactions : [];
+      const devices = Array.isArray(detail.devices) ? detail.devices : [];
+      const sessions = Array.isArray(detail.recentSessions) ? detail.recentSessions : [];
+      const reportsAgainst = Array.isArray(detail.reportsAgainst) ? detail.reportsAgainst : [];
+      const reportsBy = Array.isArray(detail.reportsBy) ? detail.reportsBy : [];
+      const feedbacks = Array.isArray(detail.feedbacks) ? detail.feedbacks : [];
+
+      if (titleEl) titleEl.textContent = `${m.displayName || m.username}`;
+      if (subEl) subEl.textContent = `@${m.username} · ID: ${m.id}`;
+      if (badgesEl) {
+        const badgeNodes = [
+          m.isBanned ? makeBadge('ĐANG BỊ KHÓA', 'crimson') : makeBadge('Hoạt động', 'emerald'),
+          pr?.isActive ? makeBadge(`CTV PR · ${pr.tierLabel}`, 'gold') : null,
+          m.phoneVerifiedAt ? makeBadge('OTP +84 ✓', 'emerald') : makeBadge('Chưa OTP', 'amber'),
+          m.kycStatus === 'verified' ? makeBadge('KYC 18+ ✓', 'emerald') : null,
+          m.isMinorUnder16 ? makeBadge(m.guardianVerifiedAt ? '<16 · Giám hộ ✓' : '<16 · Chưa giám hộ', 'cyan') : null,
+          Number(m.vipTier) > 0 ? makeBadge(`VIP ${m.vipTier}`, 'gold') : null,
+        ].filter(Boolean);
+        badgesEl.replaceChildren(...badgeNodes);
+      }
+
+      const lastSessionIp = sessions.find((s) => s.ip)?.ip || 'Chưa ghi nhận';
+
+      // Profile Overview Section
+      const profileSection = el(
+        'section',
+        { className: 'drawer-section' },
+        el('div', { className: 'drawer-section-head' }, el('h4', { text: 'Thông tin định danh & Tuân thủ NĐ 147' })),
+        el(
+          'div',
+          { className: 'info-grid' },
+          makeInfoItem('Ngày giờ tạo nick (VN)', formatVnDateTime(m.createdAt, true), true),
+          makeInfoItem('Lần online gần nhất', formatVnDateTime(m.lastSeenAt, true), true),
+          makeInfoItem('Email / Nguồn đăng ký', `${m.email || '—'} (${m.provider || '—'})`),
+          makeInfoItem('Số điện thoại (+84)', m.phoneE164 ? `${m.phoneE164}${m.phoneVerifiedAt ? ` · OTP ${formatVnDateTime(m.phoneVerifiedAt)}` : ''}` : 'Chưa xác thực', true),
+          makeInfoItem('KYC 18+', `${m.kycStatus}${m.kycFullName ? ` · ${m.kycFullName}` : ''}${m.age18Verified ? ' (18+ ✓)' : ''}`),
+          makeInfoItem('Giám hộ (<16 tuổi)', m.isMinorUnder16 ? `${m.guardianPhoneE164 || 'Chưa có'} ${m.guardianVerifiedAt ? '(Đã duyệt)' : '(Chưa duyệt)'}` : 'Không áp dụng (>=16)'),
+          makeInfoItem('Ví Kim cương & Sao', `${m.isUnlimitedDiamonds ? '∞ Vô hạn' : fmtNum(m.diamonds)} 💎 · ${fmtNum(m.stars)} ⭐`),
+          makeInfoItem('Cấp độ & VIP', `Lv.${m.level} (${fmtNum(m.xp)} XP) · VIP ${m.vipTier} (${fmtNum(m.vipPoints)} điểm)`),
+          makeInfoItem('Mạng xã hội', `${fmtNum(m.postsCount)} bài viết · ${fmtNum(m.followersCount)} followers · ${fmtNum(m.followingCount)} following`),
+          makeInfoItem('Tổng giờ Live / Hôm nay', `${formatDurationHoursMin(m.totalLiveSeconds)} tổng · ${formatDurationHoursMin(m.todayLiveSeconds)} hôm nay`),
+          makeInfoItem('Thiết bị & IP gần nhất', `${devices.length} thiết bị · IP ${lastSessionIp}`, true),
+          makeInfoItem('Vai trò hệ thống', `${m.role || 'user'}`),
+        ),
+      );
+
+      // Quick Actions Section
+      const actionsSection = el(
+        'section',
+        { className: 'drawer-section' },
+        el('div', { className: 'drawer-section-head' }, el('h4', { text: 'Thao tác Quản trị nhanh (Ghi Audit SHA-256)' })),
+        buildDrawerQuickForms(m, pr),
+      );
+
+      // Rooms Section
+      const roomsSection = el(
+        'section',
+        { className: 'drawer-section' },
+        el('div', { className: 'drawer-section-head' }, el('h4', { text: `Lịch sử phiên Live (${rooms.length})` })),
+        renderDrawerTable(
+          ['Phòng', 'Thời gian', 'Thời lượng', 'Peak / Quà'],
+          rooms.map((r) =>
+            el(
+              'tr',
+              {},
+              el(
+                'td',
+                {},
+                el('div', { className: 'cell-stack' }, el('span', { className: 'cell-primary', text: r.title }), r.status === 'live' ? makeBadge('ĐANG LIVE', 'emerald') : el('span', { className: 'cell-secondary', text: r.endReason || r.topic || '—' })),
+              ),
+              el('td', { className: 'mono cell-secondary', text: formatVnDateTime(r.startedAt) }),
+              el('td', { className: 'mono', text: formatDurationHms(r.durationSeconds) }),
+              el('td', { className: 'num', text: `${fmtNum(r.peakListeners)} / ${fmtNum(r.giftDiamondTotal)} 💎` }),
+            ),
+          ),
+          'Thành viên chưa mở phiên Live nào.',
+        ),
+      );
+
+      // Transactions Section
+      const txnsSection = el(
+        'section',
+        { className: 'drawer-section' },
+        el('div', { className: 'drawer-section-head' }, el('h4', { text: `Lịch sử giao dịch ví & quà (${txns.length})` })),
+        renderDrawerTable(
+          ['Thời gian', 'Loại', 'Biến động', 'Số dư sau', 'Mô tả'],
+          txns.map((t) =>
+            el(
+              'tr',
+              {},
+              el('td', { className: 'mono cell-secondary', text: formatVnDateTime(t.createdAt) }),
+              el('td', {}, makeBadge(t.type, 'muted')),
+              el('td', { className: 'num cell-highlight', text: `${t.amount > 0 ? '+' : ''}${fmtNum(t.amount)} ${t.currency || ''}` }),
+              el('td', { className: 'num', text: fmtNum(t.balanceAfter) }),
+              el('td', { className: 'cell-secondary', text: t.description || '—' }),
+            ),
+          ),
+          'Chưa có giao dịch ví nào.',
+        ),
+      );
+
+      // Devices & IPs Section
+      const devicesSection = el(
+        'section',
+        { className: 'drawer-section' },
+        el('div', { className: 'drawer-section-head' }, el('h4', { text: `Thiết bị đã đăng ký (${devices.length})` })),
+        renderDrawerTable(
+          ['Mã thiết bị', 'Nền tảng', 'Phiên bản App', 'Lần thấy cuối'],
+          devices.map((d) =>
+            el(
+              'tr',
+              {},
+              el('td', {}, el('code', { text: String(d.deviceId || '').slice(0, 18) })),
+              el('td', { text: d.platform || '—' }),
+              el('td', { className: 'mono cell-secondary', text: d.appVersion || '—' }),
+              el('td', { className: 'mono cell-secondary', text: formatVnDateTime(d.lastSeenAt, true) }),
+            ),
+          ),
+          'Chưa ghi nhận thiết bị di động nào.',
+        ),
+        el('div', { className: 'drawer-section-head' }, el('h4', { text: `IP & Phiên đăng nhập gần đây (${sessions.length})` })),
+        renderDrawerTable(
+          ['IP đăng nhập', 'Nền tảng / Thiết bị', 'Thời điểm', 'Trạng thái', 'Tường lửa'],
+          sessions.map((s) =>
+            el(
+              'tr',
+              {},
+              el('td', { className: 'mono cell-primary', text: s.ip || '—' }),
+              el(
+                'td',
+                {},
+                el('div', { className: 'cell-stack' }, el('span', { text: s.platform || '—' }), el('span', { className: 'cell-secondary', text: (s.userAgent || '').slice(0, 60) })),
+              ),
+              el('td', { className: 'mono cell-secondary', text: formatVnDateTime(s.createdAt) }),
+              el('td', {}, s.revoked ? makeBadge('Đã thu hồi', 'muted') : makeBadge('Hoạt động', 'emerald')),
+              el(
+                'td',
+                {},
+                s.ip
+                  ? el('button', {
+                      type: 'button',
+                      className: 'btn btn-danger-outline btn-xs',
+                      text: 'Chặn IP',
+                      onClick: () => openQuickBanIpModal(s.ip),
+                    })
+                  : el('span', { className: 'cell-secondary', text: '—' }),
+              ),
+            ),
+          ),
+          'Chưa có lịch sử phiên đăng nhập.',
+        ),
+      );
+
+      // Reports & Feedback Section
+      const relatedRows = [
+        ...reportsAgainst.map((r) =>
+          el(
+            'tr',
+            {},
+            el('td', {}, makeBadge('Bị báo cáo', 'crimson')),
+            el('td', { className: 'mono cell-secondary', text: formatVnDateTime(r.createdAt) }),
+            el('td', { text: r.reason }),
+            el('td', {}, makeBadge(r.status, r.status === 'pending' ? 'amber' : 'muted')),
+          ),
+        ),
+        ...reportsBy.map((r) =>
+          el(
+            'tr',
+            {},
+            el('td', {}, makeBadge('Đã gửi báo cáo', 'cyan')),
+            el('td', { className: 'mono cell-secondary', text: formatVnDateTime(r.createdAt) }),
+            el('td', { text: `${r.target_label || ''}: ${r.reason}` }),
+            el('td', {}, makeBadge(r.status, 'muted')),
+          ),
+        ),
+        ...feedbacks.map((f) =>
+          el(
+            'tr',
+            {},
+            el('td', {}, makeBadge('Góp ý', 'gold')),
+            el('td', { className: 'mono cell-secondary', text: formatVnDateTime(f.createdAt) }),
+            el('td', { text: `${f.subject}: ${f.content}` }),
+            el('td', {}, makeBadge(f.status, 'muted')),
+          ),
+        ),
+      ];
+
+      const relatedSection = el(
+        'section',
+        { className: 'drawer-section' },
+        el('div', { className: 'drawer-section-head' }, el('h4', { text: `Báo cáo & Góp ý liên quan (${relatedRows.length})` })),
+        renderDrawerTable(['Phân loại', 'Thời gian', 'Nội dung', 'Trạng thái'], relatedRows, 'Không có báo cáo hoặc góp ý liên quan.'),
+      );
+
+      if (bodyEl) {
+        bodyEl.replaceChildren(profileSection, actionsSection, roomsSection, txnsSection, devicesSection, relatedSection);
+      }
+    } catch (err) {
+      if (bodyEl) {
+        bodyEl.replaceChildren(el('div', { className: 'error-box', text: `Không thể tải hồ sơ: ${err.message}` }));
+      }
+    }
+  }
+
+  document.getElementById('drawer-close-btn')?.addEventListener('click', closeMemberDrawer);
+  document.getElementById('member-drawer-backdrop')?.addEventListener('click', closeMemberDrawer);
+
+  // =========================================================================
+  // TAB 4: REPORTS & USER FEEDBACK INBOX
+  // =========================================================================
+
+  function openResolveReportModal(r) {
+    openActionModal({
+      title: 'Xử lý Báo cáo Vi phạm',
+      subtitle: `${r.targetType}: ${r.targetLabel} · Lý do: ${r.reason}`,
+      warning: 'Chọn biện pháp xử lý phù hợp (dừng phòng, xóa bài, khóa tài khoản nếu vi phạm nghiêm trọng). Thao tác được ghi Audit SHA-256.',
+      submitLabel: 'Lưu kết quả xử lý',
+      submitVariant: 'gold',
+      fields: [
+        {
+          name: 'status',
+          label: 'Trạng thái kết luận',
+          type: 'select',
+          value: 'resolved',
+          options: [
+            { value: 'resolved', label: 'Đã xử lý (resolved)' },
+            { value: 'dismissed', label: 'Từ chối / Không vi phạm (dismissed)' },
+          ],
+        },
+        {
+          name: 'action',
+          label: 'Biện pháp chế tài áp dụng',
+          type: 'select',
+          value: 'none',
+          options: [
+            { value: 'none', label: 'Không áp dụng chế tài (none)' },
+            { value: 'warn', label: 'Gửi cảnh cáo (warn)' },
+            { value: 'stop_room', label: 'Dừng phòng Live ngay (stop_room)' },
+            { value: 'delete_post', label: 'Xóa bài viết vi phạm (delete_post)' },
+            { value: 'ban_user', label: 'Khóa tài khoản vi phạm (ban_user)' },
+          ],
+        },
+        {
+          name: 'reason',
+          label: 'Lý do & ghi chú xử lý bắt buộc',
+          type: 'textarea',
+          required: true,
+          minLength: 3,
+          placeholder: 'Ghi rõ kết quả xác minh và căn cứ xử lý...',
+        },
+      ],
+      onSubmit: async (values) => {
+        const res = await apiFetch(`/api/v1/admin-portal/reports/${encodeURIComponent(r.id)}/resolve`, {
+          method: 'POST',
+          body: JSON.stringify({
+            status: values.status,
+            action: values.action,
+            reason: values.reason.trim(),
+          }),
+        });
+        showToast('Đã xử lý báo cáo vi phạm', `Audit Hash: ${String(res.auditHash).slice(0, 14)}…`);
+        await Promise.all([loadOverview(), loadReports()]);
+      },
+    });
+  }
+
+  function renderReports(items) {
+    const tbody = document.getElementById('reports-tbody');
+    if (!tbody) return;
+    if (items.length === 0) {
+      tbody.replaceChildren(makeEmptyRow(6, 'Không có báo cáo vi phạm nào phù hợp bộ lọc.'));
+      return;
+    }
+
+    tbody.replaceChildren(
+      ...items.map((r) => {
+        const screenshotLink = makeSafeLink(r.screenshotUrl, 'Xem ảnh bằng chứng');
+        const statusVariant = r.status === 'pending' ? 'amber' : r.status === 'resolved' ? 'emerald' : 'muted';
+        return el(
+          'tr',
+          {},
+          el('td', { className: 'mono cell-secondary', text: formatVnDateTime(r.createdAt) }),
+          el(
+            'td',
+            {},
+            el(
+              'div',
+              { className: 'cell-stack' },
+              el('button', {
+                type: 'button',
+                className: 'btn-link',
+                text: r.reporterDisplayName,
+                onClick: () => openMemberDrawer(r.reporterId),
+              }),
+              el('span', { className: 'cell-secondary mono', text: `@${r.reporterUsername}` }),
+            ),
+          ),
+          el(
+            'td',
+            {},
+            el(
+              'div',
+              { className: 'cell-stack' },
+              el('div', { className: 'badge-row' }, makeBadge(r.targetType, 'cyan')),
+              r.targetType === 'user'
+                ? el('button', {
+                    type: 'button',
+                    className: 'btn-link',
+                    text: r.targetLabel || r.targetId,
+                    onClick: () => openMemberDrawer(r.targetId),
+                  })
+                : el('span', { className: 'cell-primary', text: r.targetLabel || r.targetId }),
+            ),
+          ),
+          el(
+            'td',
+            { className: 'cell-wrap' },
+            el(
+              'div',
+              { className: 'cell-stack' },
+              el('span', { className: 'cell-primary', text: r.reason }),
+              r.description ? el('span', { className: 'cell-secondary', text: r.description }) : null,
+              screenshotLink,
+            ),
+          ),
+          el(
+            'td',
+            {},
+            el(
+              'div',
+              { className: 'cell-stack' },
+              makeBadge(r.status, statusVariant),
+              r.resolutionAction && r.resolutionAction !== 'none' ? makeBadge(`Chế tài: ${r.resolutionAction}`, 'crimson') : null,
+              r.adminNote ? el('span', { className: 'cell-secondary', text: r.adminNote }) : null,
+            ),
+          ),
+          el(
+            'td',
+            {},
+            r.status === 'pending'
+              ? el('button', {
+                  type: 'button',
+                  className: 'btn btn-gold btn-xs',
+                  text: 'Xử lý',
+                  onClick: () => openResolveReportModal(r),
+                })
+              : el('span', { className: 'cell-secondary', text: r.resolvedAt ? formatVnDateTime(r.resolvedAt) : 'Đã đóng' }),
+          ),
+        );
+      }),
+    );
+  }
+
+  async function loadReports() {
+    const status = document.getElementById('reports-status-filter')?.value || 'all';
+    const targetType = document.getElementById('reports-type-filter')?.value || 'all';
+    const qs = new URLSearchParams({ status, targetType, limit: '100' });
+    const data = await apiFetch(`/api/v1/admin-portal/reports?${qs.toString()}`);
+    renderReports(data.items || []);
+  }
+
+  function openFeedbackStatusModal(f) {
+    openActionModal({
+      title: 'Phản hồi & Cập nhật Thư Góp Ý',
+      subtitle: `${f.subject} · Người gửi: ${f.displayName}${f.username ? ` (@${f.username})` : ''}`,
+      submitLabel: 'Lưu & Cập nhật',
+      submitVariant: 'gold',
+      fields: [
+        {
+          name: 'status',
+          label: 'Trạng thái xử lý',
+          type: 'select',
+          value: f.status === 'open' ? 'resolved' : f.status,
+          options: [
+            { value: 'open', label: 'Đang mở (open)' },
+            { value: 'reviewing', label: 'Đang xem xét (reviewing)' },
+            { value: 'resolved', label: 'Đã xử lý / Đã phản hồi (resolved)' },
+            { value: 'dismissed', label: 'Đóng / Từ chối (dismissed)' },
+          ],
+        },
+        {
+          name: 'adminNote',
+          label: 'Nội dung phản hồi / Ghi chú quản trị (bắt buộc)',
+          type: 'textarea',
+          required: true,
+          minLength: 3,
+          value: f.adminNote || '',
+          placeholder: 'Nhập câu trả lời gửi người dùng hoặc ghi chú nội bộ...',
+        },
+        {
+          name: 'notifyUser',
+          label: 'Gửi thông báo phản hồi về app cho người dùng',
+          type: 'checkbox',
+          value: Boolean(f.userId),
+          disabled: !f.userId,
+          helpText: f.userId
+            ? 'Người dùng sẽ nhận thông báo trực tiếp trong mục Thông báo trên ứng dụng DNK Radio.'
+            : 'Thư này gửi dưới dạng khách (chưa có tài khoản) nên không thể đẩy thông báo in-app.',
+        },
+      ],
+      onSubmit: async (values) => {
+        const res = await apiFetch(`/api/v1/admin-portal/feedback/${encodeURIComponent(f.id)}/status`, {
+          method: 'POST',
+          body: JSON.stringify({
+            status: values.status,
+            adminNote: values.adminNote.trim(),
+            notifyUser: Boolean(values.notifyUser && f.userId),
+          }),
+        });
+        showToast('Đã cập nhật thư góp ý', `Audit Hash: ${String(res.auditHash).slice(0, 14)}…`);
+        await Promise.all([loadOverview(), loadFeedback()]);
+      },
+    });
+  }
+
+  function renderFeedback(items) {
+    const tbody = document.getElementById('feedback-tbody');
+    if (!tbody) return;
+    if (items.length === 0) {
+      tbody.replaceChildren(makeEmptyRow(6, 'Hộp thư góp ý hiện đang trống.'));
+      return;
+    }
+
+    tbody.replaceChildren(
+      ...items.map((f) => {
+        const screenshotLink = makeSafeLink(f.screenshotUrl, 'Xem ảnh đính kèm');
+        const stVariant = f.status === 'open' ? 'amber' : f.status === 'reviewing' ? 'cyan' : f.status === 'resolved' ? 'emerald' : 'muted';
+        return el(
+          'tr',
+          {},
+          el('td', { className: 'mono cell-secondary', text: formatVnDateTime(f.createdAt) }),
+          el(
+            'td',
+            {},
+            el(
+              'div',
+              { className: 'cell-stack' },
+              f.userId
+                ? el('button', {
+                    type: 'button',
+                    className: 'btn-link',
+                    text: f.displayName,
+                    onClick: () => openMemberDrawer(f.userId),
+                  })
+                : el('span', { className: 'cell-primary', text: f.displayName }),
+              f.username ? el('span', { className: 'cell-secondary mono', text: `@${f.username}` }) : null,
+              f.email ? el('span', { className: 'cell-secondary', text: f.email }) : null,
+              f.contact ? el('span', { className: 'cell-secondary', text: `Liên hệ: ${f.contact}` }) : null,
+            ),
+          ),
+          el(
+            'td',
+            { className: 'cell-wrap' },
+            el(
+              'div',
+              { className: 'cell-stack' },
+              el('span', { className: 'cell-primary', text: f.subject }),
+              el('span', { className: 'cell-secondary', text: f.content }),
+              screenshotLink,
+            ),
+          ),
+          el('td', {}, makeBadge(f.status, stVariant)),
+          el(
+            'td',
+            { className: 'cell-wrap' },
+            el(
+              'div',
+              { className: 'cell-stack' },
+              el('span', { className: 'cell-secondary', text: f.adminNote || '—' }),
+              f.resolvedBy ? el('span', { className: 'cell-secondary mono', text: `Bởi ${f.resolvedBy}` }) : null,
+            ),
+          ),
+          el(
+            'td',
+            {},
+            el('button', {
+              type: 'button',
+              className: 'btn btn-gold btn-xs',
+              text: 'Phản hồi / Cập nhật',
+              onClick: () => openFeedbackStatusModal(f),
+            }),
+          ),
+        );
+      }),
+    );
+  }
+
+  async function loadFeedback() {
+    const status = document.getElementById('feedback-status-filter')?.value || 'all';
+    const qs = new URLSearchParams({ status, limit: '100' });
+    const data = await apiFetch(`/api/v1/admin-portal/feedback?${qs.toString()}`);
+    renderFeedback(data.items || []);
+  }
+
+  // =========================================================================
+  // TAB 5: DJ STAR CASHOUTS
+  // =========================================================================
+
+  function openCashoutReviewModal(c, decision) {
+    const isApprove = decision === 'approved';
+    openActionModal({
+      title: isApprove ? 'Duyệt Chi Lệnh Rút Sao DJ' : 'Từ Chối Lệnh Rút Sao DJ',
+      subtitle: `DJ @${c.username || c.userId} · ${fmtNum(c.starsDebited)} ⭐ = ${fmtVnd(c.payoutVnd)} · ${c.bankCode} ${c.bankAccountMasked}`,
+      warning: isApprove
+        ? 'Xác nhận đã đối soát sổ cái Sao và thông tin KYC 18+ hợp lệ trước khi duyệt chuyển khoản.'
+        : 'Khi từ chối, hệ thống sẽ tự động hoàn lại toàn bộ số Sao vào ví DJ trong giao dịch nguyên tử.',
+      submitLabel: isApprove ? 'Xác nhận Duyệt chi' : 'Xác nhận Từ chối & Hoàn Sao',
+      submitVariant: isApprove ? 'emerald' : 'danger',
+      fields: [
+        {
+          name: 'reason',
+          label: 'Lý do đối soát / kiểm toán (bắt buộc)',
+          type: 'textarea',
+          required: true,
+          minLength: 3,
+          placeholder: isApprove
+            ? 'Ví dụ: Đã đối soát sổ cái Sao & CCCD KYC 18+ hợp lệ'
+            : 'Ví dụ: Sai thông tin chủ tài khoản ngân hàng, hoàn Sao',
+        },
+      ],
+      onSubmit: async (values) => {
+        const res = await apiFetch(`/api/v1/admin-portal/cashouts/${encodeURIComponent(c.id)}/review`, {
+          method: 'POST',
+          body: JSON.stringify({ decision, reason: values.reason.trim() }),
+        });
+        showToast(
+          isApprove ? 'Đã duyệt chi lệnh rút Sao' : 'Đã từ chối và hoàn Sao về ví DJ',
+          `Audit Hash: ${String(res.auditHash).slice(0, 14)}…`,
+        );
+        await Promise.all([loadOverview(), loadCashouts()]);
+      },
+    });
+  }
+
+  function renderCashouts() {
+    const filter = document.getElementById('cashouts-status-filter')?.value || 'all';
+    const rows = filter === 'all' ? cachedCashouts : cachedCashouts.filter((c) => c.status === filter);
+    const tbody = document.getElementById('cashouts-tbody');
+    if (!tbody) return;
+    if (rows.length === 0) {
+      tbody.replaceChildren(makeEmptyRow(8, 'Không có lệnh rút Sao nào phù hợp bộ lọc.'));
+      return;
+    }
+
+    tbody.replaceChildren(
+      ...rows.map((c) => {
+        const stVariant = c.status === 'pending' ? 'amber' : c.status === 'approved' ? 'emerald' : 'crimson';
+        return el(
+          'tr',
+          {},
+          el(
+            'td',
+            {},
+            el(
+              'div',
+              { className: 'cell-stack' },
+              el('code', { text: String(c.id).slice(0, 12) }),
+              el('span', { className: 'cell-secondary mono', text: formatVnDateTime(c.createdAt) }),
+            ),
+          ),
+          el(
+            'td',
+            {},
+            el('button', {
+              type: 'button',
+              className: 'btn-link',
+              text: `@${c.username || c.userId}`,
+              onClick: () => openMemberDrawer(c.userId),
+            }),
+          ),
+          el('td', {}, c.kycVerified ? makeBadge('Đã KYC 18+ ✓', 'emerald') : makeBadge('Chưa KYC', 'crimson')),
+          el('td', { className: 'num', text: `${fmtNum(c.starsDebited)} ⭐` }),
+          el('td', { className: 'num cell-highlight', text: fmtVnd(c.payoutVnd) }),
+          el('td', { className: 'mono', text: `${c.bankCode} · ${c.bankAccountMasked}` }),
+          el('td', {}, makeBadge(c.status, stVariant)),
+          el(
+            'td',
+            {},
+            c.status === 'pending'
+              ? el(
+                  'div',
+                  { className: 'action-group' },
+                  el('button', {
+                    type: 'button',
+                    className: 'btn btn-emerald btn-xs',
+                    text: 'Duyệt chi',
+                    onClick: () => openCashoutReviewModal(c, 'approved'),
+                  }),
+                  el('button', {
+                    type: 'button',
+                    className: 'btn btn-danger btn-xs',
+                    text: 'Từ chối',
+                    onClick: () => openCashoutReviewModal(c, 'rejected'),
+                  }),
+                )
+              : el('span', { className: 'cell-secondary', text: c.reviewReason || '—' }),
+          ),
+        );
+      }),
+    );
+  }
+
+  async function loadCashouts() {
+    const data = await apiFetch('/api/v1/admin-portal/cashouts');
+    cachedCashouts = data.items || [];
+    renderCashouts();
+  }
+
+  // =========================================================================
+  // TAB 6: PERMANENT IP BAN FIREWALL
+  // =========================================================================
+
+  function openQuickBanIpModal(ip) {
+    openActionModal({
+      title: `Chặn Vĩnh Viễn Địa Chỉ IP`,
+      subtitle: `IP mục tiêu: ${ip}`,
+      warning: 'IP này sẽ lập tức bị chặn HTTP 403 trên toàn bộ cổng quản trị (/admin-portal/* và /api/v1/admin-portal/*).',
+      submitLabel: 'Chặn IP Vĩnh Viễn',
+      submitVariant: 'danger',
+      fields: [
+        {
+          name: 'reason',
+          label: 'Lý do chặn vĩnh viễn (bắt buộc)',
+          type: 'textarea',
+          required: true,
+          minLength: 3,
+          placeholder: 'Ví dụ: Phát hiện dò quét mật khẩu / truy cập trái phép',
+        },
+      ],
+      onSubmit: async (values) => {
+        const res = await apiFetch('/api/v1/admin-portal/ip-bans', {
+          method: 'POST',
+          body: JSON.stringify({ ip, reason: values.reason.trim() }),
+        });
+        showToast(`Đã chặn vĩnh viễn IP ${res.ip}`, `Audit Hash: ${String(res.auditHash).slice(0, 14)}…`);
+        await Promise.all([loadOverview(), loadFirewall()]);
+      },
+    });
+  }
+
+  function openUnbanIpModal(ban) {
+    openActionModal({
+      title: 'Gỡ Chặn Vĩnh Viễn Địa Chỉ IP',
+      subtitle: `IP: ${ban.ip} · Bị chặn bởi: ${ban.bannedBy}`,
+      warning: 'Gỡ chặn sẽ cho phép địa chỉ IP này truy cập lại trang đăng nhập cổng quản trị và xóa bộ đếm đăng nhập sai trước đó.',
+      submitLabel: 'Xác nhận Gỡ chặn IP',
+      submitVariant: 'emerald',
+      fields: [
+        {
+          name: 'reason',
+          label: 'Lý do gỡ chặn (bắt buộc)',
+          type: 'textarea',
+          required: true,
+          minLength: 3,
+          placeholder: 'Ví dụ: Đã xác minh là IP văn phòng mới của quản trị viên',
+        },
+      ],
+      onSubmit: async (values) => {
+        const res = await apiFetch(`/api/v1/admin-portal/ip-bans/${encodeURIComponent(ban.ip)}/unban`, {
+          method: 'POST',
+          body: JSON.stringify({ reason: values.reason.trim() }),
+        });
+        showToast(`Đã gỡ chặn IP ${res.ip}`, `Audit Hash: ${String(res.auditHash).slice(0, 14)}…`);
+        await Promise.all([loadOverview(), loadFirewall()]);
+      },
+    });
+  }
+
+  function renderFirewall(data) {
+    const policy = data?.policy || { maxFailures: 5, windowMinutes: 5 };
+    const policyText = document.getElementById('firewall-policy-text');
+    if (policyText) {
+      policyText.textContent = `Nhập sai quá ${policy.maxFailures} lần trong ${policy.windowMinutes} phút sẽ tự động CHẶN VĨNH VIỄN địa chỉ IP trên cả giao diện và API cổng quản trị.`;
+    }
+
+    const bans = Array.isArray(data?.bans) ? data.bans : [];
+    const failures = Array.isArray(data?.recentFailures) ? data.recentFailures : [];
+
+    const bansBody = document.getElementById('ip-bans-tbody');
+    if (bansBody) {
+      if (bans.length === 0) {
+        bansBody.replaceChildren(makeEmptyRow(8, 'Chưa có địa chỉ IP nào bị tường lửa chặn.'));
+      } else {
+        bansBody.replaceChildren(
+          ...bans.map((b) =>
+            el(
+              'tr',
+              {},
+              el('td', {}, el('code', { text: b.ip })),
+              el('td', {}, b.isActive ? makeBadge('ĐANG CHẶN VĨNH VIỄN', 'crimson') : makeBadge('Đã gỡ chặn', 'muted')),
+              el('td', { className: 'num', text: fmtNum(b.failedAttempts) }),
+              el('td', { className: 'mono cell-secondary', text: b.lastUsername || '—' }),
+              el('td', { className: 'cell-wrap cell-secondary', text: b.reason }),
+              el(
+                'td',
+                {},
+                el(
+                  'div',
+                  { className: 'cell-stack' },
+                  el('span', { className: 'mono', text: formatVnDateTime(b.bannedAt, true) }),
+                  el('span', { className: 'cell-secondary', text: `Bởi: ${b.bannedBy}` }),
+                ),
+              ),
+              el(
+                'td',
+                { className: 'cell-secondary' },
+                b.unbannedAt ? `${b.unbannedBy || ''} · ${formatVnDateTime(b.unbannedAt)}` : '—',
+              ),
+              el(
+                'td',
+                {},
+                b.isActive
+                  ? el('button', {
+                      type: 'button',
+                      className: 'btn btn-emerald btn-xs',
+                      text: 'Gỡ chặn IP',
+                      onClick: () => openUnbanIpModal(b),
+                    })
+                  : el('button', {
+                      type: 'button',
+                      className: 'btn btn-danger-outline btn-xs',
+                      text: 'Chặn lại',
+                      onClick: () => openQuickBanIpModal(b.ip),
+                    }),
+              ),
+            ),
+          ),
+        );
+      }
+    }
+
+    const failBody = document.getElementById('login-failures-tbody');
+    if (failBody) {
+      if (failures.length === 0) {
+        failBody.replaceChildren(makeEmptyRow(5, 'Chưa ghi nhận lần đăng nhập sai nào gần đây.'));
+      } else {
+        failBody.replaceChildren(
+          ...failures.map((f) =>
+            el(
+              'tr',
+              {},
+              el('td', { className: 'mono cell-secondary', text: formatVnDateTime(f.createdAt, true) }),
+              el('td', {}, el('code', { text: f.ip })),
+              el('td', { className: 'mono', text: f.username }),
+              el('td', { className: 'cell-secondary', text: f.reason }),
+              el(
+                'td',
+                {},
+                el('button', {
+                  type: 'button',
+                  className: 'btn btn-danger-outline btn-xs',
+                  text: 'Chặn IP này',
+                  onClick: () => openQuickBanIpModal(f.ip),
+                }),
+              ),
+            ),
+          ),
+        );
+      }
+    }
+  }
+
+  async function loadFirewall() {
+    const data = await apiFetch('/api/v1/admin-portal/ip-bans');
+    renderFirewall(data);
+  }
+
+  // =========================================================================
+  // TAB 7: REAL APP GIFTS TELEMETRY & ECONOMICS
+  // =========================================================================
+
+  function renderGiftsStats(items) {
+    const kpiGrid = document.getElementById('gifts-kpi-grid');
+    const enabledCount = items.filter((g) => g.enabled).length;
+    const totalSends = items.reduce((a, g) => a + Number(g.sendCount || 0), 0);
+    const totalQty = items.reduce((a, g) => a + Number(g.quantityTotal || 0), 0);
+    const totalVol = items.reduce((a, g) => a + Number(g.diamondsVolume || 0), 0);
+
+    if (kpiGrid) {
+      kpiGrid.replaceChildren(
+        el(
+          'div',
+          { className: 'kpi-card' },
+          el('div', { className: 'kpi-label', text: 'Danh mục quà đang bật' }),
+          el('div', { className: 'kpi-value', text: `${enabledCount} / ${items.length}` }),
+          el('div', { className: 'kpi-sub', text: 'Đồng bộ trực tiếp từ bảng gifts' }),
+        ),
+        el(
+          'div',
+          { className: 'kpi-card' },
+          el('div', { className: 'kpi-label', text: 'Tổng lượt gửi quà' }),
+          el('div', { className: 'kpi-value', text: fmtNum(totalSends) }),
+          el('div', { className: 'kpi-sub', text: 'Giao dịch quà tặng thật trong phòng Live' }),
+        ),
+        el(
+          'div',
+          { className: 'kpi-card' },
+          el('div', { className: 'kpi-label', text: 'Tổng số lượng quà' }),
+          el('div', { className: 'kpi-value', text: fmtNum(totalQty) }),
+          el('div', { className: 'kpi-sub', text: 'Bao gồm combo nhiều quà liên tiếp' }),
+        ),
+        el(
+          'div',
+          { className: 'kpi-card kpi-card-emerald' },
+          el('div', { className: 'kpi-label', text: 'Tổng doanh lượng Kim cương' }),
+          el('div', { className: 'kpi-value kpi-value-emerald', text: `${fmtNum(totalVol)} 💎` }),
+          el('div', { className: 'kpi-sub', text: `Tương đương ~${fmtVnd(totalVol * 50)} quỹ Sao DJ` }),
+        ),
+      );
+    }
+
+    const tbody = document.getElementById('live-gifts-tbody');
+    if (!tbody) return;
+    if (items.length === 0) {
+      tbody.replaceChildren(makeEmptyRow(8, 'Chưa có danh mục quà tặng trong cơ sở dữ liệu.'));
+      return;
+    }
+
+    tbody.replaceChildren(
+      ...items.map((g) => {
+        const rarity = String(g.rarity || 'common').toLowerCase();
+        const rarityVariant =
+          rarity === 'legendary' || rarity === 'vip' || Number(g.diamonds) >= 1000
+            ? 'gold'
+            : rarity === 'epic'
+              ? 'cyan'
+              : rarity === 'rare'
+                ? 'emerald'
+                : 'muted';
+
+        return el(
+          'tr',
+          {},
+          el(
+            'td',
+            {},
+            el(
+              'div',
+              { className: 'cell-stack' },
+              el('span', { className: 'cell-primary', text: `${g.emoji || '🎁'} ${g.name}` }),
+              el('code', { text: g.code }),
+              g.description ? el('span', { className: 'cell-secondary', text: g.description }) : null,
+            ),
+          ),
+          el('td', {}, makeBadge(g.rarity || 'common', rarityVariant)),
+          el('td', { className: 'num cell-highlight', text: `${fmtNum(g.diamonds)} 💎` }),
+          el('td', { className: 'cell-secondary', text: `${g.renderType || 'standard'} · ${((Number(g.durationMs) || 0) / 1000).toFixed(1)}s` }),
+          el('td', {}, g.enabled ? makeBadge('Đang bật', 'emerald') : makeBadge('Tạm tắt', 'muted')),
+          el('td', { className: 'num', text: fmtNum(g.sendCount) }),
+          el('td', { className: 'num', text: fmtNum(g.quantityTotal) }),
+          el('td', { className: 'num cell-highlight', text: `${fmtNum(g.diamondsVolume)} 💎` }),
+        );
+      }),
+    );
+  }
+
+  async function loadGiftsStats() {
+    const data = await apiFetch('/api/v1/admin-portal/gifts-stats');
+    renderGiftsStats(data.items || []);
+  }
+
+  // =========================================================================
+  // TAB 8: IMMUTABLE SHA-256 AUDIT LOGS & DECREE 147 REPORT
+  // =========================================================================
+
+  function renderAuditLogs() {
+    const q = (document.getElementById('audit-search')?.value || '').trim().toLowerCase();
+    const filtered = [...cachedAuditEntries]
+      .reverse()
+      .filter((a) => {
+        if (!q) return true;
+        const hay = `${a.adminUsername} ${a.action} ${a.targetType} ${a.targetId} ${a.reason} ${a.ipAddress}`.toLowerCase();
+        return hay.includes(q);
+      });
+
+    const tbody = document.getElementById('audit-tbody');
+    if (!tbody) return;
+    if (filtered.length === 0) {
+      tbody.replaceChildren(makeEmptyRow(8, 'Chưa có bản ghi kiểm toán nào khớp bộ lọc.'));
+      return;
+    }
+
+    tbody.replaceChildren(
+      ...filtered.map((a) =>
+        el(
+          'tr',
+          {},
+          el('td', { className: 'mono cell-secondary', text: `#${a.seqNo ?? ''}` }),
+          el('td', { className: 'mono cell-secondary', text: formatVnDateTime(a.createdAt, true) }),
+          el('td', { className: 'cell-primary', text: a.adminUsername }),
+          el('td', {}, el('code', { text: a.action })),
+          el('td', { className: 'mono cell-secondary', text: `${a.targetType}:${a.targetId}` }),
+          el('td', { className: 'cell-wrap', text: a.reason }),
+          el('td', { className: 'mono cell-secondary', text: a.ipAddress }),
+          el('td', {}, el('code', { text: `${String(a.prevHash).slice(0, 8)}… → ${String(a.entryHash).slice(0, 12)}…` })),
+        ),
+      ),
+    );
+  }
+
+  async function loadAuditLogs() {
+    const data = await apiFetch('/api/v1/admin-portal/audit-logs');
+    cachedAuditEntries = data.items || [];
+    renderAuditLogs();
+  }
+
+  // =========================================================================
+  // TAB LOADER & LIVE 1s TICKER
+  // =========================================================================
+
+  async function loadTabData(tabName) {
+    if (!adminToken) return;
+    try {
+      if (tabName === 'overview') {
+        await Promise.all([loadOverview(), loadLiveMonitor()]);
+      } else if (tabName === 'live-hours') {
+        await loadLiveHours();
+      } else if (tabName === 'members') {
+        await loadMembers(false);
+      } else if (tabName === 'inbox') {
+        await Promise.all([loadReports(), loadFeedback()]);
+      } else if (tabName === 'cashouts') {
+        await loadCashouts();
+      } else if (tabName === 'firewall') {
+        await loadFirewall();
+      } else if (tabName === 'economics') {
+        await loadGiftsStats();
+      } else if (tabName === 'audit') {
+        await loadAuditLogs();
+      }
+    } catch (err) {
+      if (err.status !== 401 && err.code !== 'IP_PERMANENTLY_BANNED') {
+        showToast('Lỗi tải dữ liệu', err.message, 'error');
+      }
+    }
+  }
+
+  async function refreshAllVisible(silent = false) {
+    if (!adminToken || isRefreshing) return;
+    isRefreshing = true;
+    try {
+      await loadOverview();
+      if (activeTab === 'overview') {
+        await loadLiveMonitor();
+      } else {
+        await loadTabData(activeTab);
+      }
+      if (!silent) showToast('Đã đồng bộ dữ liệu mới nhất', formatVnClock(nowServerMs()));
+    } catch (err) {
+      if (!silent && err.status !== 401 && err.code !== 'IP_PERMANENTLY_BANNED') {
+        showToast('Không thể làm mới dữ liệu', err.message, 'error');
+      }
+    } finally {
+      isRefreshing = false;
+    }
+  }
+
+  function startRealtimeTimers() {
+    if (tickTimerId) window.clearInterval(tickTimerId);
+    if (autoRefreshTimerId) window.clearInterval(autoRefreshTimerId);
+
+    const tick = () => {
+      const clockEl = document.getElementById('topbar-clock');
+      if (clockEl) clockEl.textContent = formatVnClock(nowServerMs());
+
+      const nowSrv = nowServerMs();
+      document.querySelectorAll('[data-live-started-at]').forEach((node) => {
+        const startedAt = Number(node.dataset.liveStartedAt);
+        if (Number.isFinite(startedAt) && startedAt > 0) {
+          const sec = Math.max(0, Math.floor((nowSrv - startedAt) / 1000));
+          node.textContent = formatDurationHms(sec);
+        }
+      });
+
+      const nowClient = Date.now();
+      document.querySelectorAll('[data-live-base-sec]').forEach((node) => {
+        const baseSec = Number(node.dataset.liveBaseSec || 0);
+        const fetchedAt = Number(node.dataset.liveFetchedAt || nowClient);
+        const delta = Math.max(0, Math.floor((nowClient - fetchedAt) / 1000));
+        node.textContent = formatDurationHms(baseSec + delta);
+      });
+    };
+
+    tick();
+    tickTimerId = window.setInterval(tick, 1000);
+
+    autoRefreshTimerId = window.setInterval(() => {
+      const enabled = document.getElementById('auto-refresh-toggle')?.checked;
+      if (enabled && adminToken && !activeModalConfig) {
+        void refreshAllVisible(true);
+      }
+    }, 30_000);
+  }
+
+  // =========================================================================
+  // WIRE STATIC UI & EVENT LISTENERS
+  // =========================================================================
+
+  const apiBaseInput = document.getElementById('api-base-input');
+  if (apiBaseInput) apiBaseInput.value = defaultApiBase;
+  renderStaticEconomicsTables();
+
+  // Escape key closes topmost overlay
+  document.addEventListener('keydown', (ev) => {
+    if (ev.key !== 'Escape') return;
+    if (activeModalConfig) {
+      closeActionModal();
+    } else if (!document.getElementById('sessions-modal-backdrop')?.hidden) {
+      closeSessionsModal();
+    } else if (activeDrawerUserId) {
+      closeMemberDrawer();
+    }
   });
 
   // Login submit
   document.getElementById('admin-login-form')?.addEventListener('submit', async (ev) => {
     ev.preventDefault();
     const errBox = document.getElementById('login-error');
+    const submitBtn = document.getElementById('login-submit-btn');
     if (errBox) errBox.hidden = true;
-    try {
-      apiBase = document.getElementById('api-base-input').value.trim().replace(/\/+$/, '');
-      const username = document.getElementById('admin-username').value.trim();
-      const password = document.getElementById('admin-password').value;
-      const totpCode = document.getElementById('admin-totp').value.trim();
 
+    apiBase = (document.getElementById('api-base-input')?.value || defaultApiBase).trim().replace(/\/+$/, '');
+    const username = (document.getElementById('admin-username')?.value || '').trim();
+    const password = document.getElementById('admin-password')?.value || '';
+    const totpCode = (document.getElementById('admin-totp')?.value || '').trim();
+
+    if (!username || !password || !totpCode) {
+      if (errBox) {
+        errBox.textContent = 'Vui lòng nhập đầy đủ tài khoản Staff Admin, mật khẩu và mã TOTP 6 chữ số.';
+        errBox.hidden = false;
+      }
+      return;
+    }
+
+    if (submitBtn) {
+      submitBtn.disabled = true;
+      submitBtn.textContent = 'Đang xác thực Zero-Trust...';
+    }
+
+    try {
       const res = await fetch(`${apiBase}/api/v1/admin-portal/auth/login`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ username, password, totpCode }),
       });
-      const body = await res.json();
+      const body = await res.json().catch(() => ({}));
       if (!res.ok) {
-        throw new Error(body?.error?.message || 'Xác thực thất bại');
+        const code = body?.error?.code || '';
+        const msg = body?.error?.message || 'Xác thực quản trị thất bại';
+        if (res.status === 403 && code === 'IP_PERMANENTLY_BANNED') {
+          triggerPermanentLockout(msg);
+          return;
+        }
+        throw new Error(msg);
       }
+
       adminToken = body.accessToken;
-      document.getElementById('session-pill').textContent = `MFA Verified · ${body.admin.username}`;
+      currentAdmin = body.admin;
+
+      const sessionPill = document.getElementById('session-pill');
+      if (sessionPill) {
+        sessionPill.textContent = `MFA · ${currentAdmin.displayName || currentAdmin.username} (@${currentAdmin.username})`;
+      }
+
       document.getElementById('login-panel').hidden = true;
       document.getElementById('console-main').hidden = false;
-      await refreshDashboard();
-    } catch (e) {
+      document.getElementById('admin-password').value = '';
+      document.getElementById('admin-totp').value = '';
+
+      applyLiveHoursPreset('today');
+      startRealtimeTimers();
+      await Promise.all([loadOverview(), loadLiveMonitor()]);
+      showToast('Đăng nhập Zero-Trust thành công', `Xin chào ${currentAdmin.displayName || currentAdmin.username}`);
+    } catch (err) {
       if (errBox) {
-        errBox.textContent = e.message;
+        errBox.textContent = err.message || 'Xác thực thất bại';
         errBox.hidden = false;
+      }
+    } finally {
+      if (submitBtn && document.getElementById('lockout-banner')?.hidden) {
+        submitBtn.disabled = false;
+        submitBtn.textContent = 'Xác thực Zero-Trust & Mở Console';
       }
     }
   });
 
-  // Audit chain verification button
+  // Topbar buttons
+  document.getElementById('refresh-all-btn')?.addEventListener('click', () => {
+    void refreshAllVisible(false);
+  });
+
+  document.getElementById('logout-btn')?.addEventListener('click', () => {
+    clearSessionState();
+    showToast('Đã đăng xuất an toàn', 'Token quản trị đã bị hủy khỏi bộ nhớ RAM.');
+  });
+
+  // Sidebar navigation
+  document.querySelectorAll('.nav-tab').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const target = btn.getAttribute('data-tab');
+      if (target) switchTab(target);
+    });
+  });
+
+  // Tab 1 buttons
+  document.getElementById('refresh-live-monitor-btn')?.addEventListener('click', () => {
+    void Promise.all([loadOverview(), loadLiveMonitor()]).then(() => showToast('Đã cập nhật danh sách phòng Live'));
+  });
+
+  // Tab 2 controls
+  document.querySelectorAll('.preset-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const preset = btn.getAttribute('data-preset');
+      if (preset) {
+        applyLiveHoursPreset(preset);
+        void loadLiveHours();
+      }
+    });
+  });
+  document.getElementById('lh-from')?.addEventListener('change', () => {
+    document.querySelectorAll('.preset-btn').forEach((b) => b.classList.remove('active'));
+    void loadLiveHours();
+  });
+  document.getElementById('lh-to')?.addEventListener('change', () => {
+    document.querySelectorAll('.preset-btn').forEach((b) => b.classList.remove('active'));
+    void loadLiveHours();
+  });
+  document.getElementById('lh-pr-only')?.addEventListener('change', () => void loadLiveHours());
+  document.getElementById('lh-search')?.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Enter') {
+      ev.preventDefault();
+      void loadLiveHours();
+    }
+  });
+  document.getElementById('lh-reload-btn')?.addEventListener('click', () => void loadLiveHours());
+  document.getElementById('lh-export-csv-btn')?.addEventListener('click', exportLiveHoursCsv);
+
+  // Tab 3 controls
+  document.getElementById('members-search-btn')?.addEventListener('click', () => void loadMembers(true));
+  document.getElementById('members-filter')?.addEventListener('change', () => void loadMembers(true));
+  document.getElementById('members-sort')?.addEventListener('change', () => void loadMembers(true));
+  document.getElementById('members-search')?.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Enter') {
+      ev.preventDefault();
+      void loadMembers(true);
+    }
+  });
+  document.getElementById('members-prev-btn')?.addEventListener('click', () => {
+    membersState.offset = Math.max(0, membersState.offset - membersState.limit);
+    void loadMembers(false);
+  });
+  document.getElementById('members-next-btn')?.addEventListener('click', () => {
+    if (membersState.offset + membersState.limit < membersState.total) {
+      membersState.offset += membersState.limit;
+      void loadMembers(false);
+    }
+  });
+
+  // Tab 4 controls
+  document.querySelectorAll('.subtab-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const sub = btn.getAttribute('data-subtab');
+      if (sub) switchInboxSubtab(sub);
+    });
+  });
+  document.getElementById('reports-status-filter')?.addEventListener('change', () => void loadReports());
+  document.getElementById('reports-type-filter')?.addEventListener('change', () => void loadReports());
+  document.getElementById('reports-reload-btn')?.addEventListener('click', () => void loadReports());
+  document.getElementById('feedback-status-filter')?.addEventListener('change', () => void loadFeedback());
+  document.getElementById('feedback-reload-btn')?.addEventListener('click', () => void loadFeedback());
+
+  // Tab 5 controls
+  document.getElementById('cashouts-status-filter')?.addEventListener('change', renderCashouts);
+  document.getElementById('refresh-cashouts-btn')?.addEventListener('click', () => void loadCashouts());
+
+  // Tab 6 controls
+  document.getElementById('firewall-reload-btn')?.addEventListener('click', () => void loadFirewall());
+  document.getElementById('manual-ip-ban-form')?.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const ipInput = document.getElementById('manual-ban-ip');
+    const reasonInput = document.getElementById('manual-ban-reason');
+    const ip = (ipInput?.value || '').trim();
+    const reason = (reasonInput?.value || '').trim();
+    if (ip.length < 3 || reason.length < 3) {
+      showToast('Thiếu thông tin chặn IP', 'Cần nhập địa chỉ IP và lý do (tối thiểu 3 ký tự).', 'error');
+      return;
+    }
+    try {
+      const res = await apiFetch('/api/v1/admin-portal/ip-bans', {
+        method: 'POST',
+        body: JSON.stringify({ ip, reason }),
+      });
+      if (ipInput) ipInput.value = '';
+      if (reasonInput) reasonInput.value = '';
+      showToast(`Đã chặn vĩnh viễn IP ${res.ip}`, `Audit Hash: ${String(res.auditHash).slice(0, 14)}…`);
+      await Promise.all([loadOverview(), loadFirewall()]);
+    } catch (err) {
+      showToast('Không thể chặn IP', err.message, 'error');
+    }
+  });
+
+  // Tab 7 controls
+  document.getElementById('gifts-reload-btn')?.addEventListener('click', () => void loadGiftsStats());
+
+  // Tab 8 controls
+  document.getElementById('audit-search')?.addEventListener('input', renderAuditLogs);
+  document.getElementById('audit-reload-btn')?.addEventListener('click', () => void loadAuditLogs());
+
   document.getElementById('verify-chain-btn')?.addEventListener('click', async () => {
     const verdictEl = document.getElementById('chain-verdict');
     const result = await verifyAuditHashChain(cachedAuditEntries);
     if (verdictEl) {
       verdictEl.textContent = result.valid
-        ? `TOÀN VẸN TUYỆT ĐỐI: Đã kiểm tra ${result.checked} bản ghi nối chuỗi SHA-256 hợp lệ.`
+        ? `TOÀN VẸN TUYỆT ĐỐI: Đã kiểm định ${result.checked} bản ghi nối chuỗi SHA-256 hợp lệ.`
         : `PHÁT HIỆN CAN THIỆP TRÁI PHÉP tại bản ghi ${result.brokenAtId}!`;
       verdictEl.className = `verdict-banner ${result.valid ? 'verdict-ok' : 'verdict-fail'}`;
     }
   });
 
-  // Decree 147 Annual Report Export
   document.getElementById('export-nd147-btn')?.addEventListener('click', async () => {
-    const report = await apiFetch('/api/v1/admin-portal/compliance/decree147-report');
-    const blob = new Blob([JSON.stringify(report, null, 2)], { type: 'application/json' });
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(blob);
-    a.download = `bao-cao-nghi-dinh-147-${new Date().toISOString().slice(0, 10)}.json`;
-    a.click();
+    try {
+      const report = await apiFetch('/api/v1/admin-portal/compliance/decree147-report');
+
+      const summaryCard = document.getElementById('nd147-summary-card');
+      const genEl = document.getElementById('nd147-generated-at');
+      const grid = document.getElementById('nd147-metrics-grid');
+      if (genEl) genEl.textContent = `${report.reportingDeadline || ''} · Xuất lúc ${report.generatedAtIso || ''}`;
+      if (grid && report.metrics) {
+        const m = report.metrics;
+        grid.replaceChildren(
+          el('div', { className: 'kpi-card' }, el('div', { className: 'kpi-label', text: 'Tổng tài khoản' }), el('div', { className: 'kpi-value', text: fmtNum(m.totalAccounts) })),
+          el('div', { className: 'kpi-card' }, el('div', { className: 'kpi-label', text: 'Đã OTP SĐT +84' }), el('div', { className: 'kpi-value kpi-value-emerald', text: fmtNum(m.verifiedVietnamPhoneAccounts) })),
+          el('div', { className: 'kpi-card' }, el('div', { className: 'kpi-label', text: '<16 có giám hộ' }), el('div', { className: 'kpi-value', text: fmtNum(m.minorsWithVerifiedGuardian) })),
+          el('div', { className: 'kpi-card' }, el('div', { className: 'kpi-label', text: 'AI tự chặn vi phạm' }), el('div', { className: 'kpi-value', text: fmtNum(m.aiAutoBlockedViolations) })),
+          el('div', { className: 'kpi-card' }, el('div', { className: 'kpi-label', text: 'Báo cáo đã xử lý' }), el('div', { className: 'kpi-value', text: fmtNum(m.humanResolvedReports) })),
+        );
+      }
+      if (summaryCard) summaryCard.hidden = false;
+
+      const blob = new Blob([JSON.stringify(report, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `bao-cao-nghi-dinh-147-${formatVnYmd(nowServerMs())}.json`;
+      a.click();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      showToast('Đã xuất Báo cáo Nghị định 147', a.download);
+    } catch (err) {
+      showToast('Lỗi xuất báo cáo NĐ 147', err.message, 'error');
+    }
   });
 }

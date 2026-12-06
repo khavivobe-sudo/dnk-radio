@@ -1,0 +1,1580 @@
+/**
+ * Zero-Trust Admin Control Plane Service (`v7.9.0`)
+ *
+ * Powers the standalone `apps/admin-portal` operations console:
+ *  - Persistent Permanent IP Ban Firewall (5 failed logins within 5 minutes -> permanent IP ban in DB)
+ *  - Real-time Live Operations Monitor + Emergency Room Force-Stop
+ *  - Hourly Live Attendance & Launch PR Host Payroll Tracker (Vietnam UTC+7 calendar bounds)
+ *  - Full Member Directory & Deep Member Inspector (registration date, OTP/KYC, devices/IPs, ledger, ban/diamonds)
+ *  - Reports & User Feedback Inbox Management
+ *  - Real Gift Catalog Telemetry & Immutable SHA-256 Hash-Chained Audit Ledger
+ */
+import { createHash } from 'node:crypto';
+import type { Db } from '../db/types.ts';
+import { DAY_MS, nowMs } from '../lib/clock.ts';
+import { badRequest, notFound } from '../lib/errors.ts';
+import { uuid } from '../lib/ids.ts';
+import { logger } from '../lib/logger.ts';
+import { flag, type UserRow } from '../lib/shapes.ts';
+import { presence } from '../realtime/presence.ts';
+import { banUser, grantDiamonds, unbanUser } from './admin.ts';
+import { createNotification } from './notifications.ts';
+import { resolveReport } from './reports.ts';
+import { adminStopRoom } from './rooms.ts';
+
+export const ADMIN_LOGIN_MAX_FAILURES = 5;
+export const ADMIN_LOGIN_WINDOW_MS = 5 * 60 * 1000; // 5 minutes
+export const VN_TZ_OFFSET_MS = 7 * 60 * 60 * 1000; // Asia/Ho_Chi_Minh (UTC+7)
+
+export interface StaffAdminIdentity {
+  sub: string;
+  username: string;
+}
+
+export interface AuditEntryInput {
+  adminId: string;
+  adminUsername: string;
+  action: string;
+  targetType: string;
+  targetId: string;
+  reason: string;
+  ipAddress: string;
+  metadata?: Record<string, unknown>;
+}
+
+/** Appends an immutable SHA-256 hash-chained row into `admin_audit_logs`. */
+export async function appendHashChainedAdminAudit(db: Db, entry: AuditEntryInput): Promise<string> {
+  if (entry.reason.trim().length < 3) {
+    throw badRequest('Bắt buộc ghi rõ lý do kiểm toán (tối thiểu 3 ký tự)');
+  }
+  const prev = await db.one<{ entry_hash: string }>(
+    'SELECT entry_hash FROM admin_audit_logs ORDER BY created_at DESC, id DESC LIMIT 1',
+  );
+  const prevHash = prev?.entry_hash ?? 'GENESIS_AUDIT_HASH';
+  const id = `aud_${uuid()}`;
+  const createdAt = nowMs();
+  const metadataJson = entry.metadata ?? {};
+
+  const canonical = JSON.stringify({
+    prevHash,
+    id,
+    adminId: entry.adminId,
+    adminUsername: entry.adminUsername,
+    action: entry.action,
+    targetType: entry.targetType,
+    targetId: entry.targetId,
+    reason: entry.reason.trim(),
+    ipAddress: entry.ipAddress,
+    createdAt,
+    metadataJson,
+  });
+
+  const entryHash = createHash('sha256').update(canonical).digest('hex');
+
+  await db.run(
+    `INSERT INTO admin_audit_logs (
+      id, admin_id, admin_username, action, target_type, target_id, reason, ip_address, cf_ray, metadata_json, prev_hash, entry_hash, created_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?)`,
+    [
+      id,
+      entry.adminId,
+      entry.adminUsername,
+      entry.action,
+      entry.targetType,
+      entry.targetId,
+      entry.reason.trim(),
+      entry.ipAddress,
+      JSON.stringify(metadataJson),
+      prevHash,
+      entryHash,
+      createdAt,
+    ],
+  );
+  return entryHash;
+}
+
+// ---------------------------------------------------------------------------
+// 1. Permanent IP Ban Firewall (5 wrong attempts in 5 minutes -> forever ban)
+// ---------------------------------------------------------------------------
+
+export function normalizeIp(raw: string): string {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) return 'unknown';
+  if (trimmed.startsWith('::ffff:')) return trimmed.slice(7);
+  return trimmed;
+}
+
+export function isIpExemptFromAutoBan(ip: string): boolean {
+  const raw = process.env.ADMIN_RECOVERY_ALLOWLIST_IPS ?? '';
+  if (!raw.trim()) return false;
+  const target = normalizeIp(ip);
+  return raw
+    .split(',')
+    .map((s) => normalizeIp(s))
+    .filter(Boolean)
+    .includes(target);
+}
+
+export async function getActiveIpBan(
+  db: Db,
+  rawIp: string,
+): Promise<{
+  ip: string;
+  reason: string;
+  failedAttempts: number;
+  bannedAt: number;
+  bannedBy: string;
+} | null> {
+  const ip = normalizeIp(rawIp);
+  if (isIpExemptFromAutoBan(ip)) return null;
+  const row = await db.one<{
+    ip: string;
+    reason: string;
+    failed_attempts: number;
+    banned_at: number;
+    banned_by: string;
+  }>('SELECT ip, reason, failed_attempts, banned_at, banned_by FROM admin_ip_bans WHERE ip = ? AND is_active = 1', [
+    ip,
+  ]);
+  if (!row) return null;
+  return {
+    ip: row.ip,
+    reason: row.reason,
+    failedAttempts: Number(row.failed_attempts),
+    bannedAt: Number(row.banned_at),
+    bannedBy: row.banned_by,
+  };
+}
+
+export async function recordAdminLoginFailure(
+  db: Db,
+  rawIp: string,
+  username: string,
+  reason: string,
+): Promise<{ recentFailures: number; permanentlyBanned: boolean; remainingBeforeBan: number }> {
+  const ip = normalizeIp(rawIp);
+  const now = nowMs();
+  const windowStart = now - ADMIN_LOGIN_WINDOW_MS;
+  const safeUser = String(username || 'unknown').trim().toLowerCase().slice(0, 64);
+
+  await db.run(
+    'INSERT INTO admin_login_failures (id, ip, username, reason, created_at) VALUES (?, ?, ?, ?, ?)',
+    [uuid(), ip, safeUser, reason.slice(0, 200), now],
+  );
+  // Keep failure table compact (prune rows older than 7 days opportunistically)
+  await db.run('DELETE FROM admin_login_failures WHERE created_at < ?', [now - 7 * DAY_MS]);
+
+  const countRow = await db.one<{ c: number }>(
+    'SELECT COUNT(*) AS c FROM admin_login_failures WHERE ip = ? AND created_at >= ?',
+    [ip, windowStart],
+  );
+  const recentFailures = Number(countRow?.c ?? 1);
+
+  if (recentFailures >= ADMIN_LOGIN_MAX_FAILURES && !isIpExemptFromAutoBan(ip)) {
+    const banReason = `Tự động chặn vĩnh viễn: nhập sai đăng nhập quản trị ${recentFailures} lần trong 5 phút (tài khoản gần nhất: ${safeUser})`;
+    await db.run(
+      `INSERT INTO admin_ip_bans (ip, reason, failed_attempts, last_username, banned_at, banned_by, is_active, unbanned_at, unbanned_by)
+       VALUES (?, ?, ?, ?, ?, 'system_auto_firewall', 1, NULL, NULL)
+       ON CONFLICT (ip) DO UPDATE SET
+         reason = excluded.reason,
+         failed_attempts = excluded.failed_attempts,
+         last_username = excluded.last_username,
+         banned_at = excluded.banned_at,
+         banned_by = 'system_auto_firewall',
+         is_active = 1,
+         unbanned_at = NULL,
+         unbanned_by = NULL`,
+      [ip, banReason, recentFailures, safeUser, now],
+    );
+
+    await appendHashChainedAdminAudit(db, {
+      adminId: 'system_auto_firewall',
+      adminUsername: 'firewall',
+      action: 'auto_permanent_ip_ban',
+      targetType: 'ip',
+      targetId: ip,
+      reason: banReason,
+      ipAddress: ip,
+      metadata: { failedAttempts: recentFailures, windowMs: ADMIN_LOGIN_WINDOW_MS, lastUsername: safeUser },
+    });
+
+    logger.warn('admin_portal_ip_permanently_banned', { ip, recentFailures, lastUsername: safeUser });
+    return { recentFailures, permanentlyBanned: true, remainingBeforeBan: 0 };
+  }
+
+  return {
+    recentFailures,
+    permanentlyBanned: false,
+    remainingBeforeBan: Math.max(0, ADMIN_LOGIN_MAX_FAILURES - recentFailures),
+  };
+}
+
+export async function clearAdminLoginFailures(db: Db, rawIp: string): Promise<void> {
+  const ip = normalizeIp(rawIp);
+  await db.run('DELETE FROM admin_login_failures WHERE ip = ?', [ip]);
+}
+
+export async function listPortalIpBans(db: Db): Promise<{
+  policy: { maxFailures: number; windowMinutes: number; penalty: string };
+  bans: Array<Record<string, unknown>>;
+  recentFailures: Array<Record<string, unknown>>;
+}> {
+  const bans = await db.all<{
+    ip: string;
+    reason: string;
+    failed_attempts: number;
+    last_username: string | null;
+    banned_at: number;
+    banned_by: string;
+    is_active: number;
+    unbanned_at: number | null;
+    unbanned_by: string | null;
+  }>('SELECT * FROM admin_ip_bans ORDER BY is_active DESC, banned_at DESC LIMIT 200');
+
+  const failures = await db.all<{
+    id: string;
+    ip: string;
+    username: string;
+    reason: string;
+    created_at: number;
+  }>('SELECT * FROM admin_login_failures ORDER BY created_at DESC LIMIT 100');
+
+  return {
+    policy: {
+      maxFailures: ADMIN_LOGIN_MAX_FAILURES,
+      windowMinutes: ADMIN_LOGIN_WINDOW_MS / 60_000,
+      penalty: 'permanent_ip_ban',
+    },
+    bans: bans.map((b) => ({
+      ip: b.ip,
+      reason: b.reason,
+      failedAttempts: Number(b.failed_attempts),
+      lastUsername: b.last_username,
+      bannedAt: Number(b.banned_at),
+      bannedBy: b.banned_by,
+      isActive: Number(b.is_active) === 1,
+      unbannedAt: b.unbanned_at != null ? Number(b.unbanned_at) : null,
+      unbannedBy: b.unbanned_by,
+    })),
+    recentFailures: failures.map((f) => ({
+      id: f.id,
+      ip: f.ip,
+      username: f.username,
+      reason: f.reason,
+      createdAt: Number(f.created_at),
+    })),
+  };
+}
+
+export async function manualBanPortalIp(
+  db: Db,
+  admin: StaffAdminIdentity,
+  targetIpRaw: string,
+  reason: string,
+  actorIp: string,
+): Promise<{ ok: true; ip: string; auditHash: string }> {
+  const targetIp = normalizeIp(targetIpRaw);
+  if (!targetIp || targetIp === 'unknown' || targetIp.length > 64) {
+    throw badRequest('Địa chỉ IP không hợp lệ');
+  }
+  if (targetIp === normalizeIp(actorIp)) {
+    throw badRequest('Không thể tự chặn chính địa chỉ IP bạn đang đăng nhập');
+  }
+  const now = nowMs();
+  await db.run(
+    `INSERT INTO admin_ip_bans (ip, reason, failed_attempts, last_username, banned_at, banned_by, is_active, unbanned_at, unbanned_by)
+     VALUES (?, ?, 0, NULL, ?, ?, 1, NULL, NULL)
+     ON CONFLICT (ip) DO UPDATE SET
+       reason = excluded.reason,
+       banned_at = excluded.banned_at,
+       banned_by = excluded.banned_by,
+       is_active = 1,
+       unbanned_at = NULL,
+       unbanned_by = NULL`,
+    [targetIp, reason.trim(), now, admin.username],
+  );
+  const auditHash = await appendHashChainedAdminAudit(db, {
+    adminId: admin.sub,
+    adminUsername: admin.username,
+    action: 'manual_permanent_ip_ban',
+    targetType: 'ip',
+    targetId: targetIp,
+    reason,
+    ipAddress: normalizeIp(actorIp),
+  });
+  return { ok: true, ip: targetIp, auditHash };
+}
+
+export async function unbanPortalIp(
+  db: Db,
+  admin: StaffAdminIdentity,
+  targetIpRaw: string,
+  reason: string,
+  actorIp: string,
+): Promise<{ ok: true; ip: string; auditHash: string }> {
+  const targetIp = normalizeIp(targetIpRaw);
+  const existing = await db.one<{ ip: string }>('SELECT ip FROM admin_ip_bans WHERE ip = ?', [targetIp]);
+  if (!existing) throw notFound('Không tìm thấy địa chỉ IP trong danh sách chặn');
+  const now = nowMs();
+  await db.run(
+    'UPDATE admin_ip_bans SET is_active = 0, unbanned_at = ?, unbanned_by = ? WHERE ip = ?',
+    [now, admin.username, targetIp],
+  );
+  await db.run('DELETE FROM admin_login_failures WHERE ip = ?', [targetIp]);
+  const auditHash = await appendHashChainedAdminAudit(db, {
+    adminId: admin.sub,
+    adminUsername: admin.username,
+    action: 'unban_ip',
+    targetType: 'ip',
+    targetId: targetIp,
+    reason,
+    ipAddress: normalizeIp(actorIp),
+  });
+  return { ok: true, ip: targetIp, auditHash };
+}
+
+// ---------------------------------------------------------------------------
+// 2. Timezone Helpers (Asia/Ho_Chi_Minh UTC+7) & Actor Resolver
+// ---------------------------------------------------------------------------
+
+export function vnTodayRangeMs(now = nowMs()): { fromMs: number; toMs: number; dateStr: string } {
+  const vnNow = new Date(now + VN_TZ_OFFSET_MS);
+  const y = vnNow.getUTCFullYear();
+  const m = vnNow.getUTCMonth();
+  const d = vnNow.getUTCDate();
+  const startMs = Date.UTC(y, m, d, 0, 0, 0, 0) - VN_TZ_OFFSET_MS;
+  const endMs = startMs + DAY_MS - 1;
+  const dateStr = `${y}-${String(m + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+  return { fromMs: startMs, toMs: endMs, dateStr };
+}
+
+export function parseVnDateRange(
+  fromStr?: string,
+  toStr?: string,
+  now = nowMs(),
+): { fromMs: number; toMs: number; fromDate: string; toDate: string } {
+  const today = vnTodayRangeMs(now);
+  const parseYmd = (s?: string): { y: number; m: number; d: number } | null => {
+    if (!s) return null;
+    const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s.trim());
+    if (!match) return null;
+    return { y: Number(match[1]), m: Number(match[2]) - 1, d: Number(match[3]) };
+  };
+  const f = parseYmd(fromStr);
+  const t = parseYmd(toStr);
+  const fromMs = f ? Date.UTC(f.y, f.m, f.d, 0, 0, 0, 0) - VN_TZ_OFFSET_MS : today.fromMs;
+  const toMs = t ? Date.UTC(t.y, t.m, t.d, 23, 59, 59, 999) - VN_TZ_OFFSET_MS : today.toMs;
+  if (toMs < fromMs) {
+    throw badRequest('Ngày kết thúc phải lớn hơn hoặc bằng ngày bắt đầu');
+  }
+  const fromDate = f
+    ? `${f.y}-${String(f.m + 1).padStart(2, '0')}-${String(f.d).padStart(2, '0')}`
+    : today.dateStr;
+  const toDate = t
+    ? `${t.y}-${String(t.m + 1).padStart(2, '0')}-${String(t.d).padStart(2, '0')}`
+    : today.dateStr;
+  return { fromMs, toMs, fromDate, toDate };
+}
+
+function overlapSeconds(startMs: number, endMs: number, winFromMs: number, winToMs: number): number {
+  const s = Math.max(startMs, winFromMs);
+  const e = Math.min(endMs, winToMs);
+  if (e <= s) return 0;
+  return Math.floor((e - s) / 1000);
+}
+
+async function resolveStaffActorUser(db: Db, staff: StaffAdminIdentity): Promise<UserRow> {
+  const row = await db.one<UserRow>('SELECT * FROM users WHERE username = ?', [staff.username]);
+  if (row) return row;
+  const now = nowMs();
+  return {
+    id: staff.sub,
+    username: staff.username,
+    email: `${staff.username}@admin.dnkradio.internal`,
+    display_name: staff.username,
+    bio: '',
+    avatar_url: null,
+    cover_url: null,
+    role: 'superadmin',
+    provider: 'admin',
+    password_hash: null,
+    diamonds: 0,
+    coins: 0,
+    is_unlimited_diamonds: 1,
+    ghost_mode: 1,
+    is_banned: 0,
+    ban_reason: null,
+    ban_expires_at: null,
+    level: 99,
+    xp: 0,
+    created_at: now,
+    last_seen_at: now,
+    updated_at: now,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// 3. Overview KPIs & Active Live Operations Monitor
+// ---------------------------------------------------------------------------
+
+export async function getPortalOverview(db: Db): Promise<Record<string, unknown>> {
+  const now = nowMs();
+  const today = vnTodayRangeMs(now);
+  const weekAgo = today.fromMs - 6 * DAY_MS;
+
+  const [
+    totalUsers,
+    newUsersToday,
+    newUsers7d,
+    verifiedPhone,
+    bannedUsers,
+    liveRoomsCount,
+    pendingCo,
+    pendingRep,
+    openFb,
+    activeIpBans,
+    diamondsCirc,
+    starsCirc,
+    giftsToday,
+    dSum,
+    sSum,
+    todayRooms,
+    activePrLive,
+  ] = await Promise.all([
+    db.one<{ c: number }>('SELECT COUNT(*) AS c FROM users WHERE deleted_at IS NULL'),
+    db.one<{ c: number }>('SELECT COUNT(*) AS c FROM users WHERE deleted_at IS NULL AND created_at >= ?', [
+      today.fromMs,
+    ]),
+    db.one<{ c: number }>('SELECT COUNT(*) AS c FROM users WHERE deleted_at IS NULL AND created_at >= ?', [weekAgo]),
+    db.one<{ c: number }>('SELECT COUNT(*) AS c FROM users WHERE phone_verified_at IS NOT NULL'),
+    db.one<{ c: number }>('SELECT COUNT(*) AS c FROM users WHERE is_banned = 1'),
+    db.one<{ c: number }>("SELECT COUNT(*) AS c FROM rooms WHERE status = 'live'"),
+    db.one<{ c: number }>("SELECT COUNT(*) AS c FROM cashout_requests WHERE status = 'pending'"),
+    db.one<{ c: number }>("SELECT COUNT(*) AS c FROM reports WHERE status = 'pending'"),
+    db.one<{ c: number }>("SELECT COUNT(*) AS c FROM feedback WHERE status IN ('open', 'reviewing')"),
+    db.one<{ c: number }>('SELECT COUNT(*) AS c FROM admin_ip_bans WHERE is_active = 1'),
+    db.one<{ s: number }>(
+      'SELECT COALESCE(SUM(diamonds), 0) AS s FROM users WHERE is_unlimited_diamonds = 0 AND deleted_at IS NULL',
+    ),
+    db.one<{ s: number }>('SELECT COALESCE(SUM(stars), 0) AS s FROM users WHERE deleted_at IS NULL'),
+    db.one<{ c: number; d: number }>(
+      'SELECT COUNT(*) AS c, COALESCE(SUM(paid_diamonds), 0) AS d FROM gift_events WHERE created_at >= ?',
+      [today.fromMs],
+    ),
+    db.one<{ s: number }>('SELECT COALESCE(SUM(amount), 0) AS s FROM ledger_entries'),
+    db.one<{ s: number }>('SELECT COALESCE(SUM(amount), 0) AS s FROM star_ledger'),
+    db.all<{ started_at: number; ended_at: number | null; status: string }>(
+      `SELECT started_at, ended_at, status FROM rooms
+        WHERE started_at <= ? AND (ended_at IS NULL OR ended_at >= ? OR status = 'live')`,
+      [now, today.fromMs],
+    ),
+    db.one<{ c: number }>(
+      `SELECT COUNT(DISTINCT r.dj_id) AS c
+         FROM rooms r
+         JOIN admin_pr_hosts p ON p.user_id = r.dj_id AND p.is_active = 1
+        WHERE r.status = 'live'`,
+    ),
+  ]);
+
+  let totalLiveSecondsToday = 0;
+  for (const r of todayRooms) {
+    const start = Number(r.started_at);
+    const end = r.status === 'live' || r.ended_at == null ? now : Number(r.ended_at);
+    totalLiveSecondsToday += overlapSeconds(start, end, today.fromMs, now);
+  }
+
+  return {
+    // Existing contract fields preserved for backward compatibility
+    verifiedPhoneUsers: Number(verifiedPhone?.c ?? 0),
+    liveRooms: Number(liveRoomsCount?.c ?? 0),
+    pendingCashouts: Number(pendingCo?.c ?? 0),
+    pendingReports: Number(pendingRep?.c ?? 0),
+    ledgerBalanced: Number(dSum?.s ?? 0) === 0 && Number(sSum?.s ?? 0) === 0,
+    // Rich v7.9 Founder Operations KPIs
+    totalUsers: Number(totalUsers?.c ?? 0),
+    newUsersToday: Number(newUsersToday?.c ?? 0),
+    newUsers7d: Number(newUsers7d?.c ?? 0),
+    bannedUsers: Number(bannedUsers?.c ?? 0),
+    onlineListenersNow: presence.totalListeners(),
+    totalLiveSecondsToday,
+    activePrHostsLive: Number(activePrLive?.c ?? 0),
+    openFeedbackCount: Number(openFb?.c ?? 0),
+    activeIpBansCount: Number(activeIpBans?.c ?? 0),
+    diamondsInCirculation: Number(diamondsCirc?.s ?? 0),
+    starsInCirculation: Number(starsCirc?.s ?? 0),
+    giftsTodayCount: Number(giftsToday?.c ?? 0),
+    giftsTodayDiamonds: Number(giftsToday?.d ?? 0),
+    todayDateVn: today.dateStr,
+    serverTimeMs: now,
+  };
+}
+
+export async function getLiveMonitor(db: Db): Promise<{
+  serverTimeMs: number;
+  activeRooms: Array<Record<string, unknown>>;
+  endedTodayRooms: Array<Record<string, unknown>>;
+}> {
+  const now = nowMs();
+  const today = vnTodayRangeMs(now);
+
+  const liveRows = await db.all<{
+    id: string;
+    dj_id: string;
+    title: string;
+    topic: string;
+    status: string;
+    like_total: number;
+    gift_diamond_total: number;
+    peak_listeners: number;
+    started_at: number;
+    dj_heartbeat_at: number | null;
+    username: string | null;
+    display_name: string | null;
+    avatar_url: string | null;
+    pr_active: number | null;
+    tier_label: string | null;
+    hourly_rate_vnd: number | null;
+  }>(
+    `SELECT r.id, r.dj_id, r.title, r.topic, r.status, r.like_total, r.gift_diamond_total,
+            r.peak_listeners, r.started_at, r.dj_heartbeat_at,
+            u.username, u.display_name, u.avatar_url,
+            p.is_active AS pr_active, p.tier_label, p.hourly_rate_vnd
+       FROM rooms r
+       LEFT JOIN users u ON u.id = r.dj_id
+       LEFT JOIN admin_pr_hosts p ON p.user_id = r.dj_id AND p.is_active = 1
+      WHERE r.status = 'live'
+      ORDER BY r.started_at DESC`,
+  );
+
+  const seatCounts = new Map<string, number>();
+  if (liveRows.length > 0) {
+    const seats = await db.all<{ room_id: string; c: number }>(
+      "SELECT room_id, COUNT(*) AS c FROM seats WHERE state = 'occupied' AND user_id IS NOT NULL GROUP BY room_id",
+    );
+    for (const s of seats) seatCounts.set(s.room_id, Number(s.c));
+  }
+
+  const endedRows = await db.all<{
+    id: string;
+    dj_id: string;
+    title: string;
+    topic: string;
+    gift_diamond_total: number;
+    peak_listeners: number;
+    started_at: number;
+    ended_at: number | null;
+    end_reason: string | null;
+    username: string | null;
+    display_name: string | null;
+    pr_active: number | null;
+  }>(
+    `SELECT r.id, r.dj_id, r.title, r.topic, r.gift_diamond_total, r.peak_listeners,
+            r.started_at, r.ended_at, r.end_reason, u.username, u.display_name,
+            p.is_active AS pr_active
+       FROM rooms r
+       LEFT JOIN users u ON u.id = r.dj_id
+       LEFT JOIN admin_pr_hosts p ON p.user_id = r.dj_id AND p.is_active = 1
+      WHERE r.status != 'live' AND r.ended_at >= ?
+      ORDER BY r.ended_at DESC
+      LIMIT 60`,
+    [today.fromMs],
+  );
+
+  return {
+    serverTimeMs: now,
+    activeRooms: liveRows.map((r) => {
+      const startedAt = Number(r.started_at);
+      const listeners = presence.count(r.id);
+      return {
+        id: r.id,
+        djId: r.dj_id,
+        djUsername: r.username ?? r.dj_id,
+        djDisplayName: r.display_name ?? r.username ?? 'Host',
+        djAvatarUrl: r.avatar_url,
+        isPrHost: Number(r.pr_active ?? 0) === 1,
+        prTierLabel: r.tier_label ?? null,
+        hourlyRateVnd: Number(r.hourly_rate_vnd ?? 0),
+        title: r.title,
+        topic: r.topic,
+        startedAt,
+        elapsedSeconds: Math.max(0, Math.floor((now - startedAt) / 1000)),
+        listenersNow: listeners,
+        peakListeners: Math.max(Number(r.peak_listeners ?? 0), listeners),
+        occupiedSeats: seatCounts.get(r.id) ?? 0,
+        giftDiamondTotal: Number(r.gift_diamond_total ?? 0),
+        likeTotal: Number(r.like_total ?? 0),
+        lastHeartbeatAt: r.dj_heartbeat_at != null ? Number(r.dj_heartbeat_at) : null,
+      };
+    }),
+    endedTodayRooms: endedRows.map((r) => {
+      const startedAt = Number(r.started_at);
+      const endedAt = r.ended_at != null ? Number(r.ended_at) : startedAt;
+      return {
+        id: r.id,
+        djId: r.dj_id,
+        djUsername: r.username ?? r.dj_id,
+        djDisplayName: r.display_name ?? r.username ?? 'Host',
+        isPrHost: Number(r.pr_active ?? 0) === 1,
+        title: r.title,
+        topic: r.topic,
+        startedAt,
+        endedAt,
+        durationSeconds: Math.max(0, Math.floor((endedAt - startedAt) / 1000)),
+        peakListeners: Number(r.peak_listeners ?? 0),
+        giftDiamondTotal: Number(r.gift_diamond_total ?? 0),
+        endReason: r.end_reason,
+      };
+    }),
+  };
+}
+
+export async function forceStopRoomFromPortal(
+  db: Db,
+  admin: StaffAdminIdentity,
+  roomId: string,
+  reason: string,
+  actorIp: string,
+): Promise<{ ok: true; auditHash: string }> {
+  const actor = await resolveStaffActorUser(db, admin);
+  await adminStopRoom(db, actor, roomId, reason.trim());
+  const auditHash = await appendHashChainedAdminAudit(db, {
+    adminId: admin.sub,
+    adminUsername: admin.username,
+    action: 'force_stop_room',
+    targetType: 'room',
+    targetId: roomId,
+    reason,
+    ipAddress: normalizeIp(actorIp),
+  });
+  return { ok: true, auditHash };
+}
+
+// ---------------------------------------------------------------------------
+// 4. Live Hours Attendance & Launch PR Host Payroll Engine
+// ---------------------------------------------------------------------------
+
+export async function getLiveHoursReport(
+  db: Db,
+  query: { from?: string; to?: string; q?: string; prOnly?: boolean },
+): Promise<Record<string, unknown>> {
+  const now = nowMs();
+  const today = vnTodayRangeMs(now);
+  const range = parseVnDateRange(query.from, query.to, now);
+  const effectiveRangeEnd = Math.min(range.toMs, now);
+  const earliestNeeded = Math.min(range.fromMs, today.fromMs);
+
+  const prRows = await db.all<{
+    user_id: string;
+    tier_label: string;
+    hourly_rate_vnd: number;
+    target_hours_daily: number;
+    notes: string;
+    is_active: number;
+    updated_at: number;
+  }>('SELECT * FROM admin_pr_hosts WHERE is_active = 1');
+
+  const prMap = new Map(prRows.map((p) => [p.user_id, p]));
+
+  const rooms = await db.all<{
+    id: string;
+    dj_id: string;
+    title: string;
+    topic: string;
+    status: string;
+    gift_diamond_total: number;
+    peak_listeners: number;
+    started_at: number;
+    ended_at: number | null;
+    end_reason: string | null;
+  }>(
+    `SELECT id, dj_id, title, topic, status, gift_diamond_total, peak_listeners, started_at, ended_at, end_reason
+       FROM rooms
+      WHERE started_at <= ?
+        AND (status = 'live' OR ended_at IS NULL OR ended_at >= ?)
+      ORDER BY started_at DESC`,
+    [range.toMs, earliestNeeded],
+  );
+
+  // Collect every relevant host ID (anyone who streamed in range/today OR is an active PR host)
+  const hostIds = new Set<string>();
+  for (const r of rooms) hostIds.add(r.dj_id);
+  for (const p of prRows) hostIds.add(p.user_id);
+
+  if (hostIds.size === 0) {
+    return {
+      serverTimeMs: now,
+      fromDate: range.fromDate,
+      toDate: range.toDate,
+      todayDate: today.dateStr,
+      summary: {
+        totalHosts: 0,
+        liveNowCount: 0,
+        totalSessions: 0,
+        totalRangeSeconds: 0,
+        totalTodaySeconds: 0,
+        totalEstimatedPayVnd: 0,
+        prHostsTargetMetToday: 0,
+      },
+      hosts: [],
+    };
+  }
+
+  const idsArr = [...hostIds];
+  const placeholders = idsArr.map(() => '?').join(', ');
+  const userRows = await db.all<{
+    id: string;
+    username: string;
+    display_name: string;
+    avatar_url: string | null;
+    email: string | null;
+    phone_e164: string | null;
+    created_at: number;
+    last_seen_at: number;
+    is_banned: number;
+  }>(
+    `SELECT id, username, display_name, avatar_url, email, phone_e164, created_at, last_seen_at, is_banned
+       FROM users WHERE id IN (${placeholders})`,
+    idsArr,
+  );
+  const userMap = new Map(userRows.map((u) => [u.id, u]));
+
+  interface HostAgg {
+    userId: string;
+    username: string;
+    displayName: string;
+    avatarUrl: string | null;
+    phoneE164: string | null;
+    createdAt: number;
+    lastSeenAt: number;
+    isBanned: boolean;
+    isPrHost: boolean;
+    tierLabel: string;
+    hourlyRateVnd: number;
+    targetHoursDaily: number;
+    prNotes: string;
+    isLiveNow: boolean;
+    currentRoomId: string | null;
+    currentRoomTitle: string | null;
+    currentSessionSeconds: number;
+    currentListeners: number;
+    sessionsCount: number;
+    todayLiveSeconds: number;
+    rangeLiveSeconds: number;
+    peakListeners: number;
+    totalGiftDiamonds: number;
+    estimatedPayVnd: number;
+    targetMetToday: boolean;
+    sessions: Array<Record<string, unknown>>;
+  }
+
+  const aggMap = new Map<string, HostAgg>();
+  const ensureHost = (uid: string): HostAgg => {
+    let h = aggMap.get(uid);
+    if (h) return h;
+    const u = userMap.get(uid);
+    const pr = prMap.get(uid);
+    h = {
+      userId: uid,
+      username: u?.username ?? uid,
+      displayName: u?.display_name ?? u?.username ?? 'Host',
+      avatarUrl: u?.avatar_url ?? null,
+      phoneE164: u?.phone_e164 ?? null,
+      createdAt: Number(u?.created_at ?? 0),
+      lastSeenAt: Number(u?.last_seen_at ?? 0),
+      isBanned: Number(u?.is_banned ?? 0) === 1,
+      isPrHost: Boolean(pr),
+      tierLabel: pr?.tier_label ?? '',
+      hourlyRateVnd: Number(pr?.hourly_rate_vnd ?? 0),
+      targetHoursDaily: Number(pr?.target_hours_daily ?? 0),
+      prNotes: pr?.notes ?? '',
+      isLiveNow: false,
+      currentRoomId: null,
+      currentRoomTitle: null,
+      currentSessionSeconds: 0,
+      currentListeners: 0,
+      sessionsCount: 0,
+      todayLiveSeconds: 0,
+      rangeLiveSeconds: 0,
+      peakListeners: 0,
+      totalGiftDiamonds: 0,
+      estimatedPayVnd: 0,
+      targetMetToday: false,
+      sessions: [],
+    };
+    aggMap.set(uid, h);
+    return h;
+  };
+
+  for (const p of prRows) ensureHost(p.user_id);
+
+  for (const r of rooms) {
+    const start = Number(r.started_at);
+    const isLive = r.status === 'live';
+    const end = isLive || r.ended_at == null ? now : Number(r.ended_at);
+    const rangeSec = overlapSeconds(start, end, range.fromMs, effectiveRangeEnd);
+    const todaySec = overlapSeconds(start, end, today.fromMs, now);
+    if (rangeSec <= 0 && todaySec <= 0 && !isLive && !prMap.has(r.dj_id)) continue;
+
+    const host = ensureHost(r.dj_id);
+    if (isLive) {
+      host.isLiveNow = true;
+      host.currentRoomId = r.id;
+      host.currentRoomTitle = r.title;
+      host.currentSessionSeconds = Math.max(0, Math.floor((now - start) / 1000));
+      host.currentListeners = presence.count(r.id);
+    }
+    host.todayLiveSeconds += todaySec;
+    if (rangeSec > 0 || (isLive && start <= range.toMs)) {
+      host.rangeLiveSeconds += rangeSec;
+      host.sessionsCount += 1;
+      host.peakListeners = Math.max(host.peakListeners, Number(r.peak_listeners ?? 0), isLive ? presence.count(r.id) : 0);
+      host.totalGiftDiamonds += Number(r.gift_diamond_total ?? 0);
+      host.sessions.push({
+        roomId: r.id,
+        title: r.title,
+        topic: r.topic,
+        status: r.status,
+        startedAt: start,
+        endedAt: isLive ? null : end,
+        durationSeconds: Math.max(0, Math.floor((end - start) / 1000)),
+        clippedRangeSeconds: rangeSec,
+        peakListeners: Number(r.peak_listeners ?? 0),
+        giftDiamondTotal: Number(r.gift_diamond_total ?? 0),
+        endReason: r.end_reason,
+      });
+    }
+  }
+
+  const q = (query.q ?? '').trim().toLowerCase();
+  let hosts = [...aggMap.values()].filter((h) => {
+    if (query.prOnly && !h.isPrHost) return false;
+    if (!h.isPrHost && h.sessionsCount === 0 && !h.isLiveNow) return false;
+    if (q) {
+      const hay = `${h.username} ${h.displayName} ${h.tierLabel} ${h.phoneE164 ?? ''}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+
+  for (const h of hosts) {
+    h.estimatedPayVnd = h.hourlyRateVnd > 0 ? Math.round((h.rangeLiveSeconds / 3600) * h.hourlyRateVnd) : 0;
+    h.targetMetToday = h.isPrHost && h.targetHoursDaily > 0 && h.todayLiveSeconds >= h.targetHoursDaily * 3600;
+  }
+
+  // Sort: currently LIVE first, then highest range live seconds, then PR hosts
+  hosts.sort((a, b) => {
+    if (a.isLiveNow !== b.isLiveNow) return a.isLiveNow ? -1 : 1;
+    if (b.rangeLiveSeconds !== a.rangeLiveSeconds) return b.rangeLiveSeconds - a.rangeLiveSeconds;
+    if (a.isPrHost !== b.isPrHost) return a.isPrHost ? -1 : 1;
+    return b.createdAt - a.createdAt;
+  });
+
+  const summary = {
+    totalHosts: hosts.length,
+    liveNowCount: hosts.filter((h) => h.isLiveNow).length,
+    totalSessions: hosts.reduce((acc, h) => acc + h.sessionsCount, 0),
+    totalRangeSeconds: hosts.reduce((acc, h) => acc + h.rangeLiveSeconds, 0),
+    totalTodaySeconds: hosts.reduce((acc, h) => acc + h.todayLiveSeconds, 0),
+    totalEstimatedPayVnd: hosts.reduce((acc, h) => acc + h.estimatedPayVnd, 0),
+    prHostsTargetMetToday: hosts.filter((h) => h.targetMetToday).length,
+  };
+
+  return {
+    serverTimeMs: now,
+    fromDate: range.fromDate,
+    toDate: range.toDate,
+    todayDate: today.dateStr,
+    summary,
+    hosts,
+  };
+}
+
+export async function upsertPortalPrHost(
+  db: Db,
+  admin: StaffAdminIdentity,
+  userId: string,
+  input: {
+    isActive: boolean;
+    tierLabel?: string;
+    hourlyRateVnd?: number;
+    targetHoursDaily?: number;
+    notes?: string;
+    reason: string;
+  },
+  actorIp: string,
+): Promise<{ ok: true; auditHash: string }> {
+  const user = await db.one<{ id: string; username: string }>('SELECT id, username FROM users WHERE id = ?', [userId]);
+  if (!user) throw notFound('Không tìm thấy thành viên');
+  const now = nowMs();
+  const tierLabel = (input.tierLabel ?? 'CTV PR Khai Trương').trim().slice(0, 80) || 'CTV PR Khai Trương';
+  const hourlyRateVnd = Math.max(0, Math.min(50_000_000, Math.round(Number(input.hourlyRateVnd ?? 0))));
+  const targetHoursDaily = Math.max(0, Math.min(24, Number(input.targetHoursDaily ?? 2)));
+  const notes = (input.notes ?? '').trim().slice(0, 500);
+  const isActive = input.isActive ? 1 : 0;
+
+  await db.run(
+    `INSERT INTO admin_pr_hosts (user_id, tier_label, hourly_rate_vnd, target_hours_daily, notes, is_active, updated_by, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT (user_id) DO UPDATE SET
+       tier_label = excluded.tier_label,
+       hourly_rate_vnd = excluded.hourly_rate_vnd,
+       target_hours_daily = excluded.target_hours_daily,
+       notes = excluded.notes,
+       is_active = excluded.is_active,
+       updated_by = excluded.updated_by,
+       updated_at = excluded.updated_at`,
+    [userId, tierLabel, hourlyRateVnd, targetHoursDaily, notes, isActive, admin.username, now],
+  );
+
+  const auditHash = await appendHashChainedAdminAudit(db, {
+    adminId: admin.sub,
+    adminUsername: admin.username,
+    action: isActive ? 'upsert_pr_host' : 'remove_pr_host',
+    targetType: 'user',
+    targetId: userId,
+    reason: input.reason,
+    ipAddress: normalizeIp(actorIp),
+    metadata: { username: user.username, tierLabel, hourlyRateVnd, targetHoursDaily, isActive: Boolean(isActive) },
+  });
+  return { ok: true, auditHash };
+}
+
+// ---------------------------------------------------------------------------
+// 5. Full Member Directory & Deep Member Inspector
+// ---------------------------------------------------------------------------
+
+export async function listPortalMembers(
+  db: Db,
+  query: { q?: string; filter?: string; sort?: string; limit?: number; offset?: number },
+): Promise<{ total: number; items: Array<Record<string, unknown>> }> {
+  const now = nowMs();
+  const limit = Math.max(1, Math.min(200, Number(query.limit ?? 50)));
+  const offset = Math.max(0, Number(query.offset ?? 0));
+  const filter = (query.filter ?? 'all').toLowerCase();
+  const sort = (query.sort ?? 'newest').toLowerCase();
+  const q = (query.q ?? '').trim().toLowerCase();
+
+  const where: string[] = ['u.deleted_at IS NULL'];
+  const params: Array<string | number> = [];
+
+  if (q) {
+    where.push(
+      "(LOWER(u.username) LIKE ? OR LOWER(u.display_name) LIKE ? OR LOWER(COALESCE(u.email, '')) LIKE ? OR LOWER(COALESCE(u.phone_e164, '')) LIKE ? OR LOWER(u.id) LIKE ?)",
+    );
+    const like = `%${q}%`;
+    params.push(like, like, like, like, like);
+  }
+  if (filter === 'banned') where.push('u.is_banned = 1');
+  if (filter === 'verified') where.push('u.phone_verified_at IS NOT NULL');
+  if (filter === 'minor') where.push('u.is_minor_under_16 = 1');
+  if (filter === 'pr') where.push('EXISTS (SELECT 1 FROM admin_pr_hosts p WHERE p.user_id = u.id AND p.is_active = 1)');
+  if (filter === 'live') where.push("EXISTS (SELECT 1 FROM rooms r WHERE r.dj_id = u.id AND r.status = 'live')");
+
+  const whereSql = where.join(' AND ');
+  const totalRow = await db.one<{ c: number }>(`SELECT COUNT(*) AS c FROM users u WHERE ${whereSql}`, params);
+
+  let orderSql = 'u.created_at DESC';
+  if (sort === 'last_seen') orderSql = 'u.last_seen_at DESC';
+  else if (sort === 'diamonds') orderSql = 'u.diamonds DESC, u.created_at DESC';
+  else if (sort === 'stars') orderSql = 'u.stars DESC, u.created_at DESC';
+
+  const rows = await db.all<{
+    id: string;
+    username: string;
+    display_name: string;
+    email: string | null;
+    avatar_url: string | null;
+    role: string;
+    provider: string;
+    phone_e164: string | null;
+    phone_verified_at: number | null;
+    is_minor_under_16: number | null;
+    guardian_verified_at: number | null;
+    kyc_status: string | null;
+    diamonds: number;
+    stars: number | null;
+    is_unlimited_diamonds: number;
+    level: number;
+    vip_tier: number | null;
+    is_banned: number;
+    ban_reason: string | null;
+    ban_expires_at: number | null;
+    created_at: number;
+    last_seen_at: number;
+  }>(
+    `SELECT u.id, u.username, u.display_name, u.email, u.avatar_url, u.role, u.provider,
+            u.phone_e164, u.phone_verified_at, u.is_minor_under_16, u.guardian_verified_at,
+            u.kyc_status, u.diamonds, u.stars, u.is_unlimited_diamonds, u.level, u.vip_tier,
+            u.is_banned, u.ban_reason, u.ban_expires_at, u.created_at, u.last_seen_at
+       FROM users u
+      WHERE ${whereSql}
+      ORDER BY ${orderSql}
+      LIMIT ? OFFSET ?`,
+    [...params, limit, offset],
+  );
+
+  if (rows.length === 0) {
+    return { total: Number(totalRow?.c ?? 0), items: [] };
+  }
+
+  const ids = rows.map((r) => r.id);
+  const ph = ids.map(() => '?').join(', ');
+
+  const [postCounts, followerCounts, roomAggs, prRows, ipRows, devCounts] = await Promise.all([
+    db.all<{ author_id: string; c: number }>(
+      `SELECT author_id, COUNT(*) AS c FROM posts WHERE deleted = 0 AND author_id IN (${ph}) GROUP BY author_id`,
+      ids,
+    ),
+    db.all<{ following_id: string; c: number }>(
+      `SELECT following_id, COUNT(*) AS c FROM follows WHERE following_id IN (${ph}) GROUP BY following_id`,
+      ids,
+    ),
+    db.all<{ dj_id: string; started_at: number; ended_at: number | null; status: string }>(
+      `SELECT dj_id, started_at, ended_at, status FROM rooms WHERE dj_id IN (${ph})`,
+      ids,
+    ),
+    db.all<{ user_id: string; tier_label: string; hourly_rate_vnd: number; target_hours_daily: number; is_active: number }>(
+      `SELECT user_id, tier_label, hourly_rate_vnd, target_hours_daily, is_active FROM admin_pr_hosts WHERE user_id IN (${ph}) AND is_active = 1`,
+      ids,
+    ),
+    db.all<{ user_id: string; ip: string | null; created_at: number }>(
+      `SELECT user_id, ip, created_at FROM refresh_tokens WHERE user_id IN (${ph}) AND ip IS NOT NULL ORDER BY created_at DESC`,
+      ids,
+    ),
+    db.all<{ user_id: string; c: number }>(
+      `SELECT user_id, COUNT(*) AS c FROM devices WHERE user_id IN (${ph}) GROUP BY user_id`,
+      ids,
+    ),
+  ]);
+
+  const postMap = new Map(postCounts.map((r) => [r.author_id, Number(r.c)]));
+  const folMap = new Map(followerCounts.map((r) => [r.following_id, Number(r.c)]));
+  const prMap = new Map(prRows.map((r) => [r.user_id, r]));
+  const devMap = new Map(devCounts.map((r) => [r.user_id, Number(r.c)]));
+  const ipMap = new Map<string, string>();
+  for (const row of ipRows) {
+    if (row.ip && !ipMap.has(row.user_id)) ipMap.set(row.user_id, normalizeIp(row.ip));
+  }
+
+  const roomStats = new Map<string, { roomsCount: number; liveSeconds: number; isLiveNow: boolean }>();
+  for (const r of roomAggs) {
+    const cur = roomStats.get(r.dj_id) ?? { roomsCount: 0, liveSeconds: 0, isLiveNow: false };
+    cur.roomsCount += 1;
+    const end = r.status === 'live' || r.ended_at == null ? now : Number(r.ended_at);
+    cur.liveSeconds += Math.max(0, Math.floor((end - Number(r.started_at)) / 1000));
+    if (r.status === 'live') cur.isLiveNow = true;
+    roomStats.set(r.dj_id, cur);
+  }
+
+  const items = rows.map((u) => {
+    const rs = roomStats.get(u.id) ?? { roomsCount: 0, liveSeconds: 0, isLiveNow: false };
+    const pr = prMap.get(u.id);
+    return {
+      id: u.id,
+      username: u.username,
+      displayName: u.display_name,
+      email: u.email,
+      avatarUrl: u.avatar_url,
+      role: u.role,
+      provider: u.provider,
+      phoneE164: u.phone_e164,
+      phoneVerified: u.phone_verified_at != null,
+      phoneVerifiedAt: u.phone_verified_at != null ? Number(u.phone_verified_at) : null,
+      isMinorUnder16: Number(u.is_minor_under_16 ?? 0) === 1,
+      guardianVerified: u.guardian_verified_at != null,
+      kycStatus: u.kyc_status ?? 'unverified',
+      diamonds: Number(u.diamonds ?? 0),
+      stars: Number(u.stars ?? 0),
+      isUnlimitedDiamonds: flag(u.is_unlimited_diamonds),
+      level: Number(u.level ?? 1),
+      vipTier: Number(u.vip_tier ?? 0),
+      isBanned: flag(u.is_banned),
+      banReason: u.ban_reason,
+      banExpiresAt: u.ban_expires_at != null ? Number(u.ban_expires_at) : null,
+      createdAt: Number(u.created_at),
+      lastSeenAt: Number(u.last_seen_at),
+      postsCount: postMap.get(u.id) ?? 0,
+      followersCount: folMap.get(u.id) ?? 0,
+      totalRoomsCount: rs.roomsCount,
+      totalLiveSeconds: rs.liveSeconds,
+      isLiveNow: rs.isLiveNow,
+      isPrHost: Boolean(pr),
+      prTierLabel: pr?.tier_label ?? null,
+      hourlyRateVnd: Number(pr?.hourly_rate_vnd ?? 0),
+      targetHoursDaily: Number(pr?.target_hours_daily ?? 0),
+      devicesCount: devMap.get(u.id) ?? 0,
+      lastIp: ipMap.get(u.id) ?? null,
+    };
+  });
+
+  if (sort === 'live_hours') {
+    items.sort((a, b) => b.totalLiveSeconds - a.totalLiveSeconds);
+  }
+
+  return { total: Number(totalRow?.c ?? 0), items };
+}
+
+export async function getPortalMemberDetail(db: Db, userId: string): Promise<Record<string, unknown>> {
+  const now = nowMs();
+  const today = vnTodayRangeMs(now);
+  const u = await db.one<Record<string, unknown>>('SELECT * FROM users WHERE id = ?', [userId]);
+  if (!u) throw notFound('Không tìm thấy thành viên');
+
+  const [pr, rooms, txns, devices, sessions, reportsAgainst, reportsBy, feedbacks, counts] = await Promise.all([
+    db.one<Record<string, unknown>>('SELECT * FROM admin_pr_hosts WHERE user_id = ?', [userId]),
+    db.all<{
+      id: string;
+      title: string;
+      topic: string;
+      status: string;
+      peak_listeners: number;
+      gift_diamond_total: number;
+      started_at: number;
+      ended_at: number | null;
+      end_reason: string | null;
+    }>('SELECT id, title, topic, status, peak_listeners, gift_diamond_total, started_at, ended_at, end_reason FROM rooms WHERE dj_id = ? ORDER BY started_at DESC LIMIT 30', [
+      userId,
+    ]),
+    db.all<{
+      id: string;
+      type: string;
+      amount: number;
+      balance_after: number;
+      currency: string;
+      description: string;
+      created_at: number;
+    }>('SELECT id, type, amount, balance_after, currency, description, created_at FROM transactions WHERE user_id = ? ORDER BY created_at DESC LIMIT 30', [
+      userId,
+    ]),
+    db.all<{ device_id: string; platform: string | null; app_version: string | null; created_at: number; last_seen_at: number }>(
+      'SELECT device_id, platform, app_version, created_at, last_seen_at FROM devices WHERE user_id = ? ORDER BY last_seen_at DESC LIMIT 15',
+      [userId],
+    ),
+    db.all<{ ip: string | null; user_agent: string | null; platform: string | null; created_at: number; revoked: number }>(
+      'SELECT ip, user_agent, platform, created_at, revoked FROM refresh_tokens WHERE user_id = ? ORDER BY created_at DESC LIMIT 15',
+      [userId],
+    ),
+    db.all<{ id: string; reason: string; status: string; target_label: string; created_at: number }>(
+      "SELECT id, reason, status, target_label, created_at FROM reports WHERE target_type = 'user' AND target_id = ? ORDER BY created_at DESC LIMIT 20",
+      [userId],
+    ),
+    db.all<{ id: string; reason: string; status: string; target_label: string; created_at: number }>(
+      'SELECT id, reason, status, target_label, created_at FROM reports WHERE reporter_id = ? ORDER BY created_at DESC LIMIT 20',
+      [userId],
+    ),
+    db.all<{ id: string; subject: string; content: string; status: string; created_at: number }>(
+      'SELECT id, subject, content, status, created_at FROM feedback WHERE user_id = ? ORDER BY created_at DESC LIMIT 20',
+      [userId],
+    ),
+    Promise.all([
+      db.one<{ c: number }>('SELECT COUNT(*) AS c FROM posts WHERE author_id = ? AND deleted = 0', [userId]),
+      db.one<{ c: number }>('SELECT COUNT(*) AS c FROM follows WHERE following_id = ?', [userId]),
+      db.one<{ c: number }>('SELECT COUNT(*) AS c FROM follows WHERE follower_id = ?', [userId]),
+    ]),
+  ]);
+
+  let totalLiveSeconds = 0;
+  let todayLiveSeconds = 0;
+  const formattedRooms = rooms.map((r) => {
+    const start = Number(r.started_at);
+    const end = r.status === 'live' || r.ended_at == null ? now : Number(r.ended_at);
+    const dur = Math.max(0, Math.floor((end - start) / 1000));
+    totalLiveSeconds += dur;
+    todayLiveSeconds += overlapSeconds(start, end, today.fromMs, now);
+    return {
+      id: r.id,
+      title: r.title,
+      topic: r.topic,
+      status: r.status,
+      startedAt: start,
+      endedAt: r.status === 'live' ? null : end,
+      durationSeconds: dur,
+      peakListeners: Number(r.peak_listeners ?? 0),
+      giftDiamondTotal: Number(r.gift_diamond_total ?? 0),
+      endReason: r.end_reason,
+    };
+  });
+
+  return {
+    member: {
+      id: u.id,
+      username: u.username,
+      displayName: u.display_name,
+      bio: u.bio ?? '',
+      email: u.email ?? null,
+      avatarUrl: u.avatar_url ?? null,
+      role: u.role,
+      provider: u.provider,
+      phoneE164: u.phone_e164 ?? null,
+      phoneVerifiedAt: u.phone_verified_at != null ? Number(u.phone_verified_at) : null,
+      isMinorUnder16: Number(u.is_minor_under_16 ?? 0) === 1,
+      guardianPhoneE164: u.guardian_phone_e164 ?? null,
+      guardianVerifiedAt: u.guardian_verified_at != null ? Number(u.guardian_verified_at) : null,
+      kycStatus: u.kyc_status ?? 'unverified',
+      kycFullName: u.kyc_full_name ?? null,
+      age18Verified: Number(u.age_18_verified ?? 0) === 1,
+      diamonds: Number(u.diamonds ?? 0),
+      stars: Number(u.stars ?? 0),
+      isUnlimitedDiamonds: Number(u.is_unlimited_diamonds ?? 0) === 1,
+      level: Number(u.level ?? 1),
+      xp: Number(u.xp ?? 0),
+      vipTier: Number(u.vip_tier ?? 0),
+      vipPoints: Number(u.vip_points ?? 0),
+      isBanned: Number(u.is_banned ?? 0) === 1,
+      banReason: u.ban_reason ?? null,
+      banExpiresAt: u.ban_expires_at != null ? Number(u.ban_expires_at) : null,
+      createdAt: Number(u.created_at),
+      lastSeenAt: Number(u.last_seen_at),
+      postsCount: Number(counts[0]?.c ?? 0),
+      followersCount: Number(counts[1]?.c ?? 0),
+      followingCount: Number(counts[2]?.c ?? 0),
+      totalLiveSeconds,
+      todayLiveSeconds,
+    },
+    prHost: pr
+      ? {
+          isActive: Number(pr.is_active) === 1,
+          tierLabel: pr.tier_label,
+          hourlyRateVnd: Number(pr.hourly_rate_vnd ?? 0),
+          targetHoursDaily: Number(pr.target_hours_daily ?? 2),
+          notes: pr.notes ?? '',
+          updatedBy: pr.updated_by,
+          updatedAt: Number(pr.updated_at),
+        }
+      : null,
+    rooms: formattedRooms,
+    transactions: txns.map((t) => ({
+      id: t.id,
+      type: t.type,
+      amount: Number(t.amount),
+      balanceAfter: Number(t.balance_after),
+      currency: t.currency,
+      description: t.description,
+      createdAt: Number(t.created_at),
+    })),
+    devices: devices.map((d) => ({
+      deviceId: d.device_id,
+      platform: d.platform,
+      appVersion: d.app_version,
+      createdAt: Number(d.created_at),
+      lastSeenAt: Number(d.last_seen_at),
+    })),
+    recentSessions: sessions.map((s) => ({
+      ip: s.ip ? normalizeIp(s.ip) : null,
+      platform: s.platform,
+      userAgent: s.user_agent,
+      createdAt: Number(s.created_at),
+      revoked: Number(s.revoked) === 1,
+    })),
+    reportsAgainst: reportsAgainst.map((r) => ({ ...r, createdAt: Number(r.created_at) })),
+    reportsBy: reportsBy.map((r) => ({ ...r, createdAt: Number(r.created_at) })),
+    feedbacks: feedbacks.map((f) => ({ ...f, createdAt: Number(f.created_at) })),
+  };
+}
+
+export async function portalBanMember(
+  db: Db,
+  admin: StaffAdminIdentity,
+  targetUserId: string,
+  input: { reason: string; permanent?: boolean; days?: number },
+  actorIp: string,
+): Promise<{ ok: true; auditHash: string }> {
+  const actor = await resolveStaffActorUser(db, admin);
+  await banUser(db, actor, targetUserId, input);
+  const auditHash = await appendHashChainedAdminAudit(db, {
+    adminId: admin.sub,
+    adminUsername: admin.username,
+    action: 'ban_user',
+    targetType: 'user',
+    targetId: targetUserId,
+    reason: input.reason,
+    ipAddress: normalizeIp(actorIp),
+    metadata: { permanent: input.permanent !== false, days: input.days ?? null },
+  });
+  return { ok: true, auditHash };
+}
+
+export async function portalUnbanMember(
+  db: Db,
+  admin: StaffAdminIdentity,
+  targetUserId: string,
+  reason: string,
+  actorIp: string,
+): Promise<{ ok: true; auditHash: string }> {
+  const actor = await resolveStaffActorUser(db, admin);
+  await unbanUser(db, actor, targetUserId);
+  const auditHash = await appendHashChainedAdminAudit(db, {
+    adminId: admin.sub,
+    adminUsername: admin.username,
+    action: 'unban_user',
+    targetType: 'user',
+    targetId: targetUserId,
+    reason,
+    ipAddress: normalizeIp(actorIp),
+  });
+  return { ok: true, auditHash };
+}
+
+export async function portalGrantDiamonds(
+  db: Db,
+  admin: StaffAdminIdentity,
+  targetUserId: string,
+  input: { amount: number; reason: string },
+  actorIp: string,
+): Promise<{ balance: number; auditHash: string }> {
+  const actor = await resolveStaffActorUser(db, admin);
+  const res = await grantDiamonds(db, actor, targetUserId, { amount: input.amount, note: input.reason });
+  const auditHash = await appendHashChainedAdminAudit(db, {
+    adminId: admin.sub,
+    adminUsername: admin.username,
+    action: input.amount > 0 ? 'grant_diamonds' : 'deduct_diamonds',
+    targetType: 'user',
+    targetId: targetUserId,
+    reason: input.reason,
+    ipAddress: normalizeIp(actorIp),
+    metadata: { amount: input.amount, balanceAfter: res.balance },
+  });
+  return { balance: res.balance, auditHash };
+}
+
+// ---------------------------------------------------------------------------
+// 6. Reports & User Feedback Inbox
+// ---------------------------------------------------------------------------
+
+export async function listPortalReports(
+  db: Db,
+  query: { status?: string; targetType?: string; limit?: number },
+): Promise<{ items: Array<Record<string, unknown>> }> {
+  const limit = Math.max(1, Math.min(200, Number(query.limit ?? 100)));
+  const where: string[] = ['1 = 1'];
+  const params: Array<string | number> = [];
+  if (query.status && query.status !== 'all') {
+    where.push('r.status = ?');
+    params.push(query.status);
+  }
+  if (query.targetType && query.targetType !== 'all') {
+    where.push('r.target_type = ?');
+    params.push(query.targetType);
+  }
+  const rows = await db.all<{
+    id: string;
+    reporter_id: string;
+    reporter_username: string | null;
+    reporter_display_name: string | null;
+    target_type: string;
+    target_id: string;
+    target_label: string;
+    reason: string;
+    description: string | null;
+    screenshot_url: string | null;
+    status: string;
+    resolution_action: string | null;
+    admin_note: string | null;
+    created_at: number;
+    resolved_at: number | null;
+  }>(
+    `SELECT r.id, r.reporter_id, u.username AS reporter_username, u.display_name AS reporter_display_name,
+            r.target_type, r.target_id, r.target_label, r.reason, r.description, r.screenshot_url,
+            r.status, r.resolution_action, r.admin_note, r.created_at, r.resolved_at
+       FROM reports r
+       LEFT JOIN users u ON u.id = r.reporter_id
+      WHERE ${where.join(' AND ')}
+      ORDER BY CASE WHEN r.status = 'pending' THEN 0 ELSE 1 END, r.created_at DESC
+      LIMIT ?`,
+    [...params, limit],
+  );
+  return {
+    items: rows.map((r) => ({
+      id: r.id,
+      reporterId: r.reporter_id,
+      reporterUsername: r.reporter_username ?? r.reporter_id,
+      reporterDisplayName: r.reporter_display_name ?? r.reporter_username ?? 'Người dùng',
+      targetType: r.target_type,
+      targetId: r.target_id,
+      targetLabel: r.target_label,
+      reason: r.reason,
+      description: r.description,
+      screenshotUrl: r.screenshot_url,
+      status: r.status,
+      resolutionAction: r.resolution_action,
+      adminNote: r.admin_note,
+      createdAt: Number(r.created_at),
+      resolvedAt: r.resolved_at != null ? Number(r.resolved_at) : null,
+    })),
+  };
+}
+
+export async function resolvePortalReport(
+  db: Db,
+  admin: StaffAdminIdentity,
+  reportId: string,
+  input: { status: 'resolved' | 'dismissed'; action?: string; reason: string },
+  actorIp: string,
+): Promise<{ ok: true; auditHash: string }> {
+  const actor = await resolveStaffActorUser(db, admin);
+  await resolveReport(db, actor, reportId, {
+    status: input.status,
+    action: input.action ?? 'none',
+    note: input.reason,
+  });
+  const auditHash = await appendHashChainedAdminAudit(db, {
+    adminId: admin.sub,
+    adminUsername: admin.username,
+    action: `report_${input.status}`,
+    targetType: 'report',
+    targetId: reportId,
+    reason: input.reason,
+    ipAddress: normalizeIp(actorIp),
+    metadata: { resolutionAction: input.action ?? 'none' },
+  });
+  return { ok: true, auditHash };
+}
+
+export async function listPortalFeedback(
+  db: Db,
+  query: { status?: string; limit?: number },
+): Promise<{ items: Array<Record<string, unknown>> }> {
+  const limit = Math.max(1, Math.min(200, Number(query.limit ?? 100)));
+  const where: string[] = ['1 = 1'];
+  const params: Array<string | number> = [];
+  if (query.status && query.status !== 'all') {
+    where.push('f.status = ?');
+    params.push(query.status);
+  }
+  const rows = await db.all<{
+    id: string;
+    user_id: string | null;
+    username: string | null;
+    display_name: string | null;
+    email: string | null;
+    subject: string;
+    content: string;
+    contact: string | null;
+    screenshot_url: string | null;
+    status: string;
+    admin_note: string | null;
+    resolved_by: string | null;
+    created_at: number;
+    resolved_at: number | null;
+  }>(
+    `SELECT f.id, f.user_id, u.username, u.display_name, u.email,
+            f.subject, f.content, f.contact, f.screenshot_url,
+            f.status, f.admin_note, f.resolved_by, f.created_at, f.resolved_at
+       FROM feedback f
+       LEFT JOIN users u ON u.id = f.user_id
+      WHERE ${where.join(' AND ')}
+      ORDER BY CASE WHEN f.status IN ('open', 'reviewing') THEN 0 ELSE 1 END, f.created_at DESC
+      LIMIT ?`,
+    [...params, limit],
+  );
+  return {
+    items: rows.map((f) => ({
+      id: f.id,
+      userId: f.user_id,
+      username: f.username ?? null,
+      displayName: f.display_name ?? f.username ?? 'Khách',
+      email: f.email ?? null,
+      subject: f.subject,
+      content: f.content,
+      contact: f.contact,
+      screenshotUrl: f.screenshot_url,
+      status: f.status,
+      adminNote: f.admin_note ?? null,
+      resolvedBy: f.resolved_by ?? null,
+      createdAt: Number(f.created_at),
+      resolvedAt: f.resolved_at != null ? Number(f.resolved_at) : null,
+    })),
+  };
+}
+
+export async function updatePortalFeedbackStatus(
+  db: Db,
+  admin: StaffAdminIdentity,
+  feedbackId: string,
+  input: { status: 'open' | 'reviewing' | 'resolved' | 'dismissed'; adminNote: string; notifyUser?: boolean },
+  actorIp: string,
+): Promise<{ ok: true; auditHash: string }> {
+  const row = await db.one<{ id: string; user_id: string | null; subject: string }>(
+    'SELECT id, user_id, subject FROM feedback WHERE id = ?',
+    [feedbackId],
+  );
+  if (!row) throw notFound('Không tìm thấy thư góp ý');
+  const now = nowMs();
+  const resolvedAt = input.status === 'resolved' || input.status === 'dismissed' ? now : null;
+  await db.run(
+    'UPDATE feedback SET status = ?, admin_note = ?, resolved_by = ?, resolved_at = ? WHERE id = ?',
+    [input.status, input.adminNote.trim(), admin.username, resolvedAt, feedbackId],
+  );
+
+  if (input.notifyUser && row.user_id) {
+    await createNotification(db, {
+      userId: row.user_id,
+      type: 'admin',
+      title: `Phản hồi góp ý: ${row.subject.slice(0, 60)}`,
+      body: input.adminNote.trim(),
+      data: { feedbackId, status: input.status },
+      actor: null,
+    });
+  }
+
+  const auditHash = await appendHashChainedAdminAudit(db, {
+    adminId: admin.sub,
+    adminUsername: admin.username,
+    action: `feedback_${input.status}`,
+    targetType: 'feedback',
+    targetId: feedbackId,
+    reason: input.adminNote,
+    ipAddress: normalizeIp(actorIp),
+    metadata: { notifyUser: Boolean(input.notifyUser) },
+  });
+  return { ok: true, auditHash };
+}
+
+// ---------------------------------------------------------------------------
+// 7. Real App Gift Catalog & Telemetry
+// ---------------------------------------------------------------------------
+
+export async function getPortalGiftsStats(db: Db): Promise<{ items: Array<Record<string, unknown>> }> {
+  const gifts = await db.all<{
+    code: string;
+    name: string;
+    description: string;
+    diamonds: number;
+    emoji: string;
+    rarity: string;
+    duration_ms: number;
+    render_type: string;
+    enabled: number;
+  }>('SELECT code, name, description, diamonds, emoji, rarity, duration_ms, render_type, enabled FROM gifts ORDER BY sort_order ASC');
+
+  const stats = await db.all<{ gift_code: string; sends: number; qty: number; total_diamonds: number }>(
+    `SELECT g.code AS gift_code,
+            COUNT(e.id) AS sends,
+            COALESCE(SUM(e.count), 0) AS qty,
+            COALESCE(SUM(e.paid_diamonds), 0) AS total_diamonds
+       FROM gifts g
+       LEFT JOIN gift_events e ON e.gift_code = g.code
+      GROUP BY g.code`,
+  );
+  const statMap = new Map(stats.map((s) => [s.gift_code, s]));
+
+  return {
+    items: gifts.map((g) => {
+      const s = statMap.get(g.code);
+      return {
+        code: g.code,
+        name: g.name,
+        description: g.description,
+        diamonds: Number(g.diamonds),
+        emoji: g.emoji,
+        rarity: g.rarity,
+        durationMs: Number(g.duration_ms),
+        renderType: g.render_type,
+        enabled: Number(g.enabled) === 1,
+        sendCount: Number(s?.sends ?? 0),
+        quantityTotal: Number(s?.qty ?? 0),
+        diamondsVolume: Number(s?.total_diamonds ?? 0),
+      };
+    }),
+  };
+}
