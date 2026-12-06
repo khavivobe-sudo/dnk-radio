@@ -113,12 +113,14 @@ export async function getWallet(db: Db, user: UserRow) {
      FROM transactions WHERE user_id = ?`,
     [user.id],
   );
-  const unlimited = flag(user.is_unlimited_diamonds) || isAdminRole(user.role);
+  const isVfxTestAccount = flag(user.is_vfx_test_account);
+  const unlimited = flag(user.is_unlimited_diamonds) || isAdminRole(user.role) || isVfxTestAccount;
   const diamonds = unlimited ? -1 : Number(user.diamonds);
   return {
     diamonds,
     balance: diamonds,
     isUnlimited: unlimited,
+    isVfxTestAccount,
     totalTopup: Number(totals?.topup ?? 0),
     totalSpent: Number(totals?.spent ?? 0),
     totalReceived: Number(totals?.received ?? 0),
@@ -497,6 +499,9 @@ export interface DiamondCashoutInput {
 export async function requestDiamondCashout(db: Db, user: UserRow, input: DiamondCashoutInput) {
   if (flag(user.is_banned)) {
     throw forbidden('Tài khoản đang bị tạm khóa không thể gửi yêu cầu thu hồi Kim Cương');
+  }
+  if (flag(user.is_vfx_test_account)) {
+    throw forbidden('Tài khoản test hiệu ứng quà tặng không được phép thực hiện đổi ngược / rút tiền');
   }
   const unlimited = flag(user.is_unlimited_diamonds) || isAdminRole(user.role);
   if (unlimited) {

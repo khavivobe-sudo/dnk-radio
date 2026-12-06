@@ -439,6 +439,9 @@ export async function sendPostBouquetTip(
 }> {
   await assertDecree147ForCoreUgc(db, sender.id, cfg);
   if (flag(sender.is_banned)) throw forbidden('Tài khoản đang bị tạm khóa');
+  if (flag(sender.is_vfx_test_account)) {
+    throw forbidden('Tài khoản test hiệu ứng chỉ dùng tặng quà phòng Live (không cộng xu Cộng đồng)');
+  }
   const post = await db.one<PostRow>('SELECT * FROM posts WHERE id = ? AND deleted = 0', [postId]);
   if (!post) throw notFound('Không tìm thấy bài viết');
   if (!(await canViewPost(db, post, sender.id))) {

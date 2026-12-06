@@ -541,11 +541,12 @@ export async function sendGift(
       const receiverInside = receiverId === firstId ? firstRow : secondRow;
       if (!senderInside) throw notFound('Không tìm thấy người dùng');
 
-      const unlimited = flag(senderInside.is_unlimited_diamonds) || isAdminRole(senderInside.role);
+      const isVfxOnly = flag(senderInside.is_vfx_test_account);
+      const unlimited = flag(senderInside.is_unlimited_diamonds) || isAdminRole(senderInside.role) || isVfxOnly;
       const senderBalance = Number(senderInside.diamonds);
       // v8.0.0 Anti-Exploit: 0% VIP discount (prevents buyback arbitrage) and 0 promo minting.
       const discountPct = 0;
-      const total = baseTotal;
+      const total = isVfxOnly ? 0 : baseTotal;
       if (!unlimited && senderBalance < total) {
         throw new ApiError(402, ErrorCodes.INSUFFICIENT_COINS, undefined, {
           required: total,
@@ -579,13 +580,14 @@ export async function sendGift(
       }
 
       // v8.0.0 Anti-Wash-Trading & Small-Room Motivation Rule:
+      //  - VFX-only test account: plays full animation/sound/banner with ZERO xu/diamonds credited!
       //  - While room live total < 60 💎: 0% fee (DJ receives 100%).
       //  - Once room reaches >= 60 💎: 10% platform fee (Math.ceil prevents 1 💎 wash-trade bypass).
       const freeRemaining = Math.max(0, GIFT_FREE_ROOM_THRESHOLD - roomTotalBefore);
-      const freePortion = Math.min(total, freeRemaining);
-      const taxablePortion = total - freePortion;
+      const freePortion = isVfxOnly ? 0 : Math.min(total, freeRemaining);
+      const taxablePortion = isVfxOnly ? 0 : total - freePortion;
       const platformFee = taxablePortion > 0 ? Math.ceil(taxablePortion * GIFT_PLATFORM_FEE_RATE) : 0;
-      const baseReceiverCredit = isHost ? Math.max(0, total - platformFee) : 0;
+      const baseReceiverCredit = isVfxOnly ? 0 : (isHost ? Math.max(0, total - platformFee) : 0);
       const receiverCredit = baseReceiverCredit;
       const receiverBalanceBefore = Number(receiverInside?.diamonds ?? 0);
       const receiverBalanceBase = receiverBalanceBefore + baseReceiverCredit;
@@ -599,27 +601,31 @@ export async function sendGift(
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?)`,
         [eventId, roomId, sender.id, receiverId, gift.code, count, startsAtMs, durationMs, comboId, comboSeq, bonusMultiplier, total, discountPct, now],
       );
-      await tx.run('UPDATE rooms SET gift_diamond_total = gift_diamond_total + ?, score = score + ? WHERE id = ?', [
-        total + bonusDiamonds,
-        total + bonusDiamonds,
-        roomId,
-      ]);
+      if (!isVfxOnly && total + bonusDiamonds > 0) {
+        await tx.run('UPDATE rooms SET gift_diamond_total = gift_diamond_total + ?, score = score + ? WHERE id = ?', [
+          total + bonusDiamonds,
+          total + bonusDiamonds,
+          roomId,
+        ]);
+      }
 
-      // ---- double-entry journal (same transaction as the balance change) ----
-      await recordLedgerTxn(tx, {
-        txnId: eventId,
-        refType: 'gift_sent',
-        refId: eventId,
-        lines: giftLines({
-          total,
-          receiverShare: baseReceiverCredit,
-          senderId: sender.id,
-          receiverId,
-          senderBalanceAfter: unlimited ? null : senderBalanceAfter,
-          receiverBalanceAfter: receiverBalanceBase,
-          fromPromoCredit: unlimited,
-        }),
-      });
+      // ---- double-entry journal (skipped for 0-coin VFX-only test account) ----
+      if (!isVfxOnly && total > 0) {
+        await recordLedgerTxn(tx, {
+          txnId: eventId,
+          refType: 'gift_sent',
+          refId: eventId,
+          lines: giftLines({
+            total,
+            receiverShare: baseReceiverCredit,
+            senderId: sender.id,
+            receiverId,
+            senderBalanceAfter: unlimited ? null : senderBalanceAfter,
+            receiverBalanceAfter: receiverBalanceBase,
+            fromPromoCredit: unlimited,
+          }),
+        });
+      }
 
       // Lucky bonus: separate balanced journal txn funded by promo_credit.
       if (bonusDiamonds > 0) {
@@ -641,10 +647,12 @@ export async function sendGift(
       const transaction: TransactionDto = {
         id: transactionId,
         type: 'gift_sent',
-        amount: -total,
+        amount: isVfxOnly ? 0 : -total,
         balanceAfter: senderBalanceAfter,
         currency: 'diamond',
-        description: `Tặng ${gift.name} x${count}${discountPct > 0 ? ` (VIP -${discountPct}%)` : ''}`,
+        description: isVfxOnly
+          ? `Tặng hiệu ứng thử nghiệm ${gift.name} x${count} (không cộng xu)`
+          : `Tặng ${gift.name} x${count}${discountPct > 0 ? ` (VIP -${discountPct}%)` : ''}`,
         roomId,
         counterparty: receiverPublic,
         createdAt: iso(now) as string,
@@ -652,7 +660,7 @@ export async function sendGift(
       await tx.run(
         `INSERT INTO transactions (id, user_id, type, amount, balance_after, currency, description, room_id, counterparty_id, gift_event_id, created_at)
          VALUES (?, ?, 'gift_sent', ?, ?, 'diamond', ?, ?, ?, ?, ?)`,
-        [transactionId, sender.id, -total, senderBalanceAfter, transaction.description, roomId, receiverId, eventId, now],
+        [transactionId, sender.id, isVfxOnly ? 0 : -total, senderBalanceAfter, transaction.description, roomId, receiverId, eventId, now],
       );
 
       if (receiverCredit > 0) {
@@ -860,7 +868,10 @@ export async function sendGift(
           userId: receiverId,
           type: 'gift',
           title: `${senderPublic?.displayName ?? sender.username} đã tặng bạn ${gift.name}`,
-          body: `x${count} • ${result.event.paidDiamonds ?? baseTotal} kim cương${(result.event.bonusMultiplier ?? 1) > 1 ? ` • may mắn x${result.event.bonusMultiplier}` : ''}`,
+          body:
+            (result.event.paidDiamonds ?? baseTotal) === 0
+              ? `x${count} • Hiệu ứng thử nghiệm (không cộng xu)`
+              : `x${count} • ${result.event.paidDiamonds ?? baseTotal} kim cương${(result.event.bonusMultiplier ?? 1) > 1 ? ` • may mắn x${result.event.bonusMultiplier}` : ''}`,
           data: { giftCode: gift.code, giftName: gift.name, count, roomId, eventId: result.event.eventId },
           actor: actorOf(sender),
         });

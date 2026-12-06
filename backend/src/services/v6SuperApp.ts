@@ -609,6 +609,9 @@ export async function sendVapPagGiftAtomic(
   globalMarquee: boolean;
 }> {
   const effectiveCfg = cfg ?? getConfig();
+  if (Number(sender.is_vfx_test_account ?? 0) === 1) {
+    throw forbidden('Tài khoản test hiệu ứng chỉ dùng tặng quà phòng Live qua /api/v1/rooms/:id/gifts (không cộng xu/sao)');
+  }
   await assertDecree147Verified(db, sender.id);
   if (sender.id === input.receiverId) throw badRequest('Không thể tự tặng quà cho chính mình');
 
@@ -864,6 +867,9 @@ export async function requestStarCashout(
   starsRemaining: number;
   status: string;
 }> {
+  if (Number(user.is_vfx_test_account ?? 0) === 1) {
+    throw forbidden('Tài khoản test hiệu ứng quà tặng không được phép rút tiền');
+  }
   const stars = Math.trunc(input.starsToCashout);
   if (stars < MIN_CASHOUT_STARS) {
     throw badRequest(`Số Sao rút tối thiểu là ${MIN_CASHOUT_STARS} Sao (1.000.000 VNĐ)`);

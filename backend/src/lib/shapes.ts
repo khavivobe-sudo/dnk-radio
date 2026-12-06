@@ -53,6 +53,7 @@ export interface UserRow {
   diamonds: number;
   coins: number;
   is_unlimited_diamonds: number;
+  is_vfx_test_account?: number;
   ghost_mode: number;
   is_banned: number;
   ban_reason: string | null;
@@ -110,6 +111,7 @@ export interface UserPrivateDto {
   provider: string;
   diamonds: number;
   isUnlimitedDiamonds: boolean;
+  isVfxTestAccount?: boolean;
   coins: number;
   ghostMode: boolean;
   isBanned: boolean;
@@ -217,7 +219,8 @@ export function mapUserPrivate(row: UserRow, stats: UserStats = emptyStats()): U
     role: row.role,
     provider: row.provider,
     diamonds: Number(row.diamonds ?? 0),
-    isUnlimitedDiamonds: flag(row.is_unlimited_diamonds),
+    isUnlimitedDiamonds: flag(row.is_unlimited_diamonds) || flag(row.is_vfx_test_account),
+    isVfxTestAccount: flag(row.is_vfx_test_account),
     coins: Number(row.coins ?? 0),
     ghostMode: flag(row.ghost_mode),
     isBanned: flag(row.is_banned),

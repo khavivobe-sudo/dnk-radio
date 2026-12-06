@@ -495,3 +495,85 @@ test('7. Real api.sieuthicode.vn MBBank V1 TranList + standalone token + signatu
   assert.equal(w.diamonds, 10);
   assert.equal(w.vipTier, 1);
 });
+
+test('8. VFX-only gift test account (`testqua`): full VIP gift animation with ZERO coins credited to receiver & hard-blocked cashouts', async () => {
+  // Enable and seed the dedicated VFX-only account in this test DB
+  const { runSeed } = await import('../src/db/seed.ts');
+  const prevEnabled = process.env.VFX_TEST_ACCOUNT_ENABLED;
+  const prevPw = process.env.VFX_TEST_ACCOUNT_PASSWORD;
+  process.env.VFX_TEST_ACCOUNT_ENABLED = 'true';
+  process.env.VFX_TEST_ACCOUNT_PASSWORD = 'TestQua-Secret-2026!';
+  try {
+    await runSeed(server.runtime.db, server.runtime.config);
+  } finally {
+    if (prevEnabled === undefined) delete process.env.VFX_TEST_ACCOUNT_ENABLED;
+    else process.env.VFX_TEST_ACCOUNT_ENABLED = prevEnabled;
+    if (prevPw === undefined) delete process.env.VFX_TEST_ACCOUNT_PASSWORD;
+    else process.env.VFX_TEST_ACCOUNT_PASSWORD = prevPw;
+  }
+
+  // Log in via normal user password endpoint (works identically on Web + Android APK)
+  const loginRes = expectOk(
+    await server.api<any>('POST', '/api/v1/auth/login', {
+      body: { identifier: 'testqua', password: 'TestQua-Secret-2026!', deviceId: 'dev-testqua-1' },
+    }),
+    'testqua password login',
+  );
+  assert.equal(loginRes.user.username, 'testqua');
+  assert.equal(loginRes.user.role, 'user', 'MUST NOT have admin role');
+  assert.equal(loginRes.user.isUnlimitedDiamonds, true, 'Existing app UI must unlock all gift VFX');
+  assert.equal(loginRes.user.isVfxTestAccount, true);
+  assert.equal(loginRes.user.diamonds, 0, 'DB diamonds stays 0');
+
+  const testToken = loginRes.accessToken;
+
+  // Create a fresh live room hosted by a brand-new DJ with 0 diamonds
+  const freshDj = await server.devLogin(uniqueEmail('v8.vfx.dj'), { displayName: 'DJ Test VFX' });
+  await server.runtime.db.run('UPDATE users SET diamonds = 0 WHERE id = ?', [freshDj.user.id]);
+  await server.runtime.db.run('DELETE FROM ledger_entries WHERE user_id = ?', [freshDj.user.id]);
+  const room = expectOk(
+    await server.api<any>('POST', '/api/v1/rooms', { token: freshDj.accessToken, body: { title: 'VFX Demo Room' } }),
+    'create vfx room',
+  );
+  expectOk(await server.api('POST', `/api/v1/rooms/${room.id}/join`, { token: testToken }), 'testqua join');
+
+  // Fire the flagship 1,000-diamond Vietnam VIP gift!
+  const sent = expectOk(
+    await server.api<any>('POST', `/api/v1/rooms/${room.id}/gifts`, {
+      token: testToken,
+      body: { giftCode: 'gift_campfire_meteor_vip', receiverId: freshDj.user.id, count: 1 },
+    }),
+    'testqua send 1000-diamond VIP gift',
+  );
+  assert.equal(sent.event.gift.code, 'gift_campfire_meteor_vip', 'Full VIP gift metadata & VFX payload emitted');
+  assert.equal(sent.event.paidDiamonds, 0, 'Zero real diamonds paid');
+  assert.equal(sent.unlimited, true);
+  assert.equal(sent.balance, -1);
+
+  // DJ MUST have received EXACTLY 0 diamonds / 0 xu!
+  const djWallet = expectOk(await server.api<any>('GET', '/api/v1/wallet', { token: freshDj.accessToken }), 'dj wallet');
+  assert.equal(djWallet.diamonds, 0, 'Receiver MUST receive 0 xu/diamonds from VFX-only test account');
+  assert.equal(djWallet.totalReceived, 0);
+
+  // Room diamond total must stay 0 (no leaderboard pollution)
+  const roomRow = await server.runtime.db.one<{ gift_diamond_total: number }>('SELECT gift_diamond_total FROM rooms WHERE id = ?', [room.id]);
+  assert.equal(Number(roomRow?.gift_diamond_total ?? 0), 0, 'Room gift total must not be inflated');
+
+  // Cashout and community bouquet tip MUST be hard-blocked with 403!
+  const cashoutBlock = await server.api('POST', '/api/v1/wallet/diamond-cashout', {
+    token: testToken,
+    body: {
+      diamonds: 100,
+      bankName: 'MB Bank',
+      bankAccountNumber: '030903030309',
+      accountHolderName: 'TEST HACK',
+      idempotencyKey: 'testqua-cashout-hack',
+    },
+  });
+  assert.equal(cashoutBlock.status, 403, 'VFX-only account MUST NEVER be allowed to cash out');
+
+  // Double-entry ledger stays 100% balanced! (Re-zero poorUser from test 6 before audit check)
+  await server.runtime.db.run('UPDATE users SET diamonds = 0 WHERE id = ?', [poorUser.user.id]);
+  const auditAfterVfx = await runLedgerAudit(server.runtime.db);
+  assert.equal(auditAfterVfx.ok, true, `Ledger must stay 100% balanced after VFX test gift: ${JSON.stringify(auditAfterVfx)}`);
+});

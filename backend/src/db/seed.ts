@@ -146,6 +146,71 @@ async function seedAdmin(
   return { created: false, passwordUpdated, id: existing.id };
 }
 
+/**
+ * Seeds a dedicated, zero-coin VFX-only gift test account (`testqua`, `role = 'user'`)
+ * so the founder can demo & test all live gift animations (including the 12s Vietnam VIP
+ * gift) without crediting a single diamond/star/xu to any receiver or risking insolvency.
+ *
+ * Skipped in automated `NODE_ENV=test` unless explicitly opted in via `VFX_TEST_ACCOUNT_ENABLED=true`.
+ */
+async function seedVfxTestAccount(db: Db): Promise<boolean> {
+  const explicit = (process.env.VFX_TEST_ACCOUNT_ENABLED ?? '').trim().toLowerCase();
+  const enabled =
+    explicit === 'false' || explicit === '0'
+      ? false
+      : explicit === 'true' || explicit === '1'
+        ? true
+        : process.env.NODE_ENV !== 'test';
+  if (!enabled) return false;
+
+  const username = 'testqua';
+  const email = 'testqua@dnkradio.app';
+  const displayName = 'Khách Test Quà';
+  const password = (process.env.VFX_TEST_ACCOUNT_PASSWORD ?? 'DnkTestQua@2026').trim();
+  const now = nowMs();
+
+  const existing = await db.one<{ id: string; password_hash: string | null }>(
+    'SELECT id, password_hash FROM users WHERE username = ?',
+    [username],
+  );
+  if (!existing) {
+    const id = uuid();
+    const passwordHash = await hashPassword(password);
+    await db.run(
+      `INSERT INTO users (id, username, email, display_name, bio, avatar_url, cover_url, role, provider,
+        password_hash, diamonds, coins, is_unlimited_diamonds, is_vfx_test_account, ghost_mode, is_banned,
+        ban_reason, ban_expires_at, level, xp, phone_verified_at, created_at, last_seen_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, NULL, NULL, 'user', 'email', ?, 0, 0, 0, 1, 0, 0, NULL, NULL, 1, 0, ?, ?, ?, ?)`,
+      [
+        id,
+        username,
+        email,
+        displayName,
+        'Tài khoản trải nghiệm hiệu ứng quà tặng DNK Radio (không cộng xu)',
+        passwordHash,
+        now,
+        now,
+        now,
+        now,
+      ],
+    );
+    return true;
+  }
+
+  await db.run(
+    `UPDATE users SET role = 'user', is_unlimited_diamonds = 0, is_vfx_test_account = 1,
+       diamonds = 0, ghost_mode = 0, phone_verified_at = COALESCE(phone_verified_at, ?), updated_at = ?
+     WHERE id = ?`,
+    [now, now, existing.id],
+  );
+  const matches = await verifyPassword(password, existing.password_hash);
+  if (!matches) {
+    const passwordHash = await hashPassword(password);
+    await db.run('UPDATE users SET password_hash = ? WHERE id = ?', [passwordHash, existing.id]);
+  }
+  return true;
+}
+
 async function seedGifts(db: Db): Promise<number> {
   const now = nowMs();
   for (const gift of GIFT_SEED) {
@@ -297,6 +362,7 @@ export async function runSeed(db: Db, config: Config): Promise<SeedSummary> {
   }
   summary.gifts = await seedGifts(db);
   summary.giftAssetTiers = await seedGiftAssetTiers(db, config.publicBaseUrl);
+  await seedVfxTestAccount(db);
 
   logger.info('seed_completed', { ...summary, demoContent: 0 });
   return summary;
