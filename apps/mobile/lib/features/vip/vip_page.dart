@@ -23,7 +23,10 @@ String _fmt(int value) {
   return '${value < 0 ? '-' : ''}$out';
 }
 
-/// VIP membership: personal progress, all tiers, live leaderboard and history.
+/// VIP membership (`v8.0.0`): 10 prestige tiers with iridescent Live Radio chat badges.
+///
+/// Strictly displays ONLY the user's current VIP badge and recharged diamond total
+/// (never exposes a public VND/diamond threshold ladder).
 class VipPage extends StatefulWidget {
   const VipPage({super.key});
 
@@ -155,10 +158,10 @@ class _VipPageState extends State<VipPage> with SingleTickerProviderStateMixin {
         surfaceTintColor: Colors.transparent,
         title: Row(
           children: [
-            const Icon(Icons.workspace_premium_rounded, size: 20, color: DnkColors.goldBright),
+            const Icon(Icons.local_florist_rounded, size: 20, color: DnkColors.goldBright),
             const SizedBox(width: 8),
             const Text(
-              'DNK VIP',
+              'DNK Radio VIP',
               style: TextStyle(
                 fontFamily: 'BeVietnamPro',
                 fontSize: 16,
@@ -187,8 +190,8 @@ class _VipPageState extends State<VipPage> with SingleTickerProviderStateMixin {
           unselectedLabelColor: DnkColors.textTertiary,
           labelStyle: const TextStyle(fontFamily: 'BeVietnamPro', fontWeight: FontWeight.w700, fontSize: 13),
           tabs: const [
-            Tab(text: 'Cấp bậc'),
-            Tab(text: 'Xếp hạng'),
+            Tab(text: 'Danh hiệu VIP'),
+            Tab(text: 'Bảng Vinh Danh'),
           ],
         ),
       ),
@@ -228,7 +231,11 @@ class _VipPageState extends State<VipPage> with SingleTickerProviderStateMixin {
 
   Widget _tiersTab(VipSnapshot snap) {
     final profile = snap.profile;
-    final tiers = snap.tiers.isEmpty ? VipTier.fallback : snap.tiers;
+    final tiers = (snap.tiers.isEmpty ? VipTier.fallback : snap.tiers)
+        .where((t) => t.level >= 1)
+        .toList(growable: false);
+    final myName = context.watch<AuthState>().user?.displayName ?? 'Bạn';
+
     return RefreshIndicator(
       color: DnkColors.gold,
       backgroundColor: DnkColors.surface2,
@@ -236,9 +243,12 @@ class _VipPageState extends State<VipPage> with SingleTickerProviderStateMixin {
       child: ListView(
         padding: const EdgeInsets.fromLTRB(16, 16, 16, 32),
         children: [
-          _heroCard(profile),
+          _heroCard(profile, myName),
           const SizedBox(height: 18),
-          const SectionHeader(title: 'Con đường VIP', subtitle: 'Chi tiêu kim cương để thăng hạng'),
+          const SectionHeader(
+            title: 'Hệ thống 10 Cấp Huy Hiệu Live Radio',
+            subtitle: 'Mỗi cấp VIP sở hữu sắc màu Bó Hoa óng ánh riêng biệt trong phòng Live',
+          ),
           const SizedBox(height: 10),
           ...tiers.map((tier) => _tierRow(tier, profile.tier.level)),
           if (snap.history.isNotEmpty) ...[
@@ -254,8 +264,9 @@ class _VipPageState extends State<VipPage> with SingleTickerProviderStateMixin {
     );
   }
 
-  Widget _heroCard(VipProfile profile) {
+  Widget _heroCard(VipProfile profile, String displayName) {
     final tier = profile.tier;
+    final previewLevel = tier.level > 0 ? tier.level : 1;
     return Container(
       padding: const EdgeInsets.fromLTRB(18, 18, 18, 16),
       decoration: BoxDecoration(
@@ -269,9 +280,9 @@ class _VipPageState extends State<VipPage> with SingleTickerProviderStateMixin {
             DnkColors.ink2,
           ],
         ),
-        border: Border.all(color: tier.color.withValues(alpha: 0.45)),
+        border: Border.all(color: tier.color.withValues(alpha: 0.50)),
         boxShadow: [
-          BoxShadow(color: tier.color.withValues(alpha: 0.12), blurRadius: 26, spreadRadius: 1),
+          BoxShadow(color: tier.color.withValues(alpha: 0.14), blurRadius: 26, spreadRadius: 1),
         ],
       ),
       child: Column(
@@ -284,12 +295,14 @@ class _VipPageState extends State<VipPage> with SingleTickerProviderStateMixin {
                 height: 58,
                 decoration: BoxDecoration(
                   shape: BoxShape.circle,
-                  gradient: RadialGradient(colors: [tier.color.withValues(alpha: 0.55), tier.color.withValues(alpha: 0.08)]),
-                  border: Border.all(color: tier.color, width: 1.6),
+                  gradient: RadialGradient(
+                    colors: [tier.accentColor.withValues(alpha: 0.55), tier.color.withValues(alpha: 0.12)],
+                  ),
+                  border: Border.all(color: tier.accentColor, width: 1.6),
                 ),
                 child: Icon(
-                  tier.level >= 5 ? Icons.diamond_rounded : Icons.workspace_premium_rounded,
-                  color: tier.color,
+                  tier.level >= 8 ? Icons.auto_awesome_rounded : Icons.local_florist_rounded,
+                  color: tier.accentColor,
                   size: 28,
                 ),
               ),
@@ -299,53 +312,99 @@ class _VipPageState extends State<VipPage> with SingleTickerProviderStateMixin {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      'Hạng ${tier.name.toUpperCase()}',
+                      tier.level > 0 ? 'DANH HIỆU HIỆN TẠI · ${tier.name.toUpperCase()}' : 'THÀNH VIÊN DNK RADIO',
                       style: TextStyle(
                         fontFamily: 'BeVietnamPro',
-                        fontSize: 11,
+                        fontSize: 10.5,
                         fontWeight: FontWeight.w800,
-                        letterSpacing: 1.4,
-                        color: tier.color,
+                        letterSpacing: 1.2,
+                        color: tier.accentColor,
                       ),
                     ),
                     const SizedBox(height: 4),
                     Text(
-                      '${_fmt(profile.points)} điểm VIP',
+                      'Đã nạp: ${_fmt(profile.rechargedDiamonds)} Kim Cương',
                       style: const TextStyle(
                         fontFamily: 'BeVietnamPro',
-                        fontSize: 22,
+                        fontSize: 19,
                         fontWeight: FontWeight.w900,
                         color: DnkColors.textPrimary,
                       ),
                     ),
+                    const SizedBox(height: 2),
                     Text(
-                      'Đã chi ${_fmt(profile.lifetimeSpent)} kim cương',
-                      style: const TextStyle(fontFamily: 'BeVietnamPro', fontSize: 11.5, color: DnkColors.textTertiary),
+                      tier.level > 0
+                          ? 'Huy hiệu Bó Hoa óng ánh đang hiển thị khi bạn bình luận Live Radio'
+                          : 'Tích lũy nạp Kim Cương để mở khoá huy hiệu Bó Hoa óng ánh trong phòng Live',
+                      style: const TextStyle(fontFamily: 'BeVietnamPro', fontSize: 11, color: DnkColors.textTertiary),
                     ),
                   ],
                 ),
               ),
-              VipBadge(level: tier.level, showMember: true),
             ],
           ),
-          const SizedBox(height: 16),
+          const SizedBox(height: 14),
+          // Live Radio chat badge shimmer preview
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+            decoration: BoxDecoration(
+              color: DnkColors.ink.withValues(alpha: 0.58),
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: tier.color.withValues(alpha: 0.35)),
+            ),
+            child: Row(
+              children: [
+                VipChatBadge(level: previewLevel),
+                const SizedBox(width: 7),
+                Expanded(
+                  child: Text.rich(
+                    TextSpan(
+                      children: [
+                        TextSpan(
+                          text: '$displayName: ',
+                          style: TextStyle(
+                            fontFamily: 'BeVietnamPro',
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w700,
+                            color: VipStyles.accentOf(previewLevel),
+                          ),
+                        ),
+                        const TextSpan(
+                          text: 'Chào các bạn trong phòng Live Radio nhé! ✨',
+                          style: TextStyle(
+                            fontFamily: 'BeVietnamPro',
+                            fontSize: 12.5,
+                            color: DnkColors.textPrimary,
+                          ),
+                        ),
+                      ],
+                    ),
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 14),
           GoldProgressBar(value: profile.progressPct / 100),
-          const SizedBox(height: 8),
+          const SizedBox(height: 6),
           Row(
             children: [
               Expanded(
                 child: Text(
                   profile.nextTier == null
-                      ? 'Bạn đã chạm đỉnh Huyền Thoại.'
-                      : 'Còn ${_fmt(profile.pointsToNext)} điểm để lên ${profile.nextTier!.name}',
-                  style: const TextStyle(fontFamily: 'BeVietnamPro', fontSize: 11.5, color: DnkColors.textSecondary),
+                      ? 'Bạn đã chạm đỉnh cao nhất VIP 10 Chí Tôn!'
+                      : 'Tiến độ thăng hạng lên ${profile.nextTier!.name}',
+                  style: const TextStyle(fontFamily: 'BeVietnamPro', fontSize: 11, color: DnkColors.textSecondary),
                 ),
               ),
               Text(
                 '${profile.progressPct.toStringAsFixed(0)}%',
                 style: const TextStyle(
                   fontFamily: 'BeVietnamPro',
-                  fontSize: 12,
+                  fontSize: 11.5,
                   fontWeight: FontWeight.w800,
                   color: DnkColors.goldBright,
                 ),
@@ -353,19 +412,8 @@ class _VipPageState extends State<VipPage> with SingleTickerProviderStateMixin {
             ],
           ),
           const SizedBox(height: 14),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: [
-              _perkChip(Icons.local_offer_rounded, 'Giảm ${profile.discountPct}% giá quà'),
-              _perkChip(Icons.bolt_rounded, 'Huy hiệu trong phòng'),
-              if (tier.level >= 4) _perkChip(Icons.meeting_room_rounded, 'Phòng VIP'),
-              if (tier.level >= 5) _perkChip(Icons.auto_awesome_rounded, 'Hiệu ứng đặc biệt'),
-            ],
-          ),
-          const SizedBox(height: 14),
           PrimaryButton(
-            label: 'Nạp thêm kim cương',
+            label: 'Nạp Kim Cương (MB Bank VietQR)',
             onPressed: _openTopup,
           ),
         ],
@@ -373,63 +421,24 @@ class _VipPageState extends State<VipPage> with SingleTickerProviderStateMixin {
     );
   }
 
-  Widget _perkChip(IconData icon, String label) => Container(
-        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6),
-        decoration: BoxDecoration(
-          color: DnkColors.surface3.withValues(alpha: 0.75),
-          borderRadius: BorderRadius.circular(9),
-          border: Border.all(color: DnkColors.borderSoft),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(icon, size: 12, color: DnkColors.goldBright),
-            const SizedBox(width: 5),
-            Text(
-              label,
-              style: const TextStyle(fontFamily: 'BeVietnamPro', fontSize: 10.5, color: DnkColors.textSecondary),
-            ),
-          ],
-        ),
-      );
-
   Widget _tierRow(VipTier tier, int currentLevel) {
     final isCurrent = tier.level == currentLevel;
-    final isPast = tier.level < currentLevel;
+    final isUnlocked = tier.level <= currentLevel;
     return Container(
       margin: const EdgeInsets.only(bottom: 8),
       padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 11),
       decoration: BoxDecoration(
-        color: isCurrent ? tier.color.withValues(alpha: 0.10) : DnkColors.surface.withValues(alpha: 0.65),
+        color: isCurrent ? tier.color.withValues(alpha: 0.14) : DnkColors.surface.withValues(alpha: 0.65),
         borderRadius: BorderRadius.circular(14),
         border: Border.all(
-          color: isCurrent ? tier.color.withValues(alpha: 0.55) : DnkColors.borderSoft,
-          width: isCurrent ? 1.2 : 0.8,
+          color: isCurrent ? tier.color.withValues(alpha: 0.72) : DnkColors.borderSoft,
+          width: isCurrent ? 1.3 : 0.8,
         ),
       ),
       child: Row(
         children: [
-          Container(
-            width: 34,
-            height: 34,
-            decoration: BoxDecoration(
-              shape: BoxShape.circle,
-              color: tier.color.withValues(alpha: isCurrent || isPast ? 0.18 : 0.06),
-              border: Border.all(color: tier.color.withValues(alpha: isCurrent ? 0.9 : 0.35)),
-            ),
-            child: Center(
-              child: Text(
-                '${tier.level}',
-                style: TextStyle(
-                  fontFamily: 'BeVietnamPro',
-                  fontWeight: FontWeight.w900,
-                  fontSize: 13,
-                  color: isCurrent ? tier.color : DnkColors.textTertiary,
-                ),
-              ),
-            ),
-          ),
-          const SizedBox(width: 12),
+          VipChatBadge(level: tier.level),
+          const SizedBox(width: 11),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -440,9 +449,9 @@ class _VipPageState extends State<VipPage> with SingleTickerProviderStateMixin {
                       tier.name,
                       style: TextStyle(
                         fontFamily: 'BeVietnamPro',
-                        fontSize: 13.5,
+                        fontSize: 13,
                         fontWeight: FontWeight.w800,
-                        color: isCurrent ? DnkColors.textPrimary : DnkColors.textSecondary,
+                        color: isCurrent ? tier.accentColor : DnkColors.textPrimary,
                       ),
                     ),
                     if (isCurrent) ...[
@@ -450,7 +459,7 @@ class _VipPageState extends State<VipPage> with SingleTickerProviderStateMixin {
                       Container(
                         padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1.5),
                         decoration: BoxDecoration(
-                          color: tier.color.withValues(alpha: 0.18),
+                          color: tier.color.withValues(alpha: 0.22),
                           borderRadius: BorderRadius.circular(5),
                         ),
                         child: Text(
@@ -460,7 +469,7 @@ class _VipPageState extends State<VipPage> with SingleTickerProviderStateMixin {
                             fontSize: 7.5,
                             fontWeight: FontWeight.w900,
                             letterSpacing: 0.6,
-                            color: tier.color,
+                            color: tier.accentColor,
                           ),
                         ),
                       ),
@@ -469,23 +478,19 @@ class _VipPageState extends State<VipPage> with SingleTickerProviderStateMixin {
                 ),
                 const SizedBox(height: 2),
                 Text(
-                  '${_fmt(tier.minPoints)} điểm · ${tier.perk}',
-                  maxLines: 1,
+                  tier.perk,
+                  maxLines: 2,
                   overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(fontFamily: 'BeVietnamPro', fontSize: 10, color: DnkColors.textTertiary),
+                  style: const TextStyle(fontFamily: 'BeVietnamPro', fontSize: 10.5, color: DnkColors.textTertiary),
                 ),
               ],
             ),
           ),
-          const SizedBox(width: 8),
-          Text(
-            '-${tier.discountPct}%',
-            style: TextStyle(
-              fontFamily: 'BeVietnamPro',
-              fontSize: 12.5,
-              fontWeight: FontWeight.w900,
-              color: tier.discountPct > 0 ? DnkColors.goldBright : DnkColors.textTertiary,
-            ),
+          const SizedBox(width: 6),
+          Icon(
+            isUnlocked ? Icons.check_circle_rounded : Icons.lock_outline_rounded,
+            size: 16,
+            color: isUnlocked ? tier.color : DnkColors.textTertiary.withValues(alpha: 0.5),
           ),
         ],
       ),
@@ -502,7 +507,7 @@ class _VipPageState extends State<VipPage> with SingleTickerProviderStateMixin {
           const SizedBox(width: 8),
           Expanded(
             child: Text(
-              'Lên ${tier.name} · +${_fmt(entry.pointsAfter - entry.pointsBefore)} điểm',
+              'Đạt danh hiệu ${tier.name} · Tích lũy ${_fmt(entry.pointsAfter)} 💎',
               style: const TextStyle(fontFamily: 'BeVietnamPro', fontSize: 11.5, color: DnkColors.textSecondary),
             ),
           ),
@@ -536,10 +541,10 @@ class _VipPageState extends State<VipPage> with SingleTickerProviderStateMixin {
           children: [
             Row(
               children: [
-                Icon(Icons.info_outline_rounded, size: 15, color: DnkColors.textTertiary),
+                Icon(Icons.info_outline_rounded, size: 15, color: DnkColors.goldBright),
                 SizedBox(width: 6),
                 Text(
-                  'Cách tính điểm VIP',
+                  'Quyền lợi danh hiệu VIP Live Radio',
                   style: TextStyle(
                     fontFamily: 'BeVietnamPro',
                     fontSize: 12,
@@ -551,8 +556,8 @@ class _VipPageState extends State<VipPage> with SingleTickerProviderStateMixin {
             ),
             SizedBox(height: 6),
             Text(
-              'Mỗi kim cương thực chi cho quà tặng = 1 điểm VIP. Điểm được cộng ngay trong giao dịch, không mất khi đổi hạng. '
-              'Ưu đãi giảm giá áp dụng tự động ở lần gửi quà kế tiếp.',
+              'Danh hiệu VIP từ cấp 1 đến cấp 10 được ghi nhận tự động theo tổng số Kim Cương bạn đã nạp hợp lệ vào tài khoản DNK Radio và bảo lưu vĩnh viễn. '
+              'Mỗi cấp sở hữu một sắc màu huy hiệu Bó Hoa óng ánh riêng khi trò chuyện trong phòng Live Radio.',
               style: TextStyle(fontFamily: 'BeVietnamPro', fontSize: 10.5, height: 1.5, color: DnkColors.textTertiary),
             ),
           ],
@@ -596,7 +601,7 @@ class _VipPageState extends State<VipPage> with SingleTickerProviderStateMixin {
                       SizedBox(height: 10),
                       Center(
                         child: Text(
-                          'Chưa có ai trên bảng xếp hạng',
+                          'Chưa có ai trên bảng vinh danh',
                           style: TextStyle(fontFamily: 'BeVietnamPro', color: DnkColors.textTertiary, fontSize: 12),
                         ),
                       ),
@@ -705,8 +710,10 @@ class _VipPageState extends State<VipPage> with SingleTickerProviderStateMixin {
                           ),
                         ),
                       ),
-                      const SizedBox(width: 6),
-                      VipBadge(level: user.vipTier, compact: true),
+                      if (user.vipTier > 0) ...[
+                        const SizedBox(width: 6),
+                        VipChatBadge(level: user.vipTier),
+                      ],
                     ],
                   ),
                   Text(
@@ -723,7 +730,7 @@ class _VipPageState extends State<VipPage> with SingleTickerProviderStateMixin {
               crossAxisAlignment: CrossAxisAlignment.end,
               children: [
                 Text(
-                  _fmt(entry.points),
+                  '${_fmt(entry.points)} 💎',
                   style: const TextStyle(
                     fontFamily: 'BeVietnamPro',
                     fontSize: 12.5,
@@ -731,9 +738,9 @@ class _VipPageState extends State<VipPage> with SingleTickerProviderStateMixin {
                     color: DnkColors.goldBright,
                   ),
                 ),
-                const Text(
-                  'điểm',
-                  style: TextStyle(fontFamily: 'BeVietnamPro', fontSize: 8.5, color: DnkColors.textTertiary),
+                Text(
+                  _period == 'all' ? 'đã nạp' : 'tri ân',
+                  style: const TextStyle(fontFamily: 'BeVietnamPro', fontSize: 8.5, color: DnkColors.textTertiary),
                 ),
               ],
             ),

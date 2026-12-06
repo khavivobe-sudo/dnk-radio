@@ -71,6 +71,10 @@ class _CommentsSheetHostState extends State<_CommentsSheetHost> {
   bool _loading = true;
   bool _loadingMore = false;
   bool _sending = false;
+  bool _sendingBouquet = false;
+  bool _bouquetSent = false;
+  int _bouquetCount = 0;
+  String? _postAuthorId;
   Object? _error;
 
   late int _commentCount = widget.initialCommentCount;
@@ -103,7 +107,10 @@ class _CommentsSheetHostState extends State<_CommentsSheetHost> {
       _error = null;
     });
     try {
-      final page = await IgApi(context.api).comments(widget.postId, limit: 30);
+      final (page, postMeta) = await (
+        IgApi(context.api).comments(widget.postId, limit: 30),
+        context.api.post(widget.postId).then<Post?>((p) => p).catchError((_) => null),
+      ).wait;
       if (!mounted) return;
       final loadedCount = _countAll(page.items);
       setState(() {
@@ -111,6 +118,11 @@ class _CommentsSheetHostState extends State<_CommentsSheetHost> {
         _cursor = page.nextCursor;
         _hasMore = page.nextCursor != null;
         if (loadedCount > _commentCount) _commentCount = loadedCount;
+        if (postMeta != null) {
+          _bouquetSent = postMeta.viewerSentBouquet;
+          _bouquetCount = postMeta.bouquetCount;
+          _postAuthorId = postMeta.author.id;
+        }
         _loading = false;
       });
     } catch (error) {
@@ -351,6 +363,58 @@ class _CommentsSheetHostState extends State<_CommentsSheetHost> {
     Navigator.of(context).push(
       MaterialPageRoute<void>(builder: (_) => UserProfilePage(userId: userId)),
     );
+  }
+
+  Future<void> _sendBouquetTip() async {
+    if (_sendingBouquet || _bouquetSent) return;
+    final me = _me;
+    if (me != null && _postAuthorId != null && _postAuthorId == me.id) {
+      showSnack(context, 'Bạn không thể tự gửi Bóa Hoa cho bài viết của chính mình.', isError: true);
+      return;
+    }
+    final ok = await confirmDialog(
+      context,
+      title: 'Tặng 1 Bóa Hoa Tri Ân 💐',
+      message:
+          'Gửi 1 Bóa Hoa có trái tim (1 Kim Cương = 1.000đ) tới tác giả bài viết này.\n'
+          '• Trừ ngay 1 💎 khỏi ví & cộng thẳng cho tác giả.\n'
+          '• Mỗi bài viết chỉ gửi duy nhất 1 lần (không thu hồi).',
+      confirmLabel: 'Tặng ngay (1 💎)',
+    );
+    if (!ok || !mounted) return;
+    Haptics.impact();
+    setState(() => _sendingBouquet = true);
+    try {
+      final res = await context.api.sendPostBouquetTip(widget.postId);
+      if (!mounted) return;
+      await context.read<AuthState>().refreshUser();
+      if (!mounted) return;
+      final rawComment = res['comment'];
+      final IgComment? tipComment = rawComment != null ? IgComment.tryParse(rawComment) : null;
+      setState(() {
+        _bouquetSent = true;
+        _bouquetCount = (res['bouquetCount'] as num?)?.toInt() ?? (_bouquetCount + 1);
+        if (tipComment != null) {
+          _insertComment(tipComment);
+          _commentCount += 1;
+          widget.onCommentCountChanged?.call(_commentCount);
+        }
+        _sendingBouquet = false;
+      });
+      IgEvents.instance.commentsChanged();
+      showSnack(context, 'Đã gửi tặng 1 Bóa Hoa Tri Ân 💐 (-1 💎)!');
+    } on ApiException catch (e) {
+      if (!mounted) return;
+      setState(() => _sendingBouquet = false);
+      if (e.statusCode == 409) {
+        setState(() => _bouquetSent = true);
+      }
+      showSnack(context, e.friendly, isError: true);
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _sendingBouquet = false);
+      showSnack(context, 'Không gửi được Bóa Hoa. Vui lòng thử lại.', isError: true);
+    }
   }
 
   @override
@@ -610,7 +674,73 @@ class _CommentsSheetHostState extends State<_CommentsSheetHost> {
                             ),
                           ),
                         ),
-                        const SizedBox(width: 8),
+                        const SizedBox(width: 6),
+                        if (_postAuthorId == null || _postAuthorId != _me?.id)
+                          Tooltip(
+                            message: _bouquetSent
+                                ? 'Đã tặng Bóa Hoa cho bài viết này'
+                                : 'Tặng 1 Bóa Hoa Tri Ân (1 💎 · 1.000đ · 1 lần)',
+                            child: PressableScale(
+                              onTap: (_sendingBouquet || _bouquetSent) ? null : _sendBouquetTip,
+                              scale: 0.9,
+                              child: Container(
+                                height: 36,
+                                padding: const EdgeInsets.symmetric(horizontal: 9),
+                                decoration: BoxDecoration(
+                                  borderRadius: BorderRadius.circular(18),
+                                  gradient: _bouquetSent
+                                      ? null
+                                      : const LinearGradient(
+                                          colors: [Color(0xFFFF6B9E), Color(0xFFD4A24C)],
+                                        ),
+                                  color: _bouquetSent ? DnkColors.surface2 : null,
+                                  border: Border.all(
+                                    color: _bouquetSent
+                                        ? DnkColors.gold.withValues(alpha: 0.45)
+                                        : Colors.white.withValues(alpha: 0.35),
+                                  ),
+                                ),
+                                child: _sendingBouquet
+                                    ? const SizedBox(
+                                        width: 16,
+                                        height: 16,
+                                        child: Center(
+                                          child: CircularProgressIndicator(
+                                            strokeWidth: 2,
+                                            color: Colors.white,
+                                          ),
+                                        ),
+                                      )
+                                    : Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          Icon(
+                                            _bouquetSent ? Icons.check_rounded : Icons.local_florist_rounded,
+                                            size: 15,
+                                            color: _bouquetSent ? DnkColors.goldBright : Colors.white,
+                                          ),
+                                          if (!_bouquetSent) ...[
+                                            const SizedBox(width: 2),
+                                            const Icon(Icons.favorite_rounded, size: 10, color: Color(0xFFFFE4EC)),
+                                          ],
+                                          if (_bouquetCount > 0) ...[
+                                            const SizedBox(width: 3),
+                                            Text(
+                                              '$_bouquetCount',
+                                              style: TextStyle(
+                                                fontFamily: 'BeVietnamPro',
+                                                fontSize: 10.5,
+                                                fontWeight: FontWeight.w800,
+                                                color: _bouquetSent ? DnkColors.goldBright : Colors.white,
+                                              ),
+                                            ),
+                                          ],
+                                        ],
+                                      ),
+                              ),
+                            ),
+                          ),
+                        const SizedBox(width: 6),
                         PressableScale(
                           onTap: _sending ? null : _send,
                           scale: 0.9,

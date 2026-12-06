@@ -14,6 +14,7 @@ import {
   getPost,
   likePost,
   listComments,
+  sendPostBouquetTip,
   unlikePost,
 } from '../services/posts.ts';
 import { MAX_SHARE_TARGETS, sharePost } from '../services/mentions.ts';
@@ -197,6 +198,17 @@ export function createPostsRouter(deps: RouteDeps): Router {
     h(async (req, res) => {
       const body = parse(commentSchema, bodyOf(req));
       res.json(await createComment(deps.db, currentUser(req), param(req, 'id'), body.content, body.parentId, deps.config));
+    }),
+  );
+
+  router.post(
+    '/posts/:id/bouquet-tip',
+    auth,
+    h(async (req, res) => {
+      const rawBody = bodyOf(req) as { idempotencyKey?: string } | undefined;
+      const headerKey = typeof req.headers['idempotency-key'] === 'string' ? req.headers['idempotency-key'] : null;
+      const key = rawBody?.idempotencyKey ?? headerKey;
+      res.json(await sendPostBouquetTip(deps.db, currentUser(req), param(req, 'id'), key, deps.config));
     }),
   );
 

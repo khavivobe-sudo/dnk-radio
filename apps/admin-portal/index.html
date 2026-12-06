@@ -115,15 +115,19 @@
             <span class="nav-tab-label">5. Duyệt Rút Sao DJ</span>
             <span class="nav-badge badge-amber" id="badge-cashouts-pending" hidden>0</span>
           </button>
+          <button type="button" class="nav-tab" role="tab" aria-selected="false" data-tab="finance">
+            <span class="nav-tab-label">6. Dòng Tiền MB &amp; Chống Bug</span>
+            <span class="nav-badge badge-crimson" id="badge-finance-alerts" hidden>0</span>
+          </button>
           <button type="button" class="nav-tab" role="tab" aria-selected="false" data-tab="firewall">
-            <span class="nav-tab-label">6. Tường Lửa Chặn IP</span>
+            <span class="nav-tab-label">7. Tường Lửa Chặn IP</span>
             <span class="nav-badge badge-crimson" id="badge-ip-bans" hidden>0</span>
           </button>
           <button type="button" class="nav-tab" role="tab" aria-selected="false" data-tab="economics">
-            <span class="nav-tab-label">7. Kinh Tế &amp; Quà Thật</span>
+            <span class="nav-tab-label">8. Kinh Tế &amp; Quà Thật</span>
           </button>
           <button type="button" class="nav-tab" role="tab" aria-selected="false" data-tab="audit">
-            <span class="nav-tab-label">8. Nhật Ký SHA-256 &amp; NĐ147</span>
+            <span class="nav-tab-label">9. Nhật Ký SHA-256 &amp; NĐ147</span>
           </button>
         </nav>
 
@@ -489,7 +493,120 @@
         </section>
 
         <!-- =============================================================== -->
-        <!-- TAB 6: PERMANENT IP BAN FIREWALL                                -->
+        <!-- TAB 6: v8.0 FINANCE WATCHDOG, MB BANK & 30% DIAMOND BUYBACK     -->
+        <!-- =============================================================== -->
+        <section class="tab-pane" id="tab-finance" hidden>
+          <div class="pane-head">
+            <div>
+              <h2>Giám Sát Dòng Tiền, Nạp MB Bank &amp; Chống Bug Kim Cương</h2>
+              <p class="hint">Tỷ lệ chuẩn 1.000 VNĐ = 1 Kim Cương · Tự động đối soát MB Bank 030903030309 (NGUYEN DU NU KHA) qua api.sieuthicode.vn · Thu hồi chiết khấu 30%.</p>
+            </div>
+          </div>
+
+          <div class="card filter-card">
+            <div class="toolbar">
+              <div class="toolbar-inputs" id="finance-status-chips">
+                <span class="chip chip-muted" id="chip-mb-status">MB Bank API: đang kiểm tra...</span>
+                <span class="chip chip-muted" id="chip-tg-status">Telegram Bot: đang kiểm tra...</span>
+              </div>
+              <div class="toolbar-actions">
+                <button type="button" id="finance-sync-mb-btn" class="btn btn-gold btn-sm">Đồng bộ MB Bank ngay</button>
+                <button type="button" id="finance-test-tg-btn" class="btn btn-emerald btn-sm">Gửi Test Telegram</button>
+                <button type="button" id="finance-reload-btn" class="btn btn-ghost btn-sm">Tải lại</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="kpi-grid kpi-grid-4" id="finance-kpi-grid"></div>
+
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h3>Hàng Đợi Thu Hồi Kim Cương / Đổi Thưởng (Chiết Khấu 30% · Trả 70% VNĐ)</h3>
+                <p class="hint">Kim cương đã trừ ngay lập tức khi người dùng gửi yêu cầu. Nếu từ chối, hệ thống tự động hoàn đủ 100% số Kim Cương về ví.</p>
+              </div>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Thời gian</th>
+                    <th>Thành viên</th>
+                    <th>Trừ ngay (💎)</th>
+                    <th>Phí 30%</th>
+                    <th>Thực chi (70% VNĐ)</th>
+                    <th>Ngân hàng nhận</th>
+                    <th>Trạng thái</th>
+                    <th>Hành động</th>
+                  </tr>
+                </thead>
+                <tbody id="finance-cashouts-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h3>Giám Sát Số Dư Kim Cương Thành Viên &amp; Cảnh Báo Bất Thường (Chống Bug / Hack)</h3>
+                <p class="hint">Hiển thị toàn bộ tài khoản đang giữ Kim Cương sắp xếp từ cao xuống thấp, đối chiếu trực tiếp với sổ cái kép.</p>
+              </div>
+              <div class="toolbar-inputs">
+                <input type="search" id="finance-holders-search" class="input-search" placeholder="Tìm tên hiển thị hoặc @username..." />
+                <label class="checkbox-inline">
+                  <input type="checkbox" id="finance-anomaly-only" />
+                  <span>Chỉ hiện cảnh báo bất thường</span>
+                </label>
+              </div>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Thành viên &amp; VIP</th>
+                    <th>Đang giữ (💎 / VNĐ)</th>
+                    <th>Tổng Nạp</th>
+                    <th>Quà &amp; Hoa nhận</th>
+                    <th>Admin cấp</th>
+                    <th>Đã chi / Rút</th>
+                    <th>Kiểm toán Sổ cái</th>
+                    <th>Hành động</th>
+                  </tr>
+                </thead>
+                <tbody id="finance-holders-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h3>Sao Kê Đối Soát MB Bank &amp; Đơn Nạp VietQR Gần Nhất</h3>
+                <p class="hint">Mỗi giao dịch ngân hàng chỉ được cộng duy nhất 1 lần theo khóa chính <code>bank_txn_id</code> và theo đúng số tiền thực nhận.</p>
+              </div>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Thời gian</th>
+                    <th>Mã GD Bank</th>
+                    <th>Nội dung CK / Mã DNK</th>
+                    <th>Thành viên</th>
+                    <th>Thực nhận (VNĐ)</th>
+                    <th>Cộng (💎)</th>
+                    <th>Số dư Bank</th>
+                    <th>Trạng thái</th>
+                  </tr>
+                </thead>
+                <tbody id="finance-bank-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <!-- =============================================================== -->
+        <!-- TAB 7: PERMANENT IP BAN FIREWALL                                -->
         <!-- =============================================================== -->
         <section class="tab-pane" id="tab-firewall" hidden>
           <div class="pane-head">

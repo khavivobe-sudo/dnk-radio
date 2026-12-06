@@ -28,7 +28,6 @@ import 'courtyard_presence.dart';
 import 'daily_ritual.dart';
 import 'lobby_facade.dart';
 import 'lobby_refresh.dart';
-import 'lobby_room_card.dart';
 
 /// The lobby: a calm, arched live-room list in front of one big lit window.
 ///
@@ -1249,6 +1248,7 @@ class _HomePageState extends State<HomePage> {
                 onLongPress: () => _showRoomAiPreview(room),
                 child: LobbyRoomCard(
                   room: room,
+                  rank: index + 1,
                   onTap: () => _openRoom(room),
                 ),
               ),

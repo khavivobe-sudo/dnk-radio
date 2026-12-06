@@ -467,6 +467,38 @@ class _IgPostCardState extends State<IgPostCard> with TickerProviderStateMixin {
                         color: DnkColors.textPrimary,
                       ),
                     ),
+                    const SizedBox(width: 6),
+                    // v8.0.0 — Compact TikTok-style Bouquet Tip shortcut (opens comments & bouquet tip)
+                    _IgIconTap(
+                      tooltip: _post.viewerSentBouquet
+                          ? 'Đã tặng Bóa Hoa Tri Ân'
+                          : 'Tặng 1 Bóa Hoa Tri Ân (1 💎) trong bình luận',
+                      onTap: _openComments,
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            Icons.local_florist_rounded,
+                            size: 21,
+                            color: _post.viewerSentBouquet || _post.bouquetCount > 0
+                                ? const Color(0xFFFF7AA2)
+                                : DnkColors.textPrimary,
+                          ),
+                          if (_post.bouquetCount > 0) ...[
+                            const SizedBox(width: 3),
+                            Text(
+                              '${_post.bouquetCount}',
+                              style: const TextStyle(
+                                fontFamily: 'BeVietnamPro',
+                                fontSize: 12,
+                                fontWeight: FontWeight.w700,
+                                color: Color(0xFFFF9DB9),
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
                     const Spacer(),
                     // Bookmark
                     _IgIconTap(

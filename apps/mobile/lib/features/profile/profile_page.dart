@@ -349,202 +349,200 @@ class _ProfilePageState extends State<ProfilePage>
         .push(MaterialPageRoute<void>(builder: (_) => const SettingsPage()));
   }
 
+  Widget _floatingTopBar(BuildContext context) {
+    const iconShadows = <Shadow>[
+      Shadow(color: Color(0xC805060D), blurRadius: 8, offset: Offset(0, 1)),
+    ];
+    return SafeArea(
+      bottom: false,
+      child: SizedBox(
+        height: 46,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 4),
+          child: Row(
+            children: [
+              IconButton(
+                onPressed: _openMenu,
+                tooltip: 'Menu',
+                visualDensity: VisualDensity.compact,
+                icon: const Icon(
+                  Icons.menu_rounded,
+                  size: 22,
+                  color: StreamPalette.paper,
+                  shadows: iconShadows,
+                ),
+              ),
+              const SizedBox(width: 2),
+              Flexible(
+                child: Text(
+                  'Vườn của tôi',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: InkType.serif(17.5, color: StreamPalette.paper)
+                      .copyWith(shadows: iconShadows),
+                ),
+              ),
+              const Spacer(),
+              IconButton(
+                onPressed: () => openDmInbox(context),
+                tooltip: 'Tin nhắn',
+                visualDensity: VisualDensity.compact,
+                padding: const EdgeInsets.all(6),
+                constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
+                icon: Stack(
+                  alignment: Alignment.center,
+                  children: [
+                    const Icon(
+                      Icons.chat_bubble_outline_rounded,
+                      size: 19,
+                      color: StreamPalette.paper,
+                      shadows: iconShadows,
+                    ),
+                    if ((_dm?.unreadTotal ?? 0) > 0)
+                      Positioned(
+                        right: 0,
+                        top: 0,
+                        child: Container(
+                          width: 8,
+                          height: 8,
+                          decoration: BoxDecoration(
+                            shape: BoxShape.circle,
+                            color: DnkColors.live,
+                            border: Border.all(
+                              color: StreamPalette.night0,
+                              width: 1.5,
+                            ),
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+              IconButton(
+                onPressed: _openEdit,
+                tooltip: 'Sửa ảnh đại diện / ảnh bìa / tiểu sử',
+                visualDensity: VisualDensity.compact,
+                padding: const EdgeInsets.all(6),
+                constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
+                icon: const Icon(
+                  Icons.manage_accounts_rounded,
+                  size: 20,
+                  color: DnkColors.goldBright,
+                  shadows: iconShadows,
+                ),
+              ),
+              IconButton(
+                onPressed: _shareProfile,
+                tooltip: 'Chia sẻ hồ sơ',
+                visualDensity: VisualDensity.compact,
+                padding: const EdgeInsets.all(6),
+                constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
+                icon: const Icon(
+                  Icons.ios_share_rounded,
+                  size: 19,
+                  color: StreamPalette.paper,
+                  shadows: iconShadows,
+                ),
+              ),
+              IconButton(
+                onPressed: _openSettings,
+                tooltip: 'Cài đặt',
+                visualDensity: VisualDensity.compact,
+                padding: const EdgeInsets.all(6),
+                constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
+                icon: const Icon(
+                  Icons.tune_rounded,
+                  size: 20,
+                  color: StreamPalette.paper,
+                  shadows: iconShadows,
+                ),
+              ),
+              const SizedBox(width: 2),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final auth = context.watch<AuthState>();
     final user = _user ?? auth.user;
     final palette = DayPhaseScope.paletteOf(context);
-    final mq = MediaQuery.sizeOf(context);
-    // Compact square-ish framed top showcase (kiểu hình vuông phía trên):
-    // sits behind the name/avatar card and stays 100% pinned & uncovered
-    // whenever the user scrolls stats, wallet, VIP, or posts below.
-    final pinnedHeaderH = math.min(mq.width * 0.84, mq.height * 0.42).clamp(268.0, 342.0);
-    return Scaffold(
-      extendBodyBehindAppBar: false,
-      backgroundColor: StreamPalette.night0,
-      appBar: AppBar(
+    final mq = MediaQuery.of(context);
+    final topInset = mq.padding.top;
+    // Unified edge-to-edge square-ish top hero canvas (floating app-bar icons +
+    // full moonlit living garden + seamless bottom-left identity & edit pill):
+    // stays 100% PINNED & uncovered when scrolling stats, VIP, wallet & posts!
+    final pinnedHeroH = topInset +
+        math.min(mq.size.width * 0.90, mq.size.height * 0.44).clamp(312.0, 388.0);
+    return AnnotatedRegion<SystemUiOverlayStyle>(
+      value: SystemUiOverlayStyle.light,
+      child: Scaffold(
         backgroundColor: StreamPalette.night0,
-        surfaceTintColor: Colors.transparent,
-        elevation: 0,
-        toolbarHeight: 48,
-        titleSpacing: 4,
-        leadingWidth: 42,
-        leading: IconButton(
-          onPressed: _openMenu,
-          tooltip: 'Menu',
-          visualDensity: VisualDensity.compact,
-          icon: const Icon(
-            Icons.menu_rounded,
-            size: 22,
-            color: StreamPalette.paperEdge,
-          ),
-        ),
-        title: FittedBox(
-          fit: BoxFit.scaleDown,
-          alignment: Alignment.centerLeft,
-          child: Text(
-            'Vườn của tôi',
-            maxLines: 1,
-            style: InkType.serif(17.5, color: StreamPalette.paper),
-          ),
-        ),
-        actions: [
-          IconButton(
-            onPressed: () => openDmInbox(context),
-            tooltip: 'Tin nhắn',
-            visualDensity: VisualDensity.compact,
-            padding: const EdgeInsets.all(6),
-            constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
-            icon: Stack(
-              alignment: Alignment.center,
-              children: [
-                const Icon(
-                  Icons.chat_bubble_outline_rounded,
-                  size: 19,
-                  color: StreamPalette.paperEdge,
-                ),
-                if ((_dm?.unreadTotal ?? 0) > 0)
-                  Positioned(
-                    right: 0,
-                    top: 0,
-                    child: Container(
-                      width: 8,
-                      height: 8,
-                      decoration: BoxDecoration(
-                        shape: BoxShape.circle,
-                        color: DnkColors.live,
-                        border: Border.all(
-                          color: StreamPalette.night0,
-                          width: 1.5,
-                        ),
-                      ),
-                    ),
+        body: user == null
+            ? const _ProfileShellSkeleton()
+            : Column(
+                children: [
+                  // PINNED UNIFIED EDGE-TO-EDGE MOONLIT GARDEN HERO (TOP):
+                  // Merges top chrome, living painting & user identity into 1 canvas!
+                  ProfileGardenHeader(
+                    user: user,
+                    height: pinnedHeroH,
+                    disableParallax: true,
+                    topBar: _floatingTopBar(context),
+                    followers: _followerCount,
+                    posts: _postsCount,
+                    diamonds: user.diamonds ?? 0,
+                    unlimitedDiamonds: user.isUnlimitedDiamonds,
+                    streak: _streak,
+                    onCompose: _composePost,
+                    onEdit: _openEdit,
+                    editPill: _EditProfilePill(onTap: _openEdit),
+                    avatarUrlBuilder: context.api.absoluteUrl,
+                    pinnedScene: false,
                   ),
-              ],
-            ),
-          ),
-          IconButton(
-            onPressed: _openEdit,
-            tooltip: 'Sửa ảnh đại diện / ảnh bìa / tiểu sử',
-            visualDensity: VisualDensity.compact,
-            padding: const EdgeInsets.all(6),
-            constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
-            icon: const Icon(
-              Icons.manage_accounts_rounded,
-              size: 20,
-              color: DnkColors.goldBright,
-            ),
-          ),
-          IconButton(
-            onPressed: _shareProfile,
-            tooltip: 'Chia sẻ hồ sơ',
-            visualDensity: VisualDensity.compact,
-            padding: const EdgeInsets.all(6),
-            constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
-            icon: const Icon(
-              Icons.ios_share_rounded,
-              size: 19,
-              color: StreamPalette.paperEdge,
-            ),
-          ),
-          IconButton(
-            onPressed: _openSettings,
-            tooltip: 'Cài đặt',
-            visualDensity: VisualDensity.compact,
-            padding: const EdgeInsets.all(6),
-            constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
-            icon: const Icon(
-              Icons.tune_rounded,
-              size: 20,
-              color: StreamPalette.paperEdge,
-            ),
-          ),
-          const SizedBox(width: 4),
-        ],
-      ),
-      body: user == null
-          ? const _ProfileShellSkeleton()
-          : Column(
-              children: [
-                // PINNED COMPACT SQUARE-ISH GARDEN SHOWCASE (TOP):
-                // Never scrolls away and never gets covered when swiping up/down.
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(12, 2, 12, 8),
-                  child: Container(
-                    height: pinnedHeaderH,
-                    decoration: BoxDecoration(
-                      borderRadius: BorderRadius.circular(24),
-                      border: Border.all(
-                        color: DnkColors.gold.withValues(alpha: 0.28),
-                        width: 1.0,
-                      ),
-                      boxShadow: [
-                        BoxShadow(
-                          color: Colors.black.withValues(alpha: 0.45),
-                          blurRadius: 18,
-                          offset: const Offset(0, 6),
+                  // SCROLLABLE PROFILE BODY DIRECTLY BELOW THE PINNED HERO:
+                  Expanded(
+                    child: RefreshIndicator(
+                      color: palette.accent,
+                      backgroundColor: palette.surface2,
+                      strokeWidth: 2.2,
+                      displacement: 32,
+                      onRefresh: () async {
+                        await auth.refreshUser();
+                        await _load(silent: true);
+                        unawaited(_loadStreak());
+                      },
+                      child: CustomScrollView(
+                        controller: _scroll,
+                        physics: const AlwaysScrollableScrollPhysics(
+                          parent: BouncingScrollPhysics(),
                         ),
-                      ],
-                    ),
-                    child: ClipRRect(
-                      borderRadius: BorderRadius.circular(23),
-                      child: ProfileGardenHeader(
-                        user: user,
-                        height: pinnedHeaderH,
-                        disableParallax: true,
-                        followers: _followerCount,
-                        posts: _postsCount,
-                        diamonds: user.diamonds ?? 0,
-                        unlimitedDiamonds: user.isUnlimitedDiamonds,
-                        streak: _streak,
-                        onCompose: _composePost,
-                        onEdit: _openEdit,
-                        editPill: _EditProfilePill(onTap: _openEdit),
-                        avatarUrlBuilder: context.api.absoluteUrl,
-                        pinnedScene: false,
-                      ),
-                    ),
-                  ),
-                ),
-                // SCROLLABLE PROFILE BODY DIRECTLY BELOW THE PINNED FRAME:
-                Expanded(
-                  child: RefreshIndicator(
-                    color: palette.accent,
-                    backgroundColor: palette.surface2,
-                    strokeWidth: 2.2,
-                    displacement: 32,
-                    onRefresh: () async {
-                      await auth.refreshUser();
-                      await _load(silent: true);
-                      unawaited(_loadStreak());
-                    },
-                    child: CustomScrollView(
-                      controller: _scroll,
-                      physics: const AlwaysScrollableScrollPhysics(
-                        parent: BouncingScrollPhysics(),
-                      ),
-                      slivers: [
-                        SliverToBoxAdapter(child: _gardenStats(user, auth)),
-                        SliverToBoxAdapter(child: _profileTabBar()),
-                        ..._activeTabSlivers(),
-                        if (_tabs.index == 0 && _loadingMore)
-                          const SliverToBoxAdapter(
-                            child: Padding(
-                              padding: EdgeInsets.symmetric(vertical: 18),
-                              child: Center(
-                                child: DnkShimmer(width: 96, height: 10, radius: 5),
+                        slivers: [
+                          SliverToBoxAdapter(child: _gardenStats(user, auth)),
+                          SliverToBoxAdapter(child: _profileTabBar()),
+                          ..._activeTabSlivers(),
+                          if (_tabs.index == 0 && _loadingMore)
+                            const SliverToBoxAdapter(
+                              child: Padding(
+                                padding: EdgeInsets.symmetric(vertical: 18),
+                                child: Center(
+                                  child: DnkShimmer(width: 96, height: 10, radius: 5),
+                                ),
                               ),
                             ),
+                          SliverToBoxAdapter(
+                            child: SizedBox(height: shellNavSafeBottom(context)),
                           ),
-                        SliverToBoxAdapter(
-                          child: SizedBox(height: shellNavSafeBottom(context)),
-                        ),
-                      ],
+                        ],
+                      ),
                     ),
                   ),
-                ),
-              ],
-            ),
+                ],
+              ),
+      ),
     );
   }
 
@@ -838,8 +836,7 @@ class _ProfilePageState extends State<ProfilePage>
       (item) => item.level == user.vipTier + 1,
       orElse: () => tier,
     );
-    final span = next.minPoints - tier.minPoints;
-    final progress = span <= 0 ? 1.0 : ((user.vipPoints - tier.minPoints) / span).clamp(0.0, 1.0);
+    final progress = (user.vipTier.clamp(0, 10) / 10.0);
     return PressableScale(
       onTap: () => AppNav.push(Routes.vip),
       scale: 0.985,
@@ -881,13 +878,17 @@ class _ProfilePageState extends State<ProfilePage>
                 children: [
                   Row(
                     children: [
-                      Text(
-                        'DNK VIP · ${tier.name}',
-                        style: TextStyle(
-                          fontFamily: 'BeVietnamPro',
-                          fontSize: 13,
-                          fontWeight: FontWeight.w800,
-                          color: tier.color,
+                      Flexible(
+                        child: Text(
+                          'DNK VIP · ${tier.name}',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontFamily: 'BeVietnamPro',
+                            fontSize: 13,
+                            fontWeight: FontWeight.w800,
+                            color: tier.color,
+                          ),
                         ),
                       ),
                       const SizedBox(width: 6),
@@ -896,7 +897,13 @@ class _ProfilePageState extends State<ProfilePage>
                   ),
                   const SizedBox(height: 3),
                   Text(
-                    '${formatCount(user.vipPoints)} điểm · ${user.vipTier >= 6 ? 'đỉnh cao' : 'còn ${formatCount(next.minPoints - user.vipPoints)} lên ${next.name}'}',
+                    user.vipTier >= 10
+                        ? 'Đặc quyền chí tôn đỉnh cao DNK Radio'
+                        : (tier.perk.isNotEmpty
+                            ? tier.perk
+                            : 'Chạm để khám phá đặc quyền ${next.name}'),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
                     style: const TextStyle(
                       fontFamily: 'BeVietnamPro',
                       fontSize: 10.5,

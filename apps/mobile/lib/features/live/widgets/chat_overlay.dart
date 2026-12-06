@@ -6,6 +6,8 @@ import '../../../core/app_services.dart';
 import '../../../core/models/models.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/widgets/premium_motion.dart';
+import '../../vip/vip_badge.dart';
+import '../../vip/vip_models.dart';
 import 'chat_voice_bubble.dart';
 
 /// The semi-transparent conversation overlay at the bottom-left of the room.
@@ -143,17 +145,27 @@ class _ChatRow extends StatelessWidget {
 
   Widget _textRow() {
     final text = message.text ?? '';
-    return _wrap(
+    final vipLevel = message.user?.vipTier ?? 0;
+    final nameColor = vipLevel > 0 ? VipStyles.accentOf(vipLevel) : DnkColors.moon;
+    final row = _wrap(
       Text.rich(
         TextSpan(
           children: [
+            if (vipLevel > 0)
+              WidgetSpan(
+                alignment: PlaceholderAlignment.middle,
+                child: Padding(
+                  padding: const EdgeInsets.only(right: 5),
+                  child: VipChatBadge(level: vipLevel),
+                ),
+              ),
             TextSpan(
-              text: '${message.user?.displayName ?? ''} ',
+              text: '${message.user?.displayName ?? ''}: ',
               style: TextStyle(
                 fontFamily: 'BeVietnamPro',
                 fontSize: 12.5,
                 fontWeight: FontWeight.w700,
-                color: DnkColors.moon,
+                color: nameColor,
               ),
             ),
             TextSpan(
@@ -171,20 +183,33 @@ class _ChatRow extends StatelessWidget {
       ),
       opacity: message.pending ? 0.55 : 1,
     );
+    final user = message.user;
+    if (user == null || (onTapUser == null && onLongPressUser == null)) return row;
+    return GestureDetector(
+      onTap: onTapUser == null ? null : () => onTapUser!(user),
+      onLongPress: onLongPressUser == null ? null : () => onLongPressUser!(user),
+      child: row,
+    );
   }
 
   Widget _joinRow() {
+    final vipLevel = message.user?.vipTier ?? 0;
     return Padding(
       padding: const EdgeInsets.only(bottom: 5),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          const Icon(Icons.auto_awesome_rounded, size: 12, color: DnkColors.gold),
-          const SizedBox(width: 5),
+          if (vipLevel > 0) ...[
+            VipChatBadge(level: vipLevel),
+            const SizedBox(width: 5),
+          ] else ...[
+            const Icon(Icons.auto_awesome_rounded, size: 12, color: DnkColors.gold),
+            const SizedBox(width: 5),
+          ],
           Flexible(
             child: _nameButton(
               '${message.user?.displayName ?? message.text ?? 'Một người'} đã vào phòng',
-              color: DnkColors.gold,
+              color: vipLevel > 0 ? VipStyles.accentOf(vipLevel) : DnkColors.gold,
             ),
           ),
         ],

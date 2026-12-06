@@ -111,20 +111,20 @@ test('double-entry ledger: posting, invariants, audit and drift detection', asyn
       }),
       'catalog',
     );
-    const cheap = gifts.items.find((g) => g.diamonds <= 60) ?? gifts.items[0];
-    assert.ok(cheap, 'catalog has at least one gift');
+    const taxedGift = gifts.items.find((g) => g.diamonds >= 100) ?? gifts.items[gifts.items.length - 1];
+    assert.ok(taxedGift, 'catalog has at least one gift >= 100 diamonds');
 
     const before = await ledgerSumForUser(server, userId);
     expectOk(
       await server.api('POST', `/api/v1/rooms/${roomId}/gifts`, {
         token: user.accessToken,
         headers: { 'Idempotency-Key': `gift-${Date.now()}` },
-        body: { giftCode: cheap.code, count: 1 },
+        body: { giftCode: taxedGift.code, count: 1 },
       }),
       'send gift',
     );
     const after = await ledgerSumForUser(server, userId);
-    assert.equal(after - before, -cheap.diamonds, 'sender debited by the gift price');
+    assert.equal(after - before, -taxedGift.diamonds, 'sender debited by the gift price');
     assert.equal(await unbalancedCount(server), 0, 'gift transaction balanced');
 
     const platform = await server.runtime.db.all<{ total: number }>(

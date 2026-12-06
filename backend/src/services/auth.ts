@@ -23,6 +23,25 @@ import {
   type OtpContext,
 } from './twoFactor.ts';
 import { logger } from '../lib/logger.ts';
+import { LoginThrottle } from '../lib/loginThrottle.ts';
+
+const prodLoginThrottle = new LoginThrottle(8, 10, 10 * 60_000, 15 * 60_000);
+const prodAdminThrottle = new LoginThrottle(5, 5, 5 * 60_000, 30 * 60_000);
+
+function assertLoginNotThrottled(config: Config, throttle: LoginThrottle, ip: string | undefined, identifier: string): void {
+  if (!config.isProd) return;
+  const verdict = throttle.check(ip ?? 'unknown', identifier);
+  if (!verdict.allowed) {
+    throw new ApiError(
+      429,
+      ErrorCodes.RATE_LIMITED,
+      verdict.reason === 'locked'
+        ? 'Tài khoản hoặc IP tạm thời bị khóa do nhập sai nhiều lần. Vui lòng thử lại sau.'
+        : 'Bạn đang thao tác quá nhanh. Vui lòng chờ một chút.',
+      { retryAfterSec: verdict.retryAfterSec },
+    );
+  }
+}
 
 export interface DeviceInput {
   deviceId?: string;
@@ -440,9 +459,11 @@ export async function loginAdmin(
   const deviceId = assertDeviceId(input.deviceId);
   await assertDeviceNotBanned(db, deviceId);
   const username = normalizeUsername(input.username);
+  assertLoginNotThrottled(config, prodAdminThrottle, input.ip, username);
   const meta: SessionMeta = { ...input, deviceId };
   const user = await db.one<UserRow>('SELECT * FROM users WHERE username = ?', [username]);
   if (!user || (user.role !== 'admin' && user.role !== 'superadmin') || !user.password_hash) {
+    if (config.isProd) prodAdminThrottle.fail(input.ip ?? 'unknown', username);
     await writeAudit(db, {
       action: 'login_failed',
       ip: input.ip ?? null,
@@ -453,6 +474,7 @@ export async function loginAdmin(
   }
   const ok = await verifyPassword(input.password, user.password_hash);
   if (!ok) {
+    if (config.isProd) prodAdminThrottle.fail(input.ip ?? 'unknown', username);
     logger.warn('admin_login_failed', { username });
     await writeAudit(db, {
       actorId: user.id,
@@ -463,6 +485,7 @@ export async function loginAdmin(
     });
     throw unauthorized('Sai tên đăng nhập hoặc mật khẩu');
   }
+  if (config.isProd) prodAdminThrottle.success(username);
   ensureNotBanned(user);
   const challenge = await maybeTwoFactorChallenge(db, config, user, meta);
   if (challenge) return challenge;
@@ -543,6 +566,7 @@ export async function loginWithPassword(
   await assertDeviceNotBanned(db, deviceId);
   const raw = input.identifier.trim();
   if (!raw) throw badRequest('Vui lòng nhập email hoặc tên đăng nhập');
+  assertLoginNotThrottled(config, prodLoginThrottle, input.ip, raw);
   const meta: SessionMeta = { ...input, deviceId };
 
   const user = raw.includes('@')
@@ -550,6 +574,7 @@ export async function loginWithPassword(
     : await db.one<UserRow>('SELECT * FROM users WHERE username = ?', [normalizeUsername(raw)]);
 
   if (!user || !user.password_hash) {
+    if (config.isProd) prodLoginThrottle.fail(input.ip ?? 'unknown', raw);
     await writeAudit(db, {
       action: 'login_failed',
       ip: input.ip ?? null,
@@ -561,6 +586,7 @@ export async function loginWithPassword(
   }
   const ok = await verifyPassword(input.password, user.password_hash);
   if (!ok) {
+    if (config.isProd) prodLoginThrottle.fail(input.ip ?? 'unknown', raw);
     logger.warn('password_login_failed', { userId: user.id });
     await writeAudit(db, {
       actorId: user.id,
@@ -571,6 +597,7 @@ export async function loginWithPassword(
     });
     throw unauthorized('Sai email/tên đăng nhập hoặc mật khẩu');
   }
+  if (config.isProd) prodLoginThrottle.success(raw);
   ensureNotBanned(user);
   const challenge = await maybeTwoFactorChallenge(db, config, user, meta);
   if (challenge) return challenge;
@@ -665,52 +692,72 @@ export async function refreshSession(
   refreshToken: string,
 ): Promise<{ accessToken: string; refreshToken: string; expiresIn: number }> {
   if (typeof refreshToken !== 'string' || refreshToken.length < 10) throw unauthorized('Refresh token không hợp lệ');
-  const row = await db.one<RefreshTokenRow>('SELECT * FROM refresh_tokens WHERE token_hash = ?', [
-    sha256Hex(refreshToken),
-  ]);
-  if (!row) throw unauthorized('Refresh token không hợp lệ');
-  if (flag(row.revoked)) {
-    // Token reuse => assume theft, revoke the whole rotation family.
-    await db.run('UPDATE refresh_tokens SET revoked = 1 WHERE family_id = ?', [row.family_id]);
-    logger.warn('refresh_token_reuse', { userId: row.user_id, familyId: row.family_id });
+  const tokenHash = sha256Hex(refreshToken);
+  const now = nowMs();
+
+  // Atomic rotation inside immediate/locked transaction prevents concurrent
+  // double-refresh race conditions from minting two live token chains.
+  // NOTE: On reuse detection we MUST return `{ reused: true }` rather than
+  // throwing inside `db.tx`, otherwise the rollback would undo the family-wide
+  // revocation!
+  const outcome = await db.tx(
+    async (tx) => {
+      const lockSql =
+        tx.driver === 'postgres'
+          ? 'SELECT * FROM refresh_tokens WHERE token_hash = ? FOR UPDATE'
+          : 'SELECT * FROM refresh_tokens WHERE token_hash = ?';
+      const row = await tx.one<RefreshTokenRow>(lockSql, [tokenHash]);
+      if (!row) throw unauthorized('Refresh token không hợp lệ');
+      if (flag(row.revoked)) {
+        // Token reuse => assume theft, revoke the whole rotation family & commit.
+        await tx.run('UPDATE refresh_tokens SET revoked = 1 WHERE family_id = ?', [row.family_id]);
+        logger.warn('refresh_token_reuse', { userId: row.user_id, familyId: row.family_id });
+        return { reused: true as const };
+      }
+      if (row.expires_at <= now) throw unauthorized('Refresh token đã hết hạn');
+
+      const user = await tx.one<UserRow>('SELECT * FROM users WHERE id = ?', [row.user_id]);
+      if (!user) throw unauthorized();
+      ensureNotBanned(user);
+
+      const created = await createRefreshToken(
+        tx,
+        config,
+        user.id,
+        {
+          deviceId: row.device_id ?? undefined,
+          ip: row.ip ?? undefined,
+          userAgent: row.user_agent ?? undefined,
+          platform: row.platform ?? undefined,
+          appVersion: row.app_version ?? undefined,
+        },
+        row.family_id,
+      );
+      const updated = await tx.run(
+        'UPDATE refresh_tokens SET revoked = 1, replaced_by = ?, last_used_at = ? WHERE id = ? AND revoked = 0',
+        [created.id, now, row.id],
+      );
+      if (updated.changes !== 1) {
+        await tx.run('UPDATE refresh_tokens SET revoked = 1 WHERE family_id = ?', [row.family_id]);
+        logger.warn('refresh_token_reuse', { userId: row.user_id, familyId: row.family_id });
+        return { reused: true as const };
+      }
+      await tx.run('UPDATE users SET last_seen_at = ? WHERE id = ?', [now, user.id]);
+      await tx.run('UPDATE refresh_tokens SET last_used_at = ? WHERE id = ?', [now, created.id]);
+      return { reused: false as const, row, user, rotated: created };
+    },
+    { immediate: true },
+  );
+
+  if (outcome.reused) {
     throw unauthorized('Refresh token đã được sử dụng lại, vui lòng đăng nhập lại');
   }
-  if (row.expires_at <= nowMs()) throw unauthorized('Refresh token đã hết hạn');
-
-  const user = await db.one<UserRow>('SELECT * FROM users WHERE id = ?', [row.user_id]);
-  if (!user) throw unauthorized();
-  ensureNotBanned(user);
-
-  const now = nowMs();
-  const rotated = await db.tx(async (tx) => {
-    const created = await createRefreshToken(
-      tx,
-      config,
-      user.id,
-      {
-        deviceId: row.device_id ?? undefined,
-        ip: row.ip ?? undefined,
-        userAgent: row.user_agent ?? undefined,
-        platform: row.platform ?? undefined,
-        appVersion: row.app_version ?? undefined,
-      },
-      row.family_id,
-    );
-    await tx.run('UPDATE refresh_tokens SET revoked = 1, replaced_by = ?, last_used_at = ? WHERE id = ?', [
-      created.id,
-      now,
-      row.id,
-    ]);
-    return created;
-  });
 
   const access = signAccessToken(
-    { id: user.id, role: user.role, username: user.username },
-    { deviceId: row.device_id ?? undefined, sessionId: row.family_id },
+    { id: outcome.user.id, role: outcome.user.role, username: outcome.user.username },
+    { deviceId: outcome.row.device_id ?? undefined, sessionId: outcome.row.family_id },
   );
-  await db.run('UPDATE users SET last_seen_at = ? WHERE id = ?', [now, user.id]);
-  await db.run('UPDATE refresh_tokens SET last_used_at = ? WHERE id = ?', [now, rotated.id]);
-  return { accessToken: access.token, refreshToken: rotated.token, expiresIn: access.expiresIn };
+  return { accessToken: access.token, refreshToken: outcome.rotated.token, expiresIn: access.expiresIn };
 }
 
 export async function logout(

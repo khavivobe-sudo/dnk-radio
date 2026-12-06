@@ -19,44 +19,130 @@ Color _hexColor(String? value, Color fallback) {
   return parsed == null ? fallback : Color(0xFF000000 | parsed);
 }
 
-/// A VIP tier exactly as issued by `GET /api/v1/vip/tiers`.
+/// A VIP tier issued by `GET /api/v1/vip/tiers` (`v8.0.0` — 10 tiers, no public price ladder).
 class VipTier {
   const VipTier({
     required this.level,
     required this.code,
     required this.name,
-    required this.minPoints,
-    required this.discountPct,
     required this.color,
-    required this.perk,
+    this.accentColor = const Color(0xFFFFF3B0),
+    this.perk = '',
+    this.discountPct = 0,
   });
 
   final int level;
   final String code;
   final String name;
-  final int minPoints;
-  final int discountPct;
   final Color color;
+  final Color accentColor;
   final String perk;
+  final int discountPct;
 
-  factory VipTier.fromJson(Map<String, dynamic> j) => VipTier(
-        level: _i(j['level']),
-        code: '${j['code'] ?? ''}',
-        name: '${j['name'] ?? ''}',
-        minPoints: _i(j['minPoints']),
-        discountPct: _i(j['discountPct']),
-        color: _hexColor('${j['color'] ?? ''}', const Color(0xFFD4A24C)),
-        perk: '${j['perk'] ?? ''}',
-      );
+  factory VipTier.fromJson(Map<String, dynamic> j) {
+    final lvl = _i(j['level']);
+    final fallbackTier = VipStyles.of(lvl);
+    return VipTier(
+      level: lvl,
+      code: '${j['code'] ?? fallbackTier.code}',
+      name: '${j['name'] ?? fallbackTier.name}',
+      color: _hexColor('${j['color'] ?? ''}', fallbackTier.color),
+      accentColor: _hexColor('${j['accentColor'] ?? ''}', fallbackTier.accentColor),
+      perk: '${j['perk'] ?? fallbackTier.perk}',
+      discountPct: _i(j['discountPct']),
+    );
+  }
 
+  /// 10 distinct luminous signature palettes for VIP 1..10 (thresholds kept strictly server-side).
   static const List<VipTier> fallback = [
-    VipTier(level: 0, code: 'member', name: 'Thành viên', minPoints: 0, discountPct: 0, color: Color(0xFF8A8F98), perk: 'Mở khoá toàn bộ phòng công khai'),
-    VipTier(level: 1, code: 'bronze', name: 'Đồng', minPoints: 5000, discountPct: 2, color: Color(0xFFC77B4A), perk: 'Giảm 2% giá quà'),
-    VipTier(level: 2, code: 'silver', name: 'Bạc', minPoints: 20000, discountPct: 4, color: Color(0xFFB9C2CF), perk: 'Giảm 4% giá quà'),
-    VipTier(level: 3, code: 'gold', name: 'Vàng', minPoints: 60000, discountPct: 6, color: Color(0xFFE0B355), perk: 'Giảm 6% giá quà'),
-    VipTier(level: 4, code: 'platinum', name: 'Bạch Kim', minPoints: 150000, discountPct: 8, color: Color(0xFF7FE3D4), perk: 'Giảm 8% giá quà'),
-    VipTier(level: 5, code: 'diamond', name: 'Kim Cương', minPoints: 400000, discountPct: 10, color: Color(0xFF7FB2FF), perk: 'Giảm 10% giá quà'),
-    VipTier(level: 6, code: 'legend', name: 'Huyền Thoại', minPoints: 1000000, discountPct: 12, color: Color(0xFFFF6FAE), perk: 'Giảm 12% giá quà'),
+    VipTier(
+      level: 0,
+      code: 'member',
+      name: 'Thành viên',
+      color: Color(0xFF8A8F98),
+      accentColor: Color(0xFFB4B9C2),
+      perk: 'Tham gia toàn bộ phòng Live Radio công khai',
+    ),
+    VipTier(
+      level: 1,
+      code: 'vip1',
+      name: 'VIP 1',
+      color: Color(0xFF34D399),
+      accentColor: Color(0xFFA7F3D0),
+      perk: 'Huy hiệu Bó Hoa Ngọc Bích óng ánh khi bình luận Live Radio',
+    ),
+    VipTier(
+      level: 2,
+      code: 'vip2',
+      name: 'VIP 2',
+      color: Color(0xFF38BDF8),
+      accentColor: Color(0xFFBAE6FD),
+      perk: 'Huy hiệu Bó Hoa Thanh Lam phát sáng khi bình luận Live Radio',
+    ),
+    VipTier(
+      level: 3,
+      code: 'vip3',
+      name: 'VIP 3',
+      color: Color(0xFF818CF8),
+      accentColor: Color(0xFFC7D2FE),
+      perk: 'Huy hiệu Bó Hoa Bạch Nguyệt tím biếc nổi bật trong phòng Live',
+    ),
+    VipTier(
+      level: 4,
+      code: 'vip4',
+      name: 'VIP 4',
+      color: Color(0xFFF472B6),
+      accentColor: Color(0xFFFBCFE8),
+      perk: 'Huy hiệu Bó Hoa Hồng Liên lấp lánh ưu tiên hiển thị chat Live',
+    ),
+    VipTier(
+      level: 5,
+      code: 'vip5',
+      name: 'VIP 5',
+      color: Color(0xFFFACC15),
+      accentColor: Color(0xFFFEF08A),
+      perk: 'Huy hiệu Bó Hoa Hoàng Kim ánh vàng rực rỡ khi bình luận Live',
+    ),
+    VipTier(
+      level: 6,
+      code: 'vip6',
+      name: 'VIP 6',
+      color: Color(0xFFFB923C),
+      accentColor: Color(0xFFFED7AA),
+      perk: 'Huy hiệu Bó Hoa Hổ Phách rực sáng + hào quang vào phòng Live',
+    ),
+    VipTier(
+      level: 7,
+      code: 'vip7',
+      name: 'VIP 7',
+      color: Color(0xFFF87171),
+      accentColor: Color(0xFFFECACA),
+      perk: 'Huy hiệu Bó Hoa Chu Tước đỏ thẫm óng ánh toàn phòng Live',
+    ),
+    VipTier(
+      level: 8,
+      code: 'vip8',
+      name: 'VIP 8',
+      color: Color(0xFFE879F9),
+      accentColor: Color(0xFFF5D0FE),
+      perk: 'Huy hiệu Bó Hoa Phượng Hoàng rực rỡ + ưu tiên nổi bật',
+    ),
+    VipTier(
+      level: 9,
+      code: 'vip9',
+      name: 'VIP 9',
+      color: Color(0xFF2DD4BF),
+      accentColor: Color(0xFF99F6E4),
+      perk: 'Huy hiệu Bó Hoa Tử Vi Đế hào quang ngọc lục bảo sang trọng',
+    ),
+    VipTier(
+      level: 10,
+      code: 'vip10',
+      name: 'VIP 10',
+      color: Color(0xFFFFD700),
+      accentColor: Color(0xFFFFF3B0),
+      perk: 'Huy hiệu Bó Hoa Chí Tôn Hoàng Đế đỉnh cao óng ánh nhất DNK Radio',
+    ),
   ];
 }
 
@@ -71,37 +157,47 @@ abstract final class VipStyles {
   }
 
   static Color colorOf(int level) => of(level).color;
+  static Color accentOf(int level) => of(level).accentColor;
   static String nameOf(int level) => of(level).name;
 }
 
 class VipProfile {
   const VipProfile({
     this.points = 0,
-    this.tier = const VipTier(level: 0, code: 'member', name: 'Thành viên', minPoints: 0, discountPct: 0, color: Color(0xFF8A8F98), perk: ''),
+    this.rechargedDiamonds = 0,
+    this.tier = const VipTier(
+      level: 0,
+      code: 'member',
+      name: 'Thành viên',
+      color: Color(0xFF8A8F98),
+      accentColor: Color(0xFFB4B9C2),
+    ),
     this.nextTier,
-    this.pointsToNext = 0,
     this.progressPct = 0,
     this.discountPct = 0,
     this.lifetimeSpent = 0,
   });
 
   final int points;
+  final int rechargedDiamonds;
   final VipTier tier;
   final VipTier? nextTier;
-  final int pointsToNext;
   final double progressPct;
   final int discountPct;
   final int lifetimeSpent;
 
-  factory VipProfile.fromJson(Map<String, dynamic> j) => VipProfile(
-        points: _i(j['points']),
-        tier: VipTier.fromJson(_map(j['tier'])),
-        nextTier: j['nextTier'] == null ? null : VipTier.fromJson(_map(j['nextTier'])),
-        pointsToNext: _i(j['pointsToNext']),
-        progressPct: (j['progressPct'] as num?)?.toDouble() ?? 0,
-        discountPct: _i(j['discountPct']),
-        lifetimeSpent: _i(j['lifetimeSpent']),
-      );
+  factory VipProfile.fromJson(Map<String, dynamic> j) {
+    final recharged = _i(j['rechargedDiamonds'], _i(j['points']));
+    return VipProfile(
+      points: _i(j['points'], recharged),
+      rechargedDiamonds: recharged,
+      tier: VipTier.fromJson(_map(j['tier'])),
+      nextTier: j['nextTier'] == null ? null : VipTier.fromJson(_map(j['nextTier'])),
+      progressPct: (j['progressPct'] as num?)?.toDouble() ?? 0,
+      discountPct: _i(j['discountPct']),
+      lifetimeSpent: _i(j['lifetimeSpent']),
+    );
+  }
 }
 
 class VipHistoryEntry {

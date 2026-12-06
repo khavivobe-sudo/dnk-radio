@@ -12,6 +12,8 @@ import '../common/dnk_ui.dart';
 import '../common/motion.dart';
 import '../live/live_pro_api.dart';
 
+export 'lobby_room_card.dart';
+
 /// Facade widgets of the lobby (Home): hero carousel, live-now rail, category
 /// tiles, weekly DJ rail, section titles, the sticky filter bar and the
 /// inviting empty state. Everything here is presentational — data and actions
@@ -372,22 +374,30 @@ class LobbyCover extends StatelessWidget {
 class _CoverMotifPainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
-    final w = size.shortestSide * 0.5;
-    final rect = Rect.fromCenter(center: Offset(size.width * 0.5, size.height * 0.62), width: w, height: w * 1.35);
-    final r = w / 2;
-    final p = Path()
-      ..moveTo(rect.left, rect.bottom)
-      ..lineTo(rect.left, rect.top + r)
-      ..arcToPoint(Offset(rect.right, rect.top + r), radius: Radius.circular(r))
-      ..lineTo(rect.right, rect.bottom);
-    canvas.drawPath(
-        p,
-        Paint()
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = 1.4
-          ..color = DnkColors.goldBright.withValues(alpha: 0.35));
-    canvas.drawCircle(Offset(rect.center.dx, rect.top + r), r * 0.4,
-        Paint()..color = DnkColors.goldGlow.withValues(alpha: 0.12)..maskFilter = const MaskFilter.blur(BlurStyle.normal, 8));
+    final center = Offset(size.width * 0.5, size.height * 0.52);
+    final r = size.shortestSide * 0.42;
+    canvas.drawCircle(
+      center,
+      r,
+      Paint()
+        ..shader = RadialGradient(
+          colors: [
+            DnkColors.goldGlow.withValues(alpha: 0.16),
+            DnkColors.gold.withValues(alpha: 0.05),
+            Colors.transparent,
+          ],
+          stops: const [0.0, 0.55, 1.0],
+        ).createShader(Rect.fromCircle(center: center, radius: r)),
+    );
+    final wavePaint = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.1
+      ..strokeCap = StrokeCap.round
+      ..color = DnkColors.goldBright.withValues(alpha: 0.24);
+    for (var i = 0; i < 3; i++) {
+      final radius = r * (0.34 + i * 0.24);
+      canvas.drawCircle(center, radius, wavePaint);
+    }
   }
 
   @override

@@ -1,0 +1,416 @@
+/**
+ * v8.0.0 Payment Gateway (MB Bank / api.sieuthicode.vn), Anti-Fraud Economy,
+ * 10-Tier Hidden-Threshold VIP, Bouquet Comment Tip & 30% Buyback Penetration Tests.
+ */
+import assert from 'node:assert/strict';
+import { after, before, test } from 'node:test';
+import { generateNodeTotp } from '../src/services/v6SuperApp.ts';
+import { runLedgerAudit } from '../src/services/ledger.ts';
+import { expectOk, startTestServer, uniqueEmail, type Session, type TestServer } from './helpers.ts';
+
+const WEBHOOK_SECRET = 'dnk-test-webhook-secret-v800';
+const ADMIN_TOTP_SECRET = '0123456789abcdef0123456789abcdef01234567';
+
+let server: TestServer;
+let dj: Session;
+let fan: Session;
+let poorUser: Session;
+let adminToken = '';
+
+before(async () => {
+  server = await startTestServer({
+    env: {
+      TRUST_PROXY: 'true',
+      PAYMENT_WEBHOOK_SECRET: WEBHOOK_SECRET,
+      ADMIN_THUYDUY_PASSWORD: 'FounderPassword!2026',
+      ADMIN_PORTAL_TOTP_SECRET: ADMIN_TOTP_SECRET,
+      ENFORCE_TOTP_REPLAY: 'false',
+      DECREE147_ENFORCE: 'false',
+    },
+  });
+  process.env.PAYMENT_WEBHOOK_SECRET = WEBHOOK_SECRET;
+  dj = await server.devLogin(uniqueEmail('v8.dj'), { displayName: 'DJ Hải Đăng' });
+  fan = await server.devLogin(uniqueEmail('v8.fan'), { displayName: 'Fan Minh Châu' });
+  poorUser = await server.devLogin(uniqueEmail('v8.poor'), { displayName: 'Tân Thủ' });
+
+  // Zero out default dev-login starter balance so every test starts from exact 0
+  await server.runtime.db.run('UPDATE users SET diamonds = 0 WHERE id IN (?, ?, ?)', [
+    dj.user.id,
+    fan.user.id,
+    poorUser.user.id,
+  ]);
+  await server.runtime.db.run('DELETE FROM ledger_entries WHERE user_id IN (?, ?, ?)', [
+    dj.user.id,
+    fan.user.id,
+    poorUser.user.id,
+  ]);
+
+  const totpCode = generateNodeTotp(ADMIN_TOTP_SECRET, Date.now());
+  const login = expectOk(
+    await server.api<{ accessToken: string }>('POST', '/api/v1/admin-portal/auth/login', {
+      body: { username: 'thuyduy', password: 'FounderPassword!2026', totpCode },
+    }),
+    'admin portal login',
+  );
+  adminToken = login.accessToken;
+});
+
+after(async () => {
+  delete process.env.PAYMENT_WEBHOOK_SECRET;
+  await server.close();
+});
+
+test('1. topup-options exposes MB Bank 030903030309, 1k = 1 diamond rate & legal disclaimer', async () => {
+  const opts = expectOk(await server.api<any>('GET', '/api/v1/wallet/topup-options'), 'topup-options');
+  assert.equal(opts.vndPerDiamond, 1000);
+  assert.equal(opts.buybackFeePct, 30);
+  assert.equal(opts.giftFreeThresholdDiamonds, 60);
+  assert.equal(opts.giftFeePct, 10);
+  assert.equal(opts.bank.accountNumber, '030903030309');
+  assert.equal(opts.bank.accountName, 'NGUYEN DU NU KHA');
+  assert.equal(opts.bank.bankBin, '970422');
+  assert.ok(String(opts.legalDisclaimer).includes('KHÔNG tích hợp bất kỳ hình thức cá cược'));
+  assert.equal(opts.packages[0].priceVnd, 10_000);
+  assert.equal(opts.packages[0].diamonds, 10);
+  assert.equal(opts.packages[0].bonus, 0);
+});
+
+test('2. MB Bank VietQR order + anti-hack reconciliation (underpayment, replay, outgoing, bad secret)', async () => {
+  const created = expectOk(
+    await server.api<any>('POST', '/api/v1/wallet/mb-order', {
+      token: fan.accessToken,
+      body: { packageId: 'p_100', idempotencyKey: 'mb-order-1' },
+    }),
+    'create mb order',
+  );
+  assert.equal(created.order.status, 'pending');
+  assert.equal(created.order.amountVnd, 100_000);
+  assert.equal(created.order.diamonds, 100);
+  assert.match(created.transferCode, /^DNK[23456789ABCDEFGHJKLMNPQRSTUVWXYZ]{8}$/);
+  assert.ok(created.qrUrl.includes('970422-030903030309'));
+
+  // Idempotent replay returns same order & transferCode
+  const replayCreate = expectOk(
+    await server.api<any>('POST', '/api/v1/wallet/mb-order', {
+      token: fan.accessToken,
+      body: { packageId: 'p_100', idempotencyKey: 'mb-order-1' },
+    }),
+    'replay mb order',
+  );
+  assert.equal(replayCreate.order.id, created.order.id);
+  assert.equal(replayCreate.transferCode, created.transferCode);
+
+  // Wrong webhook secret MUST be rejected with 403
+  const badWebhook = await server.api('POST', '/api/v1/wallet/webhook/sieuthicode', {
+    headers: { 'x-webhook-secret': 'wrong-secret' },
+    body: { transactions: [] },
+  });
+  assert.equal(badWebhook.status, 403);
+
+  // Outgoing (DEBIT/OUT) transaction containing the transferCode MUST be ignored (0 credited)
+  const outHook = expectOk(
+    await server.api<any>('POST', '/api/v1/wallet/webhook/sieuthicode', {
+      headers: { 'x-webhook-secret': WEBHOOK_SECRET },
+      body: {
+        balance: 5_000_000,
+        transactions: [
+          { refNo: 'MB_OUT_001', type: 'OUT', amount: 100_000, description: `CK ${created.transferCode}` },
+        ],
+      },
+    }),
+    'outgoing ignored',
+  );
+  assert.equal(outHook.summary.credited, 0);
+  assert.equal(outHook.summary.ignoredNonCredit, 1);
+
+  // Underpayment attack: order requested 100,000đ (100 💎) but user only transferred 20,000đ -> MUST credit ONLY 20 💎!
+  const underpayPayload = {
+    balance: 5_020_000,
+    transactions: [
+      {
+        refNo: 'MB_IN_UNDER_001',
+        creditAmount: '20000',
+        debitAmount: '0',
+        description: `MBVCB ${created.transferCode} NAP TIEN`,
+      },
+    ],
+  };
+
+  // Race 5 concurrent webhook deliveries of the SAME bank_txn_id -> MUST credit ONLY ONCE!
+  await Promise.all(
+    Array.from({ length: 5 }, () =>
+      server.api('POST', '/api/v1/wallet/webhook/sieuthicode', {
+        headers: { 'x-webhook-secret': WEBHOOK_SECRET },
+        body: underpayPayload,
+      }),
+    ),
+  );
+
+  const walletAfter = expectOk(await server.api<any>('GET', '/api/v1/wallet', { token: fan.accessToken }), 'wallet after');
+  assert.equal(walletAfter.diamonds, 20, 'Must credit ONLY actual 20,000 VND received (20 diamonds) exactly once');
+  assert.equal(walletAfter.vipRechargedDiamonds, 20);
+  assert.equal(walletAfter.vipTier, 1, '20 recharged diamonds >= 10 -> VIP 1');
+
+  // Re-checking order returns completed status and exact received_vnd
+  const checked = expectOk(
+    await server.api<any>('POST', `/api/v1/wallet/orders/${created.order.id}/check`, { token: fan.accessToken }),
+    'check order',
+  );
+  assert.equal(checked.order.status, 'completed');
+  assert.equal(checked.order.receivedVnd, 20_000);
+  assert.equal(checked.order.creditedDiamonds, 20);
+  assert.equal(checked.balance, 20);
+});
+
+test('3. 10-tier VIP hides raw price thresholds publicly & scales strictly on verified recharges', async () => {
+  const tiersRes = expectOk(await server.api<any>('GET', '/api/v1/vip/tiers'), 'public tiers');
+  assert.equal(tiersRes.tiers.length, 11, 'Member (0) + VIP 1..10');
+  for (const t of tiersRes.tiers) {
+    assert.equal(t.minPoints, undefined, 'MUST NOT expose minPoints threshold publicly');
+    assert.equal(t.priceVnd, undefined, 'MUST NOT expose VND price threshold publicly');
+  }
+  // Distinct signature colors across VIP 1..10
+  const vipColors = new Set(tiersRes.tiers.slice(1).map((t: any) => t.color));
+  assert.equal(vipColors.size, 10, 'All 10 VIP tiers must have distinct badge colors');
+
+  // Top up another 180 💎 (total 200 💎 -> VIP 4)
+  const ord2 = expectOk(
+    await server.api<any>('POST', '/api/v1/wallet/mb-order', {
+      token: fan.accessToken,
+      body: { amountVnd: 180_000, idempotencyKey: 'mb-order-vip4' },
+    }),
+    'mb order 180k',
+  );
+  expectOk(
+    await server.api('POST', '/api/v1/wallet/webhook/sieuthicode', {
+      headers: { 'x-webhook-secret': WEBHOOK_SECRET },
+      body: {
+        transactions: [{ refNo: 'MB_IN_VIP4', type: 'IN', amount: 180_000, description: ord2.transferCode }],
+      },
+    }),
+    'settle 180k',
+  );
+
+  const vipMe = expectOk(await server.api<any>('GET', '/api/v1/vip/me', { token: fan.accessToken }), 'vip me');
+  assert.equal(vipMe.profile.rechargedDiamonds, 200);
+  assert.equal(vipMe.profile.tier.level, 4);
+  assert.equal(vipMe.profile.discountPct, 0);
+  assert.equal(vipMe.profile.pointsToNext, undefined, 'Must not leak pointsToNext threshold');
+});
+
+test('4. Live gift anti-wash-trade: 0% fee under 60 diamonds per room, 10% fee once >= 60 diamonds', async () => {
+  const room = expectOk(
+    await server.api<any>('POST', '/api/v1/rooms', { token: dj.accessToken, body: { title: 'Phòng Radio Kiểm Thử' } }),
+    'create room',
+  );
+
+  // Fan currently has 200 💎, DJ has 0 💎.
+  // Gift 1: 50 💎 (5 x 10 💎 gift_bicycle) while room total = 0 -> ALL 50 💎 under 60 threshold -> 0% fee!
+  const g1 = expectOk(
+    await server.api<any>('POST', `/api/v1/rooms/${room.id}/gifts`, {
+      token: fan.accessToken,
+      body: { giftCode: 'gift_bicycle', count: 5, receiverId: dj.user.id },
+    }),
+    'gift 50 under threshold',
+  );
+  assert.equal(g1.balance, 150);
+  assert.equal(g1.event.discountPct, 0);
+  assert.equal(g1.event.bonusMultiplier, 1);
+  assert.equal(g1.event.luckyBonusDiamonds, 0);
+  let djWallet = expectOk(await server.api<any>('GET', '/api/v1/wallet', { token: dj.accessToken }), 'dj wallet 1');
+  assert.equal(djWallet.diamonds, 50, 'Room < 60 💎 must give DJ 100% (0% fee)');
+
+  // Gift 2: 20 💎 (2 x 10 💎 gift_bicycle) -> first 10 💎 free (reaches 60), remaining 10 💎 taxed 10% (1 💎 fee) -> DJ gets +19!
+  expectOk(
+    await server.api<any>('POST', `/api/v1/rooms/${room.id}/gifts`, {
+      token: fan.accessToken,
+      body: { giftCode: 'gift_bicycle', count: 2, receiverId: dj.user.id },
+    }),
+    'gift crossing 60 threshold',
+  );
+  djWallet = expectOk(await server.api<any>('GET', '/api/v1/wallet', { token: dj.accessToken }), 'dj wallet 2');
+  assert.equal(djWallet.diamonds, 69, '50 + 10 (free) + 9 (taxed) = 69 💎');
+
+  // Gift 3: 100 💎 (gift_fireworks) -> room already >= 60 -> full 10% platform fee (10 💎) -> DJ gets +90!
+  expectOk(
+    await server.api<any>('POST', `/api/v1/rooms/${room.id}/gifts`, {
+      token: fan.accessToken,
+      body: { giftCode: 'gift_fireworks', count: 1, receiverId: dj.user.id },
+    }),
+    'gift 100 above threshold',
+  );
+  djWallet = expectOk(await server.api<any>('GET', '/api/v1/wallet', { token: dj.accessToken }), 'dj wallet 3');
+  assert.equal(djWallet.diamonds, 159, '69 + 90 = 159 💎');
+
+  // Wash-trade 1-diamond flower bypass test -> Math.ceil(1 * 0.10) = 1 fee, DJ gets 0!
+  expectOk(
+    await server.api<any>('POST', `/api/v1/rooms/${room.id}/gifts`, {
+      token: fan.accessToken,
+      body: { giftCode: 'gift_flower', count: 1, receiverId: dj.user.id },
+    }),
+    'anti 1-diamond wash-trade',
+  );
+  djWallet = expectOk(await server.api<any>('GET', '/api/v1/wallet', { token: dj.accessToken }), 'dj wallet 4');
+  assert.equal(djWallet.diamonds, 159, '1-diamond gift in room >= 60 cannot bypass 10% fee');
+});
+
+test('5. Community comment bouquet tip (1 diamond, strictly 1x non-refundable, race-safe)', async () => {
+  const post = expectOk(
+    await server.api<any>('POST', '/api/v1/posts', {
+      token: dj.accessToken,
+      body: { content: 'Chào buổi tối cộng đồng DNK Radio!' },
+    }),
+    'create post',
+  );
+
+  // Self-tip rejected
+  const selfTip = await server.api('POST', `/api/v1/posts/${post.id}/bouquet-tip`, {
+    token: dj.accessToken,
+    body: { idempotencyKey: 'self-bouquet' },
+  });
+  assert.equal(selfTip.status, 400);
+
+  // Insufficient balance rejected
+  const poorTip = await server.api('POST', `/api/v1/posts/${post.id}/bouquet-tip`, {
+    token: poorUser.accessToken,
+    body: { idempotencyKey: 'poor-bouquet' },
+  });
+  assert.equal(poorTip.status, 402);
+
+  // Fan currently has 29 💎, DJ has 159 💎. Race 4 parallel bouquet tips -> ONLY 1 succeeds!
+  const race = await Promise.all([
+    server.api<any>('POST', `/api/v1/posts/${post.id}/bouquet-tip`, { token: fan.accessToken, body: { idempotencyKey: 'bq-a' } }),
+    server.api<any>('POST', `/api/v1/posts/${post.id}/bouquet-tip`, { token: fan.accessToken, body: { idempotencyKey: 'bq-b' } }),
+    server.api<any>('POST', `/api/v1/posts/${post.id}/bouquet-tip`, { token: fan.accessToken, body: { idempotencyKey: 'bq-c' } }),
+    server.api<any>('POST', `/api/v1/posts/${post.id}/bouquet-tip`, { token: fan.accessToken, body: { idempotencyKey: 'bq-d' } }),
+  ]);
+  const successes = race.filter((r) => r.status === 200);
+  const conflicts = race.filter((r) => r.status === 409);
+  assert.equal(successes.length, 1, 'Exactly one bouquet tip allowed per user per post');
+  assert.equal(conflicts.length, 3, 'Duplicate attempts rejected with 409');
+  assert.equal(successes[0].body.bouquetCount, 1);
+  assert.equal(successes[0].body.viewerSentBouquet, true);
+  assert.ok(String(successes[0].body.comment?.content).includes('Bóa Hoa'));
+
+  const fanAfter = expectOk(await server.api<any>('GET', '/api/v1/wallet', { token: fan.accessToken }), 'fan after bq');
+  const djAfter = expectOk(await server.api<any>('GET', '/api/v1/wallet', { token: dj.accessToken }), 'dj after bq');
+  assert.equal(fanAfter.diamonds, 28);
+  assert.equal(djAfter.diamonds, 160);
+
+  // Post DTO exposes bouquetCount & viewerSentBouquet
+  const postView = expectOk(
+    await server.api<any>('GET', `/api/v1/posts/${post.id}`, { token: fan.accessToken }),
+    'post view',
+  );
+  assert.equal(postView.bouquetCount, 1);
+  assert.equal(postView.viewerSentBouquet, true);
+});
+
+test('6. Diamond Buyback / Cashout (30% fee, immediate deduction, race-safe, Admin Approve/Reject + Watchdog)', async () => {
+  // DJ currently has 160 💎.
+  // Below minimum (< 50) rejected
+  const tooSmall = await server.api('POST', '/api/v1/wallet/diamond-cashout', {
+    token: dj.accessToken,
+    body: {
+      diamonds: 10,
+      bankName: 'MB Bank',
+      bankAccountNumber: '030903030309',
+      accountHolderName: 'DJ HAI DANG',
+      idempotencyKey: 'co-small',
+    },
+  });
+  assert.equal(tooSmall.status, 400);
+
+  // Concurrent race attack: 5 parallel 100 💎 cashouts when DJ only has 160 💎 -> ONLY ONE succeeds!
+  const coRace = await Promise.all(
+    Array.from({ length: 5 }, (_, i) =>
+      server.api<any>('POST', '/api/v1/wallet/diamond-cashout', {
+        token: dj.accessToken,
+        body: {
+          diamonds: 100,
+          bankName: 'Vietcombank',
+          bankAccountNumber: '1012345678',
+          accountHolderName: 'NGUYEN HAI DANG',
+          note: 'Rút đợt 1',
+          idempotencyKey: `co-race-${i}`,
+        },
+      }),
+    ),
+  );
+  const coOk = coRace.filter((r) => r.status === 200);
+  const coFail = coRace.filter((r) => r.status === 402);
+  assert.equal(coOk.length, 1, 'Only ONE 100 💎 cashout can succeed from 160 💎 balance');
+  assert.equal(coFail.length, 4, 'Other 4 concurrent cashouts must fail with 402');
+
+  const req1 = coOk[0].body.request;
+  assert.equal(req1.diamondsGross, 100);
+  assert.equal(req1.feePct, 30);
+  assert.equal(req1.feeDiamonds, 30);
+  assert.equal(req1.netPayoutVnd, 70_000, '100 💎 * 1,000đ * 70% = 70,000 VNĐ');
+  assert.equal(coOk[0].body.balance, 60, 'Immediate atomic deduction from 160 -> 60 💎');
+
+  // Create a second cashout of 50 💎 to test Admin REJECT -> atomic 100% refund!
+  const co2 = expectOk(
+    await server.api<any>('POST', '/api/v1/wallet/diamond-cashout', {
+      token: dj.accessToken,
+      body: {
+        diamonds: 50,
+        bankName: 'Techcombank',
+        bankAccountNumber: '1903999888',
+        accountHolderName: 'NGUYEN HAI DANG',
+        idempotencyKey: 'co-reject-test',
+      },
+    }),
+    'second cashout',
+  );
+  assert.equal(co2.balance, 10);
+
+  // Admin Portal Finance Watchdog sees balances, bank txns, and pending cashouts
+  const watchdog = expectOk(
+    await server.api<any>('GET', '/api/v1/admin-portal/finance-watchdog', { token: adminToken }),
+    'finance watchdog',
+  );
+  assert.equal(watchdog.summary.pendingDiamondCashoutsCount, 2);
+  assert.equal(watchdog.summary.pendingDiamondCashoutsVnd, 70_000 + 35_000);
+  assert.ok(watchdog.holders.some((h: any) => h.userId === fan.user.id && h.diamonds === 28 && !h.isAnomaly));
+  assert.ok(watchdog.holders.some((h: any) => h.userId === dj.user.id && h.diamonds === 10 && !h.isAnomaly));
+  assert.ok(watchdog.recentBankTxns.length >= 2);
+
+  // Admin APPROVES cashout #1
+  expectOk(
+    await server.api('POST', `/api/v1/admin-portal/diamond-cashouts/${req1.id}/review`, {
+      token: adminToken,
+      body: { decision: 'approved', reason: 'Đã chuyển khoản 70.000đ thành công' },
+    }),
+    'approve cashout 1',
+  );
+
+  // Admin REJECTS cashout #2 -> MUST atomically refund 50 💎 back to DJ (10 -> 60 💎)
+  expectOk(
+    await server.api('POST', `/api/v1/admin-portal/diamond-cashouts/${co2.request.id}/review`, {
+      token: adminToken,
+      body: { decision: 'rejected', reason: 'Sai tên chủ tài khoản ngân hàng' },
+    }),
+    'reject cashout 2',
+  );
+
+  const djAfterReject = expectOk(await server.api<any>('GET', '/api/v1/wallet', { token: dj.accessToken }), 'dj after reject');
+  assert.equal(djAfterReject.diamonds, 60, 'Rejected cashout must refund full 50 💎 back to user');
+
+  // Double-entry ledger MUST be 100% balanced across ALL top-ups, gifts, bouquet tips, cashouts & refunds!
+  const audit = await runLedgerAudit(server.runtime.db);
+  assert.equal(audit.ok, true, `Ledger must be 100% balanced: ${JSON.stringify(audit)}`);
+  assert.equal(audit.unbalancedTransactions.length, 0);
+  assert.equal(audit.driftedUsers.length, 0);
+
+  // Anomaly Watchdog test: simulate a DB hack inflating poorUser's diamonds without ledger entry
+  await server.runtime.db.run('UPDATE users SET diamonds = 99999 WHERE id = ?', [poorUser.user.id]);
+  const watchdogAfterHack = expectOk(
+    await server.api<any>('GET', '/api/v1/admin-portal/finance-watchdog', { token: adminToken }),
+    'watchdog after hack',
+  );
+  const hackedHolder = watchdogAfterHack.holders.find((h: any) => h.userId === poorUser.user.id);
+  assert.ok(hackedHolder, 'Hacked user must surface at top of Watchdog');
+  assert.equal(hackedHolder.isAnomaly, true, 'Exploit balance MUST trigger isAnomaly red flag!');
+  assert.ok(watchdogAfterHack.summary.anomalyUsersCount >= 1);
+});

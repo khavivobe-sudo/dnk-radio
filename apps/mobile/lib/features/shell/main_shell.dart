@@ -15,6 +15,7 @@ import '../../core/theme/day_phase.dart';
 import '../../core/widgets/offline_banner.dart';
 import '../chat/dm_entry.dart';
 import '../chat/dm_inbox_state.dart';
+import '../common/welcome_treasure_scroll.dart';
 import '../home/home_page.dart';
 import '../home/ranking_page.dart';
 import '../live/widgets/mini_player_bar.dart';
@@ -98,6 +99,11 @@ class _MainShellState extends State<MainShell>
             }
           }),
         );
+        // v8.0.0 — Unfurl the antique treasure-map welcome scroll once for brand-new accounts.
+        Future<void>.delayed(const Duration(milliseconds: 550), () {
+          if (!mounted) return;
+          unawaited(showWelcomeTreasureScrollIfFirstTime(context, userId: user.id));
+        });
       }
     });
     _openPendingDeepLink();

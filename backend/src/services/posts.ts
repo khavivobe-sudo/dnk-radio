@@ -2,9 +2,12 @@
 import type { Config } from '../config.ts';
 import type { Db } from '../db/types.ts';
 import { nowMs } from '../lib/clock.ts';
-import { forbidden, notFound } from '../lib/errors.ts';
+import { forbidden, notFound, ApiError, ErrorCodes, conflict } from '../lib/errors.ts';
 import { flag, loadCommentDtos, loadPostDtos, type CommentDto, type CommentRow, type PostDto, type PostRow, type UserRow } from '../lib/shapes.ts';
 import { badRequest } from '../lib/errors.ts';
+import { isAdminRole } from '../lib/roles.ts';
+import { emitUser } from '../realtime/broadcast.ts';
+import { bouquetTipLines, recordLedgerTxn } from './ledger.ts';
 import { decodeCursor, parsePageQuery } from '../lib/validate.ts';
 import { descCursorClause, paginateChatDesc, paginateDesc } from '../lib/paging.ts';
 import { uuid } from '../lib/ids.ts';
@@ -413,4 +416,195 @@ export async function deleteComment(db: Db, actor: UserRow, commentId: string): 
   });
   void flag;
   return { ok: true };
+}
+
+/**
+ * v8.0.0 — 1 💎 (1,000 VNĐ) non-refundable Bouquet Tip inside post comments.
+ * Strictly 1 time per user per post (`PRIMARY KEY (post_id, sender_id)`), zero
+ * untip/refund path so balances can never be gamed.
+ */
+export async function sendPostBouquetTip(
+  db: Db,
+  sender: UserRow,
+  postId: string,
+  idempotencyKey?: string | null,
+  cfg?: Config,
+): Promise<{
+  ok: true;
+  postId: string;
+  bouquetCount: number;
+  viewerSentBouquet: true;
+  balance: number;
+  comment: CommentDto | null;
+}> {
+  await assertDecree147ForCoreUgc(db, sender.id, cfg);
+  if (flag(sender.is_banned)) throw forbidden('Tài khoản đang bị tạm khóa');
+  const post = await db.one<PostRow>('SELECT * FROM posts WHERE id = ? AND deleted = 0', [postId]);
+  if (!post) throw notFound('Không tìm thấy bài viết');
+  if (!(await canViewPost(db, post, sender.id))) {
+    throw forbidden('Bài viết này chỉ dành cho người theo dõi. Hãy theo dõi tác giả để xem.');
+  }
+  if (post.author_id === sender.id) {
+    throw badRequest('Bạn không thể tự gửi Bóa Hoa cho bài viết của chính mình');
+  }
+
+  const cleanKey = typeof idempotencyKey === 'string' && idempotencyKey.trim()
+    ? idempotencyKey.trim().slice(0, 120)
+    : `bouquet:${postId}:${sender.id}`;
+  const now = nowMs();
+  const BOUQUET_COST = 1;
+
+  let senderBalanceAfter = Number(sender.diamonds ?? 0);
+  let authorBalanceAfter = 0;
+  let authorUnlimited = false;
+  let senderUnlimited = false;
+  let commentId = uuid();
+  let replayed = false;
+
+  try {
+    await db.tx(
+      async (tx) => {
+        const already = await tx.one<{ comment_id: string | null; idempotency_key: string | null }>(
+          'SELECT comment_id, idempotency_key FROM post_bouquet_tips WHERE post_id = ? AND sender_id = ?',
+          [postId, sender.id],
+        );
+        if (already) {
+          if (already.idempotency_key && already.idempotency_key === cleanKey) {
+            replayed = true;
+            commentId = already.comment_id ?? commentId;
+            const freshSender = await tx.one<UserRow>('SELECT * FROM users WHERE id = ?', [sender.id]);
+            senderUnlimited = flag(freshSender?.is_unlimited_diamonds) || isAdminRole(freshSender?.role ?? 'user');
+            senderBalanceAfter = senderUnlimited ? -1 : Number(freshSender?.diamonds ?? 0);
+            return;
+          }
+          throw conflict('Bạn đã gửi Bóa Hoa cho bài viết này rồi (mỗi bài viết chỉ tặng 1 lần)');
+        }
+
+        const lockSql = tx.driver === 'postgres' ? 'SELECT * FROM users WHERE id = ? FOR UPDATE' : 'SELECT * FROM users WHERE id = ?';
+        const firstId = sender.id < post.author_id ? sender.id : post.author_id;
+        const secondId = sender.id < post.author_id ? post.author_id : sender.id;
+        const firstRow = await tx.one<UserRow>(lockSql, [firstId]);
+        const secondRow = await tx.one<UserRow>(lockSql, [secondId]);
+        const senderInside = sender.id === firstId ? firstRow : secondRow;
+        const authorInside = post.author_id === firstId ? firstRow : secondRow;
+        if (!senderInside || !authorInside) throw notFound('Không tìm thấy tài khoản');
+
+        senderUnlimited = flag(senderInside.is_unlimited_diamonds) || isAdminRole(senderInside.role);
+        authorUnlimited = flag(authorInside.is_unlimited_diamonds) || isAdminRole(authorInside.role);
+
+        const senderBal = Number(senderInside.diamonds ?? 0);
+        if (!senderUnlimited && senderBal < BOUQUET_COST) {
+          throw new ApiError(402, ErrorCodes.INSUFFICIENT_COINS, 'Số dư không đủ (cần 1 Kim Cương để gửi Bóa Hoa)', {
+            required: BOUQUET_COST,
+            balance: senderBal,
+          });
+        }
+
+        senderBalanceAfter = senderUnlimited ? -1 : senderBal - BOUQUET_COST;
+        authorBalanceAfter = authorUnlimited ? Number(authorInside.diamonds ?? 0) : Number(authorInside.diamonds ?? 0) + BOUQUET_COST;
+
+        if (!senderUnlimited) {
+          await tx.run('UPDATE users SET diamonds = ?, updated_at = ? WHERE id = ?', [senderBalanceAfter, now, sender.id]);
+        }
+        if (!authorUnlimited) {
+          await tx.run('UPDATE users SET diamonds = ?, updated_at = ? WHERE id = ?', [authorBalanceAfter, now, post.author_id]);
+        }
+
+        const tipCommentText = '💐 Đã gửi tặng 1 Bóa Hoa Tri Ân ❤️';
+        await tx.run(
+          'INSERT INTO comments (id, post_id, author_id, content, parent_id, like_count, deleted, created_at) VALUES (?, ?, ?, ?, NULL, 0, 0, ?)',
+          [commentId, postId, sender.id, tipCommentText, now],
+        );
+        await tx.run('UPDATE posts SET comment_count = comment_count + 1 WHERE id = ?', [postId]);
+
+        await tx.run(
+          `INSERT INTO post_bouquet_tips (post_id, sender_id, author_id, diamonds, comment_id, idempotency_key, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?)`,
+          [postId, sender.id, post.author_id, BOUQUET_COST, commentId, cleanKey, now],
+        );
+
+        const txnId = uuid();
+        await tx.run(
+          `INSERT INTO transactions (id, user_id, type, amount, balance_after, currency, description, room_id, counterparty_id, gift_event_id, created_at)
+           VALUES (?, ?, 'bouquet_tip_sent', ?, ?, 'diamond', ?, NULL, ?, NULL, ?)`,
+          [uuid(), sender.id, -BOUQUET_COST, senderBalanceAfter, 'Tặng 1 Bóa Hoa bình luận bài viết', post.author_id, now],
+        );
+        if (!authorUnlimited) {
+          await tx.run(
+            `INSERT INTO transactions (id, user_id, type, amount, balance_after, currency, description, room_id, counterparty_id, gift_event_id, created_at)
+             VALUES (?, ?, 'bouquet_tip_received', ?, ?, 'diamond', ?, NULL, ?, NULL, ?)`,
+            [
+              uuid(),
+              post.author_id,
+              BOUQUET_COST,
+              authorBalanceAfter,
+              `Nhận 1 Bóa Hoa Tri Ân từ ${sender.display_name || sender.username}`,
+              sender.id,
+              now,
+            ],
+          );
+          await recordLedgerTxn(tx, {
+            txnId,
+            refType: 'gift_sent',
+            refId: postId,
+            idempotencyKey: `post_bouquet:${postId}:${sender.id}`,
+            lines: bouquetTipLines({
+              diamonds: BOUQUET_COST,
+              senderId: sender.id,
+              authorId: post.author_id,
+              senderBalanceAfter: senderUnlimited ? null : senderBalanceAfter,
+              authorBalanceAfter,
+              fromPromoCredit: senderUnlimited,
+            }),
+          });
+        } else if (!senderUnlimited) {
+          await recordLedgerTxn(tx, {
+            txnId,
+            refType: 'gift_sent',
+            refId: postId,
+            idempotencyKey: `post_bouquet:${postId}:${sender.id}`,
+            lines: [
+              { account: 'user_diamond', userId: sender.id, amount: -BOUQUET_COST, balanceAfter: senderBalanceAfter },
+              { account: 'platform_revenue', userId: null, amount: BOUQUET_COST },
+            ],
+          });
+        }
+      },
+      { immediate: true },
+    );
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (/UNIQUE|duplicate key/i.test(msg)) {
+      throw conflict('Bạn đã gửi Bóa Hoa cho bài viết này rồi (mỗi bài viết chỉ tặng 1 lần)');
+    }
+    throw err;
+  }
+
+  const countRow = await db.one<{ c: number }>('SELECT COUNT(*) AS c FROM post_bouquet_tips WHERE post_id = ?', [postId]);
+  const commentRow = await db.one<CommentRow>('SELECT * FROM comments WHERE id = ?', [commentId]);
+  const commentDto = commentRow ? (await loadCommentDtos(db, [commentRow], sender.id))[0] ?? null : null;
+
+  if (!replayed) {
+    emitUser(sender.id, 'wallet:update', { diamonds: senderBalanceAfter });
+    if (!authorUnlimited) {
+      emitUser(post.author_id, 'wallet:update', { diamonds: authorBalanceAfter });
+    }
+    await createNotification(db, {
+      userId: post.author_id,
+      type: 'gift',
+      title: `${actorOf(sender).displayName} đã tặng bạn 1 Bóa Hoa 💐 (+1 💎)`,
+      body: excerpt(post.content || 'Bài viết cộng đồng', 100),
+      data: { postId, commentId, diamonds: BOUQUET_COST },
+      actor: actorOf(sender),
+    }).catch(() => undefined);
+  }
+
+  return {
+    ok: true,
+    postId,
+    bouquetCount: Number(countRow?.c ?? 1),
+    viewerSentBouquet: true,
+    balance: senderBalanceAfter,
+    comment: commentDto,
+  };
 }

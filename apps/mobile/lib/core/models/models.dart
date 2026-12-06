@@ -660,6 +660,11 @@ class WalletInfo {
     this.totalSpent = 0,
     this.level = 1,
     this.xp = 0,
+    this.vipTier = 0,
+    this.vipRechargedDiamonds = 0,
+    this.buybackFeePct = 30,
+    this.minCashoutDiamonds = 50,
+    this.legalDisclaimer = '',
   });
 
   final int diamonds;
@@ -668,6 +673,11 @@ class WalletInfo {
   final int totalSpent;
   final int level;
   final int xp;
+  final int vipTier;
+  final int vipRechargedDiamonds;
+  final int buybackFeePct;
+  final int minCashoutDiamonds;
+  final String legalDisclaimer;
 
   String get label => isUnlimited ? '∞' : diamonds.toString();
 
@@ -678,6 +688,11 @@ class WalletInfo {
         totalSpent: _i(j['totalSpent']),
         level: _i(j['level'], 1),
         xp: _i(j['xp']),
+        vipTier: _i(j['vipTier']),
+        vipRechargedDiamonds: _i(j['vipRechargedDiamonds']),
+        buybackFeePct: _i(j['buybackFeePct'], 30),
+        minCashoutDiamonds: _i(j['minCashoutDiamonds'], 50),
+        legalDisclaimer: _s(j['legalDisclaimer']),
       );
 }
 
@@ -720,6 +735,9 @@ class TopupOrder {
     this.diamonds = 0,
     this.amountVnd = 0,
     this.paymentUrl,
+    this.transferCode,
+    this.receivedVnd,
+    this.creditedDiamonds,
   });
 
   final String id;
@@ -727,6 +745,9 @@ class TopupOrder {
   final int diamonds;
   final int amountVnd;
   final String? paymentUrl;
+  final String? transferCode;
+  final int? receivedVnd;
+  final int? creditedDiamonds;
 
   bool get isCompleted => status == 'completed';
 
@@ -736,6 +757,9 @@ class TopupOrder {
         diamonds: _i(j['diamonds']),
         amountVnd: _i(j['amountVnd']),
         paymentUrl: _sn(j['paymentUrl']),
+        transferCode: _sn(j['transferCode']),
+        receivedVnd: _in(j['receivedVnd']),
+        creditedDiamonds: _in(j['creditedDiamonds']),
       );
 }
 
@@ -755,6 +779,8 @@ class Post {
     this.isLocked = false,
     this.savedByMe = false,
     this.editedAt,
+    this.bouquetCount = 0,
+    this.viewerSentBouquet = false,
   });
 
   final String id;
@@ -782,6 +808,10 @@ class Post {
   /// Set when the author edited the caption (`PATCH /posts/:id`).
   final DateTime? editedAt;
 
+  /// v8.0.0 — 1 💎 non-refundable bouquet appreciation tips sent in comments.
+  final int bouquetCount;
+  final bool viewerSentBouquet;
+
   bool get isFollowersOnly => visibility == 'followers';
   bool get isEdited => editedAt != null;
 
@@ -799,6 +829,8 @@ class Post {
         isLocked: _b(j['isLocked']),
         savedByMe: _b(j['savedByMe']),
         editedAt: _dt(j['editedAt']),
+        bouquetCount: _i(j['bouquetCount']),
+        viewerSentBouquet: _b(j['viewerSentBouquet']),
       );
 
   Post copyWith({
@@ -810,6 +842,8 @@ class Post {
     bool? savedByMe,
     String? content,
     DateTime? editedAt,
+    int? bouquetCount,
+    bool? viewerSentBouquet,
   }) => Post(
         id: id,
         author: author,
@@ -824,6 +858,8 @@ class Post {
         isLocked: isLocked ?? this.isLocked,
         savedByMe: savedByMe ?? this.savedByMe,
         editedAt: editedAt ?? this.editedAt,
+        bouquetCount: bouquetCount ?? this.bouquetCount,
+        viewerSentBouquet: viewerSentBouquet ?? this.viewerSentBouquet,
       );
 }
 

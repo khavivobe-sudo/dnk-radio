@@ -173,6 +173,54 @@ export function adminGrantLines(amount: number, userId: string, balanceAfter: nu
   ];
 }
 
+/**
+ * Thu hồi vật phẩm Kim Cương (rút tiền chiết khấu 30%):
+ *  - Người dùng: user_diamond -gross
+ *  - Phí nền tảng 30%: platform_revenue +feeDiamonds
+ *  - Quỹ chi trả 70%: iap_clearing +(gross - feeDiamonds)
+ * Tổng = 0 tuyệt đối; khi từ chối hoàn trả đảo dấu toàn bộ.
+ */
+export function diamondBuybackLines(params: {
+  grossDiamonds: number;
+  feeDiamonds: number;
+  userId: string;
+  balanceAfter: number;
+  isRefund?: boolean;
+}): LedgerLine[] {
+  const gross = Math.trunc(Number(params.grossDiamonds));
+  const fee = Math.trunc(Number(params.feeDiamonds));
+  const net = gross - fee;
+  const sign = params.isRefund ? 1 : -1;
+  const lines: LedgerLine[] = [
+    { account: 'user_diamond', userId: params.userId, amount: sign * gross, balanceAfter: params.balanceAfter },
+  ];
+  if (fee !== 0) {
+    lines.push({ account: 'platform_revenue', userId: null, amount: -sign * fee });
+  }
+  if (net !== 0) {
+    lines.push({ account: 'iap_clearing', userId: null, amount: -sign * net });
+  }
+  return lines;
+}
+
+/** Tặng 1 Bóa Hoa Tri Ân trong bình luận bài viết (1 💎 -> 100% cho tác giả). */
+export function bouquetTipLines(params: {
+  diamonds: number;
+  senderId: string;
+  authorId: string;
+  senderBalanceAfter: number | null;
+  authorBalanceAfter: number;
+  fromPromoCredit: boolean;
+}): LedgerLine[] {
+  const amt = Math.trunc(Number(params.diamonds));
+  return [
+    params.fromPromoCredit
+      ? { account: 'promo_credit', userId: params.senderId, amount: -amt }
+      : { account: 'user_diamond', userId: params.senderId, amount: -amt, balanceAfter: params.senderBalanceAfter },
+    { account: 'user_diamond', userId: params.authorId, amount: amt, balanceAfter: params.authorBalanceAfter },
+  ];
+}
+
 // ---------------------------------------------------------------------------
 // Reconciliation
 // ---------------------------------------------------------------------------

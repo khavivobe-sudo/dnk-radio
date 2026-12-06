@@ -6,6 +6,7 @@ import { z } from 'zod';
 import { currentUser } from '../lib/http.ts';
 import { parse } from '../lib/validate.ts';
 import { requireAuth } from '../middleware/auth.ts';
+import { createUserOtpRateLimit, createUserOtpVerifyRateLimit } from '../middleware/rateLimit.ts';
 import {
   claimDailyFirstRoomExp,
   computeCrownTierFromExp,
@@ -75,12 +76,30 @@ const phoneOtpVerifySchema = z.object({
   code: z.string().length(6),
 });
 
+const zSafeMediaUrl = z
+  .string()
+  .min(4)
+  .max(2048)
+  .refine((val) => {
+    const t = val.trim();
+    if (/[\u0000-\u001f\s]/.test(t)) return false;
+    if (t.startsWith('/uploads/') && !t.startsWith('//') && !t.includes('..')) return true;
+    try {
+      const u = new URL(t);
+      return u.protocol === 'https:';
+    } catch {
+      return false;
+    }
+  }, 'Chỉ chấp nhận URL media https:// hoặc đường dẫn /uploads/ hợp lệ');
+
 const iapVerifySchema = z.object({
   store: z.enum(['apple_app_store', 'google_play']),
-  productId: z.string().min(3),
-  transactionId: z.string().min(4),
+  productId: z.string().min(3).max(120),
+  transactionId: z.string().min(4).max(200),
   idempotencyKey: z.string().min(8).max(120),
-  attestationToken: z.string().min(12),
+  attestationToken: z.string().min(12).max(4096),
+  receiptData: z.string().min(16).max(65_536).optional(),
+  purchaseToken: z.string().min(16).max(4096).optional(),
   smallBusiness15Pct: z.boolean().optional(),
 });
 
@@ -107,8 +126,8 @@ const cashoutSchema = z.object({
 });
 
 const momentCreateSchema = z.object({
-  mediaUrl: z.string().url(),
-  r2ObjectKey: z.string().optional(),
+  mediaUrl: zSafeMediaUrl,
+  r2ObjectKey: z.string().max(300).optional(),
   mediaType: z.enum(['webp', 'voice']).optional(),
   durationMs: z.number().int().min(0).max(60_000).optional(),
   caption: z.string().max(280).optional(),
@@ -131,13 +150,13 @@ const fanboardSchema = z.object({
 const castSaveSchema = z.object({
   title: z.string().min(2).max(120),
   summaryAi: z.string().max(300).optional(),
-  audioUrl: z.string().url(),
-  audioR2Key: z.string().optional(),
+  audioUrl: zSafeMediaUrl,
+  audioR2Key: z.string().max(300).optional(),
   durationMs: z.number().int().min(1000),
 });
 
 const roomImageCommentSchema = z.object({
-  webpUrl: z.string().url(),
+  webpUrl: zSafeMediaUrl,
   byteSize: z.number().int().min(1).max(250_000),
   caption: z.string().max(120).optional(),
   simulatedNsfwScore: z.number().min(0).max(1).optional(),
@@ -146,6 +165,8 @@ const roomImageCommentSchema = z.object({
 export function createV6SuperAppRouter(deps: RouteDeps): Router {
   const router = Router();
   const auth = requireAuth(deps.db);
+  const phoneOtpLimit = createUserOtpRateLimit(deps.config);
+  const phoneOtpVerifyLimit = createUserOtpVerifyRateLimit(deps.config);
 
   // Public catalogs
   router.get('/v6/gifts/vap-pag-catalog', (_req, res) => {
@@ -156,10 +177,11 @@ export function createV6SuperAppRouter(deps: RouteDeps): Router {
     res.json({ items: IAP_PACKAGES_V6, starCashoutRateVnd: 50, minCashoutStars: 20_000 });
   });
 
-  // Decree 147 Phone OTP
+  // Decree 147 Phone OTP (rate-limited per verified account + IP ceiling against SMS bombing & brute-force)
   router.post(
     '/v6/auth/phone-otp/request',
     auth,
+    phoneOtpLimit,
     h(async (req, res) => {
       const body = parse(phoneOtpReqSchema, bodyOf(req));
       res.json(await requestVietnamPhoneOtp(deps.db, deps.config, currentUser(req), body));
@@ -169,6 +191,7 @@ export function createV6SuperAppRouter(deps: RouteDeps): Router {
   router.post(
     '/v6/auth/phone-otp/verify',
     auth,
+    phoneOtpVerifyLimit,
     h(async (req, res) => {
       const body = parse(phoneOtpVerifySchema, bodyOf(req));
       res.json(await verifyVietnamPhoneOtp(deps.db, currentUser(req), body));
@@ -190,7 +213,7 @@ export function createV6SuperAppRouter(deps: RouteDeps): Router {
     auth,
     h(async (req, res) => {
       const body = parse(vapGiftSendSchema, bodyOf(req));
-      res.json(await sendVapPagGiftAtomic(deps.db, currentUser(req), body));
+      res.json(await sendVapPagGiftAtomic(deps.db, currentUser(req), body, deps.config));
     }),
   );
 
@@ -199,7 +222,7 @@ export function createV6SuperAppRouter(deps: RouteDeps): Router {
     auth,
     h(async (req, res) => {
       const body = parse(kycSchema, bodyOf(req));
-      res.json(await submitDjKyc18Plus(deps.db, currentUser(req), body));
+      res.json(await submitDjKyc18Plus(deps.db, currentUser(req), body, deps.config));
     }),
   );
 
@@ -208,7 +231,7 @@ export function createV6SuperAppRouter(deps: RouteDeps): Router {
     auth,
     h(async (req, res) => {
       const body = parse(cashoutSchema, bodyOf(req));
-      res.json(await requestStarCashout(deps.db, currentUser(req), body));
+      res.json(await requestStarCashout(deps.db, currentUser(req), body, deps.config));
     }),
   );
 
@@ -487,7 +510,7 @@ export function createV6SuperAppRouter(deps: RouteDeps): Router {
     auth,
     h(async (req, res) => {
       const body = parse(roomImageCommentSchema, bodyOf(req));
-      res.status(201).json(await sendRoomImageComment(deps.db, currentUser(req), param(req, 'id'), body));
+      res.status(201).json(await sendRoomImageComment(deps.db, currentUser(req), param(req, 'id'), body, deps.config));
     }),
   );
 

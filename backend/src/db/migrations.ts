@@ -1087,6 +1087,60 @@ export function ddlStatements(driver: DbDriver): string[] {
       updated_by         TEXT NOT NULL,
       updated_at         ${BIG} NOT NULL
     )`,
+
+    // ---- v8.0: Real MB Bank Payment Reconciliation, 30% Buyback Cashout & 1-Time Bouquet Tip
+    `CREATE TABLE IF NOT EXISTS bank_transactions (
+      bank_txn_id       TEXT PRIMARY KEY,
+      provider          TEXT NOT NULL DEFAULT 'sieuthicode_mb',
+      account_number    TEXT NOT NULL,
+      amount_vnd        ${BIG} NOT NULL,
+      description       TEXT NOT NULL,
+      transfer_code     TEXT,
+      order_id          TEXT,
+      user_id           TEXT,
+      credited_diamonds INTEGER NOT NULL DEFAULT 0,
+      bank_balance_vnd  ${BIG},
+      status            TEXT NOT NULL DEFAULT 'credited',
+      raw_json          TEXT NOT NULL DEFAULT '{}',
+      created_at        ${BIG} NOT NULL
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_bank_txn_order ON bank_transactions (order_id, created_at)`,
+    `CREATE INDEX IF NOT EXISTS idx_bank_txn_user ON bank_transactions (user_id, created_at)`,
+
+    `CREATE TABLE IF NOT EXISTS diamond_cashout_requests (
+      id                   TEXT PRIMARY KEY,
+      user_id              TEXT NOT NULL,
+      diamonds_gross       INTEGER NOT NULL,
+      fee_pct              INTEGER NOT NULL DEFAULT 30,
+      fee_diamonds         INTEGER NOT NULL,
+      gross_vnd            ${BIG} NOT NULL DEFAULT 0,
+      fee_vnd              ${BIG} NOT NULL DEFAULT 0,
+      net_payout_vnd       ${BIG} NOT NULL,
+      bank_name            TEXT NOT NULL,
+      bank_account_number  TEXT NOT NULL,
+      account_holder_name  TEXT NOT NULL,
+      user_note            TEXT NOT NULL DEFAULT '',
+      status               TEXT NOT NULL DEFAULT 'pending',
+      idempotency_key      TEXT UNIQUE,
+      reviewed_by_admin_id TEXT,
+      review_reason        TEXT,
+      created_at           ${BIG} NOT NULL,
+      reviewed_at          ${BIG}
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_diamond_cashout_user ON diamond_cashout_requests (user_id, created_at)`,
+    `CREATE INDEX IF NOT EXISTS idx_diamond_cashout_status ON diamond_cashout_requests (status, created_at)`,
+
+    `CREATE TABLE IF NOT EXISTS post_bouquet_tips (
+      post_id         TEXT NOT NULL,
+      sender_id       TEXT NOT NULL,
+      author_id       TEXT NOT NULL,
+      diamonds        INTEGER NOT NULL DEFAULT 1,
+      comment_id      TEXT,
+      idempotency_key TEXT,
+      created_at      ${BIG} NOT NULL,
+      PRIMARY KEY (post_id, sender_id)
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_post_bouquet_post ON post_bouquet_tips (post_id, created_at)`,
   ];
 }
 
@@ -1261,6 +1315,16 @@ const ADDITIVE_COLUMNS: AdditiveColumn[] = [
   { table: 'feedback', column: 'admin_note', sqlite: 'TEXT', postgres: 'TEXT' },
   { table: 'feedback', column: 'resolved_by', sqlite: 'TEXT', postgres: 'TEXT' },
   { table: 'feedback', column: 'resolved_at', sqlite: 'BIGINT', postgres: 'BIGINT' },
+  // ---- v8.0: MB Bank VietQR orders + 10-tier recharge-based VIP ------------
+  { table: 'wallet_orders', column: 'transfer_code', sqlite: 'TEXT', postgres: 'TEXT' },
+  { table: 'wallet_orders', column: 'expires_at', sqlite: 'BIGINT', postgres: 'BIGINT' },
+  { table: 'wallet_orders', column: 'bank_txn_id', sqlite: 'TEXT', postgres: 'TEXT' },
+  { table: 'wallet_orders', column: 'received_vnd', sqlite: 'INTEGER', postgres: 'INTEGER' },
+  { table: 'wallet_orders', column: 'credited_diamonds', sqlite: 'INTEGER', postgres: 'INTEGER' },
+  { table: 'users', column: 'vip_recharged_diamonds', sqlite: 'INTEGER NOT NULL DEFAULT 0', postgres: 'BIGINT NOT NULL DEFAULT 0' },
+  { table: 'diamond_cashout_requests', column: 'fee_pct', sqlite: 'INTEGER NOT NULL DEFAULT 30', postgres: 'INTEGER NOT NULL DEFAULT 30' },
+  { table: 'diamond_cashout_requests', column: 'reviewed_by_admin_id', sqlite: 'TEXT', postgres: 'TEXT' },
+  { table: 'post_bouquet_tips', column: 'idempotency_key', sqlite: 'TEXT', postgres: 'TEXT' },
 ];
 
 async function tableColumns(db: Db, table: string): Promise<Set<string>> {

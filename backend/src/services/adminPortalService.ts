@@ -12,15 +12,20 @@
 import { createHash } from 'node:crypto';
 import type { Db } from '../db/types.ts';
 import { DAY_MS, nowMs } from '../lib/clock.ts';
-import { badRequest, notFound } from '../lib/errors.ts';
+import { badRequest, forbidden, notFound } from '../lib/errors.ts';
 import { uuid } from '../lib/ids.ts';
 import { logger } from '../lib/logger.ts';
+import { decryptPii } from '../lib/piiVault.ts';
 import { flag, type UserRow } from '../lib/shapes.ts';
 import { presence } from '../realtime/presence.ts';
+import { emitUser } from '../realtime/broadcast.ts';
 import { banUser, grantDiamonds, unbanUser } from './admin.ts';
+import { diamondBuybackLines, recordLedgerTxn } from './ledger.ts';
 import { createNotification } from './notifications.ts';
 import { resolveReport } from './reports.ts';
 import { adminStopRoom } from './rooms.ts';
+import { ANOMALY_BALANCE_ALERT_THRESHOLD, VND_PER_DIAMOND, getMbSyncStatus } from './sieuthicodeMb.ts';
+import { getTelegramConfig } from './telegramNotify.ts';
 
 export const ADMIN_LOGIN_MAX_FAILURES = 5;
 export const ADMIN_LOGIN_WINDOW_MS = 5 * 60 * 1000; // 5 minutes
@@ -430,6 +435,7 @@ export async function getPortalOverview(db: Db): Promise<Record<string, unknown>
     bannedUsers,
     liveRoomsCount,
     pendingCo,
+    pendingDiamondCo,
     pendingRep,
     openFb,
     activeIpBans,
@@ -450,6 +456,7 @@ export async function getPortalOverview(db: Db): Promise<Record<string, unknown>
     db.one<{ c: number }>('SELECT COUNT(*) AS c FROM users WHERE is_banned = 1'),
     db.one<{ c: number }>("SELECT COUNT(*) AS c FROM rooms WHERE status = 'live'"),
     db.one<{ c: number }>("SELECT COUNT(*) AS c FROM cashout_requests WHERE status = 'pending'"),
+    db.one<{ c: number }>("SELECT COUNT(*) AS c FROM diamond_cashout_requests WHERE status = 'pending'"),
     db.one<{ c: number }>("SELECT COUNT(*) AS c FROM reports WHERE status = 'pending'"),
     db.one<{ c: number }>("SELECT COUNT(*) AS c FROM feedback WHERE status IN ('open', 'reviewing')"),
     db.one<{ c: number }>('SELECT COUNT(*) AS c FROM admin_ip_bans WHERE is_active = 1'),
@@ -487,7 +494,10 @@ export async function getPortalOverview(db: Db): Promise<Record<string, unknown>
     // Existing contract fields preserved for backward compatibility
     verifiedPhoneUsers: Number(verifiedPhone?.c ?? 0),
     liveRooms: Number(liveRoomsCount?.c ?? 0),
-    pendingCashouts: Number(pendingCo?.c ?? 0),
+    pendingCashouts: Number(pendingCo?.c ?? 0) + Number(pendingDiamondCo?.c ?? 0),
+    pendingDiamondCashouts: Number(pendingDiamondCo?.c ?? 0),
+    mbBankConfigured: getMbSyncStatus().configured,
+    telegramConfigured: getTelegramConfig().configured,
     pendingReports: Number(pendingRep?.c ?? 0),
     ledgerBalanced: Number(dSum?.s ?? 0) === 0 && Number(sSum?.s ?? 0) === 0,
     // Rich v7.9 Founder Operations KPIs
@@ -1114,7 +1124,11 @@ export async function listPortalMembers(
   return { total: Number(totalRow?.c ?? 0), items };
 }
 
-export async function getPortalMemberDetail(db: Db, userId: string): Promise<Record<string, unknown>> {
+export async function getPortalMemberDetail(
+  db: Db,
+  userId: string,
+  cfg?: { dataEncryptionKey: string; jwtRefreshSecret: string },
+): Promise<Record<string, unknown>> {
   const now = nowMs();
   const today = vnTodayRangeMs(now);
   const u = await db.one<Record<string, unknown>>('SELECT * FROM users WHERE id = ?', [userId]);
@@ -1211,7 +1225,7 @@ export async function getPortalMemberDetail(db: Db, userId: string): Promise<Rec
       guardianPhoneE164: u.guardian_phone_e164 ?? null,
       guardianVerifiedAt: u.guardian_verified_at != null ? Number(u.guardian_verified_at) : null,
       kycStatus: u.kyc_status ?? 'unverified',
-      kycFullName: u.kyc_full_name ?? null,
+      kycFullName: decryptPii(u.kyc_full_name, 'pii:kyc', u.id, cfg),
       age18Verified: Number(u.age_18_verified ?? 0) === 1,
       diamonds: Number(u.diamonds ?? 0),
       stars: Number(u.stars ?? 0),
@@ -1315,6 +1329,9 @@ export async function portalUnbanMember(
   return { ok: true, auditHash };
 }
 
+export const ADMIN_MAX_SINGLE_DIAMOND_GRANT = 500_000;
+export const ADMIN_MAX_24H_DIAMOND_GRANT_TOTAL = 2_000_000;
+
 export async function portalGrantDiamonds(
   db: Db,
   admin: StaffAdminIdentity,
@@ -1322,6 +1339,34 @@ export async function portalGrantDiamonds(
   input: { amount: number; reason: string },
   actorIp: string,
 ): Promise<{ balance: number; auditHash: string }> {
+  // Financial circuit breaker: even if an admin session is ever compromised,
+  // cap single grants and rolling 24h cumulative positive grants.
+  if (input.amount > ADMIN_MAX_SINGLE_DIAMOND_GRANT) {
+    throw forbidden(
+      `Vượt hạn mức an toàn tối đa ${ADMIN_MAX_SINGLE_DIAMOND_GRANT.toLocaleString('en-US')} Kim Cương cho mỗi lần cấp phát`,
+    );
+  }
+  if (input.amount > 0) {
+    const since = nowMs() - DAY_MS;
+    const recentGrants = await db.all<{ metadata_json: string }>(
+      "SELECT metadata_json FROM admin_audit_logs WHERE action = 'grant_diamonds' AND created_at >= ?",
+      [since],
+    );
+    let granted24h = 0;
+    for (const row of recentGrants) {
+      try {
+        const meta = JSON.parse(row.metadata_json) as { amount?: number };
+        if (typeof meta.amount === 'number' && meta.amount > 0) granted24h += meta.amount;
+      } catch {
+        // ignore malformed legacy metadata
+      }
+    }
+    if (granted24h + input.amount > ADMIN_MAX_24H_DIAMOND_GRANT_TOTAL) {
+      throw forbidden(
+        `Đã chạm cầu chì bảo vệ kinh tế 24h (${ADMIN_MAX_24H_DIAMOND_GRANT_TOTAL.toLocaleString('en-US')} Kim Cương/ngày)`,
+      );
+    }
+  }
   const actor = await resolveStaffActorUser(db, admin);
   const res = await grantDiamonds(db, actor, targetUserId, { amount: input.amount, note: input.reason });
   const auditHash = await appendHashChainedAdminAudit(db, {
@@ -1577,4 +1622,445 @@ export async function getPortalGiftsStats(db: Db): Promise<{ items: Array<Record
       };
     }),
   };
+}
+
+/**
+ * Cryptographically verifies the entire `admin_audit_logs` SHA-256 hash chain
+ * in chronological order. Any direct database edit, insertion, or deletion
+ * immediately breaks the chain and surfaces the exact tampered entry ID.
+ */
+export async function verifyAdminAuditLogChain(db: Db): Promise<{
+  ok: boolean;
+  checkedCount: number;
+  brokenAtId: string | null;
+  reason: string | null;
+}> {
+  const rows = await db.all<{
+    id: string;
+    admin_id: string;
+    admin_username: string;
+    action: string;
+    target_type: string;
+    target_id: string;
+    reason: string;
+    ip_address: string;
+    metadata_json: string;
+    prev_hash: string;
+    entry_hash: string;
+    created_at: number;
+  }>(
+    `SELECT id, admin_id, admin_username, action, target_type, target_id,
+            reason, ip_address, metadata_json, prev_hash, entry_hash, created_at
+       FROM admin_audit_logs
+      ORDER BY created_at ASC, id ASC`,
+  );
+
+  let expectedPrev = 'GENESIS_AUDIT_HASH';
+  for (const r of rows) {
+    if (r.prev_hash !== expectedPrev) {
+      return {
+        ok: false,
+        checkedCount: rows.length,
+        brokenAtId: r.id,
+        reason: 'prev_hash_mismatch',
+      };
+    }
+    let metadataParsed: unknown = {};
+    try {
+      metadataParsed = JSON.parse(r.metadata_json || '{}');
+    } catch {
+      return { ok: false, checkedCount: rows.length, brokenAtId: r.id, reason: 'corrupt_metadata_json' };
+    }
+    const canonical = JSON.stringify({
+      prevHash: r.prev_hash,
+      id: r.id,
+      adminId: r.admin_id,
+      adminUsername: r.admin_username,
+      action: r.action,
+      targetType: r.target_type,
+      targetId: r.target_id,
+      reason: r.reason,
+      ipAddress: r.ip_address,
+      createdAt: Number(r.created_at),
+      metadataJson: metadataParsed,
+    });
+    const recomputed = createHash('sha256').update(canonical).digest('hex');
+    if (recomputed !== r.entry_hash) {
+      return {
+        ok: false,
+        checkedCount: rows.length,
+        brokenAtId: r.id,
+        reason: 'entry_hash_mismatch',
+      };
+    }
+    expectedPrev = r.entry_hash;
+  }
+  return { ok: true, checkedCount: rows.length, brokenAtId: null, reason: null };
+}
+
+// ---------------------------------------------------------------------------
+// 8. v8.0.0 Finance Watchdog, Whale / Anomaly Detector & 30% Buyback Approvals
+// ---------------------------------------------------------------------------
+
+export async function getPortalFinanceWatchdog(db: Db): Promise<Record<string, unknown>> {
+  const now = nowMs();
+
+  // Every non-unlimited user with diamonds > 0 OR recharged > 0 OR recent cashouts, sorted by diamonds DESC
+  const users = await db.all<{
+    id: string;
+    username: string;
+    display_name: string;
+    diamonds: number;
+    vip_tier: number | null;
+    vip_recharged_diamonds: number | null;
+    is_banned: number;
+    created_at: number;
+    last_seen_at: number;
+  }>(
+    `SELECT id, username, display_name, diamonds, vip_tier, vip_recharged_diamonds, is_banned, created_at, last_seen_at
+       FROM users
+      WHERE COALESCE(is_unlimited_diamonds, 0) = 0
+        AND deleted_at IS NULL
+        AND (diamonds > 0 OR COALESCE(vip_recharged_diamonds, 0) > 0)
+      ORDER BY diamonds DESC, created_at DESC
+      LIMIT 300`,
+  );
+
+  const ledgerSums = await db.all<{ user_id: string; s: number }>(
+    `SELECT user_id, COALESCE(SUM(amount), 0) AS s
+       FROM ledger_entries
+      WHERE account = 'user_diamond' AND user_id IS NOT NULL
+      GROUP BY user_id`,
+  );
+  const ledgerMap = new Map(ledgerSums.map((r) => [r.user_id, Number(r.s)]));
+
+  const txnAgg = await db.all<{
+    user_id: string;
+    topup: number;
+    gift_in: number;
+    bouquet_in: number;
+    admin_in: number;
+    spent: number;
+    cashed_out: number;
+  }>(
+    `SELECT user_id,
+            COALESCE(SUM(CASE WHEN type = 'topup' THEN amount ELSE 0 END), 0) AS topup,
+            COALESCE(SUM(CASE WHEN type = 'gift_received' THEN amount ELSE 0 END), 0) AS gift_in,
+            COALESCE(SUM(CASE WHEN type = 'bouquet_tip_received' THEN amount ELSE 0 END), 0) AS bouquet_in,
+            COALESCE(SUM(CASE WHEN type = 'admin_grant' AND amount > 0 THEN amount ELSE 0 END), 0) AS admin_in,
+            COALESCE(SUM(CASE WHEN type IN ('gift_sent', 'bouquet_tip_sent') THEN -amount ELSE 0 END), 0) AS spent,
+            COALESCE(SUM(CASE WHEN type = 'diamond_cashout' THEN -amount ELSE 0 END), 0) AS cashed_out
+       FROM transactions
+      GROUP BY user_id`,
+  );
+  const txnMap = new Map(txnAgg.map((r) => [r.user_id, r]));
+
+  const holders = users.map((u) => {
+    const bal = Number(u.diamonds ?? 0);
+    const agg = txnMap.get(u.id);
+    const totalTopup = Number(agg?.topup ?? 0);
+    const totalGiftIn = Number(agg?.gift_in ?? 0);
+    const totalBouquetIn = Number(agg?.bouquet_in ?? 0);
+    const totalAdminIn = Number(agg?.admin_in ?? 0);
+    const totalSpent = Number(agg?.spent ?? 0);
+    const totalCashedOut = Number(agg?.cashed_out ?? 0);
+    const hasLedger = ledgerMap.has(u.id);
+    const ledgerBal = ledgerMap.get(u.id) ?? 0;
+    const ledgerDrift = hasLedger ? bal - ledgerBal : 0;
+    const totalRecordedInflow = totalTopup + totalGiftIn + totalBouquetIn + totalAdminIn;
+
+    const reasons: string[] = [];
+    if (ledgerDrift !== 0) {
+      reasons.push(`LỆCH SỔ CÁI (${ledgerDrift > 0 ? '+' : ''}${ledgerDrift} 💎 so với double-entry ledger)`);
+    }
+    if (bal > totalRecordedInflow + 50) {
+      reasons.push(`SỐ DƯ (${bal} 💎) VƯỢT TỔNG NGUỒN VÀO HỢP LỆ (${totalRecordedInflow} 💎)`);
+    }
+    if (bal >= ANOMALY_BALANCE_ALERT_THRESHOLD) {
+      reasons.push(`CÁ VOI / NGƯỠNG CAO (>= ${ANOMALY_BALANCE_ALERT_THRESHOLD.toLocaleString('vi-VN')} 💎)`);
+    }
+
+    return {
+      userId: u.id,
+      username: u.username,
+      displayName: u.display_name,
+      diamonds: bal,
+      diamondsValueVnd: bal * VND_PER_DIAMOND,
+      vipTier: Number(u.vip_tier ?? 0),
+      vipRechargedDiamonds: Number(u.vip_recharged_diamonds ?? 0),
+      isBanned: flag(u.is_banned),
+      createdAt: Number(u.created_at),
+      lastSeenAt: Number(u.last_seen_at),
+      totalTopup,
+      totalGiftReceived: totalGiftIn + totalBouquetIn,
+      totalAdminGrant: totalAdminIn,
+      totalSpent,
+      totalCashedOut,
+      ledgerBalance: hasLedger ? ledgerBal : null,
+      ledgerDrift,
+      isAnomaly: reasons.length > 0,
+      anomalyReason: reasons.join(' · ') || null,
+    };
+  });
+
+  const [cashouts, recentOrders, recentBankTxns, totalsRow, bankTotalsRow, lastBankBalRow] = await Promise.all([
+    db.all<{
+      id: string;
+      user_id: string;
+      username: string | null;
+      display_name: string | null;
+      diamonds_gross: number;
+      fee_pct: number;
+      fee_diamonds: number;
+      net_payout_vnd: number;
+      bank_name: string;
+      bank_account_number: string;
+      account_holder_name: string;
+      user_note: string;
+      status: string;
+      review_reason: string | null;
+      created_at: number;
+      reviewed_at: number | null;
+    }>(
+      `SELECT d.*, u.username, u.display_name
+         FROM diamond_cashout_requests d
+         LEFT JOIN users u ON u.id = d.user_id
+        ORDER BY CASE WHEN d.status = 'pending' THEN 0 ELSE 1 END, d.created_at DESC
+        LIMIT 120`,
+    ),
+    db.all<{
+      id: string;
+      user_id: string;
+      username: string | null;
+      display_name: string | null;
+      package_id: string;
+      diamonds: number;
+      amount_vnd: number;
+      method: string;
+      status: string;
+      transfer_code: string | null;
+      bank_txn_id: string | null;
+      received_vnd: number | null;
+      credited_diamonds: number | null;
+      created_at: number;
+      completed_at: number | null;
+    }>(
+      `SELECT o.id, o.user_id, u.username, u.display_name, o.package_id, o.diamonds, o.amount_vnd,
+              o.method, o.status, o.transfer_code, o.bank_txn_id, o.received_vnd, o.credited_diamonds,
+              o.created_at, o.completed_at
+         FROM wallet_orders o
+         LEFT JOIN users u ON u.id = o.user_id
+        ORDER BY o.created_at DESC
+        LIMIT 100`,
+    ),
+    db.all<{
+      bank_txn_id: string;
+      provider: string;
+      account_number: string;
+      amount_vnd: number;
+      description: string;
+      transfer_code: string | null;
+      order_id: string | null;
+      user_id: string | null;
+      username: string | null;
+      credited_diamonds: number;
+      bank_balance_vnd: number | null;
+      status: string;
+      created_at: number;
+    }>(
+      `SELECT b.bank_txn_id, b.provider, b.account_number, b.amount_vnd, b.description,
+              b.transfer_code, b.order_id, b.user_id, u.username, b.credited_diamonds,
+              b.bank_balance_vnd, b.status, b.created_at
+         FROM bank_transactions b
+         LEFT JOIN users u ON u.id = b.user_id
+        ORDER BY b.created_at DESC
+        LIMIT 100`,
+    ),
+    db.one<{ s: number }>(
+      'SELECT COALESCE(SUM(diamonds), 0) AS s FROM users WHERE COALESCE(is_unlimited_diamonds, 0) = 0 AND deleted_at IS NULL',
+    ),
+    db.one<{ vnd: number; cnt: number }>(
+      "SELECT COALESCE(SUM(amount_vnd), 0) AS vnd, COUNT(*) AS cnt FROM bank_transactions WHERE status = 'credited'",
+    ),
+    db.one<{ bal: number | null }>(
+      'SELECT bank_balance_vnd AS bal FROM bank_transactions WHERE bank_balance_vnd IS NOT NULL ORDER BY created_at DESC LIMIT 1',
+    ),
+  ]);
+
+  const mappedCashouts = cashouts.map((c) => ({
+    id: c.id,
+    userId: c.user_id,
+    username: c.username ?? c.user_id,
+    displayName: c.display_name ?? c.username ?? 'Thành viên',
+    diamondsGross: Number(c.diamonds_gross),
+    feePct: Number(c.fee_pct),
+    feeDiamonds: Number(c.fee_diamonds),
+    netPayoutVnd: Number(c.net_payout_vnd),
+    bankName: c.bank_name,
+    bankAccountNumber: c.bank_account_number,
+    accountHolderName: c.account_holder_name,
+    userNote: c.user_note ?? '',
+    status: c.status,
+    reviewReason: c.review_reason,
+    createdAt: Number(c.created_at),
+    reviewedAt: c.reviewed_at != null ? Number(c.reviewed_at) : null,
+  }));
+
+  const pendingCashouts = mappedCashouts.filter((c) => c.status === 'pending');
+  const totalCirculation = Number(totalsRow?.s ?? 0);
+
+  return {
+    serverTimeMs: now,
+    summary: {
+      totalDiamondsInCirculation: totalCirculation,
+      totalCirculationVnd: totalCirculation * VND_PER_DIAMOND,
+      totalBankMatchedVnd: Number(bankTotalsRow?.vnd ?? 0),
+      totalBankMatchedCount: Number(bankTotalsRow?.cnt ?? 0),
+      lastBankBalanceVnd: lastBankBalRow?.bal != null ? Number(lastBankBalRow.bal) : null,
+      pendingDiamondCashoutsCount: pendingCashouts.length,
+      pendingDiamondCashoutsVnd: pendingCashouts.reduce((acc, c) => acc + c.netPayoutVnd, 0),
+      anomalyUsersCount: holders.filter((h) => h.isAnomaly).length,
+      totalHoldersCount: holders.length,
+    },
+    mbSyncStatus: getMbSyncStatus(),
+    telegramConfigured: getTelegramConfig().configured,
+    holders,
+    diamondCashouts: mappedCashouts,
+    recentOrders: recentOrders.map((o) => ({
+      id: o.id,
+      userId: o.user_id,
+      username: o.username ?? o.user_id,
+      displayName: o.display_name ?? o.username ?? 'Thành viên',
+      packageId: o.package_id,
+      diamonds: Number(o.diamonds),
+      amountVnd: Number(o.amount_vnd),
+      method: o.method,
+      status: o.status,
+      transferCode: o.transfer_code,
+      bankTxnId: o.bank_txn_id,
+      receivedVnd: o.received_vnd != null ? Number(o.received_vnd) : null,
+      creditedDiamonds: o.credited_diamonds != null ? Number(o.credited_diamonds) : null,
+      createdAt: Number(o.created_at),
+      completedAt: o.completed_at != null ? Number(o.completed_at) : null,
+    })),
+    recentBankTxns: recentBankTxns.map((b) => ({
+      bankTxnId: b.bank_txn_id,
+      provider: b.provider,
+      accountNumber: b.account_number,
+      amountVnd: Number(b.amount_vnd),
+      description: b.description,
+      transferCode: b.transfer_code,
+      orderId: b.order_id,
+      userId: b.user_id,
+      username: b.username,
+      creditedDiamonds: Number(b.credited_diamonds),
+      bankBalanceVnd: b.bank_balance_vnd != null ? Number(b.bank_balance_vnd) : null,
+      status: b.status,
+      createdAt: Number(b.created_at),
+    })),
+  };
+}
+
+export async function reviewDiamondCashoutFromPortal(
+  db: Db,
+  admin: StaffAdminIdentity,
+  requestId: string,
+  input: { decision: 'approved' | 'rejected'; reason: string },
+  actorIp: string,
+): Promise<{ ok: true; decision: 'approved' | 'rejected'; auditHash: string }> {
+  const now = nowMs();
+  let affectedUserId = '';
+  let refundedBalance: number | null = null;
+  let grossDiamonds = 0;
+  let netPayoutVnd = 0;
+
+  await db.tx(
+    async (tx) => {
+      const req = await tx.one<{
+        id: string;
+        user_id: string;
+        diamonds_gross: number;
+        fee_diamonds: number;
+        net_payout_vnd: number;
+        status: string;
+      }>(
+        'SELECT id, user_id, diamonds_gross, fee_diamonds, net_payout_vnd, status FROM diamond_cashout_requests WHERE id = ?',
+        [requestId],
+      );
+      if (!req) throw notFound('Không tìm thấy lệnh thu hồi Kim Cương');
+      if (req.status !== 'pending') throw badRequest('Lệnh thu hồi này đã được xử lý trước đó');
+
+      affectedUserId = req.user_id;
+      grossDiamonds = Number(req.diamonds_gross);
+      netPayoutVnd = Number(req.net_payout_vnd);
+
+      await tx.run(
+        `UPDATE diamond_cashout_requests
+            SET status = ?, reviewed_by_admin_id = ?, review_reason = ?, reviewed_at = ?
+          WHERE id = ? AND status = 'pending'`,
+        [input.decision, admin.sub, input.reason.trim(), now, requestId],
+      );
+
+      if (input.decision === 'rejected') {
+        const lockSql = tx.driver === 'postgres' ? 'SELECT * FROM users WHERE id = ? FOR UPDATE' : 'SELECT * FROM users WHERE id = ?';
+        const userRow = await tx.one<UserRow>(lockSql, [req.user_id]);
+        if (userRow) {
+          const nextBal = Number(userRow.diamonds ?? 0) + grossDiamonds;
+          refundedBalance = nextBal;
+          await tx.run('UPDATE users SET diamonds = ?, updated_at = ? WHERE id = ?', [nextBal, now, req.user_id]);
+          const txnRowId = uuid();
+          await tx.run(
+            `INSERT INTO transactions (id, user_id, type, amount, balance_after, currency, description, room_id, counterparty_id, gift_event_id, created_at)
+             VALUES (?, ?, 'diamond_cashout_refund', ?, ?, 'diamond', ?, NULL, NULL, NULL, ?)`,
+            [txnRowId, req.user_id, grossDiamonds, nextBal, `Hoàn lại ${grossDiamonds} 💎 (từ chối thu hồi: ${input.reason.trim()})`, now],
+          );
+          await recordLedgerTxn(tx, {
+            txnId: txnRowId,
+            refType: 'refund',
+            refId: requestId,
+            idempotencyKey: `diamond_buyback_refund:${requestId}`,
+            lines: diamondBuybackLines({
+              grossDiamonds,
+              feeDiamonds: Number(req.fee_diamonds),
+              userId: req.user_id,
+              balanceAfter: nextBal,
+              isRefund: true,
+            }),
+          });
+        }
+      }
+    },
+    { immediate: true },
+  );
+
+  if (refundedBalance !== null) {
+    emitUser(affectedUserId, 'wallet:update', { diamonds: refundedBalance });
+  }
+  await createNotification(db, {
+    userId: affectedUserId,
+    type: 'wallet',
+    title:
+      input.decision === 'approved'
+        ? `Đã duyệt lệnh thu hồi ${grossDiamonds.toLocaleString('vi-VN')} 💎`
+        : `Từ chối & hoàn lại ${grossDiamonds.toLocaleString('vi-VN')} 💎`,
+    body:
+      input.decision === 'approved'
+        ? `Quản trị viên đã duyệt chi ${netPayoutVnd.toLocaleString('vi-VN')}đ (70%). Ghi chú: ${input.reason.trim()}`
+        : `Lệnh thu hồi bị từ chối và hệ thống đã hoàn đủ ${grossDiamonds.toLocaleString('vi-VN')} 💎 về ví. Lý do: ${input.reason.trim()}`,
+    data: { requestId, decision: input.decision },
+    actor: null,
+  }).catch(() => undefined);
+
+  const auditHash = await appendHashChainedAdminAudit(db, {
+    adminId: admin.sub,
+    adminUsername: admin.username,
+    action: `diamond_cashout_${input.decision}`,
+    targetType: 'diamond_cashout_request',
+    targetId: requestId,
+    reason: input.reason,
+    ipAddress: normalizeIp(actorIp),
+    metadata: { grossDiamonds, netPayoutVnd, userId: affectedUserId },
+  });
+
+  return { ok: true, decision: input.decision, auditHash };
 }

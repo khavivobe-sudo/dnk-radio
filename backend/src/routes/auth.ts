@@ -31,7 +31,12 @@ import { getMe } from '../services/users.ts';
 import { bodyOf, h, param, type RouteDeps } from './helpers.ts';
 import { requireAuth } from '../middleware/auth.ts';
 import { requireAdmin } from '../middleware/admin.ts';
-import { createAuthRateLimit, createLoginRateLimit, createOtpRateLimit } from '../middleware/rateLimit.ts';
+import {
+  createAuthRateLimit,
+  createLoginRateLimit,
+  createOtpRateLimit,
+  createOtpVerifyRateLimit,
+} from '../middleware/rateLimit.ts';
 
 const deviceFields = {
   deviceId: z.string().min(3).max(200),
@@ -99,6 +104,7 @@ export function createAuthRouter(deps: RouteDeps): Router {
   const authLimit = createAuthRateLimit(deps.config);
   const loginLimit = createLoginRateLimit(deps.config);
   const otpLimit = createOtpRateLimit(deps.config);
+  const otpVerifyLimit = createOtpVerifyRateLimit(deps.config);
   const auth = requireAuth(deps.db);
 
   router.post(
@@ -170,6 +176,7 @@ export function createAuthRouter(deps: RouteDeps): Router {
   router.post(
     '/auth/2fa/confirm',
     auth,
+    otpVerifyLimit,
     h(async (req, res) => {
       const body = parse(twoFactorConfirmSchema, bodyOf(req));
       const user = currentUser(req);
@@ -188,6 +195,7 @@ export function createAuthRouter(deps: RouteDeps): Router {
   router.post(
     '/auth/2fa/disable',
     auth,
+    otpVerifyLimit,
     h(async (req, res) => {
       const body = parse(twoFactorDisableSchema, bodyOf(req));
       const user = currentUser(req);
@@ -218,6 +226,7 @@ export function createAuthRouter(deps: RouteDeps): Router {
   // Public second step of a password login (no bearer token yet).
   router.post(
     '/auth/2fa/verify',
+    otpVerifyLimit,
     h(async (req, res) => {
       const body = parse(verify2faSchema, bodyOf(req));
       res.json(await verifyTwoFactorLogin(deps.db, deps.config, { ...body, ...requestMeta(req) }));
@@ -282,6 +291,7 @@ export function createAuthRouter(deps: RouteDeps): Router {
 
   router.post(
     '/auth/refresh',
+    loginLimit,
     h(async (req, res) => {
       const body = parse(refreshSchema, bodyOf(req));
       res.json(await refreshSession(deps.db, deps.config, body.refreshToken));
@@ -323,6 +333,7 @@ export function createAuthRouter(deps: RouteDeps): Router {
   // Convenience: re-login with the freshly issued session (used by admin clients).
   router.post(
     '/auth/session/refresh',
+    loginLimit,
     h(async (req, res) => {
       const body = parse(refreshSchema, bodyOf(req));
       res.json(await refreshSession(deps.db, deps.config, body.refreshToken));

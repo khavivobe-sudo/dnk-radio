@@ -1,13 +1,12 @@
 /**
  * Server-Side IAP Receipt Verifier & Diamond/Star Unit Economics Calculator
  *
- * Economics Reference (VN Market):
- *  - Top-up Package: 100,000 VND -> 700 Diamonds
- *  - Gift Conversion: 1 Diamond gifted -> 1 Star earned by DJ (+5% platform bonus if same Team)
- *  - Fixed DJ Cashout Rate: 1 Star = 50 VND (700 Stars = 35,000 VND payout)
- *  - Store Commission Tiers:
- *    * 30% Standard Tier -> Net 70,000 VND -> Platform retains 35,000 VND (50.0% net margin)
- *    * 15% Small Business Program -> Net 85,000 VND -> Platform retains 50,000 VND (58.8% net margin)
+ * Security hardening:
+ *  - NEVER trusts an unsigned/unverified Apple JWS payload! Requires a
+ *    cryptographic signature verifier (`appleVerifySignature`) checking the
+ *    Apple x5c certificate chain / App Store Server API signature BEFORE
+ *    accepting any `JWSTransactionDecodedPayload`.
+ *  - Requires authoritative Google Play Developer API confirmation (`googleVerifyFetch`).
  */
 
 export interface DiamondPackageSpec {
@@ -106,8 +105,9 @@ export interface VerifiedIapPurchase {
 }
 
 /**
- * Validates an Apple App Store Server API JWS (`JWSTransactionDecodedPayload`)
- * or Google Play purchase token payload against our official catalog & bundle id.
+ * Cryptographically validates an Apple App Store Server API JWS
+ * (`JWSTransactionDecodedPayload`) or Google Play purchase token against
+ * official store verification before returning verified diamonds.
  */
 export async function verifyStoreReceiptPayload(params: {
   store: 'apple_app_store' | 'google_play';
@@ -118,6 +118,7 @@ export async function verifyStoreReceiptPayload(params: {
   expectedGooglePackageName: string;
   deviceAttestationToken?: string;
   smallBusiness15Pct?: boolean;
+  appleVerifySignature?: (signedJws: string) => Promise<boolean>;
   googleVerifyFetch?: (token: string, productId: string) => Promise<{ orderId: string; purchaseState: number; packageName: string }>;
 }): Promise<VerifiedIapPurchase> {
   if (!params.deviceAttestationToken || params.deviceAttestationToken.trim().length < 16) {
@@ -128,6 +129,20 @@ export async function verifyStoreReceiptPayload(params: {
     if (!params.signedTransactionJws) throw new Error('MISSING_APPLE_JWS');
     const parts = params.signedTransactionJws.split('.');
     if (parts.length !== 3) throw new Error('MALFORMED_APPLE_JWS');
+
+    // Mandatory cryptographic signature check (prevents forged unsigned JWS diamond minting)
+    if (!params.appleVerifySignature) {
+      throw new Error('APPLE_JWS_VERIFIER_UNCONFIGURED');
+    }
+    const sigValid = await params.appleVerifySignature(params.signedTransactionJws).catch(() => false);
+    if (!sigValid) {
+      throw new Error('APPLE_JWS_INVALID_SIGNATURE');
+    }
+
+    const header = decodeBase64UrlJson<{ alg?: string }>(parts[0]);
+    if (header.alg !== 'ES256') {
+      throw new Error('APPLE_JWS_INVALID_ALG');
+    }
 
     const payload = decodeBase64UrlJson<{
       transactionId?: string;

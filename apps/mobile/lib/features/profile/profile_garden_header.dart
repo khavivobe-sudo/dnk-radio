@@ -47,6 +47,7 @@ class ProfileGardenHeader extends StatelessWidget {
     this.pinnedScene = false,
     this.height = kProfileGardenHeight,
     this.disableParallax = false,
+    this.topBar,
   });
 
   /// When true the page paints the [GardenScene] itself as a fixed backdrop
@@ -59,6 +60,10 @@ class ProfileGardenHeader extends StatelessWidget {
 
   /// Disables scroll parallax when the header is pinned in place outside a Scrollable.
   final bool disableParallax;
+
+  /// Optional floating transparent top navigation chrome merged directly into
+  /// the moonlit sky at the top edge of the unified hero canvas.
+  final Widget? topBar;
 
   /// Freezes the scene at this second. Tests / visual review only.
   final double? debugSeconds;
@@ -87,7 +92,8 @@ class ProfileGardenHeader extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final compact = height < 350;
+    final compact = height < 355;
+    final topPad = MediaQuery.maybePaddingOf(context)?.top ?? 0;
     final scene = GardenScene(
       height: height,
       fixedSeconds: debugSeconds,
@@ -96,8 +102,22 @@ class ProfileGardenHeader extends StatelessWidget {
       diamonds: unlimitedDiamonds ? 1000 : diamonds,
       streak: streak,
     );
+    const textShadow = <Shadow>[
+      Shadow(
+        color: Color(0xD805060D),
+        blurRadius: 10,
+        offset: Offset(0, 1.2),
+      ),
+      Shadow(
+        color: Color(0x8805060D),
+        blurRadius: 3,
+        offset: Offset(0, 0.5),
+      ),
+    ];
+
     return SizedBox(
       height: height,
+      width: double.infinity,
       child: Stack(
         children: [
           Positioned.fill(
@@ -116,129 +136,41 @@ class ProfileGardenHeader extends StatelessWidget {
                         ),
                       ),
           ),
-          // Top translucent smoked-glass identity card so user info reads crisply
-          // while leaving a clear scenic window below for the swinging beauty!
-          Positioned(
-            left: compact ? 12 : 16,
-            right: compact ? 12 : 16,
-            top: compact ? 8 : 10,
-            child: Container(
-              padding: EdgeInsets.fromLTRB(
-                compact ? 11 : 14,
-                compact ? 8 : 12,
-                compact ? 11 : 14,
-                compact ? 8 : 12,
-              ),
-              decoration: BoxDecoration(
-                color: StreamPalette.night0.withValues(alpha: pinnedScene ? 0.54 : 0.40),
-                borderRadius: BorderRadius.circular(compact ? 18 : 22),
-                border: Border.all(
-                  color: DnkColors.gold.withValues(alpha: 0.26),
-                  width: 0.85,
+          // Gentle top atmospheric veil when floating app-bar chrome is merged
+          // directly into the moonlit sky (zero hard divider or opaque bar).
+          if (topBar != null)
+            Positioned(
+              left: 0,
+              right: 0,
+              top: 0,
+              height: topPad + 72,
+              child: IgnorePointer(
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      begin: Alignment.topCenter,
+                      end: Alignment.bottomCenter,
+                      colors: [
+                        StreamPalette.night0.withValues(alpha: 0.64),
+                        StreamPalette.night0.withValues(alpha: 0.24),
+                        Colors.transparent,
+                      ],
+                      stops: const [0.0, 0.55, 1.0],
+                    ),
+                  ),
                 ),
-                boxShadow: [
-                  BoxShadow(
-                    color: Colors.black.withValues(alpha: 0.26),
-                    blurRadius: 16,
-                    offset: const Offset(0, 5),
-                  ),
-                ],
-              ),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Container(
-                    padding: const EdgeInsets.all(2.2),
-                    decoration: BoxDecoration(
-                      shape: BoxShape.circle,
-                      gradient: DnkColors.goldGradient,
-                      boxShadow: [
-                        BoxShadow(
-                          color: DnkColors.gold.withValues(alpha: 0.35),
-                          blurRadius: 16,
-                          spreadRadius: 1.2,
-                        ),
-                      ],
-                    ),
-                    child: DnkAvatar(
-                      imageUrl: avatarUrlBuilder(user.avatarUrl),
-                      initials: user.initials,
-                      size: compact ? 54 : 66,
-                      live: user.isLive,
-                      borderColor: DnkColors.ink,
-                    ),
-                  ),
-                  SizedBox(width: compact ? 10 : 12),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Row(
-                          children: [
-                            Expanded(
-                              child: Text(
-                                user.displayName,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: InkType.serif(
-                                  20,
-                                  color: StreamPalette.paper,
-                                ),
-                              ),
-                            ),
-                            if (user.isAdmin) ...[
-                              const SizedBox(width: 7),
-                              Flexible(
-                                fit: FlexFit.loose,
-                                child: RoleBadge(role: user.role),
-                              ),
-                            ],
-                          ],
-                        ),
-                        const SizedBox(height: 2),
-                        Text(
-                          '@${user.username}',
-                          style: InkType.caption.copyWith(
-                            color: StreamPalette.paperEdge,
-                          ),
-                        ),
-                        if ((user.bio ?? '').trim().isNotEmpty) ...[
-                          const SizedBox(height: 5),
-                          Text(
-                            user.bio!.trim(),
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
-                            style: InkType.body.copyWith(
-                              fontSize: 12,
-                              height: 1.4,
-                              color: StreamPalette.paper.withValues(alpha: 0.88),
-                            ),
-                          ),
-                        ],
-                        const SizedBox(height: 7),
-                        Wrap(
-                          spacing: 6,
-                          runSpacing: 4,
-                          crossAxisAlignment: WrapCrossAlignment.center,
-                          children: [
-                            LevelBadge(level: user.level),
-                            ProfileStreakChip(streak: streak),
-                          ],
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
               ),
             ),
-          ),
-          // Soft bottom gradient veil only when painting the standalone header
+          // Silky feather-soft bottom gradient scrim seamlessly blending the
+          // moonlit garden & bottom-left user identity into the night surface
+          // below — leaving the entire sky, moon, tree, swinging mỹ nhân,
+          // glowing spirit rabbits & starlit river 100% unobstructed!
           if (!pinnedScene)
             Positioned(
               left: 0,
               right: 0,
               bottom: 0,
-              height: 68,
+              height: compact ? 132 : 144,
               child: IgnorePointer(
                 child: DecoratedBox(
                   decoration: BoxDecoration(
@@ -247,54 +179,187 @@ class ProfileGardenHeader extends StatelessWidget {
                       end: Alignment.bottomCenter,
                       colors: [
                         Colors.transparent,
-                        StreamPalette.night0.withValues(alpha: 0.72),
-                        StreamPalette.night0.withValues(alpha: 0.95),
+                        StreamPalette.night0.withValues(alpha: 0.14),
+                        StreamPalette.night0.withValues(alpha: 0.56),
+                        StreamPalette.night0.withValues(alpha: 0.90),
+                        StreamPalette.night0,
                       ],
-                      stops: const [0.0, 0.55, 1.0],
+                      stops: const [0.0, 0.25, 0.56, 0.84, 1.0],
                     ),
                   ),
                 ),
               ),
             ),
-          // The edit pill sits low in the scene so the swing, tree and stream
-          // stay visible between the name block and the button.
+          // Subtle bottom-left feather for effortless name contrast while
+          // keeping the right-side flowering bush & spirit rabbits luminous.
+          if (!pinnedScene)
+            Positioned(
+              left: 0,
+              right: 0,
+              bottom: 0,
+              height: compact ? 128 : 140,
+              child: IgnorePointer(
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    gradient: RadialGradient(
+                      center: const Alignment(-0.85, 0.88),
+                      radius: 1.05,
+                      colors: [
+                        StreamPalette.night0.withValues(alpha: 0.50),
+                        StreamPalette.night0.withValues(alpha: 0.16),
+                        Colors.transparent,
+                      ],
+                      stops: const [0.0, 0.52, 1.0],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          if (topBar != null)
+            Positioned(
+              left: 0,
+              right: 0,
+              top: 0,
+              child: topBar!,
+            ),
+          // Compact unified seamless bottom-anchored identity dock (zero boxed card!).
           Positioned(
-            left: 20,
-            bottom: _emptyGarden ? 84 : 44,
-            child: KeyedSubtree(key: const Key('profile_garden_edit_pill'), child: editPill),
-          ),          Positioned(
-            left: 20,
-            right: 20,
-            bottom: 12,
-            child: _emptyGarden
-                ? ProfileEmptyGardenCta(onCompose: onCompose)
-                : Row(
-                    children: [
-                      const Icon(
-                        Icons.auto_awesome_rounded,
-                        size: 12,
-                        color: DnkColors.goldBright,
+            left: 14,
+            right: 14,
+            bottom: 8,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.center,
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.all(1.8),
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        gradient: DnkColors.goldGradient,
+                        boxShadow: [
+                          BoxShadow(
+                            color: DnkColors.gold.withValues(alpha: 0.40),
+                            blurRadius: 12,
+                            spreadRadius: 0.6,
+                          ),
+                        ],
                       ),
-                      const SizedBox(width: 5),
-                      Expanded(
-                        child: Text(
-                          _gardenLine(),
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                          style: InkType.caption.copyWith(
-                            fontSize: 10,
-                            height: 1.35,
-                            color: StreamPalette.paperEdge.withValues(
-                              alpha: 0.9,
+                      child: DnkAvatar(
+                        imageUrl: avatarUrlBuilder(user.avatarUrl),
+                        initials: user.initials,
+                        size: compact ? 42 : 46,
+                        live: user.isLive,
+                        borderColor: DnkColors.ink,
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              Flexible(
+                                child: Text(
+                                  user.displayName,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: InkType.serif(
+                                    compact ? 17.5 : 19.0,
+                                    color: StreamPalette.paper,
+                                  ).copyWith(shadows: textShadow),
+                                ),
+                              ),
+                              const SizedBox(width: 6),
+                              LevelBadge(level: user.level),
+                            ],
+                          ),
+                          const SizedBox(height: 2),
+                          Row(
+                            children: [
+                              Flexible(
+                                child: Text(
+                                  '@${user.username}',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: InkType.caption.copyWith(
+                                    fontSize: 10.5,
+                                    color: StreamPalette.paperWarm,
+                                    shadows: textShadow,
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 6),
+                              Flexible(
+                                fit: FlexFit.loose,
+                                child: ProfileStreakChip(streak: streak),
+                              ),
+                            ],
+                          ),
+                          if ((user.bio ?? '').trim().isNotEmpty) ...[
+                            const SizedBox(height: 2),
+                            Text(
+                              user.bio!.trim(),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: InkType.body.copyWith(
+                                fontSize: 10.5,
+                                height: 1.25,
+                                color: StreamPalette.paper.withValues(alpha: 0.85),
+                                shadows: textShadow,
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: KeyedSubtree(
+                    key: const Key('profile_garden_edit_pill'),
+                    child: editPill,
+                  ),
+                ),
+                const SizedBox(height: 5),
+                _emptyGarden
+                    ? ProfileEmptyGardenCta(onCompose: onCompose)
+                    : Row(
+                        children: [
+                          const Icon(
+                            Icons.auto_awesome_rounded,
+                            size: 11,
+                            color: DnkColors.goldBright,
+                          ),
+                          const SizedBox(width: 5),
+                          Expanded(
+                            child: Text(
+                              _gardenLine(),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: InkType.caption.copyWith(
+                                fontSize: 9.8,
+                                height: 1.25,
+                                color: StreamPalette.paperEdge.withValues(
+                                  alpha: 0.90,
+                                ),
+                                shadows: textShadow,
+                              ),
                             ),
                           ),
-                        ),
+                        ],
                       ),
-                    ],
-                  ),
+              ],
+            ),
           ),
         ],
-        ),
+      ),
     );
   }
 

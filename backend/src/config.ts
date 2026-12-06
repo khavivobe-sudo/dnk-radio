@@ -123,6 +123,14 @@ export interface Config {
   moderationProvider: 'none' | 'cloudflare';
   /** v7.2: optional Cloudflare R2 public base URL accepted alongside /uploads/. */
   r2PublicBaseUrl: string;
+  /** Separated 256-bit runtime key for AES-256-GCM PII envelope encryption (never stored in DB). */
+  dataEncryptionKey: string;
+  /** Whether this API/DB server also serves static Admin Portal UI (false when decoupled to Cloudflare). */
+  serveAdminPortal: boolean;
+  /** Max single upload size mirrored into PostgreSQL `media_blobs` (bytes) to protect DB from bloat/DoS. */
+  maxDbMediaBlobBytes: number;
+  /** Per-user rolling 24h media upload quota (bytes) to prevent disk/DB exhaustion. */
+  maxDailyUploadBytesPerUser: number;
 }
 
 const LOG_LEVELS: LogLevel[] = ['debug', 'info', 'warn', 'error', 'silent'];
@@ -286,11 +294,18 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     if (adminPortalJwtSecret.startsWith('dev-only-')) {
       e.problems.push('JWT_ADMIN_PORTAL_SECRET must be explicitly set in production');
     }
+    if (adminPortalTotpSecret === 'JBSWY3DPEHPK3PXP') {
+      e.problems.push('ADMIN_PORTAL_TOTP_SECRET must not use the default dev RFC secret in production');
+    }
   }
 
-  const trustProxyRaw = e.str('TRUST_PROXY', isProd ? 'true' : 'false').toLowerCase();
+  // Never default to boolean `true` in production: Express `trust proxy: true`
+  // trusts arbitrary client-supplied `X-Forwarded-For` headers, which would let
+  // an attacker spoof IPs to bypass rate limiters and the Admin IP-ban firewall.
+  // Railway/Cloudflare terminates 1 proxy hop -> default numeric `1`.
+  const trustProxyRaw = e.str('TRUST_PROXY', isProd ? '1' : 'false').toLowerCase();
   let trustProxy: boolean | number = false;
-  if (['1', 'true', 'yes'].includes(trustProxyRaw)) trustProxy = true;
+  if (['1', 'true', 'yes'].includes(trustProxyRaw)) trustProxy = isProd ? 1 : true;
   else if (/^\d+$/.test(trustProxyRaw)) trustProxy = Number(trustProxyRaw);
   else if (['0', 'false', 'no'].includes(trustProxyRaw)) trustProxy = false;
   else {
@@ -356,8 +371,20 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     communityRankShares: e.int('COMMUNITY_RANK_SHARES', 4, 0, 100),
     communityRankGravity: e.int('COMMUNITY_RANK_GRAVITY', 150, 100, 400) / 100,
     rateLimitCommunityFeedRpm: e.int('RATE_LIMIT_COMMUNITY_FEED_RPM', 60, 1, 100_000),
-    enableDemoTopup: e.bool('ENABLE_DEMO_TOPUP', !isProd),
-    enableDevIap: e.bool('ENABLE_DEV_IAP', !isProd),
+    enableDemoTopup: (() => {
+      const enabled = e.bool('ENABLE_DEMO_TOPUP', !isProd);
+      if (isProd && enabled) {
+        e.problems.push('ENABLE_DEMO_TOPUP must be false in production');
+      }
+      return enabled;
+    })(),
+    enableDevIap: (() => {
+      const enabled = e.bool('ENABLE_DEV_IAP', !isProd);
+      if (isProd && enabled) {
+        e.problems.push('ENABLE_DEV_IAP must be false in production');
+      }
+      return enabled;
+    })(),
     ...(() => {
       const smsRaw = e.str('SMS_PROVIDER', 'none').toLowerCase();
       const smsProvider: 'none' | 'twilio' | 'esms' =
@@ -383,12 +410,23 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
         decree147Enforce = true;
       }
       const r2PublicBaseUrl = e.str('R2_PUBLIC_BASE_URL', '').replace(/\/+$/, '');
+      const dataEncryptionKey = e.str('DATA_ENCRYPTION_KEY', '').trim();
+      if (dataEncryptionKey && dataEncryptionKey.length < 32) {
+        e.problems.push('DATA_ENCRYPTION_KEY must be at least 32 characters (64 hex chars recommended)');
+      }
+      const serveAdminPortal = e.bool('SERVE_ADMIN_PORTAL', true);
+      const maxDbMediaBlobBytes = e.int('MAX_DB_MEDIA_BLOB_MB', 4, 0, 20) * 1024 * 1024;
+      const maxDailyUploadBytesPerUser = e.int('MAX_DAILY_UPLOAD_MB_PER_USER', 50, 5, 500) * 1024 * 1024;
       return {
         smsProvider,
         moderationProvider,
         decree147Enforce,
         decree147DowngradedWarning,
         r2PublicBaseUrl,
+        dataEncryptionKey,
+        serveAdminPortal,
+        maxDbMediaBlobBytes,
+        maxDailyUploadBytesPerUser,
       };
     })(),
     serveWebDir: (() => {

@@ -361,6 +361,35 @@ test('R2 Presigned URL + Workers AI Image Moderation + 15% Small Business Econom
       productId: 'app.dnkradio.diamonds.700',
     }),
   ).toString('base64url');
+  // Unsigned / unverified Apple JWS MUST be rejected (prevents free diamond forgery!)
+  await assert.rejects(
+    () =>
+      verifyStoreReceiptPayload({
+        store: 'apple_app_store',
+        productId: 'app.dnkradio.diamonds.700',
+        signedTransactionJws: `eyJhbGciOiJFUzI1NiJ9.${jwsPayload}.forged_sig`,
+        expectedAppleBundleId: 'app.dnkradio.dnkRadio',
+        expectedGooglePackageName: 'app.dnkradio.dnk_radio',
+        deviceAttestationToken: 'play_integrity_or_app_attest_valid_token_12345',
+      }),
+    /APPLE_JWS_VERIFIER_UNCONFIGURED/,
+  );
+
+  // Invalid Apple JWS signature MUST be rejected
+  await assert.rejects(
+    () =>
+      verifyStoreReceiptPayload({
+        store: 'apple_app_store',
+        productId: 'app.dnkradio.diamonds.700',
+        signedTransactionJws: `eyJhbGciOiJFUzI1NiJ9.${jwsPayload}.bad_sig`,
+        expectedAppleBundleId: 'app.dnkradio.dnkRadio',
+        expectedGooglePackageName: 'app.dnkradio.dnk_radio',
+        deviceAttestationToken: 'play_integrity_or_app_attest_valid_token_12345',
+        appleVerifySignature: async () => false,
+      }),
+    /APPLE_JWS_INVALID_SIGNATURE/,
+  );
+
   const iap = await verifyStoreReceiptPayload({
     store: 'apple_app_store',
     productId: 'app.dnkradio.diamonds.700',
@@ -368,6 +397,7 @@ test('R2 Presigned URL + Workers AI Image Moderation + 15% Small Business Econom
     expectedAppleBundleId: 'app.dnkradio.dnkRadio',
     expectedGooglePackageName: 'app.dnkradio.dnk_radio',
     deviceAttestationToken: 'play_integrity_or_app_attest_valid_token_12345',
+    appleVerifySignature: async () => true,
   });
   assert.equal(iap.packageSpec.diamonds, 700);
 

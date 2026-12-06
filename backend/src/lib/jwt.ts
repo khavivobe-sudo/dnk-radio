@@ -2,7 +2,7 @@
  * HS256 JWT implementation using only node:crypto (no dependency).
  * Access tokens only. Refresh tokens are opaque random strings stored hashed.
  */
-import { createHmac, timingSafeEqual } from 'node:crypto';
+import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { config } from '../config.ts';
 import { ErrorCodes, ApiError, tokenExpired, unauthorized } from './errors.ts';
 
@@ -14,6 +14,8 @@ export interface AccessClaims {
   /** Session id (refresh-token family) — used by /auth/sessions. */
   sid?: string;
   type: 'access';
+  iss?: string;
+  aud?: string;
   iat: number;
   exp: number;
   jti: string;
@@ -44,9 +46,11 @@ export function signAccessToken(
     deviceId: opts.deviceId,
     sid: opts.sessionId,
     type: 'access',
+    iss: ISSUER,
+    aud: AUDIENCE,
     iat: now,
     exp: now + ttl,
-    jti: `${now}.${Math.random().toString(36).slice(2, 10)}`,
+    jti: `${now}.${randomBytes(12).toString('hex')}`,
   };
   const header = b64url(JSON.stringify(HEADER));
   const payload = b64url(JSON.stringify(claims));
@@ -73,6 +77,13 @@ export function verifyAccessToken(token: string, secret: string = config.jwtAcce
   const b = Buffer.from(signature);
   if (a.length !== b.length || !timingSafeEqual(a, b)) throw unauthorized('Invalid token signature');
   if (payload.type !== 'access') throw unauthorized('Invalid token type');
+  // Prevent cross-audience token confusion (e.g., admin-portal JWT replayed as mobile token)
+  if (payload.aud !== undefined && payload.aud !== AUDIENCE) {
+    throw unauthorized('Invalid token audience');
+  }
+  if (payload.iss !== undefined && payload.iss !== ISSUER) {
+    throw unauthorized('Invalid token issuer');
+  }
   const nowSec = Math.floor(Date.now() / 1000);
   if (typeof payload.exp !== 'number' || payload.exp <= nowSec) throw tokenExpired();
   if (typeof payload.sub !== 'string' || payload.sub.length === 0) throw unauthorized('Invalid token subject');

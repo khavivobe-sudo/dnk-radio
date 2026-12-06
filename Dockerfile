@@ -46,11 +46,15 @@ COPY gift-assets ./gift-assets
 COPY apps/admin-portal/index.html apps/admin-portal/styles.css ./admin-portal/
 COPY apps/admin-portal/src ./admin-portal/src
 
-# ---- unprivileged runtime
-RUN addgroup -S dnk \
+# ---- unprivileged runtime + immutable read-only application code
+RUN find /app/web -type f \( -name "*.zip" -o -name "*.map" -o -name "*.bak" -o -name "*.sql" -o -name ".env*" \) -delete \
+ && addgroup -S dnk \
  && adduser -S dnk -G dnk \
  && mkdir -p /app/data /app/uploads \
- && chown -R dnk:dnk /app/data /app/uploads
+ && chown -R root:root /app/src /app/web /app/gift-assets /app/admin-portal /app/node_modules \
+ && chmod -R a-w /app/src /app/web /app/gift-assets /app/admin-portal /app/node_modules \
+ && chown -R dnk:dnk /app/data /app/uploads \
+ && chmod 700 /app/data /app/uploads
 
 USER dnk
 

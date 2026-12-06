@@ -2,19 +2,37 @@
  * Zero-Trust Admin Isolation Middleware (`thuyduy` & `chubosua` ONLY)
  *
  * Enforces 5-Layer Defense in Depth on `/edge/v1/admin/*`:
- *  1. Validates Cloudflare Access Zero-Trust header (`cf-access-jwt-assertion`) against
- *     the team's Cloudflare Access audience (`CF_ACCESS_AUD`).
+ *  1. Cryptographically verifies Cloudflare Access Zero-Trust assertion
+ *     (`cf-access-jwt-assertion`) against Cloudflare Access RS256 JWKS
+ *     (`https://<CF_ACCESS_TEAM_DOMAIN>/cdn-cgi/access/certs`), `aud`, `exp`, `nbf`, `iss`.
  *  2. Validates dedicated Admin Portal session JWT (`aud: 'dnk-admin-portal'`, `mfaVerified: true`),
  *     completely distinct from `dnk-mobile-app` tokens.
- *  3. Provides RFC 6238 TOTP 6-digit MFA verification and SHA-256 Hash-Chained
+ *  3. Provides constant-time RFC 6238 TOTP 6-digit MFA verification and SHA-256 Hash-Chained
  *     `admin_audit_logs` entry builder so every admin action is cryptographically tamper-evident.
  */
 import { verifyHs256Jwt } from './decree147Gate.ts';
 import type { AdminPortalClaims, EdgeEnv } from '../types.ts';
 
 const ALLOWED_STAFF_USERNAMES = new Set(['thuyduy', 'chubosua']);
-
 const BASE32_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+
+interface CfAccessJwk extends JsonWebKey {
+  kid?: string;
+  alg?: string;
+  kty?: string;
+}
+
+const jwksCache = new Map<string, { keys: CfAccessJwk[]; fetchedAt: number }>();
+const JWKS_TTL_MS = 5 * 60 * 1000;
+
+function constantTimeEqual(a: string, b: string): boolean {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) {
+    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  }
+  return diff === 0;
+}
 
 function decodeBase32(base32: string): Uint8Array {
   const clean = base32.toUpperCase().replace(/=+$/, '').replace(/[^A-Z2-7]/g, '');
@@ -67,49 +85,115 @@ export async function verifyTotpCode(
 ): Promise<boolean> {
   const trimmed = code.trim();
   if (!/^\d{6}$/.test(trimmed)) return false;
+  let matched = false;
   for (const drift of [-1, 0, 1]) {
     const candidate = await generateTotpCode(base32Secret, timestampMs + drift * 30_000);
-    if (candidate === trimmed) return true;
+    if (constantTimeEqual(candidate, trimmed)) matched = true;
   }
-  return false;
+  return matched;
 }
 
-function decodeJwtPayloadUnsafe(jwt: string): Record<string, unknown> {
-  const parts = jwt.split('.');
-  if (parts.length !== 3) throw new Error('MALFORMED_CF_ACCESS_JWT');
-  const pad = '='.repeat((4 - (parts[1].length % 4)) % 4);
-  const b64 = (parts[1] + pad).replace(/-/g, '+').replace(/_/g, '/');
-  const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
-  return JSON.parse(new TextDecoder().decode(bytes)) as Record<string, unknown>;
+function base64UrlToBytes(segment: string): Uint8Array {
+  const pad = '='.repeat((4 - (segment.length % 4)) % 4);
+  const b64 = (segment + pad).replace(/-/g, '+').replace(/_/g, '/');
+  return Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+}
+
+function decodeJwtSegmentJson(segment: string): Record<string, unknown> {
+  return JSON.parse(new TextDecoder().decode(base64UrlToBytes(segment))) as Record<string, unknown>;
+}
+
+/**
+ * Cryptographically verifies a Cloudflare Access RS256 JWT using the team's public JWKS.
+ */
+export async function verifyCfAccessJwtWithJwks(cfJwt: string, teamDomain: string): Promise<boolean> {
+  const parts = cfJwt.split('.');
+  if (parts.length !== 3) return false;
+  const [hdrB64, payloadB64, sigB64] = parts;
+
+  let header: { alg?: string; kid?: string };
+  try {
+    header = decodeJwtSegmentJson(hdrB64) as { alg?: string; kid?: string };
+  } catch {
+    return false;
+  }
+  if (header.alg !== 'RS256' || !header.kid) return false;
+
+  const cleanHost = teamDomain.replace(/^https?:\/\//i, '').replace(/\/.*$/, '').trim();
+  if (!cleanHost) return false;
+
+  let keys: CfAccessJwk[];
+  const cached = jwksCache.get(cleanHost);
+  if (cached && Date.now() - cached.fetchedAt < JWKS_TTL_MS) {
+    keys = cached.keys;
+  } else {
+    const res = await fetch(`https://${cleanHost}/cdn-cgi/access/certs`, {
+      headers: { Accept: 'application/json' },
+    });
+    if (!res.ok) return false;
+    const body = (await res.json()) as { keys?: CfAccessJwk[] };
+    keys = Array.isArray(body.keys) ? body.keys : [];
+    jwksCache.set(cleanHost, { keys, fetchedAt: Date.now() });
+  }
+
+  const jwk = keys.find((k) => k.kid === header.kid && k.kty === 'RSA');
+  if (!jwk) return false;
+
+  const key = await crypto.subtle.importKey(
+    'jwk',
+    jwk,
+    { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' },
+    false,
+    ['verify'],
+  );
+  return crypto.subtle.verify(
+    'RSASSA-PKCS1-v1_5',
+    key,
+    base64UrlToBytes(sigB64),
+    new TextEncoder().encode(`${hdrB64}.${payloadB64}`),
+  );
 }
 
 /**
  * Verifies Cloudflare Access Zero-Trust assertion (`cf-access-jwt-assertion`) +
  * Admin Portal MFA session token (`aud: 'dnk-admin-portal'`).
+ *
+ * Signature verification is MANDATORY (never accepts unverified base64 assertions).
  */
 export async function enforceZeroTrustAdmin(
   request: Request,
   env: Pick<EdgeEnv, 'CF_ACCESS_AUD' | 'CF_ACCESS_TEAM_DOMAIN' | 'JWT_ADMIN_PORTAL_SECRET'>,
   verifyCfAccessSignature?: (cfJwt: string) => Promise<boolean>,
 ): Promise<AdminPortalClaims> {
-  const cfAssertion = request.headers.get('cf-access-jwt-assertion') ?? '';
+  const cfAssertion = request.headers.get('cf-access-jwt-assertion')?.trim() ?? '';
   if (!cfAssertion) {
     throw new Error('CF_ACCESS_ASSERTION_REQUIRED');
   }
+  const parts = cfAssertion.split('.');
+  if (parts.length !== 3) {
+    throw new Error('MALFORMED_CF_ACCESS_JWT');
+  }
 
-  const cfPayload = decodeJwtPayloadUnsafe(cfAssertion);
+  // Mandatory cryptographic verification of the Cloudflare Access JWT signature
+  const sigVerifier = verifyCfAccessSignature
+    ? verifyCfAccessSignature
+    : (jwt: string) => verifyCfAccessJwtWithJwks(jwt, env.CF_ACCESS_TEAM_DOMAIN);
+  const sigOk = await sigVerifier(cfAssertion).catch(() => false);
+  if (!sigOk) {
+    throw new Error('CF_ACCESS_INVALID_SIGNATURE');
+  }
+
+  const cfPayload = decodeJwtSegmentJson(parts[1]);
   const audList = Array.isArray(cfPayload.aud) ? cfPayload.aud : [cfPayload.aud];
-  if (!audList.includes(env.CF_ACCESS_AUD)) {
+  if (!env.CF_ACCESS_AUD || !audList.includes(env.CF_ACCESS_AUD)) {
     throw new Error('CF_ACCESS_AUD_MISMATCH');
   }
   const nowSec = Math.floor(Date.now() / 1000);
   if (typeof cfPayload.exp !== 'number' || cfPayload.exp <= nowSec) {
     throw new Error('CF_ACCESS_ASSERTION_EXPIRED');
   }
-
-  if (verifyCfAccessSignature) {
-    const sigOk = await verifyCfAccessSignature(cfAssertion);
-    if (!sigOk) throw new Error('CF_ACCESS_INVALID_SIGNATURE');
+  if (typeof cfPayload.nbf === 'number' && cfPayload.nbf > nowSec + 30) {
+    throw new Error('CF_ACCESS_ASSERTION_NOT_YET_VALID');
   }
 
   const authHeader = request.headers.get('authorization') ?? '';

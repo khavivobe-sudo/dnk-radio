@@ -935,8 +935,8 @@ describe('DNK Radio v7.2 Backend Live suite', () => {
     expectOk(await server.api('POST', `/api/v1/rooms/${room.id}/join`, { token: whale.accessToken }), 'whale join');
     expectOk(await server.api('POST', `/api/v1/rooms/${room.id}/join`, { token: fan2.accessToken }), 'fan2 join');
 
-    // Give whale VIP Bronze (5,000+ pts -> 2% discount!) + plenty of diamonds
-    await server.runtime.db.run('UPDATE users SET vip_points = 6000, vip_tier = 1 WHERE id = ?', [whale.user.id]);
+    // v8.0.0: VIP tier grows strictly from verified recharges and never grants gift discount arbitrage (discountPct = 0)
+    await server.runtime.db.run('UPDATE users SET vip_recharged_diamonds = 100, vip_points = 6000, vip_tier = 3 WHERE id = ?', [whale.user.id]);
     expectOk(
       await server.api('POST', `/api/v1/admin/users/${whale.user.id}/diamonds`, {
         token: admin.accessToken,
@@ -952,7 +952,7 @@ describe('DNK Radio v7.2 Backend Live suite', () => {
       'grant fan2',
     );
 
-    // Whale sends discounted gift (2% off solar)
+    // Whale sends VIP gift at full catalog price (0% discount — anti-arbitrage v8.0.0)
     const sentWhale = expectOk(
       await server.api('POST', `/api/v1/rooms/${room.id}/gifts`, {
         token: whale.accessToken,
@@ -960,9 +960,9 @@ describe('DNK Radio v7.2 Backend Live suite', () => {
       }),
       'whale send solar',
     );
-    assert.equal(sentWhale.event.discountPct, 2);
+    assert.equal(sentWhale.event.discountPct, 0);
     const paidByWhale = Number(sentWhale.event.paidDiamonds);
-    assert.ok(paidByWhale < Number(sentWhale.event.gift.diamonds), 'whale paid less than catalog price');
+    assert.equal(paidByWhale, Number(sentWhale.event.gift.diamonds), 'v8.0.0 charges exact catalog price with 0% discount arbitrage');
 
     // Fan2 sends smaller gift
     const sentFan2 = expectOk(
@@ -1270,7 +1270,7 @@ describe('8. Decree 147 live UGC enforcement & pluggable SMS', () => {
       ADMIN_THUYDUY_PASSWORD: 'ProdPassword123!',
       ADMIN_CHUBOSUA_PASSWORD: 'ProdPassword456!',
       JWT_ADMIN_PORTAL_SECRET: 'prod-admin-portal-jwt-secret-0123456789abcdef',
-      ADMIN_PORTAL_TOTP_SECRET: 'JBSWY3DPEHPK3PXP',
+      ADMIN_PORTAL_TOTP_SECRET: 'KRSXG5CTMVRXEZLUKN2XAZLSKNSWG4TFOQ',
       SMS_PROVIDER: 'none',
     });
     assert.equal(prodCfg.decree147Enforce, false);

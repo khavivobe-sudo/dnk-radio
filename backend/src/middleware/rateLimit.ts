@@ -5,39 +5,28 @@ import { RateLimiter } from '../lib/rateLimit.ts';
 import { TokenBucketLimiter } from '../lib/tokenBucket.ts';
 import { rateLimited } from '../lib/errors.ts';
 import { clientIp, currentUserOrNull } from '../lib/http.ts';
-import { decodeTokenUnsafe } from '../lib/jwt.ts';
+import { verifyAccessToken } from '../lib/jwt.ts';
 
 /**
- * Bucket key for the write limiter: the **account** when the request carries a
- * bearer token, the IP otherwise.
+ * Bucket key for the global and write limiters: the **verified account** when
+ * the request carries a cryptographically valid bearer token, the IP otherwise.
  *
- * IP-only limiting has two failure modes that both show up in production:
- *  - a whole school/office/NAT behind one IP shares a bucket, so one heavy user
- *    locks everyone else out;
- *  - a single abusive user rotates IPs (mobile data) and gets a fresh bucket
- *    for every request.
- *
- * This limiter is mounted at the router level, which runs **before** the
- * per-route `requireAuth` — so `currentUserOrNull(req)` is usually still empty
- * here. Reading the `sub` claim straight out of the (already signature-checked
- * by the route) bearer token gives the right bucket without forcing an extra
- * user lookup on every write.
- *
- * Security note: `decodeTokenUnsafe` does **not** verify the signature. That is
- * acceptable *only* because this key decides a rate-limit bucket and never an
- * authorisation outcome: a forged token would give the attacker their own
- * bucket, which is what they get anyway, while the route's `requireAuth` still
- * rejects the request outright. It cannot be used to impersonate someone else's
- * quota in a way that matters, because a forged token never reaches a handler.
+ * Security hardening: NEVER decode an unverified JWT to derive the bucket key!
+ * Trusting an unverified `sub` claim lets an attacker exhaust a victim's rate
+ * limit bucket (targeted account DoS) or rotate random fake `sub` values to
+ * bypass the global IP rate limiter completely.
  */
-function writeBucketKey(req: Request): string {
+function writeBucketKey(req: Request, jwtSecret?: string): string {
   const user = currentUserOrNull(req);
   if (user) return `u:${user.id}`;
   const header = req.headers.authorization;
   if (typeof header === 'string' && header.startsWith('Bearer ')) {
-    const claims = decodeTokenUnsafe(header.slice(7).trim());
-    const sub = claims?.sub;
-    if (typeof sub === 'string' && sub.length > 0) return `u:${sub}`;
+    try {
+      const claims = verifyAccessToken(header.slice(7).trim(), jwtSecret);
+      if (typeof claims.sub === 'string' && claims.sub.length > 0) return `u:${claims.sub}`;
+    } catch {
+      // Invalid/forged/expired bearer token -> strictly fall back to client IP bucket.
+    }
   }
   return `ip:${clientIp(req)}`;
 }
@@ -47,9 +36,9 @@ export function createGlobalRateLimit(config: Config) {
   const readLimiter = new TokenBucketLimiter(readCapacity, readCapacity / 60);
   const writeLimiter = new RateLimiter(config.rateLimitRpm, 60_000);
   return (req: Request, res: Response, next: NextFunction): void => {
-    // Key authenticated traffic per account so 50–100+ Vietnamese users sharing
-    // one café Wi-Fi, university dorm, or 4G CGNAT IP never lock each other out.
-    const key = writeBucketKey(req);
+    // Key authenticated traffic per verified account so 50–100+ Vietnamese users
+    // sharing one café Wi-Fi, university dorm, or 4G CGNAT IP never lock each other out.
+    const key = writeBucketKey(req, config.jwtAccessSecret);
     const isRead = req.method === 'GET' || req.method === 'HEAD';
     const result = isRead ? readLimiter.check(key) : writeLimiter.check(`${key}:${req.method}`);
     res.setHeader('X-RateLimit-Limit', String(isRead ? readCapacity : config.rateLimitRpm));
@@ -78,7 +67,7 @@ export function createWriteRateLimit(config: Config) {
   const limit = config.rateLimitWriteRpm;
   const limiter = new RateLimiter(limit, 60_000);
   return (req: Request, res: Response, next: NextFunction): void => {
-    const result = limiter.check(writeBucketKey(req));
+    const result = limiter.check(writeBucketKey(req, config.jwtAccessSecret));
     res.setHeader('X-RateLimit-Limit', String(limit));
     res.setHeader('X-RateLimit-Remaining', String(result.remaining));
     if (!result.allowed) {
@@ -155,6 +144,65 @@ export function createOtpRateLimit(config: Config) {
     if (!result.allowed) {
       res.setHeader('Retry-After', String(result.retryAfterSec));
       next(rateLimited(result.retryAfterSec));
+      return;
+    }
+    next();
+  };
+}
+
+/**
+ * Separate verification rate limit for OTP/2FA verification endpoints
+ * (`/auth/2fa/verify`, `/auth/2fa/confirm`, `/auth/2fa/disable`).
+ * Prevents cross-challenge brute-force while leaving the strict 5/min OTP
+ * delivery bucket dedicated to outbound emails/SMS.
+ */
+export function createOtpVerifyRateLimit(config: Config) {
+  const limit = Math.max(20, config.otpRateLimitRpm * 4);
+  const limiter = new RateLimiter(limit, 60_000);
+  return (req: Request, res: Response, next: NextFunction): void => {
+    const result = limiter.check(clientIp(req));
+    if (!result.allowed) {
+      res.setHeader('Retry-After', String(result.retryAfterSec));
+      next(rateLimited(result.retryAfterSec));
+      return;
+    }
+    next();
+  };
+}
+
+/**
+ * Per-verified-account SMS OTP request rate limit (`/v6/auth/phone-otp/request`)
+ * with an independent high IP ceiling so café/4G CGNAT users don't block each
+ * other while single accounts cannot SMS-bomb.
+ */
+export function createUserOtpRateLimit(config: Config) {
+  const userLimiter = new RateLimiter(config.otpRateLimitRpm, 60_000);
+  const ipLimiter = new RateLimiter(Math.max(30, config.otpRateLimitRpm * 6), 60_000);
+  return (req: Request, res: Response, next: NextFunction): void => {
+    const uRes = userLimiter.check(writeBucketKey(req, config.jwtAccessSecret));
+    if (!uRes.allowed) {
+      res.setHeader('Retry-After', String(uRes.retryAfterSec));
+      next(rateLimited(uRes.retryAfterSec));
+      return;
+    }
+    const ipRes = ipLimiter.check(clientIp(req));
+    if (!ipRes.allowed) {
+      res.setHeader('Retry-After', String(ipRes.retryAfterSec));
+      next(rateLimited(ipRes.retryAfterSec));
+      return;
+    }
+    next();
+  };
+}
+
+/** Per-verified-account SMS OTP verification rate limit (`/v6/auth/phone-otp/verify`). */
+export function createUserOtpVerifyRateLimit(config: Config) {
+  const userLimiter = new RateLimiter(Math.max(15, config.otpRateLimitRpm * 3), 60_000);
+  return (req: Request, res: Response, next: NextFunction): void => {
+    const resCheck = userLimiter.check(writeBucketKey(req, config.jwtAccessSecret));
+    if (!resCheck.allowed) {
+      res.setHeader('Retry-After', String(resCheck.retryAfterSec));
+      next(rateLimited(resCheck.retryAfterSec));
       return;
     }
     next();

@@ -14,6 +14,7 @@ import 'package:dnk_radio/core/state/live_presence_state.dart';
 import 'package:dnk_radio/core/state/mini_player.dart';
 import 'package:dnk_radio/core/storage/local_store.dart';
 import 'package:dnk_radio/core/theme/app_theme.dart';
+import 'package:dnk_radio/core/widgets/common.dart';
 import 'package:dnk_radio/features/home/home_page.dart';
 import 'package:dnk_radio/features/home/lobby_facade.dart';
 import 'package:dnk_radio/features/shell/app_nav_bar.dart';
@@ -292,6 +293,45 @@ void main() {
             reason: 'Uneven nav gap between ${labels[i]} and ${labels[i + 1]} at width $width: $delta vs $step');
       }
     }
+    await t.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('LobbyRoomCard displays DJ avatar, Top 1 bouquet+heart badge and rank pills cleanly at 360dp', (t) async {
+    t.view.physicalSize = const Size(360, 800);
+    t.view.devicePixelRatio = 1.0;
+    addTearDown(t.view.reset);
+
+    final rooms = _rooms();
+    await t.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.dark(),
+        home: MediaQuery(
+          data: const MediaQueryData(size: Size(360, 800), disableAnimations: true),
+          child: Scaffold(
+            body: ListView.separated(
+              padding: const EdgeInsets.all(14),
+              itemCount: rooms.length,
+              separatorBuilder: (_, _) => const SizedBox(height: 8),
+              itemBuilder: (_, i) => LobbyRoomCard(
+                room: rooms[i],
+                rank: i + 1,
+                onTap: () {},
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await t.pump();
+    expect(t.takeException(), isNull);
+    expect(find.byType(DnkAvatar), findsWidgets);
+    expect(find.byType(LobbyCover), findsNothing);
+    expect(find.byType(LobbyLivePill), findsNothing);
+    expect(find.byKey(const ValueKey<String>('lobby-rank-badge-1')), findsOneWidget);
+    expect(find.text('TOP 1'), findsOneWidget);
+    expect(find.text('TOP 2'), findsOneWidget);
+    expect(find.text('TOP 3'), findsOneWidget);
+    expect(find.text('#4'), findsOneWidget);
     await t.pumpWidget(const SizedBox());
   });
 }

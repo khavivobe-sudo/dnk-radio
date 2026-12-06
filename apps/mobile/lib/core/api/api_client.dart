@@ -1225,6 +1225,71 @@ class ApiClient {
     _asJson(_asJson(await _send('GET', '/api/v1/wallet/orders/$id'))['order']),
   );
 
+  /// v8.0.0 — Creates an MB Bank VietQR top-up order (`1,000 VNĐ = 1 💎`).
+  Future<Json> createMbBankOrder({
+    String? packageId,
+    int? amountVnd,
+    required String idempotencyKey,
+  }) async => _asJson(
+    await _send(
+      'POST',
+      '/api/v1/wallet/mb-order',
+      body: {
+        if (packageId != null && packageId.isNotEmpty) 'packageId': packageId,
+        'amountVnd': ?amountVnd,
+        'idempotencyKey': idempotencyKey,
+      },
+    ),
+  );
+
+  /// v8.0.0 — Checks an MB Bank VietQR order & triggers throttled auto-sync.
+  Future<Json> checkMbBankOrder(String orderId) async =>
+      _asJson(await _send('POST', '/api/v1/wallet/orders/$orderId/check'));
+
+  /// v8.0.0 — Requests 30%-fee Diamond Buyback / Cashout (immediate deduction).
+  Future<Json> requestDiamondCashout({
+    required int diamonds,
+    required String bankName,
+    required String bankAccountNumber,
+    required String accountHolderName,
+    String? note,
+    required String idempotencyKey,
+  }) async => _asJson(
+    await _send(
+      'POST',
+      '/api/v1/wallet/diamond-cashout',
+      body: {
+        'diamonds': diamonds,
+        'bankName': bankName,
+        'bankAccountNumber': bankAccountNumber,
+        'accountHolderName': accountHolderName,
+        if (note != null && note.trim().isNotEmpty) 'note': note.trim(),
+        'idempotencyKey': idempotencyKey,
+      },
+    ),
+  );
+
+  /// v8.0.0 — Lists user's own Diamond Buyback / Cashout history.
+  Future<List<Json>> myDiamondCashouts() async {
+    final r = _asJson(await _send('GET', '/api/v1/wallet/diamond-cashouts'));
+    return _list(r, 'items').map(_asJson).toList(growable: false);
+  }
+
+  /// v8.0.0 — Sends a 1 💎 (1,000 VNĐ) non-refundable Bouquet Tip in comments.
+  Future<Json> sendPostBouquetTip(
+    String postId, {
+    String? idempotencyKey,
+  }) async => _asJson(
+    await _send(
+      'POST',
+      '/api/v1/posts/$postId/bouquet-tip',
+      body: {
+        'idempotencyKey':
+            idempotencyKey ?? 'bouquet-${DateTime.now().microsecondsSinceEpoch}',
+      },
+    ),
+  );
+
   // =========================================================== media
   /// Uploads raw bytes as base64 JSON (works identically on mobile and web).
   Future<UploadedMedia> uploadImage({

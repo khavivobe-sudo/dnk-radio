@@ -10,7 +10,7 @@
  *  - Every state-changing action writes an append-only SHA-256 hash-chained row
  *    into `admin_audit_logs` (protected by DB BEFORE UPDATE/DELETE triggers).
  */
-import { createHmac } from 'node:crypto';
+import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { Router, type NextFunction, type Request, type Response } from 'express';
 import { z } from 'zod';
 import { nowMs } from '../lib/clock.ts';
@@ -19,6 +19,7 @@ import { clientIp } from '../lib/http.ts';
 import { uuid } from '../lib/ids.ts';
 import { logger } from '../lib/logger.ts';
 import { verifyPassword } from '../lib/password.ts';
+import { decryptPii } from '../lib/piiVault.ts';
 import { parse } from '../lib/validate.ts';
 import {
   ADMIN_LOGIN_MAX_FAILURES,
@@ -28,6 +29,7 @@ import {
   getActiveIpBan,
   getLiveHoursReport,
   getLiveMonitor,
+  getPortalFinanceWatchdog,
   getPortalGiftsStats,
   getPortalMemberDetail,
   getPortalOverview,
@@ -42,10 +44,14 @@ import {
   portalUnbanMember,
   recordAdminLoginFailure,
   resolvePortalReport,
+  reviewDiamondCashoutFromPortal,
   unbanPortalIp,
   updatePortalFeedbackStatus,
   upsertPortalPrHost,
+  verifyAdminAuditLogChain,
 } from '../services/adminPortalService.ts';
+import { syncMbBankTransactions } from '../services/sieuthicodeMb.ts';
+import { sendTelegramMessage } from '../services/telegramNotify.ts';
 import { generateNodeTotp } from '../services/v6SuperApp.ts';
 import { bodyOf, h, param, queryOf, type RouteDeps } from './helpers.ts';
 
@@ -54,7 +60,28 @@ interface AdminPortalJwtPayload {
   aud: 'dnk-admin-portal';
   username: string;
   mfaVerified: true;
+  jti?: string;
+  iat?: number;
   exp: number;
+}
+
+// Server-side JTI revocation store (admin logout immediately invalidates token)
+const revokedPortalJtis = new Map<string, number>();
+// RFC 6238 §5.2 TOTP replay guard: tracks last used 30s time-step per staff admin
+const usedTotpSteps = new Map<string, number>();
+
+function pruneRevokedJtis(nowSec: number): void {
+  if (revokedPortalJtis.size < 256) return;
+  for (const [jti, exp] of revokedPortalJtis) {
+    if (exp <= nowSec) revokedPortalJtis.delete(jti);
+  }
+}
+
+function timingSafeStrEqual(a: string, b: string): boolean {
+  const bufA = Buffer.from(a, 'utf8');
+  const bufB = Buffer.from(b, 'utf8');
+  if (bufA.length !== bufB.length) return false;
+  return timingSafeEqual(bufA, bufB);
 }
 
 function signAdminPortalJwt(payload: AdminPortalJwtPayload, secret: string): string {
@@ -65,19 +92,36 @@ function signAdminPortalJwt(payload: AdminPortalJwtPayload, secret: string): str
 }
 
 function verifyAdminPortalJwt(token: string, secret: string): AdminPortalJwtPayload {
+  if (typeof token !== 'string' || token.length < 20) throw unauthorized('Token quản trị không hợp lệ');
   const parts = token.split('.');
   if (parts.length !== 3) throw unauthorized('Token quản trị không hợp lệ');
+
+  let header: { alg?: string; typ?: string };
+  let claims: AdminPortalJwtPayload;
+  try {
+    header = JSON.parse(Buffer.from(parts[0], 'base64url').toString('utf8')) as { alg?: string; typ?: string };
+    claims = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8')) as AdminPortalJwtPayload;
+  } catch {
+    throw unauthorized('Token quản trị không hợp lệ');
+  }
+  if (header.alg !== 'HS256') throw unauthorized('Thuật toán token quản trị không hợp lệ');
+
   const expectedSig = createHmac('sha256', secret)
     .update(`${parts[0]}.${parts[1]}`)
     .digest('base64url');
-  if (expectedSig !== parts[2]) throw unauthorized('Chữ ký token quản trị không hợp lệ');
+  if (!timingSafeStrEqual(expectedSig, parts[2])) {
+    throw unauthorized('Chữ ký token quản trị không hợp lệ');
+  }
 
-  const claims = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8')) as AdminPortalJwtPayload;
-  if (claims.aud !== 'dnk-admin-portal' || !claims.mfaVerified) {
+  if (claims.aud !== 'dnk-admin-portal' || claims.mfaVerified !== true) {
     throw forbidden('Token này không thuộc miền Zero-Trust Admin Portal');
   }
-  if (claims.exp <= Math.floor(Date.now() / 1000)) {
+  const nowSec = Math.floor(Date.now() / 1000);
+  if (typeof claims.exp !== 'number' || claims.exp <= nowSec) {
     throw unauthorized('Phiên quản trị đã hết hạn');
+  }
+  if (claims.jti && revokedPortalJtis.has(claims.jti)) {
+    throw unauthorized('Phiên quản trị đã đăng xuất');
   }
   return claims;
 }
@@ -127,6 +171,11 @@ const feedbackStatusSchema = z.object({
   status: z.enum(['open', 'reviewing', 'resolved', 'dismissed']),
   adminNote: z.string().min(3).max(1000),
   notifyUser: z.boolean().optional(),
+});
+
+const kycReviewSchema = z.object({
+  decision: z.enum(['verified', 'rejected']),
+  reason: z.string().min(3).max(500),
 });
 
 const manualIpBanSchema = z.object({
@@ -248,25 +297,45 @@ export function createAdminPortalRouter(deps: RouteDeps): Router {
 
       const totpClean = body.totpCode.trim();
       const now = Date.now();
-      const validCodes = [
-        generateNodeTotp(staff.totp_secret, now - 30_000),
-        generateNodeTotp(staff.totp_secret, now),
-        generateNodeTotp(staff.totp_secret, now + 30_000),
-      ];
-      if (!/^\d{6}$/.test(totpClean) || !validCodes.includes(totpClean)) {
-        await rejectLogin('Sai mã TOTP 2FA', 'Mã xác thực hai lớp (TOTP MFA) không chính xác');
+      const baseStep = Math.floor(now / 1000 / 30);
+      let matchedStep: number | null = null;
+      if (/^\d{6}$/.test(totpClean)) {
+        for (const drift of [-1, 0, 1]) {
+          const candidate = generateNodeTotp(staff.totp_secret, (baseStep + drift) * 30_000);
+          if (timingSafeStrEqual(candidate, totpClean)) {
+            matchedStep = baseStep + drift;
+          }
+        }
+      }
+      // Unified error message prevents password-guessing oracle across password vs TOTP.
+      if (matchedStep === null) {
+        await rejectLogin('Sai mã TOTP 2FA', 'Thông tin xác thực quản trị không hợp lệ');
         return;
+      }
+
+      // RFC 6238 §5.2 TOTP replay prevention (strictly enforced in prod or opt-in env)
+      const enforceReplay = deps.config.isProd || process.env.ENFORCE_TOTP_REPLAY === 'true';
+      if (enforceReplay) {
+        const lastUsed = usedTotpSteps.get(staff.id);
+        if (lastUsed !== undefined && matchedStep <= lastUsed) {
+          await rejectLogin('Mã TOTP bị dùng lại trong cùng chu kỳ', 'Thông tin xác thực quản trị không hợp lệ');
+          return;
+        }
+        usedTotpSteps.set(staff.id, matchedStep);
       }
 
       await clearAdminLoginFailures(deps.db, ip);
 
-      const exp = Math.floor(now / 1000) + 3600;
+      const nowSec = Math.floor(now / 1000);
+      const exp = nowSec + 3600;
       const accessToken = signAdminPortalJwt(
         {
           sub: staff.id,
           aud: 'dnk-admin-portal',
           username: staff.username,
           mfaVerified: true,
+          jti: randomBytes(16).toString('hex'),
+          iat: nowSec,
           exp,
         },
         deps.config.adminPortalJwtSecret,
@@ -295,14 +364,19 @@ export function createAdminPortalRouter(deps: RouteDeps): Router {
   );
 
   // Middleware protecting all authenticated Admin Portal routes
-  const requirePortalMfa = (req: Request, _res: Response, next: NextFunction): void => {
+  const requirePortalMfa = async (req: Request, _res: Response, next: NextFunction): Promise<void> => {
     try {
       const hdr = req.headers.authorization ?? '';
       if (!hdr.toLowerCase().startsWith('bearer ')) throw unauthorized();
-      (req as Request & { staffAdmin?: AdminPortalJwtPayload }).staffAdmin = verifyAdminPortalJwt(
-        hdr.slice(7).trim(),
-        deps.config.adminPortalJwtSecret,
-      );
+      const claims = verifyAdminPortalJwt(hdr.slice(7).trim(), deps.config.adminPortalJwtSecret);
+      // Live DB active-staff check ensures disabling a staff account revokes access immediately.
+      const staff = await deps.db.one<{ is_active: number }>('SELECT is_active FROM staff_admins WHERE id = ?', [
+        claims.sub,
+      ]);
+      if (!staff || Number(staff.is_active) !== 1) {
+        throw unauthorized('Tài khoản quản trị đã bị vô hiệu hóa');
+      }
+      (req as Request & { staffAdmin?: AdminPortalJwtPayload }).staffAdmin = claims;
       next();
     } catch (err) {
       next(err);
@@ -311,6 +385,29 @@ export function createAdminPortalRouter(deps: RouteDeps): Router {
 
   const staffOf = (req: Request): AdminPortalJwtPayload =>
     (req as Request & { staffAdmin: AdminPortalJwtPayload }).staffAdmin;
+
+  // Immediate server-side session revocation on logout
+  router.post(
+    '/admin-portal/auth/logout',
+    requirePortalMfa,
+    h(async (req, res) => {
+      const admin = staffOf(req);
+      if (admin.jti) {
+        pruneRevokedJtis(Math.floor(Date.now() / 1000));
+        revokedPortalJtis.set(admin.jti, admin.exp);
+      }
+      await appendHashChainedAdminAudit(deps.db, {
+        adminId: admin.sub,
+        adminUsername: admin.username,
+        action: 'admin_portal_logout',
+        targetType: 'staff_admin',
+        targetId: admin.sub,
+        reason: 'Manual Zero-Trust portal logout & JTI revocation',
+        ipAddress: normalizeIp(clientIp(req)),
+      });
+      res.json({ ok: true });
+    }),
+  );
 
   // ---- 1. Overview & Live Operations Monitor ----
   router.get(
@@ -386,7 +483,7 @@ export function createAdminPortalRouter(deps: RouteDeps): Router {
     '/admin-portal/members/:id',
     requirePortalMfa,
     h(async (req, res) => {
-      res.json(await getPortalMemberDetail(deps.db, param(req, 'id')));
+      res.json(await getPortalMemberDetail(deps.db, param(req, 'id'), deps.config));
     }),
   );
 
@@ -414,6 +511,41 @@ export function createAdminPortalRouter(deps: RouteDeps): Router {
     h(async (req, res) => {
       const body = parse(grantDiamondsSchema, bodyOf(req));
       res.json(await portalGrantDiamonds(deps.db, staffOf(req), param(req, 'id'), body, clientIp(req)));
+    }),
+  );
+
+  // Manual Staff Admin review for DJ 18+ KYC submissions (prevents self-approved fake KYC in prod)
+  router.post(
+    '/admin-portal/members/:id/kyc/review',
+    requirePortalMfa,
+    h(async (req, res) => {
+      const body = parse(kycReviewSchema, bodyOf(req));
+      const admin = staffOf(req);
+      const targetId = param(req, 'id');
+      const now = nowMs();
+      const target = await deps.db.one<{ id: string }>('SELECT id FROM users WHERE id = ?', [targetId]);
+      if (!target) throw notFound('Không tìm thấy thành viên');
+
+      const verified = body.decision === 'verified';
+      await deps.db.run(
+        `UPDATE users
+            SET kyc_status = ?,
+                age_18_verified = ?,
+                kyc_verified_at = ?,
+                updated_at = ?
+          WHERE id = ?`,
+        [body.decision, verified ? 1 : 0, verified ? now : null, now, targetId],
+      );
+      const auditHash = await appendHashChainedAdminAudit(deps.db, {
+        adminId: admin.sub,
+        adminUsername: admin.username,
+        action: `kyc_${body.decision}`,
+        targetType: 'user',
+        targetId,
+        reason: body.reason,
+        ipAddress: normalizeIp(clientIp(req)),
+      });
+      res.json({ ok: true, kycStatus: body.decision, age18Verified: verified, auditHash });
     }),
   );
 
@@ -535,7 +667,7 @@ export function createAdminPortalRouter(deps: RouteDeps): Router {
           starsDebited: Number(r.stars_debited),
           payoutVnd: Number(r.payout_vnd),
           bankCode: r.bank_code,
-          bankAccountMasked: r.bank_account_masked,
+          bankAccountMasked: decryptPii(r.bank_account_masked, 'pii:bank', r.user_id, deps.config) ?? r.bank_account_masked,
           status: r.status,
           reviewReason: r.review_reason,
           createdAt: Number(r.created_at),
@@ -603,6 +735,54 @@ export function createAdminPortalRouter(deps: RouteDeps): Router {
     }),
   );
 
+  // ---- 7B. v8.0.0 Finance Watchdog, Whale/Anomaly Monitor & 30% Diamond Buyback Approvals ----
+  router.get(
+    '/admin-portal/finance-watchdog',
+    requirePortalMfa,
+    h(async (_req, res) => {
+      res.json(await getPortalFinanceWatchdog(deps.db));
+    }),
+  );
+
+  router.post(
+    '/admin-portal/diamond-cashouts/:id/review',
+    requirePortalMfa,
+    h(async (req, res) => {
+      const body = parse(reviewCashoutSchema, bodyOf(req));
+      res.json(await reviewDiamondCashoutFromPortal(deps.db, staffOf(req), param(req, 'id'), body, clientIp(req)));
+    }),
+  );
+
+  router.post(
+    '/admin-portal/finance/sync-mb',
+    requirePortalMfa,
+    h(async (_req, res) => {
+      const result = await syncMbBankTransactions(deps.db, { minIntervalMs: 0 });
+      res.json(result);
+    }),
+  );
+
+  router.post(
+    '/admin-portal/finance/test-telegram',
+    requirePortalMfa,
+    h(async (req, res) => {
+      const admin = staffOf(req);
+      const totalRow = await deps.db.one<{ s: number }>(
+        'SELECT COALESCE(SUM(diamonds), 0) AS s FROM users WHERE COALESCE(is_unlimited_diamonds, 0) = 0 AND deleted_at IS NULL',
+      );
+      const totalDiamonds = Number(totalRow?.s ?? 0);
+      const sent = await sendTelegramMessage(
+        [
+          `✅ <b>DNK RADIO — KẾT NỐI TELEGRAM THÀNH CÔNG</b>`,
+          `• Kích hoạt bởi: <code>${admin.username}</code>`,
+          `• Tổng Kim Cương lưu thông hiện tại: <b>${totalDiamonds.toLocaleString('vi-VN')} 💎</b> (~${(totalDiamonds * 1000).toLocaleString('vi-VN')} VNĐ)`,
+          `• Thời gian: ${new Date().toLocaleString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh' })}`,
+        ].join('\n'),
+      );
+      res.json(sent);
+    }),
+  );
+
   // ---- 8. Immutable Audit Ledger & Decree 147 Compliance (Preserved) ----
   router.get(
     '/admin-portal/audit-logs',
@@ -640,6 +820,14 @@ export function createAdminPortalRouter(deps: RouteDeps): Router {
           createdAt: Number(r.created_at),
         })),
       });
+    }),
+  );
+
+  router.get(
+    '/admin-portal/audit-logs/verify',
+    requirePortalMfa,
+    h(async (_req, res) => {
+      res.json(await verifyAdminAuditLogChain(deps.db));
     }),
   );
 

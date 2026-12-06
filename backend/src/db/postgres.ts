@@ -29,6 +29,15 @@ export class PostgresDb implements Db {
       max: 10,
       idleTimeoutMillis: 30_000,
       connectionTimeoutMillis: 10_000,
+      // Database DoS & deadlock-pileup hardening:
+      //  - cap query runtime at 10s (stops runaway scans / ReDoS / heavy query DoS)
+      //  - cap lock wait at 5s (prevents cascading wallet lock exhaustion)
+      //  - abort idle-in-transaction sessions after 15s (releases abandoned locks)
+      statement_timeout: 10_000,
+      query_timeout: 12_000,
+      lock_timeout: 5_000,
+      idle_in_transaction_session_timeout: 15_000,
+      application_name: 'dnk-radio-api',
     });
     this.pool.on('error', (err) => {
       // Pool-level errors must never crash the process.

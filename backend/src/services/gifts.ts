@@ -65,7 +65,7 @@ import { assertRoomOnAir, getRoomRowOrThrow } from './rooms.ts';
 import { createMessage } from './chat.ts';
 import { actorOf, createNotification } from './notifications.ts';
 import { giftLines, recordLedgerTxn } from './ledger.ts';
-import { awardVipPoints, publishVipTransition, tierForPoints, type VipTransition } from './vip.ts';
+import { awardVipPoints, publishVipTransition, type VipTransition } from './vip.ts';
 import { emitRoom } from '../realtime/broadcast.ts';
 import { announceGift } from './liveAnnouncements.ts';
 import {
@@ -95,21 +95,25 @@ import { RECENT_GIFTS_MAX, giftTopic } from './giftPipeline/keys.ts';
  * the extra 200 ms is what makes the 12 s video start in sync on mid devices.
  */
 const GIFT_FANOUT_BUFFER_MS = 600;
-/** The receiver's share of the paid diamonds, only when the receiver is the host. */
-const RECEIVER_SHARE = HOST_REVENUE_SHARE_RATIO;
-/** Lucky-multiplier payout ceiling, so a whale combo can never mint unbounded promo credit. */
-const LUCKY_BONUS_CAP = 100_000;
+/** v8.0.0 Anti-Wash-Trading Economy: first 60 💎 per live room are 0% fee; >= 60 💎 takes 10% platform fee. */
+export const GIFT_FREE_ROOM_THRESHOLD = 60;
+export const GIFT_PLATFORM_FEE_RATE = 0.10;
+/** Legacy export retained for reference; v8.0 computes fee dynamically per room threshold. */
+const _LEGACY_RECEIVER_SHARE = HOST_REVENUE_SHARE_RATIO;
+void _LEGACY_RECEIVER_SHARE;
 
 /**
  * Server-authoritative lucky roll, auditable per eventId (HMAC of the event id).
  * 1.2% → x5, 8.8% → x2, 90% → x1. The client never rolls.
  */
 export function luckyRoll(eventId: string): { multiplier: number; roll: number } {
-  // Deterministic overrides are for automated tests only; production never sets these.
-  const mode = process.env.GIFT_LUCK_MODE;
-  if (mode === 'off') return { multiplier: 1, roll: 0 };
-  if (mode === 'always2') return { multiplier: 2, roll: 500 };
-  if (mode === 'always5') return { multiplier: 5, roll: 1 };
+  // Deterministic overrides are strictly for non-production automated tests.
+  if (process.env.NODE_ENV !== 'production') {
+    const mode = process.env.GIFT_LUCK_MODE;
+    if (mode === 'off') return { multiplier: 1, roll: 0 };
+    if (mode === 'always2') return { multiplier: 2, roll: 500 };
+    if (mode === 'always5') return { multiplier: 5, roll: 1 };
+  }
   const secret = process.env.GIFT_LUCK_SECRET ?? process.env.JWT_ACCESS_SECRET ?? 'dnk-lucky-dev-secret';
   const digest = createHmac('sha256', secret).update(eventId).digest();
   const roll = digest.readUInt32BE(0) % 10_000;
@@ -539,11 +543,9 @@ export async function sendGift(
 
       const unlimited = flag(senderInside.is_unlimited_diamonds) || isAdminRole(senderInside.role);
       const senderBalance = Number(senderInside.diamonds);
-      // VIP discount is resolved server-side from the persisted tier, never from
-      // a client-supplied price. Round up so the platform never loses a diamond.
-      const vipBefore = Number(senderInside.vip_points ?? 0);
-      const discountPct = unlimited ? 0 : tierForPoints(vipBefore).discountPct;
-      const total = Math.max(1, Math.ceil((baseTotal * (100 - discountPct)) / 100));
+      // v8.0.0 Anti-Exploit: 0% VIP discount (prevents buyback arbitrage) and 0 promo minting.
+      const discountPct = 0;
+      const total = baseTotal;
       if (!unlimited && senderBalance < total) {
         throw new ApiError(402, ErrorCodes.INSUFFICIENT_COINS, undefined, {
           required: total,
@@ -551,13 +553,18 @@ export async function sendGift(
         });
       }
 
+      const roomInside = await tx.one<{ gift_diamond_total: number }>(
+        'SELECT gift_diamond_total FROM rooms WHERE id = ?',
+        [roomId],
+      );
+      const roomTotalBefore = Math.max(0, Number(roomInside?.gift_diamond_total ?? 0));
+
       const eventId = uuidv7();
       const startsAtMs = now + GIFT_FANOUT_BUFFER_MS;
       const durationMs = meta.durationMs;
       const senderBalanceAfter = unlimited ? -1 : senderBalance - total;
-      const lucky = unlimited ? { multiplier: 1, roll: 0 } : luckyRoll(eventId);
-      const bonusMultiplier = lucky.multiplier;
-      const bonusDiamonds = Math.min(LUCKY_BONUS_CAP, Math.trunc(total * (bonusMultiplier - 1)));
+      const bonusMultiplier = 1;
+      const bonusDiamonds = 0;
 
       if (!unlimited) {
         const xpRow = await tx.one<{ xp: number }>('SELECT xp FROM users WHERE id = ?', [sender.id]);
@@ -571,15 +578,18 @@ export async function sendGift(
         ]);
       }
 
-      // The receiver is credited only when they are the host. A viewer-to-viewer
-      // gift still moves the diamonds out of the sender and into the room's
-      // economy; paying a random viewer 60% would turn gifting into a payout
-      // scheme between accounts.
-      const baseReceiverCredit = isHost ? Math.floor(total * RECEIVER_SHARE) : 0;
-      const receiverCredit = baseReceiverCredit + bonusDiamonds;
+      // v8.0.0 Anti-Wash-Trading & Small-Room Motivation Rule:
+      //  - While room live total < 60 💎: 0% fee (DJ receives 100%).
+      //  - Once room reaches >= 60 💎: 10% platform fee (Math.ceil prevents 1 💎 wash-trade bypass).
+      const freeRemaining = Math.max(0, GIFT_FREE_ROOM_THRESHOLD - roomTotalBefore);
+      const freePortion = Math.min(total, freeRemaining);
+      const taxablePortion = total - freePortion;
+      const platformFee = taxablePortion > 0 ? Math.ceil(taxablePortion * GIFT_PLATFORM_FEE_RATE) : 0;
+      const baseReceiverCredit = isHost ? Math.max(0, total - platformFee) : 0;
+      const receiverCredit = baseReceiverCredit;
       const receiverBalanceBefore = Number(receiverInside?.diamonds ?? 0);
       const receiverBalanceBase = receiverBalanceBefore + baseReceiverCredit;
-      const receiverBalanceAfter = receiverBalanceBase + bonusDiamonds;
+      const receiverBalanceAfter = receiverBalanceBase;
       if (receiverCredit > 0) {
         await tx.run('UPDATE users SET diamonds = ?, updated_at = ? WHERE id = ?', [receiverBalanceAfter, now, receiverId]);
       }

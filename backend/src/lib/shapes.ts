@@ -61,6 +61,7 @@ export interface UserRow {
   xp: number;
   /** v3 VIP economy (nullable for fixtures / pre-migration rows). */
   vip_points?: number | null;
+  vip_recharged_diamonds?: number | null;
   vip_tier?: number | null;
   vip_lifetime_spent?: number | null;
   vip_since?: number | null;
@@ -1060,6 +1061,9 @@ export interface PostDto {
    * so this flag is the *only* thing a locked card can render.
    */
   isLocked: boolean;
+  /** v8.0.0 — 1 💎 non-refundable bouquet appreciation tips sent in post comments. */
+  bouquetCount: number;
+  viewerSentBouquet: boolean;
 }
 
 export async function loadPostDtos(db: Db, rows: PostRow[], viewerId?: string | null): Promise<PostDto[]> {
@@ -1071,18 +1075,32 @@ export async function loadPostDtos(db: Db, rows: PostRow[], viewerId?: string | 
   );
   let liked = new Set<string>();
   let saved = new Set<string>();
-  if (viewerId && rows.length > 0) {
+  const bouquetCounts = new Map<string, number>();
+  let bouquetSent = new Set<string>();
+  if (rows.length > 0) {
     const ids = inClause(rows.map((r) => r.id));
-    const likedRows = await db.all<{ post_id: string }>(
-      `SELECT post_id FROM post_likes WHERE user_id = ? AND post_id IN (${ids.sql})`,
-      [viewerId, ...ids.params],
+    const bRows = await db.all<{ post_id: string; c: number }>(
+      `SELECT post_id, COUNT(*) AS c FROM post_bouquet_tips WHERE post_id IN (${ids.sql}) GROUP BY post_id`,
+      ids.params,
     );
-    liked = new Set(likedRows.map((r) => r.post_id));
-    const savedRows = await db.all<{ post_id: string }>(
-      `SELECT post_id FROM post_saves WHERE user_id = ? AND post_id IN (${ids.sql})`,
-      [viewerId, ...ids.params],
-    );
-    saved = new Set(savedRows.map((r) => r.post_id));
+    for (const r of bRows) bouquetCounts.set(r.post_id, Number(r.c));
+    if (viewerId) {
+      const likedRows = await db.all<{ post_id: string }>(
+        `SELECT post_id FROM post_likes WHERE user_id = ? AND post_id IN (${ids.sql})`,
+        [viewerId, ...ids.params],
+      );
+      liked = new Set(likedRows.map((r) => r.post_id));
+      const savedRows = await db.all<{ post_id: string }>(
+        `SELECT post_id FROM post_saves WHERE user_id = ? AND post_id IN (${ids.sql})`,
+        [viewerId, ...ids.params],
+      );
+      saved = new Set(savedRows.map((r) => r.post_id));
+      const myBouquets = await db.all<{ post_id: string }>(
+        `SELECT post_id FROM post_bouquet_tips WHERE sender_id = ? AND post_id IN (${ids.sql})`,
+        [viewerId, ...ids.params],
+      );
+      bouquetSent = new Set(myBouquets.map((r) => r.post_id));
+    }
   }
 
   // One query for "which of these authors does the viewer follow", so a page of
@@ -1129,6 +1147,8 @@ export async function loadPostDtos(db: Db, rows: PostRow[], viewerId?: string | 
       editedAt: locked ? null : iso(row.edited_at ?? null),
       visibility,
       isLocked: locked,
+      bouquetCount: locked ? 0 : (bouquetCounts.get(row.id) ?? 0),
+      viewerSentBouquet: locked ? false : bouquetSent.has(row.id),
     };
   });
 }
@@ -1199,6 +1219,11 @@ export interface WalletOrderRow {
   status: string;
   idempotency_key: string;
   payment_url: string | null;
+  transfer_code?: string | null;
+  expires_at?: number | null;
+  bank_txn_id?: string | null;
+  received_vnd?: number | null;
+  credited_diamonds?: number | null;
   created_at: number;
   completed_at: number | null;
 }
@@ -1211,6 +1236,11 @@ export interface WalletOrderDto {
   paymentUrl?: string;
   method: string;
   packageId: string;
+  transferCode?: string | null;
+  expiresAt?: string | null;
+  bankTxnId?: string | null;
+  receivedVnd?: number | null;
+  creditedDiamonds?: number | null;
   createdAt: string;
   completedAt: string | null;
 }
@@ -1223,6 +1253,11 @@ export function mapWalletOrder(row: WalletOrderRow): WalletOrderDto {
     amountVnd: Number(row.amount_vnd),
     method: row.method,
     packageId: row.package_id,
+    transferCode: row.transfer_code ?? null,
+    expiresAt: row.expires_at != null ? iso(row.expires_at) : null,
+    bankTxnId: row.bank_txn_id ?? null,
+    receivedVnd: row.received_vnd != null ? Number(row.received_vnd) : null,
+    creditedDiamonds: row.credited_diamonds != null ? Number(row.credited_diamonds) : null,
     createdAt: iso(row.created_at) as string,
     completedAt: iso(row.completed_at),
   };

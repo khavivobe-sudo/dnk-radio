@@ -1,14 +1,15 @@
 /**
- * Cloudflare Worker Entrypoint — DNK Radio v6.0 Edge Backend
+ * Cloudflare Worker Entrypoint — DNK Radio v6.0 Edge Backend (Security Hardened)
  *
- * Follows Cloudflare Workers & Durable Objects Best Practices:
- *  - Deterministic `env.LIVE_ROOM_ACTOR.getByName(roomId)` + Typed RPC calls
- *  - Zero module-level mutable request state
- *  - Background presence/cleanup tied to `ctx.waitUntil(...)`
+ * Security controls:
+ *  - Authenticated mobile JWT required on WebSocket upgrade, live presence, and TURN ICE
+ *  - Zero unauthenticated TURN credential issuance (prevents 1,000 GB egress theft)
+ *  - Mandatory Cloudflare Access RS256 JWKS verification + MFA on `/edge/v1/admin/*`
+ *  - Strict security headers on every response
  */
 import { runScheduledEdgeMaintenance } from './cron/maintenance.ts';
 import { LiveRoomActor } from './durable-objects/LiveRoomActor.ts';
-import { enforceDecree147Gate } from './middleware/decree147Gate.ts';
+import { enforceDecree147Gate, verifyHs256Jwt } from './middleware/decree147Gate.ts';
 import { buildHashChainedAuditEntry, enforceZeroTrustAdmin } from './middleware/zeroTrustAdmin.ts';
 import { createCloudflareSfuSession, issueCloudflareTurnCredentials } from './services/cloudflareRealtimeSfu.ts';
 import { OFFICIAL_IAP_PACKAGES, verifyStoreReceiptPayload } from './services/iapVerifier.ts';
@@ -19,7 +20,7 @@ import {
   UpstashHttpAdapter,
 } from './services/upstashRedis.ts';
 import { moderateImageBytesAtEdge, moderateVietnameseText } from './services/workersAiModeration.ts';
-import type { AudioBroadcastMode, EdgeEnv, ExecutionContextLike } from './types.ts';
+import type { AudioBroadcastMode, EdgeEnv, ExecutionContextLike, MobileUserClaims } from './types.ts';
 
 export { LiveRoomActor };
 
@@ -32,7 +33,31 @@ function createRequestLimiter(env: EdgeEnv): EdgePresenceAndRateLimiter {
 }
 
 function jsonError(code: string, status = 400): Response {
-  return Response.json({ error: { code } }, { status });
+  return Response.json(
+    { error: { code } },
+    {
+      status,
+      headers: {
+        'X-Content-Type-Options': 'nosniff',
+        'X-Frame-Options': 'DENY',
+        'Cache-Control': 'no-store',
+      },
+    },
+  );
+}
+
+async function authenticateMobileBearer(request: Request, env: EdgeEnv): Promise<MobileUserClaims> {
+  const authHeader = request.headers.get('authorization') ?? '';
+  const url = new URL(request.url);
+  const rawToken = authHeader.toLowerCase().startsWith('bearer ')
+    ? authHeader.slice(7).trim()
+    : request.headers.get('upgrade')?.toLowerCase() === 'websocket'
+      ? (url.searchParams.get('token') ?? '').trim()
+      : '';
+  if (!rawToken) {
+    throw new Error('MISSING_BEARER_TOKEN');
+  }
+  return verifyHs256Jwt<MobileUserClaims>(rawToken, env.JWT_MOBILE_SECRET, 'dnk-mobile-app');
 }
 
 export default {
@@ -49,16 +74,26 @@ export default {
         });
       }
 
-      // WebSocket Hibernation upgrade straight to the room's dedicated Durable Object
+      // Authenticated WebSocket Hibernation upgrade straight to the room's dedicated Durable Object
       if (url.pathname.startsWith('/edge/v1/rooms/ws/')) {
+        const claims = await authenticateMobileBearer(request, env);
         const roomId = decodeURIComponent(url.pathname.slice('/edge/v1/rooms/ws/'.length));
         if (!roomId) return jsonError('MISSING_ROOM_ID', 400);
+        const forwardHeaders = new Headers(request.headers);
+        forwardHeaders.set('x-dnk-verified-user-id', claims.sub);
+        const authedReq = new Request(request.url, {
+          method: request.method,
+          headers: forwardHeaders,
+        });
         const stub = env.LIVE_ROOM_ACTOR.getByName(roomId);
-        return stub.fetch(request);
+        return stub.fetch(authedReq);
       }
 
-      // 1. Following Bar Live-Dot Presence (Direct 1-tap room jump)
+      // 1. Authenticated Following Bar Live-Dot Presence (prevents anonymous user surveillance)
       if (url.pathname === '/edge/v1/presence/following-live' && request.method === 'POST') {
+        const claims = await authenticateMobileBearer(request, env);
+        const rl = await limiter.checkRateLimit(`presence:${claims.sub}`, 60, 60_000);
+        if (!rl.allowed) return jsonError('RATE_LIMITED', 429);
         const body = (await request.json()) as { followedUserIds?: string[] };
         const ids = Array.isArray(body.followedUserIds) ? body.followedUserIds.slice(0, 200) : [];
         const liveMap = await limiter.getLiveRoomsForFollowedUsers(ids);
@@ -101,7 +136,7 @@ export default {
         return Response.json(created);
       }
 
-      // 3. Decree 147 Protected: Cloudflare Realtime SFU + TURN Session Negotiation
+      // 3. Decree 147 Protected: Cloudflare Realtime SFU + Authenticated TURN Session Negotiation
       if (url.pathname === '/edge/v1/sfu/negotiate' && request.method === 'POST') {
         await enforceDecree147Gate(request, env.JWT_MOBILE_SECRET, limiter, {
           scope: 'request_seat',
@@ -117,12 +152,16 @@ export default {
         return Response.json(session);
       }
 
+      // Authenticated + rate-limited TURN ICE credentials (prevents anonymous bandwidth theft)
       if (url.pathname === '/edge/v1/sfu/turn-ice' && request.method === 'GET') {
+        const claims = await authenticateMobileBearer(request, env);
+        const rl = await limiter.checkRateLimit(`turn:${claims.sub}`, 20, 60_000);
+        if (!rl.allowed) return jsonError('RATE_LIMITED', 429);
         const iceServers = await issueCloudflareTurnCredentials(env);
         return Response.json({ iceServers });
       }
 
-      // 4. Decree 147 Protected: Presigned R2 Direct Upload URL (WebP Image Comments, 24h Moments, Voice Posts)
+      // 4. Decree 147 Protected: Presigned R2 Direct Upload URL
       if (url.pathname === '/edge/v1/r2/presign' && request.method === 'POST') {
         const body = (await request.json()) as {
           purpose: R2UploadPurpose;
@@ -204,7 +243,7 @@ export default {
         });
       }
 
-      // 7. Zero-Trust Admin Endpoint (Cloudflare Access + MFA + Audit Chain + DO RPC Force-Stop)
+      // 7. Zero-Trust Admin Endpoint (Mandatory CF Access RS256 JWKS + MFA + Audit Chain + DO RPC)
       if (url.pathname === '/edge/v1/admin/rooms/force-stop' && request.method === 'POST') {
         const admin = await enforceZeroTrustAdmin(request, env);
         const body = (await request.json()) as {
@@ -237,7 +276,7 @@ export default {
       const code = (err as Error).message || 'INTERNAL_ERROR';
       const status =
         code.includes('MISSING_BEARER') || code.includes('JWT') ? 401 :
-        code.includes('DECREE147') || code.includes('CF_ACCESS') || code.includes('ADMIN') ? 403 :
+        code.includes('DECREE147') || code.includes('CF_ACCESS') || code.includes('ADMIN') || code.includes('APPLE_JWS') ? 403 :
         code.includes('RATE_LIMIT') ? 429 : 400;
       return jsonError(code, status);
     }

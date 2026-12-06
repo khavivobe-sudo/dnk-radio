@@ -32,9 +32,16 @@ const NEEDLES = [
   ['database url', 'DATABASE_URL'],
   ['service key', 'service_role'],
   ['private key block', 'BEGIN PRIVATE KEY'],
+  ['Sieuthicode API URL', 'SIEUTHICODE_API_URL'],
+  ['Sieuthicode MB token', 'SIEUTHICODE_MB_TOKEN'],
+  ['Sieuthicode MB password', 'SIEUTHICODE_MB_PASSWORD'],
+  ['Telegram bot token', 'TELEGRAM_BOT_TOKEN'],
+  ['Payment webhook secret', 'PAYMENT_WEBHOOK_SECRET'],
 ];
 
 const PRODUCTION = [
+  'https://dnk-api-production.up.railway.app',
+  'wss://dnk-api-production.up.railway.app/rt',
   'https://backend-production-7a865091.up.railway.app',
   'wss://backend-production-7a865091.up.railway.app/rt',
   'https://api.dnkradio.app',

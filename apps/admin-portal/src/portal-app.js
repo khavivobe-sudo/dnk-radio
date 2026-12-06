@@ -238,10 +238,16 @@ if (typeof document !== 'undefined') {
   const VN_TZ_OFFSET_MS = 7 * 60 * 60 * 1000;
   const DAY_MS = 24 * 60 * 60 * 1000;
 
-  const defaultApiBase =
+  const isDecoupledEdgeHost =
     typeof window !== 'undefined' &&
     window.location &&
-    (window.location.protocol === 'http:' || window.location.protocol === 'https:')
+    /(?:^|\.)dunukha\.store$|\.workers\.dev$|\.pages\.dev$/i.test(window.location.hostname);
+
+  const defaultApiBase = isDecoupledEdgeHost
+    ? 'https://dnk-api-production.up.railway.app'
+    : typeof window !== 'undefined' &&
+        window.location &&
+        (window.location.protocol === 'http:' || window.location.protocol === 'https:')
       ? window.location.origin
       : 'http://localhost:8080';
 
@@ -259,12 +265,112 @@ if (typeof document !== 'undefined') {
   let cachedOverview = null;
   let cachedLiveHours = null;
   let cachedCashouts = [];
+  let cachedFinance = null;
   let cachedAuditEntries = [];
   let membersState = { offset: 0, limit: 50, total: 0 };
 
   let tickTimerId = null;
   let autoRefreshTimerId = null;
+  let idleTimerId = null;
   let isRefreshing = false;
+
+  const IDLE_LOCK_MS = 15 * 60 * 1000;
+
+  // ---- Zero-Trust Client Hardening & Self-XSS Shield ----
+  try {
+    console.log(
+      '%cDỪNG LẠI! — DNK RADIO FOUNDER ZERO-TRUST CONSOLE',
+      'color:#ff5c7c;font-size:24px;font-weight:800;',
+    );
+    console.log(
+      '%cTUYỆT ĐỐI KHÔNG dán bất kỳ đoạn mã nào vào F12 Console. Mọi thao tác quản trị đều yêu cầu TOTP 2FA và ghi nối chuỗi SHA-256 bất biến.',
+      'color:#f3d7a2;font-size:13px;',
+    );
+  } catch {
+    // ignore
+  }
+
+  function isEditableElement(target) {
+    if (!target || typeof target.tagName !== 'string') return false;
+    const tag = target.tagName.toUpperCase();
+    return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || Boolean(target.isContentEditable);
+  }
+
+  document.addEventListener(
+    'keydown',
+    (ev) => {
+      const key = String(ev.key || '').toUpperCase();
+      const mod = ev.ctrlKey || ev.metaKey;
+      const blocked =
+        key === 'F12' ||
+        (mod && ev.shiftKey && (key === 'I' || key === 'J' || key === 'C' || key === 'K')) ||
+        (mod && key === 'U');
+      if (blocked) {
+        ev.preventDefault();
+        ev.stopPropagation();
+      }
+    },
+    true,
+  );
+
+  document.addEventListener(
+    'contextmenu',
+    (ev) => {
+      if (!isEditableElement(ev.target)) {
+        ev.preventDefault();
+      }
+    },
+    true,
+  );
+
+  function validatePortalApiBase(raw) {
+    const trimmed = String(raw || '').trim().replace(/\/+$/, '');
+    if (!trimmed) return null;
+    try {
+      const parsed = new URL(trimmed);
+      const isLoopback = parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1';
+      const pageIsHttps = typeof window !== 'undefined' && window.location && window.location.protocol === 'https:';
+      if (parsed.protocol === 'https:') return parsed.origin;
+      if (parsed.protocol === 'http:' && isLoopback && !pageIsHttps) return parsed.origin;
+      return null;
+    } catch {
+      return null;
+    }
+  }
+
+  function resetIdleAutoLock() {
+    if (idleTimerId) {
+      window.clearTimeout(idleTimerId);
+      idleTimerId = null;
+    }
+    if (!adminToken) return;
+    idleTimerId = window.setTimeout(() => {
+      void serverLogoutAndClear('Phiên quản trị tự động khóa sau 15 phút không thao tác.');
+    }, IDLE_LOCK_MS);
+  }
+
+  for (const evtName of ['pointerdown', 'keydown', 'scroll']) {
+    document.addEventListener(evtName, resetIdleAutoLock, { passive: true });
+  }
+
+  async function serverLogoutAndClear(noticeMsg) {
+    const tokenSnapshot = adminToken;
+    const baseSnapshot = apiBase;
+    clearSessionState();
+    if (tokenSnapshot && baseSnapshot) {
+      try {
+        await fetch(`${baseSnapshot}/api/v1/admin-portal/auth/logout`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${tokenSnapshot}` },
+        });
+      } catch {
+        // best-effort server revocation
+      }
+    }
+    if (noticeMsg) {
+      showToast('Phiên quản trị đã khóa an toàn', noticeMsg, 'warn');
+    }
+  }
 
   // ---- Pure DOM Builders ----
 
@@ -438,6 +544,10 @@ if (typeof document !== 'undefined') {
     if (autoRefreshTimerId) {
       window.clearInterval(autoRefreshTimerId);
       autoRefreshTimerId = null;
+    }
+    if (idleTimerId) {
+      window.clearTimeout(idleTimerId);
+      idleTimerId = null;
     }
 
     closeMemberDrawer();
@@ -915,11 +1025,11 @@ if (typeof document !== 'undefined') {
         onClick: () => switchTab('firewall'),
       }),
       makeKpi({
-        label: 'Sổ cái Kim cương & Sao',
+        label: 'Sổ cái Kim cương & Dòng tiền',
         value: o.ledgerBalanced ? 'HỢP LỆ (SUM=0)' : 'CẢNH BÁO LỆCH',
-        sub: `${fmtNum(o.diamondsInCirculation)} 💎 · ${fmtNum(o.starsInCirculation)} ⭐ · Quà hôm nay: ${fmtNum(o.giftsTodayCount)} (${fmtNum(o.giftsTodayDiamonds)} 💎)`,
+        sub: `${fmtNum(o.diamondsInCirculation)} 💎 (~${fmtVnd(Number(o.diamondsInCirculation || 0) * 1000)}) · Chờ thu hồi: ${fmtNum(o.pendingDiamondCashouts || 0)} · Quà hôm nay: ${fmtNum(o.giftsTodayDiamonds)} 💎`,
         variant: o.ledgerBalanced ? 'emerald' : 'crimson',
-        onClick: () => switchTab('economics'),
+        onClick: () => switchTab('finance'),
       }),
     );
 
@@ -927,6 +1037,7 @@ if (typeof document !== 'undefined') {
     setNavBadge('badge-pr-live', o.activePrHostsLive);
     setNavBadge('badge-inbox-open', Number(o.pendingReports || 0) + Number(o.openFeedbackCount || 0));
     setNavBadge('badge-cashouts-pending', o.pendingCashouts);
+    setNavBadge('badge-finance-alerts', Number(o.pendingDiamondCashouts || 0) + (o.ledgerBalanced ? 0 : 1));
     setNavBadge('badge-ip-bans', o.activeIpBansCount);
 
     const subRep = document.getElementById('subbadge-reports');
@@ -2848,6 +2959,316 @@ if (typeof document !== 'undefined') {
   }
 
   // =========================================================================
+  // TAB 6 (v8.0): FINANCE WATCHDOG, MB BANK & 30% DIAMOND BUYBACK APPROVALS
+  // =========================================================================
+
+  function openReviewDiamondCashoutModal(item, decision) {
+    const isApprove = decision === 'approved';
+    openActionModal({
+      title: isApprove ? 'Xác nhận ĐÃ CHUYỂN KHOẢN (70%)' : 'Từ chối & Hoàn đủ 100% Kim Cương',
+      subtitle: `${item.displayName} (@${item.username}) · ${fmtNum(item.diamondsGross)} 💎 -> ${fmtVnd(item.netPayoutVnd)}`,
+      warningText: isApprove
+        ? `Xác nhận bạn đã chuyển khoản đúng ${fmtVnd(item.netPayoutVnd)} tới ${item.bankName} · STK ${item.bankAccountNumber} (${item.accountHolderName}).`
+        : `Từ chối lệnh thu hồi này sẽ HOÀN NGAY LẬP TỨC ${fmtNum(item.diamondsGross)} 💎 về lại ví của @${item.username} trong giao dịch nguyên tử.`,
+      submitLabel: isApprove ? 'Xác nhận đã chi trả' : 'Từ chối & Hoàn Kim Cương',
+      submitClass: isApprove ? 'btn btn-emerald' : 'btn btn-danger',
+      fields: [
+        {
+          name: 'reason',
+          label: 'Lý do / Mã tham chiếu chuyển khoản (ghi vào sổ kiểm toán SHA-256)',
+          type: 'textarea',
+          required: true,
+          placeholder: isApprove
+            ? 'Ví dụ: Đã CK MB Bank mã FT26340... đủ 70.000đ'
+            : 'Ví dụ: Sai số tài khoản hoặc tên chủ tài khoản không khớp',
+        },
+      ],
+      onSubmit: async (values) => {
+        const res = await apiFetch(`/api/v1/admin-portal/diamond-cashouts/${encodeURIComponent(item.id)}/review`, {
+          method: 'POST',
+          body: JSON.stringify({ decision, reason: values.reason }),
+        });
+        showToast(
+          isApprove ? 'Đã duyệt chi trả thu hồi Kim Cương' : 'Đã từ chối & hoàn Kim Cương',
+          `Audit Hash: ${String(res.auditHash || '').slice(0, 14)}…`,
+        );
+        await Promise.all([loadOverview(), loadFinanceWatchdog()]);
+      },
+    });
+  }
+
+  function renderFinanceHoldersTable() {
+    const tbody = document.getElementById('finance-holders-tbody');
+    if (!tbody || !cachedFinance) return;
+    const q = (document.getElementById('finance-holders-search')?.value || '').trim().toLowerCase();
+    const anomalyOnly = Boolean(document.getElementById('finance-anomaly-only')?.checked);
+    const list = (cachedFinance.holders || []).filter((h) => {
+      if (anomalyOnly && !h.isAnomaly) return false;
+      if (!q) return true;
+      return `${h.username || ''} ${h.displayName || ''} ${h.userId || ''}`.toLowerCase().includes(q);
+    });
+
+    if (list.length === 0) {
+      tbody.replaceChildren(
+        makeEmptyRow(8, anomalyOnly ? 'Không có tài khoản bất thường nào — hệ thống an toàn.' : 'Chưa có thành viên nào giữ Kim Cương.'),
+      );
+      return;
+    }
+
+    tbody.replaceChildren(
+      ...list.map((h) =>
+        el(
+          'tr',
+          { className: h.isAnomaly ? 'row-alert' : '' },
+          el(
+            'td',
+            {},
+            el(
+              'div',
+              { className: 'cell-stack' },
+              el('span', { className: 'cell-primary', text: h.displayName || h.username }),
+              el(
+                'div',
+                { className: 'badge-row' },
+                el('span', { className: 'cell-secondary mono', text: `@${h.username}` }),
+                h.vipTier > 0 ? makeBadge(`VIP ${h.vipTier}`, 'gold') : makeBadge('Member', 'muted'),
+                h.isBanned ? makeBadge('ĐÃ KHÓA', 'crimson') : null,
+              ),
+            ),
+          ),
+          el(
+            'td',
+            { className: 'num' },
+            el(
+              'div',
+              { className: 'cell-stack' },
+              el('span', { className: 'cell-highlight', text: `${fmtNum(h.diamonds)} 💎` }),
+              el('span', { className: 'cell-secondary', text: fmtVnd(h.diamondsValueVnd) }),
+            ),
+          ),
+          el('td', { className: 'num', text: `${fmtNum(h.totalTopup)} 💎` }),
+          el('td', { className: 'num', text: `${fmtNum(h.totalGiftReceived)} 💎` }),
+          el('td', { className: 'num', text: `${fmtNum(h.totalAdminGrant)} 💎` }),
+          el('td', { className: 'num cell-secondary', text: `${fmtNum(h.totalSpent)} / ${fmtNum(h.totalCashedOut)}` }),
+          el(
+            'td',
+            {},
+            h.isAnomaly
+              ? el(
+                  'div',
+                  { className: 'cell-stack' },
+                  makeBadge('CẢNH BÁO BẤT THƯỜNG', 'crimson'),
+                  el('span', { className: 'cell-secondary', text: h.anomalyReason || '' }),
+                )
+              : makeBadge('Khớp sổ cái', 'emerald'),
+          ),
+          el(
+            'td',
+            {},
+            el('button', {
+              type: 'button',
+              className: 'btn btn-ghost btn-xs',
+              text: 'Soi hồ sơ',
+              onClick: () => void openMemberDrawer(h.userId),
+            }),
+          ),
+        ),
+      ),
+    );
+  }
+
+  function renderFinanceWatchdog() {
+    const f = cachedFinance;
+    if (!f) return;
+    const s = f.summary || {};
+
+    const mbChip = document.getElementById('chip-mb-status');
+    if (mbChip) {
+      const configured = Boolean(f.mbSyncStatus?.configured);
+      const bank = f.mbSyncStatus?.bank || {};
+      mbChip.textContent = configured
+        ? `MB Bank ${bank.accountNumber || '030903030309'}: ĐÃ KẾT NỐI AUTO-SYNC`
+        : `MB Bank ${bank.accountNumber || '030903030309'}: Chờ gắn biến SIEUTHICODE_API_URL trên Railway`;
+      mbChip.className = `chip ${configured ? 'chip-emerald' : 'chip-gold'}`;
+    }
+
+    const tgChip = document.getElementById('chip-tg-status');
+    if (tgChip) {
+      const ok = Boolean(f.telegramConfigured);
+      tgChip.textContent = ok ? 'Telegram Bot: ĐÃ KẾT NỐI BÁO SỐ DƯ' : 'Telegram Bot: Chờ gắn TELEGRAM_BOT_TOKEN & CHAT_ID';
+      tgChip.className = `chip ${ok ? 'chip-emerald' : 'chip-muted'}`;
+    }
+
+    const kpiGrid = document.getElementById('finance-kpi-grid');
+    if (kpiGrid) {
+      kpiGrid.replaceChildren(
+        el(
+          'div',
+          { className: 'kpi-card' },
+          el('div', { className: 'kpi-label', text: 'Kim Cương đang lưu thông' }),
+          el('div', { className: 'kpi-value', text: `${fmtNum(s.totalDiamondsInCirculation)} 💎` }),
+          el('div', { className: 'kpi-sub', text: `Giá trị quy đổi: ${fmtVnd(s.totalCirculationVnd)} · ${fmtNum(s.totalHoldersCount)} tài khoản` }),
+        ),
+        el(
+          'div',
+          { className: 'kpi-card kpi-card-emerald' },
+          el('div', { className: 'kpi-label', text: 'Tổng nạp khớp MB Bank' }),
+          el('div', { className: 'kpi-value kpi-value-emerald', text: fmtVnd(s.totalBankMatchedVnd) }),
+          el('div', {
+            className: 'kpi-sub',
+            text: `${fmtNum(s.totalBankMatchedCount)} giao dịch · Số dư Bank gần nhất: ${s.lastBankBalanceVnd != null ? fmtVnd(s.lastBankBalanceVnd) : 'Chưa đồng bộ'}`,
+          }),
+        ),
+        el(
+          'div',
+          { className: `kpi-card${Number(s.pendingDiamondCashoutsCount) > 0 ? ' kpi-card-amber' : ''}` },
+          el('div', { className: 'kpi-label', text: 'Lệnh thu hồi KC chờ chi (70%)' }),
+          el('div', {
+            className: `kpi-value${Number(s.pendingDiamondCashoutsCount) > 0 ? ' kpi-value-amber' : ''}`,
+            text: `${fmtNum(s.pendingDiamondCashoutsCount)} lệnh`,
+          }),
+          el('div', { className: 'kpi-sub', text: `Tổng cần chuyển: ${fmtVnd(s.pendingDiamondCashoutsVnd)}` }),
+        ),
+        el(
+          'div',
+          { className: `kpi-card${Number(s.anomalyUsersCount) > 0 ? ' kpi-card-crimson' : ' kpi-card-emerald'}` },
+          el('div', { className: 'kpi-label', text: 'Cảnh báo bất thường / Bug' }),
+          el('div', {
+            className: `kpi-value${Number(s.anomalyUsersCount) > 0 ? ' kpi-value-crimson' : ' kpi-value-emerald'}`,
+            text: Number(s.anomalyUsersCount) > 0 ? `${fmtNum(s.anomalyUsersCount)} CẢNH BÁO` : 'AN TOÀN (0)',
+          }),
+          el('div', { className: 'kpi-sub', text: 'Đối soát tự động ví người dùng vs sổ cái kép' }),
+        ),
+      );
+    }
+
+    setNavBadge('badge-finance-alerts', Number(s.pendingDiamondCashoutsCount || 0) + Number(s.anomalyUsersCount || 0));
+
+    // Cashout queue table
+    const coTbody = document.getElementById('finance-cashouts-tbody');
+    if (coTbody) {
+      const cashouts = f.diamondCashouts || [];
+      if (cashouts.length === 0) {
+        coTbody.replaceChildren(makeEmptyRow(8, 'Chưa có yêu cầu thu hồi Kim Cương nào.'));
+      } else {
+        coTbody.replaceChildren(
+          ...cashouts.map((c) => {
+            const isPending = c.status === 'pending';
+            const badge =
+              c.status === 'approved'
+                ? makeBadge('Đã chi trả', 'emerald')
+                : c.status === 'rejected'
+                  ? makeBadge('Đã từ chối · Hoàn KC', 'crimson')
+                  : makeBadge('Chờ chuyển khoản', 'amber');
+            return el(
+              'tr',
+              {},
+              el('td', { className: 'mono cell-secondary', text: formatVnDateTime(c.createdAt, true) }),
+              el(
+                'td',
+                {},
+                el(
+                  'div',
+                  { className: 'cell-stack' },
+                  el('span', { className: 'cell-primary', text: c.displayName || c.username }),
+                  el('span', { className: 'cell-secondary mono', text: `@${c.username}` }),
+                ),
+              ),
+              el('td', { className: 'num', text: `${fmtNum(c.diamondsGross)} 💎` }),
+              el('td', { className: 'num cell-secondary', text: `-${fmtNum(c.feeDiamonds)} 💎 (${c.feePct}%)` }),
+              el('td', { className: 'num cell-highlight', text: fmtVnd(c.netPayoutVnd) }),
+              el(
+                'td',
+                {},
+                el(
+                  'div',
+                  { className: 'cell-stack' },
+                  el('span', { className: 'cell-primary', text: `${c.bankName} · ${c.bankAccountNumber}` }),
+                  el('span', { className: 'cell-secondary', text: `${c.accountHolderName}${c.userNote ? ` · "${c.userNote}"` : ''}` }),
+                ),
+              ),
+              el(
+                'td',
+                {},
+                el(
+                  'div',
+                  { className: 'cell-stack' },
+                  badge,
+                  c.reviewReason ? el('span', { className: 'cell-secondary', text: c.reviewReason }) : null,
+                ),
+              ),
+              el(
+                'td',
+                {},
+                isPending
+                  ? el(
+                      'div',
+                      { className: 'action-row' },
+                      el('button', {
+                        type: 'button',
+                        className: 'btn btn-emerald btn-xs',
+                        text: 'Duyệt đã CK',
+                        onClick: () => openReviewDiamondCashoutModal(c, 'approved'),
+                      }),
+                      el('button', {
+                        type: 'button',
+                        className: 'btn btn-danger-outline btn-xs',
+                        text: 'Từ chối & Hoàn',
+                        onClick: () => openReviewDiamondCashoutModal(c, 'rejected'),
+                      }),
+                    )
+                  : el('span', { className: 'cell-secondary', text: 'Đã xử lý' }),
+              ),
+            );
+          }),
+        );
+      }
+    }
+
+    renderFinanceHoldersTable();
+
+    // Bank transactions table
+    const bankTbody = document.getElementById('finance-bank-tbody');
+    if (bankTbody) {
+      const txns = f.recentBankTxns || [];
+      if (txns.length === 0) {
+        bankTbody.replaceChildren(makeEmptyRow(8, 'Chưa ghi nhận sao kê đối soát MB Bank nào.'));
+      } else {
+        bankTbody.replaceChildren(
+          ...txns.map((b) =>
+            el(
+              'tr',
+              {},
+              el('td', { className: 'mono cell-secondary', text: formatVnDateTime(b.createdAt, true) }),
+              el('td', { className: 'mono', text: b.bankTxnId }),
+              el(
+                'td',
+                {},
+                el(
+                  'div',
+                  { className: 'cell-stack' },
+                  el('span', { className: 'mono cell-primary', text: b.transferCode || '—' }),
+                  el('span', { className: 'cell-secondary', text: b.description || '' }),
+                ),
+              ),
+              el('td', { className: 'mono', text: b.username ? `@${b.username}` : '—' }),
+              el('td', { className: 'num', text: fmtVnd(b.amountVnd) }),
+              el('td', { className: 'num cell-highlight', text: `+${fmtNum(b.creditedDiamonds)} 💎` }),
+              el('td', { className: 'num cell-secondary', text: b.bankBalanceVnd != null ? fmtVnd(b.bankBalanceVnd) : '—' }),
+              el('td', {}, makeBadge(b.status === 'credited' ? 'Đã cộng ví' : b.status, b.status === 'credited' ? 'emerald' : 'amber')),
+            ),
+          ),
+        );
+      }
+    }
+  }
+
+  async function loadFinanceWatchdog() {
+    cachedFinance = await apiFetch('/api/v1/admin-portal/finance-watchdog');
+    renderFinanceWatchdog();
+  }
+
+  // =========================================================================
   // TAB LOADER & LIVE 1s TICKER
   // =========================================================================
 
@@ -2864,6 +3285,8 @@ if (typeof document !== 'undefined') {
         await Promise.all([loadReports(), loadFeedback()]);
       } else if (tabName === 'cashouts') {
         await loadCashouts();
+      } else if (tabName === 'finance') {
+        await loadFinanceWatchdog();
       } else if (tabName === 'firewall') {
         await loadFirewall();
       } else if (tabName === 'economics') {
@@ -2962,7 +3385,16 @@ if (typeof document !== 'undefined') {
     const submitBtn = document.getElementById('login-submit-btn');
     if (errBox) errBox.hidden = true;
 
-    apiBase = (document.getElementById('api-base-input')?.value || defaultApiBase).trim().replace(/\/+$/, '');
+    const rawApiBase = (document.getElementById('api-base-input')?.value || defaultApiBase).trim().replace(/\/+$/, '');
+    const safeApiBase = validatePortalApiBase(rawApiBase);
+    if (!safeApiBase) {
+      if (errBox) {
+        errBox.textContent = 'Địa chỉ máy chủ API quản trị không hợp lệ (bắt buộc sử dụng HTTPS).';
+        errBox.hidden = false;
+      }
+      return;
+    }
+    apiBase = safeApiBase;
     const username = (document.getElementById('admin-username')?.value || '').trim();
     const password = document.getElementById('admin-password')?.value || '';
     const totpCode = (document.getElementById('admin-totp')?.value || '').trim();
@@ -3012,6 +3444,7 @@ if (typeof document !== 'undefined') {
 
       applyLiveHoursPreset('today');
       startRealtimeTimers();
+      resetIdleAutoLock();
       await Promise.all([loadOverview(), loadLiveMonitor()]);
       showToast('Đăng nhập Zero-Trust thành công', `Xin chào ${currentAdmin.displayName || currentAdmin.username}`);
     } catch (err) {
@@ -3033,8 +3466,7 @@ if (typeof document !== 'undefined') {
   });
 
   document.getElementById('logout-btn')?.addEventListener('click', () => {
-    clearSessionState();
-    showToast('Đã đăng xuất an toàn', 'Token quản trị đã bị hủy khỏi bộ nhớ RAM.');
+    void serverLogoutAndClear('Token quản trị đã bị thu hồi cả trên máy chủ lẫn bộ nhớ RAM.');
   });
 
   // Sidebar navigation
@@ -3115,6 +3547,36 @@ if (typeof document !== 'undefined') {
   // Tab 5 controls
   document.getElementById('cashouts-status-filter')?.addEventListener('change', renderCashouts);
   document.getElementById('refresh-cashouts-btn')?.addEventListener('click', () => void loadCashouts());
+
+  // Tab 6 (v8.0 Finance Watchdog) controls
+  document.getElementById('finance-reload-btn')?.addEventListener('click', () => void loadFinanceWatchdog());
+  document.getElementById('finance-holders-search')?.addEventListener('input', renderFinanceHoldersTable);
+  document.getElementById('finance-anomaly-only')?.addEventListener('change', renderFinanceHoldersTable);
+  document.getElementById('finance-sync-mb-btn')?.addEventListener('click', async () => {
+    try {
+      const res = await apiFetch('/api/v1/admin-portal/finance/sync-mb', { method: 'POST', body: '{}' });
+      if (res.ok) {
+        showToast('Đồng bộ MB Bank thành công', `Đã cộng ${res.summary?.credited ?? 0} đơn nạp mới`);
+      } else {
+        showToast('MB Bank Auto-Sync chưa sẵn sàng', res.error || 'Cần cấu hình SIEUTHICODE_API_URL trên Railway', 'error');
+      }
+      await loadFinanceWatchdog();
+    } catch (err) {
+      showToast('Lỗi đồng bộ MB Bank', err.message, 'error');
+    }
+  });
+  document.getElementById('finance-test-tg-btn')?.addEventListener('click', async () => {
+    try {
+      const res = await apiFetch('/api/v1/admin-portal/finance/test-telegram', { method: 'POST', body: '{}' });
+      if (res.ok) {
+        showToast('Đã gửi tin nhắn kiểm tra tới Telegram!', 'Hãy mở Telegram để kiểm tra số dư hệ thống.');
+      } else {
+        showToast('Telegram Bot chưa cấu hình', res.error || 'Cần gắn TELEGRAM_BOT_TOKEN & TELEGRAM_CHAT_ID trên Railway', 'error');
+      }
+    } catch (err) {
+      showToast('Lỗi gửi Telegram', err.message, 'error');
+    }
+  });
 
   // Tab 6 controls
   document.getElementById('firewall-reload-btn')?.addEventListener('click', () => void loadFirewall());

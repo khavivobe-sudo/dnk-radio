@@ -18,6 +18,7 @@ import '../../core/widgets/brand.dart';
 import '../../core/widgets/common.dart';
 import '../../core/widgets/delight.dart';
 import '../common/dnk_ui.dart';
+import '../common/welcome_treasure_scroll.dart';
 import '../legal/disclaimer_page.dart';
 import '../live/live_room_controller.dart';
 import '../social/v6_social_retention_widgets.dart' show Decree147PhoneOtpSheet;
@@ -299,6 +300,16 @@ class _SettingsPageState extends State<SettingsPage> {
                       builder: (_) => const AppearancePage(),
                     ),
                   );
+                },
+              ),
+              _navRow(
+                context,
+                icon: Icons.auto_stories_outlined,
+                title: 'Thư chào mừng DNK Radio',
+                subtitle: 'Mở lại cuộn giấy kho báu giới thiệu & cam kết quyền riêng tư',
+                onTap: () {
+                  Haptics.tap();
+                  unawaited(showWelcomeTreasureScroll(context));
                 },
               ),
             ],

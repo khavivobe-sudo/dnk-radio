@@ -156,7 +156,9 @@ export async function grantDiamonds(
     const target = await tx.one<UserRow>(lockSql, [targetId]);
     if (!target) throw notFound('Không tìm thấy người dùng');
     const unlimited = flag(target.is_unlimited_diamonds) || isAdmin(target);
-    const newBalance = Math.max(0, Number(target.diamonds) + amount);
+    const beforeBalance = Number(target.diamonds);
+    const newBalance = Math.max(0, beforeBalance + amount);
+    const actualDelta = unlimited ? amount : newBalance - beforeBalance;
     if (!unlimited) {
       await tx.run('UPDATE users SET diamonds = ?, updated_at = ? WHERE id = ?', [newBalance, now, targetId]);
     }
@@ -166,7 +168,7 @@ export async function grantDiamonds(
       [
         grantId,
         targetId,
-        amount,
+        actualDelta,
         unlimited ? -1 : newBalance,
         note ? `Quản trị viên tặng kim cương: ${note}` : `Quản trị viên tặng kim cương`,
         now,
@@ -174,12 +176,12 @@ export async function grantDiamonds(
     );
     // ---- double-entry journal: user_diamond +N / promo_credit −N ----
     // Admin grants are promotional credit, never revenue.
-    if (!unlimited) {
+    if (!unlimited && actualDelta !== 0) {
       await recordLedgerTxn(tx, {
         txnId: grantId,
         refType: 'admin_grant',
         refId: grantId,
-        lines: adminGrantLines(amount, targetId, newBalance),
+        lines: adminGrantLines(actualDelta, targetId, newBalance),
       });
     }
     return unlimited ? -1 : newBalance;

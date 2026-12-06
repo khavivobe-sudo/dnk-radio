@@ -9,16 +9,18 @@
  *  5. Retention Suite: Gia Toc (Teams), 14 Voice Profile Tags, Fanboard,
  *     Poke DJ, EXP/Crown Levels, Saved Casts, and AI-Moderated WebP Room Image Comments
  */
-import { createHash, createHmac, randomInt } from 'node:crypto';
+import { createHash, createHmac, randomInt, timingSafeEqual } from 'node:crypto';
 import { GIFT_CATALOG } from '../config/giftCatalog.ts';
 import { getConfig, type Config } from '../config.ts';
 import type { Db } from '../db/types.ts';
 import { DAY_MS, nowMs } from '../lib/clock.ts';
 import { ApiError, badRequest, conflict, ErrorCodes, forbidden, notFound } from '../lib/errors.ts';
 import { uuid } from '../lib/ids.ts';
+import { encryptPii } from '../lib/piiVault.ts';
 import { loadUserPublic, type UserRow } from '../lib/shapes.ts';
 import { emitBroadcast, emitRoom, enqueueRoomPriority } from '../realtime/broadcast.ts';
 import { createNotification } from './notifications.ts';
+import { assertRoomOnAir, getRoomRowOrThrow } from './rooms.ts';
 
 export const VOICE_TAGS_14 = [
   'ngot_ngao',
@@ -67,6 +69,110 @@ export const MIN_CASHOUT_STARS = 20_000; // 20,000 * 50 = 1,000,000 VND
 
 function sha256(text: string): string {
   return createHash('sha256').update(text).digest('hex');
+}
+
+function timingSafeHexEqual(a: string, b: string): boolean {
+  const bufA = Buffer.from(a, 'utf8');
+  const bufB = Buffer.from(b, 'utf8');
+  if (bufA.length !== bufB.length) return false;
+  return timingSafeEqual(bufA, bufB);
+}
+
+/**
+ * Verifies Apple App Store or Google Play purchase receipts server-side in production.
+ * Rejects unverified / forged client receipts so attackers cannot mint free Diamonds.
+ */
+async function verifyProductionStoreReceipt(input: {
+  store: 'apple_app_store' | 'google_play';
+  productId: string;
+  transactionId: string;
+  receiptData?: string;
+  purchaseToken?: string;
+}): Promise<{ verifiedTransactionId: string; rawPayload: Record<string, unknown> }> {
+  if (input.store === 'apple_app_store') {
+    const sharedSecret = process.env.APPLE_IAP_SHARED_SECRET?.trim();
+    if (!sharedSecret) {
+      throw new ApiError(
+        503,
+        'IAP_VERIFICATION_UNCONFIGURED',
+        'Hệ thống xác thực biên lai Apple IAP chưa được cấu hình khoá xác minh.',
+      );
+    }
+    const receiptData = input.receiptData?.trim();
+    if (!receiptData || receiptData.length < 16) {
+      throw new ApiError(403, 'IAP_RECEIPT_INVALID', 'Thiếu dữ liệu biên lai Apple hợp lệ (receiptData)');
+    }
+    const appleUrl =
+      process.env.APPLE_IAP_VERIFY_URL?.trim() || 'https://buy.itunes.apple.com/verifyReceipt';
+    const res = await fetch(appleUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ 'receipt-data': receiptData, password: sharedSecret, 'exclude-old-transactions': true }),
+      signal: AbortSignal.timeout(8_000),
+    });
+    if (!res.ok) {
+      throw new ApiError(502, 'IAP_STORE_UNAVAILABLE', `Không thể xác minh biên lai Apple (HTTP ${res.status})`);
+    }
+    const data = (await res.json()) as {
+      status?: number;
+      receipt?: {
+        bundle_id?: string;
+        in_app?: Array<{ transaction_id?: string; product_id?: string }>;
+      };
+    };
+    const expectedBundle = process.env.APPLE_BUNDLE_ID?.trim() || 'app.dnkradio.dnkRadio';
+    const matches = (data.receipt?.in_app ?? []).find(
+      (item) =>
+        item.transaction_id === input.transactionId &&
+        (item.product_id === input.productId || item.product_id === `app.dnkradio.${input.productId.replace('_', '.')}`),
+    );
+    if (data.status !== 0 || data.receipt?.bundle_id !== expectedBundle || !matches) {
+      throw new ApiError(403, 'IAP_RECEIPT_INVALID', 'Biên lai Apple IAP không hợp lệ hoặc không khớp giao dịch');
+    }
+    return { verifiedTransactionId: input.transactionId, rawPayload: { store: 'apple', status: data.status } };
+  }
+
+  // Google Play Developer API verification
+  const serviceAccountJson = process.env.GOOGLE_PLAY_SERVICE_ACCOUNT?.trim();
+  const googleVerifyEndpoint = process.env.GOOGLE_PLAY_VERIFY_ENDPOINT?.trim();
+  if (!serviceAccountJson && !googleVerifyEndpoint) {
+    throw new ApiError(
+      503,
+      'IAP_VERIFICATION_UNCONFIGURED',
+      'Hệ thống xác thực biên lai Google Play IAP chưa được cấu hình khoá xác minh.',
+    );
+  }
+  const purchaseToken = input.purchaseToken?.trim();
+  if (!purchaseToken || purchaseToken.length < 16) {
+    throw new ApiError(403, 'IAP_RECEIPT_INVALID', 'Thiếu mã purchaseToken Google Play hợp lệ');
+  }
+  if (!googleVerifyEndpoint) {
+    throw new ApiError(
+      503,
+      'IAP_VERIFICATION_UNCONFIGURED',
+      'Cần cấu hình GOOGLE_PLAY_VERIFY_ENDPOINT đã xác thực OAuth2 với Google Play Developer API.',
+    );
+  }
+  const expectedPkg = process.env.GOOGLE_PLAY_PACKAGE_NAME?.trim() || 'app.dnkradio.dnk_radio';
+  const res = await fetch(googleVerifyEndpoint, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      packageName: expectedPkg,
+      productId: input.productId,
+      purchaseToken,
+      transactionId: input.transactionId,
+    }),
+    signal: AbortSignal.timeout(8_000),
+  });
+  if (!res.ok) {
+    throw new ApiError(403, 'IAP_RECEIPT_INVALID', 'Biên lai Google Play IAP không hợp lệ');
+  }
+  const gp = (await res.json()) as { purchaseState?: number; orderId?: string; packageName?: string };
+  if (gp.purchaseState !== 0 || gp.orderId !== input.transactionId || (gp.packageName && gp.packageName !== expectedPkg)) {
+    throw new ApiError(403, 'IAP_RECEIPT_INVALID', 'Giao dịch Google Play chưa hoàn tất hoặc không khớp đơn hàng');
+  }
+  return { verifiedTransactionId: gp.orderId, rawPayload: { store: 'google_play', purchaseState: gp.purchaseState } };
 }
 
 export function normalizeVnPhone(raw: string): string {
@@ -257,63 +363,74 @@ export async function verifyVietnamPhoneOtp(
   input: { challengeId: string; code: string },
 ): Promise<{ verified: true; phoneE164: string; verificationMethod: 'vn_phone_otp' }> {
   const now = nowMs();
-  const ch = await db.one<{
-    id: string;
-    code_hash: string;
-    context: string;
-    expires_at: number;
-    consumed: number;
-    attempts: number;
-  }>(
-    `SELECT id, code_hash, context, expires_at, consumed, attempts
-       FROM otp_challenges
-      WHERE id = ? AND user_id = ? AND purpose = 'decree147_phone'`,
-    [input.challengeId, user.id],
+  // Atomic transaction prevents concurrent OTP guess races past the 5-attempt cap.
+  return db.tx(
+    async (tx) => {
+      const ch = await tx.one<{
+        id: string;
+        code_hash: string;
+        context: string;
+        expires_at: number;
+        consumed: number;
+        attempts: number;
+      }>(
+        tx.driver === 'postgres'
+          ? `SELECT id, code_hash, context, expires_at, consumed, attempts
+               FROM otp_challenges
+              WHERE id = ? AND user_id = ? AND purpose = 'decree147_phone' FOR UPDATE`
+          : `SELECT id, code_hash, context, expires_at, consumed, attempts
+               FROM otp_challenges
+              WHERE id = ? AND user_id = ? AND purpose = 'decree147_phone'`,
+        [input.challengeId, user.id],
+      );
+
+      if (!ch || Number(ch.consumed) === 1 || Number(ch.expires_at) < now) {
+        throw badRequest('Mã OTP không hợp lệ hoặc đã hết hạn');
+      }
+      if (Number(ch.attempts) >= 5) {
+        throw forbidden('Đã nhập sai OTP quá số lần cho phép');
+      }
+
+      if (!timingSafeHexEqual(sha256(input.code.trim()), ch.code_hash)) {
+        await tx.run('UPDATE otp_challenges SET attempts = attempts + 1 WHERE id = ?', [ch.id]);
+        throw badRequest('Mã OTP không chính xác');
+      }
+
+      const ctx = JSON.parse(ch.context) as {
+        phoneE164: string;
+        isMinor: boolean;
+        guardianPhoneE164: string | null;
+      };
+
+      const consumed = await tx.run('UPDATE otp_challenges SET consumed = 1 WHERE id = ? AND consumed = 0', [ch.id]);
+      if (consumed.changes !== 1) {
+        throw badRequest('Mã OTP không hợp lệ hoặc đã được sử dụng');
+      }
+      await tx.run(
+        `UPDATE users
+            SET phone_e164 = ?,
+                phone_verified_at = ?,
+                verification_method = 'vn_phone_otp',
+                is_minor_under_16 = ?,
+                guardian_phone_e164 = ?,
+                guardian_verified_at = ?,
+                updated_at = ?
+          WHERE id = ?`,
+        [
+          ctx.phoneE164,
+          now,
+          ctx.isMinor ? 1 : 0,
+          ctx.guardianPhoneE164,
+          ctx.isMinor && ctx.guardianPhoneE164 ? now : null,
+          now,
+          user.id,
+        ],
+      );
+
+      return { verified: true as const, phoneE164: ctx.phoneE164, verificationMethod: 'vn_phone_otp' as const };
+    },
+    { immediate: true },
   );
-
-  if (!ch || Number(ch.consumed) === 1 || Number(ch.expires_at) < now) {
-    throw badRequest('Mã OTP không hợp lệ hoặc đã hết hạn');
-  }
-  if (Number(ch.attempts) >= 5) {
-    throw forbidden('Đã nhập sai OTP quá số lần cho phép');
-  }
-
-  if (sha256(input.code.trim()) !== ch.code_hash) {
-    await db.run('UPDATE otp_challenges SET attempts = attempts + 1 WHERE id = ?', [ch.id]);
-    throw badRequest('Mã OTP không chính xác');
-  }
-
-  const ctx = JSON.parse(ch.context) as {
-    phoneE164: string;
-    isMinor: boolean;
-    guardianPhoneE164: string | null;
-  };
-
-  await db.tx(async (tx) => {
-    await tx.run('UPDATE otp_challenges SET consumed = 1 WHERE id = ?', [ch.id]);
-    await tx.run(
-      `UPDATE users
-          SET phone_e164 = ?,
-              phone_verified_at = ?,
-              verification_method = 'vn_phone_otp',
-              is_minor_under_16 = ?,
-              guardian_phone_e164 = ?,
-              guardian_verified_at = ?,
-              updated_at = ?
-        WHERE id = ?`,
-      [
-        ctx.phoneE164,
-        now,
-        ctx.isMinor ? 1 : 0,
-        ctx.guardianPhoneE164,
-        ctx.isMinor && ctx.guardianPhoneE164 ? now : null,
-        now,
-        user.id,
-      ],
-    );
-  }, { immediate: true });
-
-  return { verified: true, phoneE164: ctx.phoneE164, verificationMethod: 'vn_phone_otp' };
 }
 
 // -----------------------------------------------------------------------------
@@ -328,6 +445,8 @@ export async function verifyIapAndCreditDiamonds(
     transactionId: string;
     idempotencyKey: string;
     attestationToken: string;
+    receiptData?: string;
+    purchaseToken?: string;
     smallBusiness15Pct?: boolean;
   },
   cfg?: Config,
@@ -339,42 +458,69 @@ export async function verifyIapAndCreditDiamonds(
   storeFeeBps: number;
 }> {
   const effectiveCfg = cfg ?? getConfig();
-  if (!effectiveCfg.enableDevIap) {
-    const hasStoreCreds =
-      input.store === 'apple_app_store'
-        ? Boolean(process.env.APPLE_IAP_SHARED_SECRET?.trim())
-        : Boolean(process.env.GOOGLE_PLAY_SERVICE_ACCOUNT?.trim());
-    if (!hasStoreCreds) {
-      throw new ApiError(
-        503,
-        'IAP_VERIFICATION_UNCONFIGURED',
-        'Hệ thống xác thực biên lai IAP chưa được cấu hình khoá xác minh Apple/Google.',
-      );
-    }
-  }
   if (input.attestationToken.trim().length < 12) {
     throw forbidden('Thiết bị chưa vượt qua kiểm định Play Integrity / App Attest');
   }
   const pkg = IAP_PACKAGES_V6.find((p) => p.productId === input.productId);
   if (!pkg) throw badRequest('Gói nạp IAP không tồn tại');
 
+  // Production ALWAYS verifies the purchase receipt authoritatively with Apple/Google
+  // BEFORE touching the database. Unverified/forged client receipts are rejected.
+  let verifiedStoreMeta: Record<string, unknown> = { packageId: pkg.packageId, mode: 'dev_iap' };
+  if (!effectiveCfg.enableDevIap) {
+    const storeProof = await verifyProductionStoreReceipt({
+      store: input.store,
+      productId: input.productId,
+      transactionId: input.transactionId,
+      receiptData: input.receiptData,
+      purchaseToken: input.purchaseToken,
+    });
+    verifiedStoreMeta = { packageId: pkg.packageId, ...storeProof.rawPayload };
+  }
+
   const storeFeeBps = input.smallBusiness15Pct === false ? 3000 : 1500;
   const netRevenueVnd = pkg.grossVnd - Math.round((pkg.grossVnd * storeFeeBps) / 10_000);
   const now = nowMs();
 
   return db.tx(async (tx) => {
-    const existing = await tx.one<{ diamonds_credited: number; net_revenue_vnd: number; store_fee_bps: number }>(
-      'SELECT diamonds_credited, net_revenue_vnd, store_fee_bps FROM iap_receipts WHERE idempotency_key = ? OR transaction_id = ?',
-      [input.idempotencyKey, input.transactionId],
-    );
-    if (existing) {
+    const existingByTx = await tx.one<{
+      user_id: string;
+      diamonds_credited: number;
+      net_revenue_vnd: number;
+      store_fee_bps: number;
+    }>('SELECT user_id, diamonds_credited, net_revenue_vnd, store_fee_bps FROM iap_receipts WHERE transaction_id = ?', [
+      input.transactionId,
+    ]);
+    if (existingByTx) {
+      if (existingByTx.user_id !== user.id) {
+        throw conflict('Mã giao dịch IAP này đã được ghi nhận cho một tài khoản khác');
+      }
       const u = await tx.one<{ diamonds: number }>('SELECT diamonds FROM users WHERE id = ?', [user.id]);
       return {
         replayed: true,
-        diamondsCredited: Number(existing.diamonds_credited),
+        diamondsCredited: Number(existingByTx.diamonds_credited),
         diamondsBalance: Number(u?.diamonds ?? 0),
-        netRevenueVnd: Number(existing.net_revenue_vnd),
-        storeFeeBps: Number(existing.store_fee_bps),
+        netRevenueVnd: Number(existingByTx.net_revenue_vnd),
+        storeFeeBps: Number(existingByTx.store_fee_bps),
+      };
+    }
+
+    const existingByKey = await tx.one<{
+      diamonds_credited: number;
+      net_revenue_vnd: number;
+      store_fee_bps: number;
+    }>('SELECT diamonds_credited, net_revenue_vnd, store_fee_bps FROM iap_receipts WHERE user_id = ? AND idempotency_key = ?', [
+      user.id,
+      input.idempotencyKey,
+    ]);
+    if (existingByKey) {
+      const u = await tx.one<{ diamonds: number }>('SELECT diamonds FROM users WHERE id = ?', [user.id]);
+      return {
+        replayed: true,
+        diamondsCredited: Number(existingByKey.diamonds_credited),
+        diamondsBalance: Number(u?.diamonds ?? 0),
+        netRevenueVnd: Number(existingByKey.net_revenue_vnd),
+        storeFeeBps: Number(existingByKey.store_fee_bps),
       };
     }
 
@@ -404,7 +550,7 @@ export async function verifyIapAndCreditDiamonds(
         netRevenueVnd,
         pkg.diamonds,
         input.idempotencyKey,
-        JSON.stringify({ packageId: pkg.packageId }),
+        JSON.stringify(verifiedStoreMeta),
         now,
       ],
     );
@@ -441,6 +587,7 @@ export async function sendVapPagGiftAtomic(
     count: number;
     idempotencyKey: string;
   },
+  cfg?: Config,
 ): Promise<{
   eventId: string;
   replayed: boolean;
@@ -461,14 +608,23 @@ export async function sendVapPagGiftAtomic(
   sameTeamBonusApplied: boolean;
   globalMarquee: boolean;
 }> {
+  const effectiveCfg = cfg ?? getConfig();
   await assertDecree147Verified(db, sender.id);
   if (sender.id === input.receiverId) throw badRequest('Không thể tự tặng quà cho chính mình');
+
+  if (effectiveCfg.isProd) {
+    const room = await getRoomRowOrThrow(db, input.roomId);
+    assertRoomOnAir(room);
+  }
 
   const spec = VAP_PAG_SIGNATURE_GIFTS.find((g) => g.code === input.giftCode);
   if (!spec) throw notFound('Không tìm thấy mã quà tặng 3D');
 
   const count = Math.max(1, Math.min(99, Math.trunc(input.count)));
   const diamondCost = spec.diamonds * count;
+  if (!Number.isSafeInteger(diamondCost) || diamondCost <= 0) {
+    throw badRequest('Giá trị quà tặng không hợp lệ');
+  }
   const now = nowMs();
 
   const senderObj = {
@@ -478,15 +634,20 @@ export async function sendVapPagGiftAtomic(
   };
 
   const txResult = await db.tx(async (tx) => {
-    const prev = await tx.one<{ txn_id: string; amount: number; balance_after: number }>(
-      'SELECT txn_id, amount, balance_after FROM star_ledger WHERE idempotency_key = ?',
-      [input.idempotencyKey],
+    // Scope idempotency replay strictly to sender.id so another user cannot probe/collide keys.
+    const prevSender = await tx.one<{ txn_id: string }>(
+      "SELECT txn_id FROM ledger_entries WHERE user_id = ? AND idempotency_key = ? AND account = 'user_diamond'",
+      [sender.id, input.idempotencyKey],
     );
-    if (prev) {
+    if (prevSender) {
+      const prevStar = await tx.one<{ amount: number; balance_after: number }>(
+        "SELECT amount, balance_after FROM star_ledger WHERE txn_id = ? AND account = 'dj_star'",
+        [prevSender.txn_id],
+      );
       const sRow = await tx.one<{ diamonds: number }>('SELECT diamonds FROM users WHERE id = ?', [sender.id]);
-      const prevTeamBonus = Math.max(0, Number(prev.amount ?? diamondCost) - diamondCost);
+      const prevTeamBonus = Math.max(0, Number(prevStar?.amount ?? diamondCost) - diamondCost);
       return {
-        eventId: prev.txn_id,
+        eventId: prevSender.txn_id,
         replayed: true,
         giftCode: spec.code,
         giftName: spec.name,
@@ -499,7 +660,7 @@ export async function sendVapPagGiftAtomic(
         senderAvatar: sender.avatar_url ?? null,
         sender: senderObj,
         senderDiamondsAfter: Number(sRow?.diamonds ?? 0),
-        receiverStarsAfter: Number(prev.balance_after ?? 0),
+        receiverStarsAfter: Number(prevStar?.balance_after ?? 0),
         baseStars: diamondCost,
         teamBonusStars: prevTeamBonus,
         sameTeamBonusApplied: prevTeamBonus > 0,
@@ -507,20 +668,39 @@ export async function sendVapPagGiftAtomic(
       };
     }
 
-    const sRow = await tx.one<{ diamonds: number; xp: number; team_id: string | null }>(
+    // Lock wallets in deterministic ascending user-id order to prevent Postgres deadlocks.
+    const lockSql =
       db.driver === 'postgres'
-        ? 'SELECT diamonds, xp, team_id FROM users WHERE id = ? FOR UPDATE'
-        : 'SELECT diamonds, xp, team_id FROM users WHERE id = ?',
-      [sender.id],
-    );
-    const rRow = await tx.one<{ stars: number; xp: number; team_id: string | null }>(
-      db.driver === 'postgres'
-        ? 'SELECT stars, xp, team_id FROM users WHERE id = ? FOR UPDATE'
-        : 'SELECT stars, xp, team_id FROM users WHERE id = ?',
-      [input.receiverId],
-    );
+        ? 'SELECT id, diamonds, stars, xp, team_id, is_banned, deleted_at FROM users WHERE id = ? FOR UPDATE'
+        : 'SELECT id, diamonds, stars, xp, team_id, is_banned, deleted_at FROM users WHERE id = ?';
+    const firstId = sender.id < input.receiverId ? sender.id : input.receiverId;
+    const secondId = sender.id < input.receiverId ? input.receiverId : sender.id;
+    const firstRow = await tx.one<{
+      id: string;
+      diamonds: number;
+      stars: number;
+      xp: number;
+      team_id: string | null;
+      is_banned: number;
+      deleted_at: number | null;
+    }>(lockSql, [firstId]);
+    const secondRow = await tx.one<{
+      id: string;
+      diamonds: number;
+      stars: number;
+      xp: number;
+      team_id: string | null;
+      is_banned: number;
+      deleted_at: number | null;
+    }>(lockSql, [secondId]);
+
+    const sRow = sender.id === firstId ? firstRow : secondRow;
+    const rRow = input.receiverId === firstId ? firstRow : secondRow;
 
     if (!sRow || !rRow) throw notFound('Không tìm thấy người dùng');
+    if (Number(rRow.is_banned) === 1 || rRow.deleted_at) {
+      throw badRequest('Người nhận quà hiện không hoạt động');
+    }
     if (Number(sRow.diamonds) < diamondCost) {
       throw new ApiError(402, ErrorCodes.INSUFFICIENT_FUNDS, 'Số dư Kim cương không đủ');
     }
@@ -636,7 +816,9 @@ export async function submitDjKyc18Plus(
   db: Db,
   user: UserRow,
   input: { fullName: string; birthYear: number; citizenIdNumber: string },
-): Promise<{ kycStatus: 'verified'; age18Verified: true }> {
+  cfg?: Config,
+): Promise<{ kycStatus: 'verified' | 'pending'; age18Verified: boolean }> {
+  const effectiveCfg = cfg ?? getConfig();
   await assertDecree147Verified(db, user.id);
   const age = new Date().getUTCFullYear() - input.birthYear;
   if (age < 18) {
@@ -646,17 +828,22 @@ export async function submitDjKyc18Plus(
     throw badRequest('Số CCCD phải gồm đúng 12 chữ số');
   }
   const now = nowMs();
+  // Production NEVER allows instant self-approved KYC: submissions enter 'pending'
+  // and must be approved by a staff admin via `/api/v1/admin-portal/members/:id/kyc/review`.
+  const autoVerify = !effectiveCfg.isProd;
+  const status: 'verified' | 'pending' = autoVerify ? 'verified' : 'pending';
+  const encryptedFullName = encryptPii(input.fullName.trim(), 'pii:kyc', user.id, effectiveCfg);
   await db.run(
     `UPDATE users
-        SET kyc_status = 'verified',
+        SET kyc_status = ?,
             kyc_full_name = ?,
             kyc_verified_at = ?,
-            age_18_verified = 1,
+            age_18_verified = ?,
             updated_at = ?
       WHERE id = ?`,
-    [input.fullName.trim(), now, now, user.id],
+    [status, encryptedFullName, autoVerify ? now : null, autoVerify ? 1 : 0, now, user.id],
   );
-  return { kycStatus: 'verified', age18Verified: true };
+  return { kycStatus: status, age18Verified: autoVerify };
 }
 
 export async function requestStarCashout(
@@ -669,6 +856,7 @@ export async function requestStarCashout(
     accountHolderName: string;
     idempotencyKey: string;
   },
+  cfg?: Config,
 ): Promise<{
   cashoutId: string;
   starsDebited: number;
@@ -693,7 +881,8 @@ export async function requestStarCashout(
       stars_debited: number;
       payout_vnd: number;
       status: string;
-    }>('SELECT id, stars_debited, payout_vnd, status FROM cashout_requests WHERE idempotency_key = ?', [
+    }>('SELECT id, stars_debited, payout_vnd, status FROM cashout_requests WHERE user_id = ? AND idempotency_key = ?', [
+      user.id,
       input.idempotencyKey,
     ]);
     if (existing) {
@@ -725,6 +914,9 @@ export async function requestStarCashout(
     const cashoutId = uuid();
     const txnId = uuid();
 
+    const encMaskedAccount = encryptPii(maskedAccount, 'pii:bank', user.id, cfg);
+    const encAccountHolder = encryptPii(input.accountHolderName.trim(), 'pii:bank', user.id, cfg);
+
     await tx.run('UPDATE users SET stars = ?, updated_at = ? WHERE id = ?', [starsRemaining, now, user.id]);
     await tx.run(
       `INSERT INTO cashout_requests (
@@ -738,8 +930,8 @@ export async function requestStarCashout(
         STAR_RATE_VND,
         payoutVnd,
         input.bankCode.toUpperCase(),
-        maskedAccount,
-        input.accountHolderName.trim(),
+        encMaskedAccount,
+        encAccountHolder,
         input.idempotencyKey,
         now,
       ],
@@ -1148,22 +1340,36 @@ export async function claimDailyFirstRoomExp(
   user: UserRow,
 ): Promise<{ awardedExp: number; totalExp: number; level: number; crownTier: number; title: string }> {
   const todayKey = new Date().toISOString().slice(0, 10);
-  const row = await db.one<{ xp: number; last_daily_room_exp_day: string | null }>(
-    'SELECT xp, last_daily_room_exp_day FROM users WHERE id = ?',
-    [user.id],
+  // Atomic conditional UPDATE prevents concurrent F12 fetch loops from farming daily EXP.
+  return db.tx(
+    async (tx) => {
+      const lockSql =
+        tx.driver === 'postgres'
+          ? 'SELECT xp, last_daily_room_exp_day FROM users WHERE id = ? FOR UPDATE'
+          : 'SELECT xp, last_daily_room_exp_day FROM users WHERE id = ?';
+      const row = await tx.one<{ xp: number; last_daily_room_exp_day: string | null }>(lockSql, [user.id]);
+      const currentXp = Number(row?.xp ?? 0);
+      if (row?.last_daily_room_exp_day === todayKey) {
+        const rank = computeCrownTierFromExp(currentXp);
+        return { awardedExp: 0, totalExp: currentXp, ...rank };
+      }
+      const nextXp = currentXp + 30;
+      const rank = computeCrownTierFromExp(nextXp);
+      const updated = await tx.run(
+        `UPDATE users
+            SET xp = ?, level = ?, crown_tier = ?, last_daily_room_exp_day = ?, updated_at = ?
+          WHERE id = ? AND (last_daily_room_exp_day IS NULL OR last_daily_room_exp_day <> ?)`,
+        [nextXp, rank.level, rank.crownTier, todayKey, nowMs(), user.id, todayKey],
+      );
+      if (updated.changes !== 1) {
+        const fresh = await tx.one<{ xp: number }>('SELECT xp FROM users WHERE id = ?', [user.id]);
+        const xpNow = Number(fresh?.xp ?? currentXp);
+        return { awardedExp: 0, totalExp: xpNow, ...computeCrownTierFromExp(xpNow) };
+      }
+      return { awardedExp: 30, totalExp: nextXp, ...rank };
+    },
+    { immediate: true },
   );
-  const currentXp = Number(row?.xp ?? 0);
-  if (row?.last_daily_room_exp_day === todayKey) {
-    const rank = computeCrownTierFromExp(currentXp);
-    return { awardedExp: 0, totalExp: currentXp, ...rank };
-  }
-  const nextXp = currentXp + 30; // +30 EXP daily first room join per Hakuna/Spoon design
-  const rank = computeCrownTierFromExp(nextXp);
-  await db.run(
-    'UPDATE users SET xp = ?, level = ?, crown_tier = ?, last_daily_room_exp_day = ?, updated_at = ? WHERE id = ?',
-    [nextXp, rank.level, rank.crownTier, todayKey, nowMs(), user.id],
-  );
-  return { awardedExp: 30, totalExp: nextXp, ...rank };
 }
 
 export async function saveRoomCastReplay(
@@ -1199,8 +1405,19 @@ export async function sendRoomImageComment(
   sender: UserRow,
   roomId: string,
   input: { webpUrl: string; byteSize: number; caption?: string; simulatedNsfwScore?: number },
+  cfg?: Config,
 ): Promise<{ messageId: string; verdict: 'allow' }> {
+  const effectiveCfg = cfg ?? getConfig();
   await assertDecree147Verified(db, sender.id);
+
+  // Enforce room liveness + ban/mute status before allowing image broadcasts
+  const room = await getRoomRowOrThrow(db, roomId);
+  assertRoomOnAir(room, sender.id);
+  const banned = await db.one('SELECT 1 AS x FROM role_bans WHERE room_id = ? AND user_id = ?', [roomId, sender.id]);
+  if (banned) throw forbidden('Bạn đã bị chặn khỏi phòng này');
+  const muted = await db.one('SELECT 1 AS x FROM room_mutes WHERE room_id = ? AND user_id = ?', [roomId, sender.id]);
+  if (muted) throw forbidden('Bạn đã bị tắt tiếng trong phòng này');
+
   if (!input.webpUrl.toLowerCase().endsWith('.webp')) {
     throw badRequest('Bình luận ảnh trong phòng Live bắt buộc nén định dạng WebP');
   }
@@ -1208,7 +1425,11 @@ export async function sendRoomImageComment(
     throw badRequest('Ảnh bình luận WebP vượt quá giới hạn 200 KB (mục tiêu 80–120 KB)');
   }
 
-  const nsfwScore = Number(input.simulatedNsfwScore ?? 0.01);
+  // Strictly ignore client-supplied `simulatedNsfwScore` outside NODE_ENV === 'test'
+  const allowTestScore = effectiveCfg.env === 'test' && !effectiveCfg.isProd;
+  const nsfwScore = allowTestScore && typeof input.simulatedNsfwScore === 'number'
+    ? Math.max(0, Math.min(1, Number(input.simulatedNsfwScore)))
+    : 0.01;
   const verdict = nsfwScore >= 0.72 ? 'block' : 'allow';
   const now = nowMs();
   const msgId = uuid();

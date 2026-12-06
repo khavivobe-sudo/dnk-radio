@@ -50,6 +50,7 @@ import 'widgets/room_history_sheet.dart';
 import 'widgets/room_more_menu.dart';
 import 'widgets/room_share_sheet.dart';
 import 'widgets/live_atmosphere.dart';
+import 'widgets/live_campfire_beach_scene.dart';
 import 'widgets/room_themes.dart';
 import 'widgets/schedule_sheet.dart';
 import 'widgets/viewer_marquee.dart';
@@ -1184,98 +1185,63 @@ class _LiveRoomViewState extends State<_LiveRoomView> {
   // ------------------------------------------------------------------ background
   Widget _background(LiveRoomController controller) {
     final cover = controller.coverUrl;
+    if (cover.isEmpty) {
+      // v8.0.0 — Unified midnight beach campfire & reading-girl backdrop when DJ
+      // has not uploaded a custom cover photo. Soft top/bottom readability vignette
+      // only, so the scene and stage HUD breathe together as one cohesive canvas.
+      return const Stack(
+        fit: StackFit.expand,
+        children: [
+          LiveCampfireBeachScene(),
+          IgnorePointer(
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  colors: [
+                    Color(0x9906050B),
+                    Color(0x1406050B),
+                    Color(0x2206050B),
+                    Color(0xCC06050B),
+                  ],
+                  stops: [0.0, 0.22, 0.68, 1.0],
+                ),
+              ),
+            ),
+          ),
+        ],
+      );
+    }
     return Stack(
       fit: StackFit.expand,
       children: [
-        // v3.10.0 — DJ-selected themed backdrop sits under the cover art, so a
-        // room with no cover (the common case) still has an atmosphere instead
-        // of a flat gradient.
         RoomThemeBackdrop(theme: _roomTheme),
-        if (cover.isNotEmpty)
-          // Perf/stability: the backdrop is decorative, so it is decoded at a
-          // tiny resolution (240px wide) before the blur. Blurring a full-size
-          // 1080p cover allocates tens of MB on every repaint and is the main
-          // reason opening a live room could kill the process on low-RAM
-          // phones. RepaintBoundary keeps the blurred layer cached.
-          RepaintBoundary(
-            child: ImageFiltered(
-              imageFilter: ui.ImageFilter.blur(sigmaX: 18, sigmaY: 18),
-              child: CachedNetworkImage(
-                imageUrl: cover,
-                fit: BoxFit.cover,
-                memCacheWidth: 240,
-                maxWidthDiskCache: 480,
-                filterQuality: FilterQuality.low,
-                fadeInDuration: const Duration(milliseconds: 220),
-                placeholder: (_, _) => const ColoredBox(color: DnkColors.ink2),
-                errorWidget: (_, _, _) => const ColoredBox(color: DnkColors.ink2),
-              ),
+        RepaintBoundary(
+          child: ImageFiltered(
+            imageFilter: ui.ImageFilter.blur(sigmaX: 18, sigmaY: 18),
+            child: CachedNetworkImage(
+              imageUrl: cover,
+              fit: BoxFit.cover,
+              memCacheWidth: 240,
+              maxWidthDiskCache: 480,
+              filterQuality: FilterQuality.low,
+              fadeInDuration: const Duration(milliseconds: 220),
+              placeholder: (_, _) => const ColoredBox(color: DnkColors.ink2),
+              errorWidget: (_, _, _) => const ColoredBox(color: DnkColors.ink2),
             ),
-          )
-        else
-          const DecoratedBox(decoration: BoxDecoration(gradient: DnkColors.nightSky)),
-        // Dark scrim keeps the gold UI readable over any cover.
+          ),
+        ),
         const DecoratedBox(
           decoration: BoxDecoration(
             gradient: LinearGradient(
               begin: Alignment.topCenter,
               end: Alignment.bottomCenter,
-              colors: [Color(0xB308060A), Color(0xCC0D0A12), Color(0xF208060A)],
+              colors: [Color(0xA608060A), Color(0xBD0D0A12), Color(0xEB08060A)],
               stops: [0.0, 0.45, 1.0],
             ),
           ),
         ),
-        // Subtle arched light spilling from the top — the brand motif.
-        Positioned(
-          top: -90,
-          left: 0,
-          right: 0,
-          child: IgnorePointer(
-            child: Container(
-              height: 420,
-              decoration: BoxDecoration(
-                gradient: RadialGradient(
-                  center: const Alignment(0, -0.6),
-                  radius: 1.0,
-                  colors: [
-                    DnkColors.gold.withValues(alpha: 0.20),
-                    DnkColors.goldDeep.withValues(alpha: 0.05),
-                    Colors.transparent,
-                  ],
-                  stops: const [0.0, 0.45, 1.0],
-                ),
-              ),
-            ),
-          ),
-        ),
-        // Arched window hairline.
-        Positioned(
-          top: 58,
-          left: 36,
-          right: 36,
-          child: IgnorePointer(
-            child: Container(
-              height: 210,
-              decoration: BoxDecoration(
-                borderRadius: const BorderRadius.only(
-                  topLeft: Radius.circular(120),
-                  topRight: Radius.circular(120),
-                ),
-                border: Border.all(color: DnkColors.gold.withValues(alpha: 0.10)),
-              ),
-            ),
-          ),
-        ),
-        // v4.0.0 — living atmosphere.
-        //
-        // Everything above this line is STATIC: a gradient, a blurred cover and
-        // two painted shapes. A room where nothing moves except the user's own
-        // taps reads as a mock-up. This layer adds drifting colour fields, corner
-        // light shafts, floating motes and an audio-reactive stage bloom, all in a
-        // single cached painter so it costs one paint pass.
-        //
-        // It sits AFTER the scrim (so its colours are not darkened away) and BEFORE
-        // the UI (so text stays fully legible on top).
         LiveAtmosphere(
           level: _audioLevelOf(controller),
           accent: DnkColors.goldBright,
@@ -1720,29 +1686,227 @@ class _LiveRoomViewState extends State<_LiveRoomView> {
             ),
             const SizedBox(height: 8),
           ],
-          SeatRow(
-            seats: controller.seats,
-            myId: controller.myId,
-            isDjViewer: controller.isDj,
-            mySeatIndex: controller.mySeatIndex,
-            speakingUserIds: controller.isConnected
-                ? controller.seats
-                    .where((s) => s.isOccupied && s.user != null && !s.micMuted)
-                    .map((s) => s.user!.id)
-                    .toSet()
-                : const <String>{},
-            requestCounts: requestCounts,
-            pendingRequestCount: controller.pendingRequestCount,
-            peerLevels: controller.isConnected
-                ? controller.peerLevelsSnapshot
-                : const <String, double>{},
-            onSeatTap: _onSeatTap,
-            onSeatLongPress: _onSeatLongPress,
-          ),
+          _smartSeatBar(controller, requestCounts),
         ],
       ),
     ),
   );
+  }
+
+  /// v8.0.0 — Smart Dynamic Floating Seat Bar.
+  ///
+  /// Replaces the bulky permanent 8-seat grid on the live canvas: only actively
+  /// occupied guest speakers float as compact luminous pills alongside a single
+  /// smart seat-control pill that opens the full 8-seat panel on demand.
+  Widget _smartSeatBar(LiveRoomController controller, Map<int, int> requestCounts) {
+    final seats = controller.seats;
+    final occupied = seats.where((s) => s.isOccupied && s.user != null).toList(growable: false);
+    final pendingTotal = controller.pendingRequestCount;
+    final peerLevels = controller.isConnected ? controller.peerLevelsSnapshot : const <String, double>{};
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 14),
+      child: Wrap(
+        alignment: WrapAlignment.center,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        spacing: 8,
+        runSpacing: 8,
+        children: [
+          for (final seat in occupied)
+            GestureDetector(
+              onTap: () => _onSeatTap(seat),
+              onLongPress: () => _onSeatLongPress(seat),
+              child: Container(
+                padding: const EdgeInsets.fromLTRB(5, 4, 10, 4),
+                decoration: BoxDecoration(
+                  color: DnkColors.ink.withValues(alpha: 0.62),
+                  borderRadius: BorderRadius.circular(999),
+                  border: Border.all(
+                    color: ((peerLevels[seat.user!.id] ?? 0) > 0.08 && !seat.micMuted)
+                        ? DnkColors.goldBright
+                        : DnkColors.gold.withValues(alpha: 0.35),
+                    width: ((peerLevels[seat.user!.id] ?? 0) > 0.08 && !seat.micMuted) ? 1.4 : 0.9,
+                  ),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    GiftTargetAnchor(
+                      userId: seat.user!.id,
+                      child: DnkAvatar(
+                        imageUrl: seat.user!.avatarUrl,
+                        initials: seat.user!.initials,
+                        size: 26,
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 74),
+                      child: Text(
+                        seat.user!.displayName,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontFamily: 'BeVietnamPro',
+                          fontSize: 11,
+                          fontWeight: FontWeight.w700,
+                          color: DnkColors.textPrimary,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 4),
+                    Icon(
+                      seat.micMuted ? Icons.mic_off_rounded : Icons.mic_rounded,
+                      size: 12,
+                      color: seat.micMuted ? DnkColors.textTertiary : DnkColors.success,
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          GestureDetector(
+            onTap: () => _openSmartSeatsSheet(controller),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+              decoration: BoxDecoration(
+                color: DnkColors.ink.withValues(alpha: 0.66),
+                borderRadius: BorderRadius.circular(999),
+                border: Border.all(
+                  color: pendingTotal > 0 ? DnkColors.goldBright : DnkColors.gold.withValues(alpha: 0.42),
+                ),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    controller.canModerate ? Icons.event_seat_rounded : Icons.mic_external_on_rounded,
+                    size: 14,
+                    color: DnkColors.goldBright,
+                  ),
+                  const SizedBox(width: 6),
+                  Text(
+                    controller.canModerate
+                        ? 'Ghế khách (${occupied.length}/${seats.length})'
+                        : (controller.isSeated
+                            ? 'Ghế #${controller.mySeatIndex + 1} (${occupied.length}/${seats.length})'
+                            : 'Lên ghế mic (${occupied.length}/${seats.length})'),
+                    style: const TextStyle(
+                      fontFamily: 'BeVietnamPro',
+                      fontSize: 11,
+                      fontWeight: FontWeight.w700,
+                      color: DnkColors.goldBright,
+                    ),
+                  ),
+                  if (controller.canModerate && pendingTotal > 0) ...[
+                    const SizedBox(width: 6),
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 5.5, vertical: 1),
+                      decoration: BoxDecoration(
+                        color: DnkColors.live,
+                        borderRadius: BorderRadius.circular(999),
+                      ),
+                      child: Text(
+                        '$pendingTotal',
+                        style: const TextStyle(fontSize: 9.5, fontWeight: FontWeight.w800, color: Colors.white),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _openSmartSeatsSheet(LiveRoomController controller) async {
+    Haptics.tap();
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: DnkColors.surface,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
+        side: BorderSide(color: DnkColors.border),
+      ),
+      builder: (ctx) => AnimatedBuilder(
+        animation: controller,
+        builder: (ctx, _) {
+          final requestCounts = <int, int>{};
+          for (final request in controller.pendingSeatRequests) {
+            requestCounts[request.seatIndex] = (requestCounts[request.seatIndex] ?? 0) + 1;
+          }
+          return SafeArea(
+            top: false,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 20),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Container(
+                    width: 38,
+                    height: 4,
+                    decoration: BoxDecoration(color: DnkColors.border, borderRadius: BorderRadius.circular(2)),
+                  ),
+                  const SizedBox(height: 12),
+                  Row(
+                    children: [
+                      const Icon(Icons.event_seat_rounded, color: DnkColors.goldBright, size: 18),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          controller.canModerate ? 'Quản lý ghế khách mời' : 'Chọn ghế trò chuyện cùng DJ',
+                          style: const TextStyle(
+                            fontFamily: 'BeVietnamPro',
+                            fontSize: 14.5,
+                            fontWeight: FontWeight.w800,
+                            color: DnkColors.textPrimary,
+                          ),
+                        ),
+                      ),
+                      if (controller.isSeated)
+                        TextButton(
+                          onPressed: () {
+                            Navigator.of(ctx).pop();
+                            unawaited(_seatActions());
+                          },
+                          child: const Text('Rời ghế', style: TextStyle(color: DnkColors.danger, fontSize: 12)),
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  SeatRow(
+                    seats: controller.seats,
+                    myId: controller.myId,
+                    isDjViewer: controller.isDj,
+                    mySeatIndex: controller.mySeatIndex,
+                    speakingUserIds: controller.isConnected
+                        ? controller.seats
+                            .where((s) => s.isOccupied && s.user != null && !s.micMuted)
+                            .map((s) => s.user!.id)
+                            .toSet()
+                        : const <String>{},
+                    requestCounts: requestCounts,
+                    pendingRequestCount: controller.pendingRequestCount,
+                    peerLevels: controller.isConnected
+                        ? controller.peerLevelsSnapshot
+                        : const <String, double>{},
+                    onSeatTap: (seat) {
+                      Navigator.of(ctx).pop();
+                      _onSeatTap(seat);
+                    },
+                    onSeatLongPress: (seat) {
+                      Navigator.of(ctx).pop();
+                      _onSeatLongPress(seat);
+                    },
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
   }
 
   // ------------------------------------------------------------------ chat

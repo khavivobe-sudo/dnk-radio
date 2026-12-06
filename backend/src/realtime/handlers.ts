@@ -58,7 +58,7 @@ import {
 } from '../services/liveChat.ts';
 import { createReport, REPORT_REASONS } from '../services/reports.ts';
 import { buildPresenceSummary } from '../services/presence.ts';
-import { canSendRoomMessage } from '../services/privacy.ts';
+import { canSendRoomMessage, onlineStatusVisible, privacyMap } from '../services/privacy.ts';
 import { isChatLocked } from '../services/moderation.ts';
 import { clearRoomMusicOnDjGone, currentRoomMusic, type RoomMusicState } from '../services/roomMusic.ts';
 import { scanScheduleReminders } from '../services/schedule.ts';
@@ -166,6 +166,8 @@ export function registerRealtimeHandlers(io: Server, deps: { db: Db; config: Con
   // and far below a flood. `chatRateLimiter` is shared across sockets by design.
   const chatRateLimiter = new RateLimiter(Math.max(5, deps.config.rateLimitChatRpm), 60_000);
   const chatBurstLimiter = new RateLimiter(20, 10_000);
+  const heartBurstLimiter = new RateLimiter(30, 10_000);
+  const seatSyncLimiter = new RateLimiter(15, 10_000);
 
   // --- handshake authentication ---
   io.use(async (socket, next) => {
@@ -207,7 +209,7 @@ export function registerRealtimeHandlers(io: Server, deps: { db: Db; config: Con
     if (isAdmin(user)) socket.join(ADMINS_CHANNEL);
     const firstConnection = markUserOnline(user.id, socket.id);
     void db.run('UPDATE users SET last_seen_at = ? WHERE id = ?', [nowMs(), user.id]).catch(() => undefined);
-    if (firstConnection) {
+    if (firstConnection && !isGhostUser(user)) {
       io.to(presenceChannel(user.id)).emit('user:presence', {
         userId: user.id,
         online: true,
@@ -522,6 +524,16 @@ export function registerRealtimeHandlers(io: Server, deps: { db: Db; config: Con
             fail(socket, 'VALIDATION_ERROR', 'roomId là bắt buộc');
             return;
           }
+          const heartRate = heartBurstLimiter.check(`u:${user.id}`);
+          if (!heartRate.allowed) {
+            fail(socket, 'RATE_LIMITED', 'Bạn thả tim quá nhanh, chờ một chút nhé');
+            return;
+          }
+          const banned = await db.one('SELECT 1 AS x FROM role_bans WHERE room_id = ? AND user_id = ?', [roomId, user.id]);
+          if (banned) {
+            fail(socket, 'FORBIDDEN', 'Bạn đã bị chặn khỏi phòng này');
+            return;
+          }
           presence.touch(roomId, user.id);
           await sendHearts(db, user, roomId, Number.isFinite(count) ? Math.floor(count) : 1);
           if (typeof payload?.ack === 'function') payload.ack({ ok: true });
@@ -577,17 +589,29 @@ export function registerRealtimeHandlers(io: Server, deps: { db: Db; config: Con
         try {
           const roomId = asString(payload?.roomId);
           if (!roomId) return;
-          const micOn = Boolean(payload?.micOn);
+          const requestedMicOn = Boolean(payload?.micOn);
           const renegotiate = Boolean(payload?.renegotiate);
-          socket.data.micOn = micOn;
-          if (presence.isPresent(roomId, user.id)) {
-            presence.setLiveMic(roomId, user.id, micOn, renegotiate || micOn);
-            // The engine re-announces on every (re)connect and mic change, which
-            // makes this the natural heartbeat: it is the one signal that proves
-            // the DJ's app is alive and in the room.
-            await touchDjHeartbeat(db, roomId, user.id);
-            await emitRtcPeers(db, roomId);
+          if (!presence.isPresent(roomId, user.id)) return;
+
+          // Only the room DJ, room manager, or an occupied seat holder may claim micOn = true.
+          let micOn = false;
+          if (requestedMicOn) {
+            const roomRow = await findRoom(db, roomId);
+            const isHost = roomRow?.dj_id === user.id;
+            const isSeated = isHost
+              ? true
+              : Boolean(
+                  await db.one(
+                    "SELECT 1 AS x FROM seats WHERE room_id = ? AND user_id = ? AND state = 'occupied' AND host_muted = 0",
+                    [roomId, user.id],
+                  ),
+                );
+            micOn = isHost || isSeated;
           }
+          socket.data.micOn = micOn;
+          presence.setLiveMic(roomId, user.id, micOn, renegotiate || micOn);
+          await touchDjHeartbeat(db, roomId, user.id);
+          await emitRtcPeers(db, roomId);
         } catch (err) {
           const payloadErr = toErrorPayload(err);
           fail(socket, payloadErr.code, payloadErr.message);
@@ -640,7 +664,9 @@ export function registerRealtimeHandlers(io: Server, deps: { db: Db; config: Con
       void (async () => {
         try {
           const roomId = asString(payload?.roomId);
-          if (roomId) await emitRtcPeers(db, roomId);
+          if (!roomId || !presence.isPresent(roomId, user.id)) return;
+          if (!seatSyncLimiter.check(`u:${user.id}`).allowed) return;
+          await emitRtcPeers(db, roomId);
         } catch {
           // ignore
         }
@@ -714,16 +740,22 @@ export function registerRealtimeHandlers(io: Server, deps: { db: Db; config: Con
           }
           for (const id of ids) socket.join(presenceChannel(id));
           const placeholders = ids.map(() => '?').join(',');
-          const rows = await db.all<{ id: string; last_seen_at: number }>(
-            `SELECT id, last_seen_at FROM users WHERE id IN (${placeholders})`,
+          const rows = await db.all<{ id: string; last_seen_at: number; role: string; ghost_mode: number }>(
+            `SELECT id, last_seen_at, role, ghost_mode FROM users WHERE id IN (${placeholders})`,
             ids,
           );
-          const lastSeen = new Map(rows.map((row) => [row.id, Number(row.last_seen_at ?? 0)]));
-          const states = ids.map((userId) => ({
-            userId,
-            online: isUserOnline(userId),
-            lastSeenAt: lastSeen.get(userId) ?? 0,
-          }));
+          const privacy = await privacyMap(db, ids);
+          const rowMap = new Map(rows.map((row) => [row.id, row]));
+          const states = ids.map((targetId) => {
+            const target = rowMap.get(targetId);
+            const ghostHidden = target && isGhostUser(target) && !isAdmin(user) && targetId !== user.id;
+            const visible = !ghostHidden && onlineStatusVisible(privacy.get(targetId), user.id, targetId, user.role);
+            return {
+              userId: targetId,
+              online: visible ? isUserOnline(targetId) : false,
+              lastSeenAt: visible ? Number(target?.last_seen_at ?? 0) : 0,
+            };
+          });
           if (typeof ack === 'function') ack({ states, serverTimeMs: nowMs() });
           else socket.emit('presence:state', { states, serverTimeMs: nowMs() });
         } catch (err) {
@@ -831,12 +863,14 @@ export function registerRealtimeHandlers(io: Server, deps: { db: Db; config: Con
       if (markUserOffline(user.id, socket.id)) {
         const at = nowMs();
         void db.run('UPDATE users SET last_seen_at = ? WHERE id = ?', [at, user.id]).catch(() => undefined);
-        io.to(presenceChannel(user.id)).emit('user:presence', {
-          userId: user.id,
-          online: false,
-          lastSeenAt: at,
-          serverTimeMs: at,
-        });
+        if (!isGhostUser(user)) {
+          io.to(presenceChannel(user.id)).emit('user:presence', {
+            userId: user.id,
+            online: false,
+            lastSeenAt: at,
+            serverTimeMs: at,
+          });
+        }
         // v3.5.0 — the DJ's last socket is gone ⇒ stop the room's music so the
         // listeners do not keep hearing a track nobody is driving. Gated on
         // `markUserOffline` returning true on purpose: a phone switching

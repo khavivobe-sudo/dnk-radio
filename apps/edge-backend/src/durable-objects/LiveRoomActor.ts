@@ -942,14 +942,20 @@ export class LiveRoomActor {
 
   // ---- WebSocket Hibernation Handlers ----
   async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
-    if (!this._engine || typeof message !== 'string') return;
+    if (!this._engine || typeof message !== 'string' || message.length > 4096) return;
     try {
-      const parsed = JSON.parse(message) as { t?: string; userId?: string; text?: string; emoji?: string };
+      const attachment = (ws as unknown as { deserializeAttachment?: () => { userId?: string } | null }).deserializeAttachment?.();
+      const verifiedUserId = attachment?.userId;
+      if (!verifiedUserId) return;
+
+      const parsed = JSON.parse(message) as { t?: string; emoji?: string };
       if (parsed.t === 'heart') {
-        this._engine.recordHeartOrReaction(1, parsed.emoji);
+        const safeEmoji = typeof parsed.emoji === 'string' && parsed.emoji.length <= 8 ? parsed.emoji : undefined;
+        this._engine.recordHeartOrReaction(1, safeEmoji);
         await this._armNextBatchAlarm();
-      } else if (parsed.t === 'heartbeat' && parsed.userId) {
-        this._engine.touchSeatHeartbeat(parsed.userId);
+      } else if (parsed.t === 'heartbeat') {
+        // Strictly use the verified socket userId — never trust client-supplied userId!
+        this._engine.touchSeatHeartbeat(verifiedUserId);
       } else if (parsed.t === 'ping') {
         ws.send(JSON.stringify({ t: 'pong', ts: Date.now() }));
       }
@@ -962,13 +968,20 @@ export class LiveRoomActor {
     ws.close();
   }
 
-  // ---- WebSocket Upgrade Entrypoint ----
+  // ---- Authenticated WebSocket Upgrade Entrypoint ----
   async fetch(request: Request): Promise<Response> {
+    const verifiedUserId = request.headers.get('x-dnk-verified-user-id')?.trim();
+    if (!verifiedUserId) {
+      return Response.json({ error: { code: 'UNAUTHORIZED' } }, { status: 401 });
+    }
     if (request.headers.get('Upgrade')?.toLowerCase() === 'websocket') {
       const pair = new (globalThis as unknown as { WebSocketPair: new () => { 0: WebSocket; 1: WebSocket } }).WebSocketPair();
       const client = pair[0];
       const server = pair[1];
       this.ctx.acceptWebSocket(server);
+      (server as unknown as { serializeAttachment?: (v: unknown) => void }).serializeAttachment?.({
+        userId: verifiedUserId,
+      });
       await this._armNextBatchAlarm();
       return new Response(null, { status: 101, webSocket: client } as ResponseInit);
     }

@@ -7,7 +7,7 @@ import path from 'node:path';
 import { getConfig, type Config } from '../config.ts';
 import type { Db } from '../db/types.ts';
 import { nowMs } from '../lib/clock.ts';
-import { ApiError, badRequest, ErrorCodes } from '../lib/errors.ts';
+import { ApiError, badRequest, ErrorCodes, rateLimited } from '../lib/errors.ts';
 import { uuid } from '../lib/ids.ts';
 
 export const ALLOWED_MIME: Record<string, string> = {
@@ -117,11 +117,21 @@ export function sniffAudioMime(buffer: Buffer): string | null {
   if (buffer.length < 12) return null;
   const ascii = (start: number, end: number): string => buffer.toString('ascii', start, end);
   if (ascii(0, 3) === 'ID3') return 'audio/mpeg';
+  // AAC ADTS frame sync (0xFFF0 / 0xFFF1 / 0xFFF8 / 0xFFF9)
+  if (buffer[0] === 0xff && (buffer[1] & 0xf6) === 0xf0) return 'audio/aac';
   if (buffer[0] === 0xff && (buffer[1] & 0xe0) === 0xe0) return 'audio/mpeg';
   if (ascii(4, 8) === 'ftyp') return 'audio/mp4';
   if (ascii(0, 4) === 'OggS') return 'audio/ogg';
   if (ascii(0, 4) === 'RIFF' && ascii(8, 12) === 'WAVE') return 'audio/wav';
+  // WebM / Matroska EBML header
+  if (buffer[0] === 0x1a && buffer[1] === 0x45 && buffer[2] === 0xdf && buffer[3] === 0xa3) return 'audio/webm';
   return null;
+}
+
+/** Rejects HTML/SVG/JS polyglots disguised inside image headers. */
+function looksLikeHtmlOrSvgPolyglot(buffer: Buffer): boolean {
+  const head = buffer.subarray(0, Math.min(buffer.length, 512)).toString('latin1').toLowerCase();
+  return head.includes('<script') || head.includes('<!doctype html') || head.includes('<html') || head.includes('<svg');
 }
 
 /** Extract image dimensions without any third-party decoder. */
@@ -243,12 +253,16 @@ function writeUploadFile(config: Config, input: SaveUploadInput): WrittenUpload 
   const { buffer } = input;
   if (!buffer || buffer.length === 0) throw badRequest('Tệp rỗng');
 
-  let mime = (input.mimeType ?? '').toLowerCase().trim();
-  if (mime === 'image/jpg') mime = 'image/jpeg';
-  // Trust the bytes over the declared type when the bytes are recognisable.
+  // Strict magic-byte enforcement: NEVER trust client-declared Content-Type / mimeType.
+  // Rejects arbitrary HTML/SVG/JS/ZIP/EXE uploads masquerading as images or audio.
   const sniffed = sniffMime(buffer) ?? sniffAudioMime(buffer);
-  if (sniffed) mime = sniffed;
-  if (!mime || !ALLOWED_MIME[mime]) throw badRequest('Chỉ hỗ trợ ảnh jpeg/png/webp/gif hoặc âm thanh m4a/mp3/aac/ogg/webm/wav');
+  if (!sniffed || !ALLOWED_MIME[sniffed]) {
+    throw badRequest('Nội dung tệp không khớp chữ ký ảnh (jpeg/png/webp/gif) hoặc âm thanh (m4a/mp3/aac/ogg/webm/wav) hợp lệ');
+  }
+  if (looksLikeHtmlOrSvgPolyglot(buffer)) {
+    throw badRequest('Tệp chứa mã HTML/SVG không được phép');
+  }
+  const mime = sniffed;
 
   // Purpose-specific ceiling (v3.5.0): music may be much larger than an image.
   const purpose = typeof input.purpose === 'string' && input.purpose.length > 0 ? input.purpose : null;
@@ -503,6 +517,27 @@ export interface SaveAndModerateUploadInput extends SaveUploadInput {
   testOverrides?: TestModerationOverrides;
 }
 
+const DAILY_UPLOAD_WINDOW_MS = 24 * 60 * 60 * 1000;
+const userDailyUploadBytes = new Map<string, { bytes: number; resetAt: number }>();
+
+function assertUserDailyUploadQuota(authorId: string, incomingBytes: number, maxDailyBytes: number): void {
+  const now = nowMs();
+  const rec = userDailyUploadBytes.get(authorId);
+  const current = rec && rec.resetAt > now ? rec : { bytes: 0, resetAt: now + DAILY_UPLOAD_WINDOW_MS };
+  if (current.bytes + incomingBytes > maxDailyBytes) {
+    const retryAfterSec = Math.max(60, Math.ceil((current.resetAt - now) / 1000));
+    throw rateLimited(retryAfterSec);
+  }
+  current.bytes += incomingBytes;
+  userDailyUploadBytes.set(authorId, current);
+  if (userDailyUploadBytes.size > 20_000) {
+    for (const [k, v] of userDailyUploadBytes) {
+      if (v.resetAt <= now) userDailyUploadBytes.delete(k);
+    }
+    if (userDailyUploadBytes.size > 20_000) userDailyUploadBytes.clear();
+  }
+}
+
 /**
  * v7.2 — Save upload to disk, moderate every image upload (Decree 147),
  * write a durable `moderation_logs` record, and remove + 422 on rejection.
@@ -512,6 +547,7 @@ export async function saveAndModerateUpload(
   config: Config,
   input: SaveAndModerateUploadInput,
 ): Promise<SavedUpload> {
+  assertUserDailyUploadQuota(input.authorId, input.buffer?.length ?? 0, config.maxDailyUploadBytesPerUser);
   const written = writeUploadFile(config, input);
   if (written.mime.startsWith('image/')) {
     const decision = await runImageModeration(config, input.buffer, input.testOverrides);
@@ -559,24 +595,26 @@ export async function saveAndModerateUpload(
     }
   }
 
-  // Persist approved media into `media_blobs` so uploads survive stateless
-  // container redeploys (e.g. Railway / Cloud Run without an attached volume)
-  // and self-heal local disk cache on demand.
-  await db.run(
-    `INSERT INTO media_blobs (relative_path, mime_type, size_bytes, data_b64, created_at)
-     VALUES (?, ?, ?, ?, ?)
-     ON CONFLICT (relative_path) DO UPDATE SET
-       mime_type = EXCLUDED.mime_type,
-       size_bytes = EXCLUDED.size_bytes,
-       data_b64 = EXCLUDED.data_b64`,
-    [
-      written.relativePath,
-      written.mime,
-      input.buffer.length,
-      input.buffer.toString('base64'),
-      nowMs(),
-    ],
-  );
+  // Persist small/medium approved media into `media_blobs` so avatars/covers/
+  // post photos survive stateless container redeploys without letting huge
+  // multi-megabyte audio uploads bloat or DoS the primary PostgreSQL database.
+  if (config.maxDbMediaBlobBytes > 0 && input.buffer.length <= config.maxDbMediaBlobBytes) {
+    await db.run(
+      `INSERT INTO media_blobs (relative_path, mime_type, size_bytes, data_b64, created_at)
+       VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT (relative_path) DO UPDATE SET
+         mime_type = EXCLUDED.mime_type,
+         size_bytes = EXCLUDED.size_bytes,
+         data_b64 = EXCLUDED.data_b64`,
+      [
+        written.relativePath,
+        written.mime,
+        input.buffer.length,
+        input.buffer.toString('base64'),
+        nowMs(),
+      ],
+    );
+  }
 
   return written.saved;
 }

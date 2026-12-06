@@ -56,6 +56,13 @@ export async function verifyHs256Jwt<T extends { exp: number; aud: string }>(
   if (parts.length !== 3) throw new Error('MALFORMED_JWT');
 
   const [headerB64, payloadB64, sigB64] = parts;
+  let header: { alg?: string };
+  try {
+    header = JSON.parse(new TextDecoder().decode(base64UrlToBytes(headerB64))) as { alg?: string };
+  } catch {
+    throw new Error('MALFORMED_JWT');
+  }
+  if (header.alg !== 'HS256') throw new Error('UNSUPPORTED_JWT_ALG');
   const key = await crypto.subtle.importKey(
     'raw',
     new TextEncoder().encode(secret),

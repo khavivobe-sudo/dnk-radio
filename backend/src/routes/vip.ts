@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { currentUser } from '../lib/http.ts';
 import { parse } from '../lib/validate.ts';
 import { optionalAuth, requireAuth } from '../middleware/auth.ts';
-import { VIP_TIERS, loadVipProfile, vipLeaderboard, vipProfileFor } from '../services/vip.ts';
+import { loadVipProfile, publicVipTiers, vipLeaderboard, vipProfileFor } from '../services/vip.ts';
 import { getDjRankings, getFanRankings, getUserTopFans } from '../services/rankings.ts';
 import { h, param, queryOf, type RouteDeps } from './helpers.ts';
 
@@ -54,7 +54,7 @@ export function createVipRouter(deps: RouteDeps): Router {
   router.get(
     '/vip/tiers',
     h(async (_req, res) => {
-      res.json({ tiers: VIP_TIERS });
+      res.json({ tiers: publicVipTiers() });
     }),
   );
 
@@ -79,7 +79,7 @@ export function createVipRouter(deps: RouteDeps): Router {
       );
       res.json({
         profile,
-        tiers: VIP_TIERS,
+        tiers: publicVipTiers(),
         history: history.map((row) => ({
           id: row.id,
           pointsBefore: Number(row.points_before),

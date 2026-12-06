@@ -22,6 +22,7 @@ import { cacheInvalidationMiddleware } from './middleware/cacheInvalidation.ts';
 import { cacheKeys, cacheTtl } from './lib/cache.ts';
 import { errorHandler, notFoundHandler } from './middleware/errorHandler.ts';
 import { createSecurityHeaders } from './middleware/securityHeaders.ts';
+import { createAdminOriginGuard, createIntrusionFirewall, createJsonContentTypeGuard, createPrototypePollutionGuard } from './middleware/requestFirewall.ts';
 import { createIo, closeIo } from './realtime/io.ts';
 import { registerRealtimeHandlers, stopRealtimeTickers } from './realtime/handlers.ts';
 import { presence } from './realtime/presence.ts';
@@ -57,6 +58,7 @@ import { LEDGER_AUDIT_INTERVAL_MS, runLedgerJobOnce, stopLedgerJob } from './job
 import { REAPER_INTERVAL_MS, stopRoomReaper, sweepStaleRooms } from './jobs/roomReaper.ts';
 import { OUTBOX_INTERVAL_MS, reconcileGiftOutbox } from './jobs/giftOutbox.ts';
 import { backfillLedger } from './services/ledger.ts';
+import { getSieuthiCodeConfig, syncMbBankTransactions } from './services/sieuthicodeMb.ts';
 import type { RouteDeps } from './routes/helpers.ts';
 import type { Server as SocketServer } from 'socket.io';
 
@@ -165,7 +167,7 @@ export function createApp(deps: CreateAppDeps): Express {
     }
     if (allowOrigin) res.setHeader('Access-Control-Allow-Origin', allowOrigin);
     res.setHeader('Vary', 'Origin');
-    res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PATCH,DELETE,OPTIONS');
+    res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,DELETE,OPTIONS');
     // Reflect whatever the browser asks for in the preflight. The Flutter web
     // client sends X-App-Version / X-Device-Id / Idempotency-Key, and any header
     // missing here makes the browser reject the *whole* request (the app then
@@ -201,12 +203,26 @@ export function createApp(deps: CreateAppDeps): Express {
   // image (`maxMusicUploadMb`). Without including it here a legitimate 15 MB
   // track would be rejected by `express.json` with a 413 before the media route
   // ever got to enforce the real, per-purpose limit.
-  const jsonLimitMb = Math.max(
+  // ---- active intrusion firewall & exploit probe shield ----
+  app.use(createIntrusionFirewall());
+
+  // Tight 512kb global JSON cap stops OOM DoS across all regular endpoints;
+  // only /api/v1/media receives the larger base64 upload ceiling.
+  const mediaJsonLimitMb = Math.max(
     DEFAULT_JSON_LIMIT_MB,
     config.maxUploadMb + 2,
     Math.ceil((config.maxMusicUploadMb * 4) / 3) + 2,
   );
-  app.use(express.json({ limit: `${jsonLimitMb}mb` }));
+  const defaultJsonParser = express.json({ limit: '512kb' });
+  const mediaJsonParser = express.json({ limit: `${mediaJsonLimitMb}mb` });
+  app.use((req: Request, res: Response, next: NextFunction) => {
+    if (req.path === '/api/v1/media' || req.path.startsWith('/api/v1/media/')) {
+      mediaJsonParser(req, res, next);
+      return;
+    }
+    defaultJsonParser(req, res, next);
+  });
+  app.use(createPrototypePollutionGuard());
   // ---- response compression (gzip / brotli, node:zlib, no dependency) -----
   // Mounted right after CORS so it wraps EVERY response that follows, including
   // the static handlers further down.
@@ -234,9 +250,13 @@ export function createApp(deps: CreateAppDeps): Express {
         maxAge: '365d',
         immutable: true,
         etag: true,
+        dotfiles: 'deny',
         setHeaders: (res) => {
           res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
           res.setHeader('X-Content-Type-Options', 'nosniff');
+          res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox; frame-ancestors 'none'");
+          res.setHeader('Cross-Origin-Resource-Policy', 'same-site');
+          res.setHeader('X-Permitted-Cross-Domain-Policies', 'none');
         },
       }),
     );
@@ -255,6 +275,9 @@ export function createApp(deps: CreateAppDeps): Express {
           res.setHeader('Content-Length', String(hit.buffer.length));
           res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
           res.setHeader('X-Content-Type-Options', 'nosniff');
+          res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox; frame-ancestors 'none'");
+          res.setHeader('Cross-Origin-Resource-Policy', 'same-site');
+          res.setHeader('X-Permitted-Cross-Domain-Policies', 'none');
           if (req.method === 'HEAD') {
             res.status(200).end();
           } else {
@@ -300,6 +323,8 @@ export function createApp(deps: CreateAppDeps): Express {
   // ---- REST API ----
   const routeDeps: RouteDeps = { db, config };
   const api = express.Router();
+  api.use(createJsonContentTypeGuard());
+  api.use('/admin-portal', createAdminOriginGuard(allowedOrigins));
 
   // ---- read caches (v3.6 perf) -------------------------------------------
   // These four paths are read by every client and change slowly: the catalog,
@@ -344,10 +369,21 @@ export function createApp(deps: CreateAppDeps): Express {
   api.use('/feed/community', createCommunityFeedRateLimit(config));
   api.use('/rooms/:id/gifts', writeLimit);
   api.use('/gifts/send', writeLimit);
+  api.use('/wallet/topup', writeLimit);
+  api.use('/wallet/mb-order', writeLimit);
+  api.use('/wallet/diamond-cashout', writeLimit);
+  api.use('/v6/wallet', writeLimit);
+  api.use('/v6/gifts', writeLimit);
+  api.use('/v6/gamification', writeLimit);
+  api.use('/v6/teams', writeLimit);
+  api.use('/v6/moments-24h', writeLimit);
+  api.use('/v6/rooms', writeLimit);
+  api.use('/v6/users', writeLimit);
   api.use('/posts', writeLimit);
   api.use('/stories', writeLimit);
   api.use('/conversations', writeLimit);
   api.use('/social/posts', writeLimit);
+  api.use('/media', writeLimit);
 
   // ---- cache invalidation on successful writes (v3.6 perf) ---------------
   // Mounted on the whole API router so no individual route has to remember it.
@@ -436,7 +472,12 @@ export function createApp(deps: CreateAppDeps): Express {
       dataDir: bootState.dataDir,
       version: bootState.version,
     });
-    res.status(healthHttpStatus(report)).json({ ...report, lifecycle: lifecycleSnapshot() });
+    const httpStatus = healthHttpStatus(report);
+    if (config.isProd) {
+      res.status(httpStatus).json({ status: report.status, at: report.at });
+      return;
+    }
+    res.status(httpStatus).json({ ...report, lifecycle: lifecycleSnapshot() });
   });
   if (metricsEnabled()) {
     ops.get('/metrics', (_req: Request, res: Response) => {
@@ -465,16 +506,21 @@ export function createApp(deps: CreateAppDeps): Express {
     }
     return null;
   })();
-  if (adminPortalDir) {
+  if (config.serveAdminPortal && adminPortalDir) {
     const portalFirewall = createAdminIpBanMiddleware(db, true);
+    const adminConnectSrc = config.isProd
+      ? `'self' ${config.publicBaseUrl}`
+      : "'self' https: http://localhost:* http://127.0.0.1:*";
     app.use('/admin-portal', portalFirewall, (_req: Request, res: Response, next: NextFunction) => {
       res.setHeader('X-Frame-Options', 'DENY');
       res.setHeader('X-Robots-Tag', 'noindex, nofollow, noarchive');
       res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
       res.setHeader('Referrer-Policy', 'no-referrer');
+      res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
+      res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
       res.setHeader(
         'Content-Security-Policy',
-        "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: https:; connect-src 'self' https: http://localhost:* http://127.0.0.1:*; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'",
+        `default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: https:; connect-src ${adminConnectSrc}; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'`,
       );
       next();
     });
@@ -502,9 +548,19 @@ export function createApp(deps: CreateAppDeps): Express {
   // no CORS, and the microphone works because the page is same-origin HTTPS.
   const webDir = config.serveWebDir;
   if (webDir && existsSync(path.join(webDir, 'index.html'))) {
+    const BLOCKED_STATIC_EXT = /\.(zip|tar|gz|tgz|7z|rar|map|env|sql|sqlite|db|pem|key|jks|keystore|p12|bak|log)$/i;
+    app.use((req: Request, res: Response, next: NextFunction) => {
+      const reqPath = req.path || '';
+      if (reqPath.includes('/.') || BLOCKED_STATIC_EXT.test(reqPath)) {
+        res.status(404).json({ error: { code: 'NOT_FOUND', message: 'Không tìm thấy tài nguyên' } });
+        return;
+      }
+      next();
+    });
     app.use(
       express.static(webDir, {
         index: 'index.html',
+        dotfiles: 'deny',
         fallthrough: true,
         setHeaders: (res, filePath) => {
           // Never cache unhashed entry bundles so deploys take effect immediately.
@@ -679,6 +735,17 @@ export async function createRuntime(options: RuntimeOptions = {}): Promise<Runti
       timeoutMs: 20_000,
       run: async () => {
         await reconcileGiftOutbox(db);
+      },
+    });
+    // v8.0.0 — Automated MB Bank polling via api.sieuthicode.vn (no-op when unconfigured).
+    const mbPollMs = Math.max(8_000, Number(process.env.MB_POLL_INTERVAL_MS || 15_000));
+    registerJob({
+      name: 'mb_bank_sync',
+      intervalMs: mbPollMs,
+      timeoutMs: 20_000,
+      run: async () => {
+        if (!getSieuthiCodeConfig().configured) return;
+        await syncMbBankTransactions(db, { minIntervalMs: mbPollMs - 2_000 });
       },
     });
     // v3.4.0 — the boot sweep is the important half: presence is in-memory, so a

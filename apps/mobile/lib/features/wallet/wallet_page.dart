@@ -28,6 +28,7 @@ class _WalletPageState extends State<WalletPage>
 
   WalletInfo? _wallet;
   Map<String, dynamic>? _dualLedger;
+  List<Map<String, dynamic>> _diamondCashouts = const [];
   List<TopupPackage> _packages = const [];
   List<Transaction> _transactions = const [];
   String? _cursor;
@@ -57,13 +58,16 @@ class _WalletPageState extends State<WalletPage>
       });
     }
     try {
-      final (wallet, packages, page, dual) = await (
+      final (wallet, packages, page, dual, diamondCashouts) = await (
         context.api.wallet(),
         context.api.topupPackages(),
         context.api.transactions(limit: 30),
         context.api
             .fetchDualLedgerSummary()
             .catchError((_) => <String, dynamic>{}),
+        context.api
+            .myDiamondCashouts()
+            .catchError((_) => const <Map<String, dynamic>>[]),
       ).wait;
       if (!mounted) return;
       setState(() {
@@ -71,6 +75,7 @@ class _WalletPageState extends State<WalletPage>
         _packages = packages;
         _transactions = page.items;
         _dualLedger = dual.isEmpty ? _dualLedger : dual;
+        _diamondCashouts = diamondCashouts;
         _cursor = page.nextCursor;
         _hasMore = page.hasMore;
         _loading = false;
@@ -158,8 +163,8 @@ class _WalletPageState extends State<WalletPage>
                   indicatorSize: TabBarIndicatorSize.label,
                   dividerColor: Colors.transparent,
                   tabs: const [
-                    Tab(text: 'Nạp'),
-                    Tab(text: 'Sao DJ & Rút tiền'),
+                    Tab(text: 'Nạp MB Bank'),
+                    Tab(text: 'Đổi thưởng / Rút'),
                     Tab(text: 'Lịch sử'),
                   ],
                 ),
@@ -410,18 +415,19 @@ class _WalletPageState extends State<WalletPage>
             ),
             child: Row(
               crossAxisAlignment: CrossAxisAlignment.start,
-              children: const [
-                Icon(
+              children: [
+                const Icon(
                   Icons.info_outline_rounded,
                   size: 15,
                   color: DnkColors.gold,
                 ),
-                SizedBox(width: 9),
+                const SizedBox(width: 9),
                 Expanded(
                   child: Text(
-                    'Kim cương là vật phẩm ảo phục vụ giải trí trong DNK Radio, '
-                    'không có giá trị quy đổi ngược thành tiền mặt.',
-                    style: TextStyle(
+                    (_wallet?.legalDisclaimer ?? '').isNotEmpty
+                        ? _wallet!.legalDisclaimer
+                        : 'Tuyên bố miễn trừ pháp lý: DNK Radio KHÔNG tích hợp bất kỳ hình thức cá cược hay cờ bạc nào. Kim Cương dùng để ủng hộ tinh thần DJ/Idol yêu thích (1.000đ = 1 💎). Mức chiết khấu 10% (phòng từ 60 💎) và 30% khi yêu cầu hệ thống thu hồi vật phẩm là phí duy trì vận hành hợp pháp.',
+                    style: const TextStyle(
                       fontSize: 11,
                       height: 1.55,
                       color: DnkColors.textTertiary,
@@ -591,7 +597,170 @@ class _WalletPageState extends State<WalletPage>
     }
   }
 
+  Future<void> _openDiamondBuybackDialog(WalletInfo wallet) async {
+    if (wallet.isUnlimited) {
+      showSnack(context, 'Tài khoản quản trị vô hạn không hỗ trợ thu hồi tiền mặt.', isError: true);
+      return;
+    }
+    final diamondsCtrl = TextEditingController(
+      text: '${wallet.diamonds >= 50 ? wallet.diamonds : 50}',
+    );
+    final bankCtrl = TextEditingController(text: 'MB Bank');
+    final accCtrl = TextEditingController();
+    final holderCtrl = TextEditingController();
+    final noteCtrl = TextEditingController();
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setLocal) {
+          final qty = int.tryParse(diamondsCtrl.text.trim()) ?? 0;
+          final grossVnd = qty > 0 ? qty * 1000 : 0;
+          final feeVnd = (grossVnd * 30 / 100).round();
+          final netVnd = grossVnd - feeVnd;
+          return AlertDialog(
+            backgroundColor: DnkColors.surface2,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(18),
+              side: const BorderSide(color: DnkColors.border),
+            ),
+            title: const Text(
+              'Thu Hồi Kim Cương / Đổi Thưởng',
+              style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800),
+            ),
+            content: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Container(
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: DnkColors.gold.withValues(alpha: 0.10),
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: DnkColors.gold.withValues(alpha: 0.35)),
+                    ),
+                    child: Text(
+                      'Khi gửi yêu cầu, hệ thống sẽ TRỪ NGAY lập tức số Kim Cương khỏi ví và áp dụng chiết khấu 30% phí duy trì vận hành. '
+                      'Admin sẽ đối soát & chuyển khoản 70% còn lại cho bạn.\n'
+                      'Lưu ý: DNK Radio tuyệt đối không có tính năng cá cược/cờ bạc.',
+                      style: const TextStyle(fontSize: 11, height: 1.45, color: DnkColors.textSecondary),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: diamondsCtrl,
+                    keyboardType: TextInputType.number,
+                    onChanged: (_) => setLocal(() {}),
+                    decoration: InputDecoration(
+                      labelText: 'Số Kim Cương muốn thu hồi (Tối thiểu 50 💎)',
+                      helperText: 'Số dư hiện có: ${formatThousands(wallet.diamonds)} 💎',
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  if (qty >= 50)
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                      decoration: BoxDecoration(
+                        color: DnkColors.ink.withValues(alpha: 0.55),
+                        borderRadius: BorderRadius.circular(9),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            '• Trừ ngay: -${formatThousands(qty)} 💎 (${formatVnd(grossVnd)})',
+                            style: const TextStyle(fontSize: 11.5, color: DnkColors.textSecondary),
+                          ),
+                          Text(
+                            '• Chiết khấu vận hành 30%: -${formatVnd(feeVnd)}',
+                            style: const TextStyle(fontSize: 11.5, color: DnkColors.textTertiary),
+                          ),
+                          Text(
+                            '• Thực nhận về ngân hàng (70%): ${formatVnd(netVnd)}',
+                            style: const TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w800,
+                              color: DnkColors.goldBright,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: bankCtrl,
+                    decoration: const InputDecoration(labelText: 'Ngân hàng nhận tiền (VD: MB Bank, Vietcombank)'),
+                  ),
+                  const SizedBox(height: 8),
+                  TextField(
+                    controller: accCtrl,
+                    keyboardType: TextInputType.number,
+                    decoration: const InputDecoration(labelText: 'Số tài khoản ngân hàng'),
+                  ),
+                  const SizedBox(height: 8),
+                  TextField(
+                    controller: holderCtrl,
+                    textCapitalization: TextCapitalization.characters,
+                    decoration: const InputDecoration(labelText: 'Tên chủ tài khoản (viết hoa không dấu)'),
+                  ),
+                  const SizedBox(height: 8),
+                  TextField(
+                    controller: noteCtrl,
+                    maxLines: 2,
+                    decoration: const InputDecoration(labelText: 'Ghi chú cho Admin (tuỳ chọn)'),
+                  ),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(ctx).pop(false),
+                child: const Text('Huỷ'),
+              ),
+              ElevatedButton(
+                onPressed: () => Navigator.of(ctx).pop(true),
+                child: const Text('Trừ KC & Gửi yêu cầu'),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+
+    final qty = int.tryParse(diamondsCtrl.text.trim()) ?? 0;
+    final bank = bankCtrl.text.trim();
+    final acc = accCtrl.text.trim();
+    final holder = holderCtrl.text.trim();
+    final note = noteCtrl.text.trim();
+    diamondsCtrl.dispose();
+    bankCtrl.dispose();
+    accCtrl.dispose();
+    holderCtrl.dispose();
+    noteCtrl.dispose();
+    if (confirmed != true || !mounted) return;
+
+    try {
+      await context.api.requestDiamondCashout(
+        diamonds: qty,
+        bankName: bank,
+        bankAccountNumber: acc,
+        accountHolderName: holder,
+        note: note,
+        idempotencyKey: 'buyback-${DateTime.now().microsecondsSinceEpoch}',
+      );
+      if (!mounted) return;
+      showSnack(context, 'Đã trừ ${formatThousands(qty)} 💎 và gửi yêu cầu tới Admin thành công!');
+      await _load(silent: true);
+    } on ApiException catch (e) {
+      if (!mounted) return;
+      showSnack(context, e.friendly, isError: true);
+    }
+  }
+
   Widget _djStarsCashoutTab() {
+    final wallet = _wallet ?? const WalletInfo();
     final stars = (_dualLedger?['stars'] as num?)?.toInt() ?? 0;
     final estVnd = (_dualLedger?['estimatedVnd'] as num?)?.toInt() ?? (stars * 50);
     final kycStatus = '${_dualLedger?['kycStatus'] ?? 'unverified'}';
@@ -612,6 +781,121 @@ class _WalletPageState extends State<WalletPage>
           parent: BouncingScrollPhysics(),
         ),
         children: [
+          // v8.0.0 Primary Diamond Buyback (30% platform fee, immediate atomic deduction)
+          Container(
+            padding: const EdgeInsets.all(16),
+            decoration: BoxDecoration(
+              color: DnkColors.surface2,
+              borderRadius: BorderRadius.circular(DnkRadius.lg),
+              border: Border.all(color: DnkColors.gold.withValues(alpha: 0.48)),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    const Icon(Icons.currency_exchange_rounded, color: DnkColors.goldBright, size: 20),
+                    const SizedBox(width: 8),
+                    const Expanded(
+                      child: Text(
+                        'Thu Hồi Kim Cương / Đổi Thưởng (Chiết khấu 30%)',
+                        style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w800),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  wallet.isUnlimited
+                      ? 'Số dư: ∞ Kim Cương'
+                      : 'Số dư khả dụng: ${formatThousands(wallet.diamonds)} 💎 (~${formatVnd(wallet.diamonds * 700)} sau chiết khấu 30%)',
+                  style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: DnkColors.goldBright),
+                ),
+                const SizedBox(height: 6),
+                const Text(
+                  'Hệ thống thu hồi lại vật phẩm Kim Cương và chi trả 70% giá trị VNĐ về ngân hàng bạn đăng ký (trừ 30% phí duy trì hạ tầng). Kim Cương được trừ ngay khi bấm gửi để đảm bảo an toàn sổ cái.',
+                  style: TextStyle(fontSize: 11, height: 1.45, color: DnkColors.textSecondary),
+                ),
+                const SizedBox(height: 12),
+                PrimaryButton(
+                  label: 'Gửi yêu cầu Thu hồi Kim Cương',
+                  icon: Icons.account_balance_wallet_rounded,
+                  onPressed: () => _openDiamondBuybackDialog(wallet),
+                ),
+                if (_diamondCashouts.isNotEmpty) ...[
+                  const SizedBox(height: 14),
+                  const Text(
+                    'Yêu cầu thu hồi Kim Cương của bạn',
+                    style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
+                  ),
+                  const SizedBox(height: 6),
+                  for (final item in _diamondCashouts)
+                    Container(
+                      margin: const EdgeInsets.only(bottom: 7),
+                      padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 9),
+                      decoration: BoxDecoration(
+                        color: DnkColors.ink.withValues(alpha: 0.45),
+                        borderRadius: BorderRadius.circular(11),
+                        border: Border.all(color: DnkColors.borderSoft),
+                      ),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  '-${formatThousands((item['diamondsGross'] as num?)?.toInt() ?? 0)} 💎 → ${formatVnd((item['netPayoutVnd'] as num?)?.toInt() ?? 0)}',
+                                  style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800, color: DnkColors.goldBright),
+                                ),
+                                Text(
+                                  '${item['bankName'] ?? ''} · ${item['bankAccountNumber'] ?? ''} (${item['accountHolderName'] ?? ''})',
+                                  style: const TextStyle(fontSize: 10.5, color: DnkColors.textSecondary),
+                                ),
+                                if ('${item['reviewReason'] ?? ''}'.isNotEmpty)
+                                  Text(
+                                    'Admin: ${item['reviewReason']}',
+                                    style: const TextStyle(fontSize: 10, color: DnkColors.textTertiary),
+                                  ),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                            decoration: BoxDecoration(
+                              color: item['status'] == 'approved'
+                                  ? DnkColors.success.withValues(alpha: 0.18)
+                                  : item['status'] == 'rejected'
+                                      ? DnkColors.danger.withValues(alpha: 0.18)
+                                      : DnkColors.gold.withValues(alpha: 0.18),
+                              borderRadius: BorderRadius.circular(999),
+                            ),
+                            child: Text(
+                              item['status'] == 'approved'
+                                  ? 'Đã chuyển'
+                                  : item['status'] == 'rejected'
+                                      ? 'Đã hoàn KC'
+                                      : 'Chờ duyệt',
+                              style: TextStyle(
+                                fontSize: 10,
+                                fontWeight: FontWeight.w800,
+                                color: item['status'] == 'approved'
+                                    ? DnkColors.success
+                                    : item['status'] == 'rejected'
+                                        ? DnkColors.danger
+                                        : DnkColors.goldBright,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                ],
+              ],
+            ),
+          ),
+          const SizedBox(height: 16),
           Container(
             padding: const EdgeInsets.all(16),
             decoration: BoxDecoration(

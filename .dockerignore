@@ -80,3 +80,23 @@ apps/edge-backend/
 # ---- published web bundle (must reach the image)
 !web-dist/
 !web-dist/**
+
+# ---- hard defense-in-depth exclusions (override !web-dist/** so archives/maps/secrets NEVER enter image)
+scratch/
+out/
+**/*.zip
+**/*.tar
+**/*.tar.gz
+**/*.tgz
+**/*.7z
+**/*.rar
+**/*.map
+**/*.bak
+**/*.sql
+**/*.pem
+**/*.key
+**/*.p12
+web-dist/**/*.apk
+web-dist/**/*.zip
+web-dist/**/*.map
+web-dist/**/.env*
