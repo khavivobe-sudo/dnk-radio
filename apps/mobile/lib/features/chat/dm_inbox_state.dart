@@ -39,6 +39,20 @@ class DmInboxState extends ChangeNotifier {
     return created;
   }
 
+  /// Clears the singleton inbox cache on logout or account switch so no
+  /// previous-user conversations or unread badges linger in memory.
+  static void reset() {
+    final current = _instance;
+    _instance = null;
+    if (current == null || current._disposed) return;
+    current._unbind();
+    current.activeConversationId = null;
+    current._conversations = const [];
+    current._loading = false;
+    current._error = null;
+    current.notifyListeners();
+  }
+
   final ApiClient api;
   final SocketClient socket;
   final String? myId;
@@ -69,8 +83,25 @@ class DmInboxState extends ChangeNotifier {
   void _bind() {
     _subs.add(socket.onMap('dm:new').listen(_onNewMessage));
     _subs.add(socket.onMap('dm:typing').listen(_onTyping));
+    _subs.add(socket.onMap('dm:read').listen(_onRead));
     _subs.add(socket.onMap('conversation:update').listen(_onConversationUpdate));
     _subs.add(socket.onMap('dm:update').listen(_onMessageUpdated));
+  }
+
+  /// Multi-device read sync: when the signed-in user reads a conversation on
+  /// another device, immediately clear the unread badge here too.
+  void _onRead(Map<String, dynamic> payload) {
+    if (_disposed) return;
+    final conversationId = payload['conversationId'] is String
+        ? payload['conversationId'] as String
+        : '';
+    final readerId = payload['userId'] is String
+        ? payload['userId'] as String
+        : '';
+    if (conversationId.isEmpty) return;
+    if (myId != null && myId!.isNotEmpty && readerId == myId) {
+      markConversationRead(conversationId);
+    }
   }
 
   /// A message was edited / unsent. When it is unsent, the inbox preview and the

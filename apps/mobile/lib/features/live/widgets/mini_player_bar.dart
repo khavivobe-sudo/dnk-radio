@@ -102,26 +102,50 @@ class MiniPlayerBar extends StatelessWidget {
                       ],
                     ),
                     const SizedBox(height: 2),
-                    Text(
-                      session.isReconnecting
-                          ? 'Đang kết nối lại…'
-                          : [
-                              if (room.dj?.displayName.isNotEmpty == true)
-                                room.dj!.displayName
-                              else
-                                'DNK Radio Live',
-                              if (room.listenerCount > 0)
-                                '${room.listenerCount} đang nghe',
-                            ].join(' · '),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 11.5,
-                        fontWeight: FontWeight.w500,
-                        color: session.isReconnecting ? DnkColors.gold : DnkColors.textSecondary,
-                        height: 1.2,
+                    if (session is LiveRoomController)
+                      ValueListenableBuilder<int>(
+                        valueListenable: session.viewerCountNotifier,
+                        builder: (_, liveCount, _) => Text(
+                          session.isReconnecting
+                              ? 'Đang kết nối lại…'
+                              : [
+                                  if (room.dj?.displayName.isNotEmpty == true)
+                                    room.dj!.displayName
+                                  else
+                                    'DNK Radio Live',
+                                  if (liveCount > 0) '$liveCount đang nghe',
+                                ].join(' · '),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w500,
+                            color: session.isReconnecting ? DnkColors.gold : DnkColors.textSecondary,
+                            height: 1.2,
+                          ),
+                        ),
+                      )
+                    else
+                      Text(
+                        session.isReconnecting
+                            ? 'Đang kết nối lại…'
+                            : [
+                                if (room.dj?.displayName.isNotEmpty == true)
+                                  room.dj!.displayName
+                                else
+                                  'DNK Radio Live',
+                                if (room.listenerCount > 0)
+                                  '${room.listenerCount} đang nghe',
+                              ].join(' · '),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w500,
+                          color: session.isReconnecting ? DnkColors.gold : DnkColors.textSecondary,
+                          height: 1.2,
+                        ),
                       ),
-                    ),
                   ],
                 ),
               ),

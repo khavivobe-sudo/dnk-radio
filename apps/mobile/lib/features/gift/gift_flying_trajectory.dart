@@ -51,30 +51,34 @@ class _RipplePainter extends CustomPainter {
   final Offset center;
   final Animation<double> t;
   final Color color;
+  final Paint _ringPaint = Paint()..style = PaintingStyle.stroke;
+  final Paint _glowPaint = Paint();
 
   @override
   void paint(Canvas canvas, Size size) {
-    final v = t.value;
+    if (size.isEmpty || !size.isFinite || !center.isFinite || !t.value.isFinite) {
+      return;
+    }
+    final v = t.value.clamp(0.0, 1.0);
     for (var i = 0; i < 3; i++) {
       final p = ((v - i * 0.18) / 0.64).clamp(0.0, 1.0);
       if (p <= 0 || p >= 1) continue;
       final r = 14 + 58 * Curves.easeOut.transform(p);
-      final paint = Paint()
-        ..style = PaintingStyle.stroke
+      _ringPaint
         ..strokeWidth = 3.2 * (1 - p) + 0.6
         ..color = color.withValues(alpha: 0.75 * (1 - p));
-      canvas.drawCircle(center, r, paint);
+      canvas.drawCircle(center, r, _ringPaint);
     }
-    final glow = Paint()
-      ..shader = RadialGradient(colors: [
-        color.withValues(alpha: 0.35 * (1 - v)),
-        color.withValues(alpha: 0),
-      ]).createShader(Rect.fromCircle(center: center, radius: 56));
-    canvas.drawCircle(center, 56, glow);
+    _glowPaint.shader = RadialGradient(colors: [
+      color.withValues(alpha: 0.35 * (1 - v)),
+      color.withValues(alpha: 0),
+    ]).createShader(Rect.fromCircle(center: center, radius: 56));
+    canvas.drawCircle(center, 56, _glowPaint);
   }
 
   @override
-  bool shouldRepaint(_RipplePainter old) => old.center != center;
+  bool shouldRepaint(_RipplePainter old) =>
+      old.center != center || old.color != color;
 }
 
 /// Mini gift icon (or petals for the flower) flying `from` → `to` on a
@@ -106,15 +110,15 @@ class _GiftFlyingTrajectoryState extends State<GiftFlyingTrajectory>
   )..addStatusListener((s) {
       if (s == AnimationStatus.completed) widget.onDone?.call();
     });
-  late final Animation<double> _flight = CurvedAnimation(
+  late final CurvedAnimation _flight = CurvedAnimation(
     parent: _c,
     curve: const Interval(0, kGiftFlightMs / _total, curve: Curves.easeInOutCubic),
   );
-  late final Animation<double> _flightLinear = CurvedAnimation(
+  late final CurvedAnimation _flightLinear = CurvedAnimation(
     parent: _c,
     curve: const Interval(0, kGiftFlightMs / _total),
   );
-  late final Animation<double> _ripple = CurvedAnimation(
+  late final CurvedAnimation _ripple = CurvedAnimation(
     parent: _c,
     curve: const Interval(kGiftFlightMs / _total, 1),
   );
@@ -127,12 +131,18 @@ class _GiftFlyingTrajectoryState extends State<GiftFlyingTrajectory>
 
   @override
   void dispose() {
+    _flight.dispose();
+    _flightLinear.dispose();
+    _ripple.dispose();
     _c.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
+    if (!widget.from.isFinite || !widget.to.isFinite) {
+      return const SizedBox.shrink();
+    }
     final ctrl = flightControlPoint(widget.from, widget.to);
     return IgnorePointer(
       child: Stack(
@@ -141,28 +151,38 @@ class _GiftFlyingTrajectoryState extends State<GiftFlyingTrajectory>
           if (widget.giftId == kGiftFlower)
             buildFlowerPetalFlight(from: widget.from, to: widget.to, progress: _flightLinear)
           else
-            AnimatedBuilder(
-              animation: _c,
-              builder: (_, _) {
-                if (_c.value >= kGiftFlightMs / _total) return const SizedBox.shrink();
-                final t = _flight.value;
-                final p = quadraticBezier(widget.from, ctrl, widget.to, t);
-                final size = 46.0 * (1 - 0.4 * t);
-                return Positioned(
-                  left: p.dx - size / 2,
-                  top: p.dy - size / 2,
-                  child: Opacity(
-                    opacity: (1 - math.max(0, t - 0.85) / 0.15).clamp(0.0, 1.0),
-                    child: AutoAlphaIcon(giftId: widget.giftId, size: size),
-                  ),
-                );
-              },
+            Positioned.fill(
+              child: RepaintBoundary(
+                child: AnimatedBuilder(
+                  animation: _flight,
+                  child: AutoAlphaIcon(giftId: widget.giftId, size: 46),
+                  builder: (_, iconChild) {
+                    if (_c.value >= kGiftFlightMs / _total) return const SizedBox.shrink();
+                    final t = _flight.value;
+                    final p = quadraticBezier(widget.from, ctrl, widget.to, t);
+                    final scale = 1.0 - 0.4 * t;
+                    final alpha = (1 - math.max(0, t - 0.85) / 0.15).clamp(0.0, 1.0);
+                    return Align(
+                      alignment: Alignment.topLeft,
+                      child: Transform.translate(
+                        offset: Offset(p.dx - 23, p.dy - 23),
+                        child: Transform.scale(
+                          scale: scale,
+                          child: alpha >= 0.99
+                              ? iconChild!
+                              : Opacity(opacity: alpha, child: iconChild),
+                        ),
+                      ),
+                    );
+                  },
+                ),
+              ),
             ),
           AnimatedBuilder(
-            animation: _c,
-            builder: (_, _) => _c.value < kGiftFlightMs / _total
-                ? const SizedBox.shrink()
-                : SeatAuraRipple(center: widget.to, progress: _ripple),
+            animation: _ripple,
+            child: SeatAuraRipple(center: widget.to, progress: _ripple),
+            builder: (_, rippleChild) =>
+                _c.value < kGiftFlightMs / _total ? const SizedBox.shrink() : rippleChild!,
           ),
         ],
       ),

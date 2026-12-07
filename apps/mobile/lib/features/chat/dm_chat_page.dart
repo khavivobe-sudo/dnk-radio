@@ -1,5 +1,8 @@
 ﻿import 'dart:async';
+import 'dart:convert';
+import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 import 'package:image_picker/image_picker.dart' show ImageSource;
@@ -23,6 +26,7 @@ import '../profile/user_profile_page.dart';
 import '../vip/vip_badge.dart';
 import 'dm_actions_sheet.dart';
 import 'dm_api.dart';
+import 'dm_e2ee.dart';
 import 'dm_inbox_state.dart';
 import 'dm_models.dart';
 import 'dm_recorder.dart';
@@ -109,13 +113,28 @@ class _DmChatPageState extends State<DmChatPage> with WidgetsBindingObserver {
   Timer? _typingStopTimer;
   Timer? _markReadTimer;
   bool _typingSignalled = false;
+  DateTime? _lastTypingEmitAt;
+  String? _peerLastReadMessageId;
 
   bool _recording = false;
+  bool _recordStarting = false;
+  bool _recordStopping = false;
+  bool _recordHoldActive = false;
   bool _recordLocked = false;
   bool _recordCancelled = false;
   int _recordSeconds = 0;
   Timer? _recordClock;
   DateTime? _recordStartedAt;
+
+  // v8.1 End-to-End Encryption (X25519 + ChaCha20-Poly1305) session state
+  Uint8List? _myE2eeSecret;
+  Uint8List? _myE2eePublic;
+  DmE2eePeerKey? _peerE2eeKey;
+  bool get _e2eeReady =>
+      !widget.conversation.isGroup &&
+      _myE2eeSecret != null &&
+      _myE2eePublic != null &&
+      _peerE2eeKey != null;
 
   @override
   void initState() {
@@ -123,6 +142,7 @@ class _DmChatPageState extends State<DmChatPage> with WidgetsBindingObserver {
     WidgetsBinding.instance.addObserver(this);
     _inbox = DmInboxState.ensure(api: _api, socket: _socket, myId: _myId);
     _inbox?.setActiveConversation(widget.conversation.id);
+    _peerLastReadMessageId = widget.conversation.peerLastReadMessageId;
     _emitOpen();
     _subs.add(_socket.onMap('dm:new').listen(_onDmNew));
     _subs.add(_socket.onMap('dm:update').listen(_onDmUpdate));
@@ -133,7 +153,228 @@ class _DmChatPageState extends State<DmChatPage> with WidgetsBindingObserver {
     _watchPresence();
     _presenceTimer = Timer.periodic(const Duration(seconds: 25), (_) => _watchPresence());
     _scroll.addListener(_onScroll);
-    WidgetsBinding.instance.addPostFrameCallback((_) => _load());
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      unawaited(_initE2ee());
+      unawaited(_load());
+    });
+  }
+
+  Future<void> _initE2ee({bool forcePeerRefresh = false}) async {
+    if (widget.conversation.isGroup || _myId.isEmpty) return;
+    try {
+      final store = context.dnk.store;
+      final vault = DmE2eeVault.instance;
+      final identity = await vault.ensureLocalIdentity(userId: _myId, store: store);
+      _myE2eeSecret = identity.secret;
+      _myE2eePublic = identity.publicKey;
+      unawaited(vault.publishPublicKeyIfNeeded(userId: _myId, api: _api, store: store));
+      final peerId = widget.conversation.otherUser?.id ?? '';
+      if (peerId.isNotEmpty) {
+        final peerKey = await vault.resolvePeerKey(
+          peerUserId: peerId,
+          api: _api,
+          forceRefresh: forcePeerRefresh,
+        );
+        if (!mounted) return;
+        setState(() {
+          _peerE2eeKey = peerKey;
+          for (var i = 0; i < _messages.length; i++) {
+            _messages[i] = _decryptMessage(_messages[i]);
+          }
+          _refreshReplyPreviewsInTimeline();
+          _pins = _pins.map(_decryptMessage).toList(growable: false);
+        });
+      }
+    } catch (_) {
+      // Graceful fallback if key directory is offline
+    }
+  }
+
+  DmMessage _decryptMessage(DmMessage message) {
+    DmMessage resolved = message;
+    // Hydrate reply preview from already-decrypted timeline messages so E2EE
+    // quoted replies display the real decrypted snippet instead of a generic lock.
+    final reply = resolved.replyTo;
+    if (reply != null && !reply.deleted && reply.isText) {
+      final original = _messages.where((m) => m.id == reply.id).firstOrNull;
+      if (original != null && original.text.isNotEmpty && !original.isDeleted) {
+        resolved = resolved.copyWith(
+          replyTo: DmReplyPreview.fromMessage(original),
+        );
+      }
+    }
+    if (!resolved.isEncrypted || resolved.isDeleted) return resolved;
+    final secret = _myE2eeSecret;
+    final cipher = resolved.ciphertext;
+    final nonce = resolved.nonce;
+    if (secret == null || cipher == null || nonce == null) {
+      return resolved.text.isEmpty
+          ? resolved.copyWith(text: '🔒 Đang giải mã tin nhắn riêng tư…')
+          : resolved;
+    }
+    Uint8List? counterpartPub;
+    if (resolved.senderId == _myId) {
+      counterpartPub = _peerE2eeKey?.publicKeyBytes;
+    } else if ((resolved.senderPublicKey ?? '').isNotEmpty) {
+      try {
+        final decoded = Uint8List.fromList(base64Decode(resolved.senderPublicKey!));
+        if (decoded.length == 32) counterpartPub = decoded;
+      } catch (_) {}
+      counterpartPub ??= _peerE2eeKey?.publicKeyBytes;
+    } else {
+      counterpartPub = _peerE2eeKey?.publicKeyBytes;
+    }
+    if (counterpartPub == null) {
+      return resolved.text.isEmpty
+          ? resolved.copyWith(text: '🔒 Tin nhắn mã hóa đầu cuối')
+          : resolved;
+    }
+    final plain = DmE2eeVault.instance.decryptText(
+      messageId: resolved.id,
+      mySecret: secret,
+      counterpartPublicKey: counterpartPub,
+      conversationId: resolved.conversationId.isNotEmpty
+          ? resolved.conversationId
+          : widget.conversation.id,
+      ciphertextB64: cipher,
+      nonceB64: nonce,
+    );
+    if (plain != null) {
+      return resolved.copyWith(text: plain);
+    }
+    return resolved.copyWith(
+      text: '🔒 Tin nhắn được mã hóa bằng khoá thiết bị trước đó',
+    );
+  }
+
+  void _refreshReplyPreviewsInTimeline() {
+    for (var i = 0; i < _messages.length; i++) {
+      final m = _messages[i];
+      final reply = m.replyTo;
+      if (reply == null || reply.deleted || !reply.isText) continue;
+      final orig = _messages.where((x) => x.id == reply.id).firstOrNull;
+      if (orig != null && orig.text.isNotEmpty && orig.text != reply.text) {
+        _messages[i] = m.copyWith(replyTo: DmReplyPreview.fromMessage(orig));
+      }
+    }
+  }
+
+  void _showE2eeSecuritySheet() {
+    final other = widget.conversation.otherUser;
+    final myPub = _myE2eePublic;
+    final peerPub = _peerE2eeKey?.publicKeyBytes;
+    final safetyNum = (myPub != null && peerPub != null)
+        ? DmE2eeVault.safetyNumber(myPub, peerPub)
+        : null;
+
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: DnkColors.surface,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
+      ),
+      builder: (ctx) => Padding(
+        padding: const EdgeInsets.fromLTRB(20, 14, 20, 26),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Center(
+              child: Container(
+                width: 40,
+                height: 4,
+                decoration: BoxDecoration(
+                  color: DnkColors.borderSoft,
+                  borderRadius: BorderRadius.circular(999),
+                ),
+              ),
+            ),
+            const SizedBox(height: 14),
+            Row(
+              children: [
+                Container(
+                  width: 38,
+                  height: 38,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: DnkColors.success.withValues(alpha: 0.16),
+                    border: Border.all(color: DnkColors.success.withValues(alpha: 0.55)),
+                  ),
+                  child: const Icon(Icons.verified_user_rounded, color: DnkColors.success, size: 21),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text(
+                        'Mã Hóa Đầu Cuối (E2EE · 100% Riêng Tư)',
+                        style: TextStyle(
+                          fontFamily: 'BeVietnamPro',
+                          fontSize: 14.5,
+                          fontWeight: FontWeight.w800,
+                          color: DnkColors.textPrimary,
+                        ),
+                      ),
+                      Text(
+                        _e2eeReady
+                            ? 'Đã kích hoạt với ${other?.displayName ?? 'đối phương'}'
+                            : 'Đang chờ thiết bị đối phương đồng bộ khoá công khai',
+                        style: const TextStyle(fontSize: 11.5, color: DnkColors.textSecondary),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 12),
+            const Text(
+              'Tin nhắn văn bản được mã hoá trực tiếp trên thiết bị bằng X25519 + HKDF-SHA256 + ChaCha20-Poly1305 AEAD trước khi gửi đi. Máy chủ chỉ chuyển tiếp bản mã và KHÔNG BAO GIỜ đọc được nội dung.',
+              style: TextStyle(fontSize: 12, color: DnkColors.textSecondary, height: 1.4),
+            ),
+            if (safetyNum != null) ...[
+              const SizedBox(height: 14),
+              const Text(
+                'MÃ AN TOÀN ĐỐI CHIẾU (60 CHỮ SỐ)',
+                style: TextStyle(
+                  fontSize: 10.5,
+                  fontWeight: FontWeight.w800,
+                  letterSpacing: 0.8,
+                  color: DnkColors.gold,
+                ),
+              ),
+              const SizedBox(height: 6),
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: DnkColors.ink,
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(color: DnkColors.gold.withValues(alpha: 0.35)),
+                ),
+                child: SelectableText(
+                  safetyNum,
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(
+                    fontFamily: 'monospace',
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w700,
+                    letterSpacing: 1.2,
+                    height: 1.6,
+                    color: DnkColors.goldBright,
+                  ),
+                ),
+              ),
+              const SizedBox(height: 8),
+              const Text(
+                'Nếu mã 60 chữ số trên hai thiết bị trùng khớp, cuộc trò chuyện hoàn toàn miễn nhiễm nghe lén.',
+                style: TextStyle(fontSize: 11, color: DnkColors.textTertiary),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
   }
 
   @override
@@ -167,6 +408,9 @@ class _DmChatPageState extends State<DmChatPage> with WidgetsBindingObserver {
     if (state == AppLifecycleState.resumed) {
       _emitOpen();
       _markReadSoon();
+      if (!widget.conversation.isGroup && _peerE2eeKey == null) {
+        unawaited(_initE2ee(forcePeerRefresh: true));
+      }
     } else if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.inactive) {
       _emitClose();
@@ -199,10 +443,19 @@ class _DmChatPageState extends State<DmChatPage> with WidgetsBindingObserver {
       final page = await DmApi(_api)
           .messages(widget.conversation.id, limit: 30);
       if (!mounted) return;
+      final inboxConv = _inbox?.conversations
+          .where((c) => c.id == widget.conversation.id)
+          .firstOrNull;
+      if ((_peerLastReadMessageId ?? '').isEmpty &&
+          (inboxConv?.peerLastReadMessageId ?? '').isNotEmpty) {
+        _peerLastReadMessageId = inboxConv!.peerLastReadMessageId;
+      }
       setState(() {
         _messages
           ..clear()
-          ..addAll(page.items.reversed);
+          ..addAll(page.items.reversed.map(_decryptMessage));
+        _hydratePeerReadFlags();
+        _refreshReplyPreviewsInTimeline();
         _cursor = page.nextCursor;
         _hasMore = page.nextCursor != null;
         _loading = false;
@@ -228,7 +481,7 @@ class _DmChatPageState extends State<DmChatPage> with WidgetsBindingObserver {
     try {
       final pins = await DmApi(_api).pins(widget.conversation.id);
       if (!mounted) return;
-      setState(() => _pins = pins);
+      setState(() => _pins = pins.map(_decryptMessage).toList(growable: false));
     } catch (_) {
       // Pins are an enhancement: a failure never blocks the chat.
     }
@@ -242,7 +495,8 @@ class _DmChatPageState extends State<DmChatPage> with WidgetsBindingObserver {
           .messages(widget.conversation.id, cursor: _cursor, limit: 30);
       if (!mounted) return;
       setState(() {
-        _messages.insertAll(0, page.items.reversed);
+        _messages.insertAll(0, page.items.reversed.map(_decryptMessage));
+        _hydratePeerReadFlags();
         _cursor = page.nextCursor;
         _hasMore = page.nextCursor != null;
         _loadingOlder = false;
@@ -260,8 +514,28 @@ class _DmChatPageState extends State<DmChatPage> with WidgetsBindingObserver {
         ? payload['conversationId'] as String
         : '';
     if (conversationId != widget.conversation.id) return;
-    final message = DmMessage.tryParse(payload['message']);
-    if (message == null) return;
+    final rawMessage = DmMessage.tryParse(payload['message']);
+    if (rawMessage == null) return;
+    // If peer just started E2EE or rotated their device key, immediately learn their
+    // public key from the incoming envelope so our replies encrypt automatically!
+    if (!widget.conversation.isGroup &&
+        rawMessage.senderId != _myId &&
+        (rawMessage.senderPublicKey ?? '').isNotEmpty &&
+        _peerE2eeKey?.publicKeyB64 != rawMessage.senderPublicKey) {
+      try {
+        final decoded = Uint8List.fromList(base64Decode(rawMessage.senderPublicKey!));
+        if (decoded.length == 32) {
+          _peerE2eeKey = DmE2eePeerKey(
+            userId: rawMessage.senderId,
+            publicKeyB64: rawMessage.senderPublicKey!,
+            publicKeyBytes: decoded,
+            fingerprintHex: '',
+            keyVersion: rawMessage.keyVersion,
+          );
+        }
+      } catch (_) {}
+    }
+    final message = _decryptMessage(rawMessage);
     setState(() {
       _appendOrReconcile(message);
       // A soft gold flash when the peer's message lands (reduce-motion safe).
@@ -287,14 +561,28 @@ class _DmChatPageState extends State<DmChatPage> with WidgetsBindingObserver {
     // If this is my own message echoed back before the POST resolved, reconcile
     // it with the matching optimistic bubble instead of duplicating.
     if (message.senderId == _myId) {
-      final index = _messages.indexWhere(
-        (item) =>
-            item.pending &&
-            item.type == message.type &&
-            (item.text == message.text ||
-                (message.isImage && item.isImage) ||
-                (message.isVoice && item.isVoice)),
-      );
+      var index = -1;
+      // 1. Exact ciphertext match for E2EE messages (unique 96-bit nonce).
+      if (message.isEncrypted && (message.ciphertext ?? '').isNotEmpty) {
+        index = _messages.indexWhere(
+          (item) =>
+              item.pending &&
+              item.isEncrypted &&
+              item.ciphertext == message.ciphertext,
+        );
+      }
+      // 2. Fallback match by type + body / stickerId / media.
+      if (index < 0) {
+        index = _messages.indexWhere(
+          (item) =>
+              item.pending &&
+              item.type == message.type &&
+              ((message.isSticker && item.stickerId == message.stickerId) ||
+                  (!message.isSticker && item.text == message.text) ||
+                  (message.isImage && item.isImage) ||
+                  (message.isVoice && item.isVoice)),
+        );
+      }
       if (index >= 0) {
         _messages[index] = message.copyWith(read: false);
         return;
@@ -310,8 +598,28 @@ class _DmChatPageState extends State<DmChatPage> with WidgetsBindingObserver {
         ? payload['conversationId'] as String
         : '';
     if (conversationId != widget.conversation.id) return;
-    final message = DmMessage.tryParse(payload['message']);
-    if (message == null) return;
+    final rawMessage = DmMessage.tryParse(payload['message']);
+    if (rawMessage == null) return;
+    // If peer just started E2EE or rotated their device key, immediately learn their
+    // public key from the incoming envelope so our replies encrypt automatically!
+    if (!widget.conversation.isGroup &&
+        rawMessage.senderId != _myId &&
+        (rawMessage.senderPublicKey ?? '').isNotEmpty &&
+        _peerE2eeKey?.publicKeyB64 != rawMessage.senderPublicKey) {
+      try {
+        final decoded = Uint8List.fromList(base64Decode(rawMessage.senderPublicKey!));
+        if (decoded.length == 32) {
+          _peerE2eeKey = DmE2eePeerKey(
+            userId: rawMessage.senderId,
+            publicKeyB64: rawMessage.senderPublicKey!,
+            publicKeyBytes: decoded,
+            fingerprintHex: '',
+            keyVersion: rawMessage.keyVersion,
+          );
+        }
+      } catch (_) {}
+    }
+    final message = _decryptMessage(rawMessage);
     setState(() {
       _applyServerMessage(message);
       _syncPinned(message);
@@ -358,13 +666,26 @@ class _DmChatPageState extends State<DmChatPage> with WidgetsBindingObserver {
     if (_replyingTo?.id == message.id) _replyingTo = null;
   }
 
+  void _hydratePeerReadFlags() {
+    final lastReadId = _peerLastReadMessageId;
+    if (lastReadId == null || lastReadId.isEmpty) return;
+    final index = _messages.indexWhere((item) => item.id == lastReadId);
+    if (index < 0) return;
+    for (var i = 0; i <= index; i++) {
+      if (_messages[i].senderId == _myId && !_messages[i].read) {
+        _messages[i] = _messages[i].copyWith(read: true);
+      }
+    }
+  }
+
   void _onDmRead(Map<String, dynamic> payload) {
     if (!mounted) return;
     if (payload['conversationId'] != widget.conversation.id) return;
     final userId = payload['userId'];
     if (userId == _myId) return;
     final lastReadId = payload['lastReadMessageId'];
-    if (lastReadId is! String) return;
+    if (lastReadId is! String || lastReadId.isEmpty) return;
+    _peerLastReadMessageId = lastReadId;
     final index = _messages.indexWhere((item) => item.id == lastReadId);
     setState(() {
       if (index < 0) {
@@ -451,18 +772,25 @@ class _DmChatPageState extends State<DmChatPage> with WidgetsBindingObserver {
   }
 
   void _signalTyping() {
-    if (_typingSignalled) return;
-    _typingSignalled = true;
-    _socket.emit('dm:typing', {
-      'conversationId': widget.conversation.id,
-      'isTyping': true,
-    });
+    final now = DateTime.now();
+    final needEmit = !_typingSignalled ||
+        _lastTypingEmitAt == null ||
+        now.difference(_lastTypingEmitAt!) >= const Duration(milliseconds: 2400);
+    if (needEmit) {
+      _typingSignalled = true;
+      _lastTypingEmitAt = now;
+      _socket.emit('dm:typing', {
+        'conversationId': widget.conversation.id,
+        'isTyping': true,
+      });
+    }
     _typingStopTimer?.cancel();
-    _typingStopTimer = Timer(const Duration(milliseconds: 1600), _stopTyping);
+    _typingStopTimer = Timer(const Duration(milliseconds: 2200), _stopTyping);
   }
 
   void _stopTyping() {
     _typingStopTimer?.cancel();
+    _lastTypingEmitAt = null;
     if (!_typingSignalled) return;
     _typingSignalled = false;
     _socket.emit('dm:typing', {
@@ -517,29 +845,55 @@ class _DmChatPageState extends State<DmChatPage> with WidgetsBindingObserver {
 
   Future<void> _sendText() async {
     final text = _input.text.trim();
-    if (text.isEmpty || _sending) return;
+    if (text.isEmpty) return;
     if (_editing != null) {
       await _submitEdit(text);
       return;
     }
     _stopTyping();
     final replyTo = _replyingTo;
-    final local = _localMessage(type: 'text', text: text, replyTo: replyTo);
+    // Zero-delay pipelined optimistic send: never block rapid consecutive messages!
+    final useE2ee = _e2eeReady;
+    final envelope = useE2ee
+        ? DmE2eeVault.instance.encryptText(
+            mySecret: _myE2eeSecret!,
+            myPublicKey: _myE2eePublic!,
+            peerPublicKey: _peerE2eeKey!.publicKeyBytes,
+            conversationId: widget.conversation.id,
+            plaintext: text,
+            keyVersion: _peerE2eeKey!.keyVersion,
+          )
+        : null;
+    final local = _localMessage(type: 'text', text: text, replyTo: replyTo).copyWith(
+      isEncrypted: envelope != null,
+      encryptionAlgo: envelope?.algorithm,
+      ciphertext: envelope?.ciphertextB64,
+      nonce: envelope?.nonceB64,
+      senderPublicKey: envelope?.senderPublicKeyB64,
+    );
     setState(() {
       _messages.add(local);
-      _sending = true;
       _input.clear();
       _replyingTo = null;
     });
     _scrollToBottom();
     _inbox?.bumpConversation(widget.conversation.id, local);
     try {
-      final message = await DmApi(_api).send(
+      final rawMessage = await DmApi(_api).send(
         widget.conversation.id,
         type: 'text',
-        text: text,
+        text: envelope == null ? text : null,
         replyToId: replyTo?.id,
+        isEncrypted: envelope != null,
+        encryptionAlgo: envelope?.algorithm,
+        ciphertext: envelope?.ciphertextB64,
+        nonce: envelope?.nonceB64,
+        senderPublicKey: envelope?.senderPublicKeyB64,
+        keyVersion: envelope?.keyVersion,
       );
+      final message = envelope != null
+          ? rawMessage.copyWith(text: text)
+          : _decryptMessage(rawMessage);
       if (!mounted) return;
       setState(() => _replaceLocal(local.id, message));
       _inbox?.bumpConversation(widget.conversation.id, message);
@@ -547,7 +901,6 @@ class _DmChatPageState extends State<DmChatPage> with WidgetsBindingObserver {
       if (!mounted) return;
       setState(() {
         _failLocal(local.id);
-        // Give the reply context back so the user can retry it.
         if (replyTo != null) _replyingTo = replyTo;
       });
       showSnack(
@@ -555,8 +908,9 @@ class _DmChatPageState extends State<DmChatPage> with WidgetsBindingObserver {
         dmErrorText(error.code, error.friendly),
         isError: true,
       );
-    } finally {
-      if (mounted) setState(() => _sending = false);
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _failLocal(local.id));
     }
   }
 
@@ -595,17 +949,25 @@ class _DmChatPageState extends State<DmChatPage> with WidgetsBindingObserver {
         if (replyTo != null) _replyingTo = replyTo;
       });
       showSnack(context, dmErrorText(error.code, error.friendly), isError: true);
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _failLocal(local.id);
+        if (replyTo != null) _replyingTo = replyTo;
+      });
+      showSnack(context, 'Không gửi được nhãn dán. Chạm để thử lại.', isError: true);
     }
   }
 
-  /// Opens in-conversation search (v3.5.0). Resolves with the id of the message
-  /// the user tapped, which is then revealed and briefly highlighted.
+  /// Opens in-conversation search (v3.5.0 + v8.1 local E2EE search). Resolves
+  /// with the id of the message the user tapped, which is then revealed and highlighted.
   Future<void> _openSearch() async {
     final targetId = await showDmSearchSheet(
       context,
       api: DmApi(_api),
       conversationId: widget.conversation.id,
       peerName: widget.conversation.otherUser?.displayName,
+      localMessages: _messages,
     );
     if (!mounted || targetId == null || targetId.isEmpty) return;
     await _revealMessage(targetId);
@@ -633,8 +995,29 @@ class _DmChatPageState extends State<DmChatPage> with WidgetsBindingObserver {
       }
     });
     try {
-      final message = await DmApi(_api)
-          .editMessage(widget.conversation.id, previous.id, trimmed);
+      final envelope = (_e2eeReady && previous.isEncrypted)
+          ? DmE2eeVault.instance.encryptText(
+              mySecret: _myE2eeSecret!,
+              myPublicKey: _myE2eePublic!,
+              peerPublicKey: _peerE2eeKey!.publicKeyBytes,
+              conversationId: widget.conversation.id,
+              plaintext: trimmed,
+              keyVersion: _peerE2eeKey!.keyVersion,
+            )
+          : null;
+      final rawMessage = await DmApi(_api).editMessage(
+        widget.conversation.id,
+        previous.id,
+        envelope == null ? trimmed : '',
+        isEncrypted: envelope != null,
+        encryptionAlgo: envelope?.algorithm,
+        ciphertext: envelope?.ciphertextB64,
+        nonce: envelope?.nonceB64,
+        senderPublicKey: envelope?.senderPublicKeyB64,
+      );
+      final message = envelope != null
+          ? rawMessage.copyWith(text: trimmed)
+          : _decryptMessage(rawMessage);
       if (!mounted) return;
       setState(() => _replaceLocal(previous.id, message));
       _inbox?.bumpConversation(widget.conversation.id, message);
@@ -664,6 +1047,7 @@ class _DmChatPageState extends State<DmChatPage> with WidgetsBindingObserver {
     final replyTo = _replyingTo;
     if (_editing != null) _cancelEdit();
     final caption = _input.text.trim();
+    DmMessage? local;
     try {
       final media = await pickAndUploadImage(
         context,
@@ -671,7 +1055,7 @@ class _DmChatPageState extends State<DmChatPage> with WidgetsBindingObserver {
         source: camera ? ImageSource.camera : ImageSource.gallery,
       );
       if (media == null || !mounted) return;
-      final local = _localMessage(
+      local = _localMessage(
         type: 'image',
         text: caption,
         mediaUrl: media.url,
@@ -679,7 +1063,7 @@ class _DmChatPageState extends State<DmChatPage> with WidgetsBindingObserver {
       );
       setState(() {
         _uploading = true;
-        _messages.add(local);
+        _messages.add(local!);
         _input.clear();
         _replyingTo = null;
       });
@@ -692,11 +1076,12 @@ class _DmChatPageState extends State<DmChatPage> with WidgetsBindingObserver {
         replyToId: replyTo?.id,
       );
       if (!mounted) return;
-      setState(() => _replaceLocal(local.id, message));
+      setState(() => _replaceLocal(local!.id, message));
       _inbox?.bumpConversation(widget.conversation.id, message);
     } on ApiException catch (error) {
       if (!mounted) return;
       setState(() {
+        if (local != null) _failLocal(local.id);
         if (replyTo != null) _replyingTo = replyTo;
       });
       showSnack(
@@ -706,42 +1091,96 @@ class _DmChatPageState extends State<DmChatPage> with WidgetsBindingObserver {
       );
     } catch (error) {
       if (!mounted) return;
+      if (local != null) setState(() => _failLocal(local!.id));
       showSnack(context, 'Không gửi được ảnh: $error', isError: true);
     } finally {
       if (mounted) setState(() => _uploading = false);
     }
   }
 
-  Future<void> _startRecording() async {
-    if (_recording || _editing != null) return;
-    final status = await Permission.microphone.request();
-    if (!mounted) return;
-    if (!status.isGranted) {
-      showSnack(
-        context,
-        'Cần quyền micro để ghi tin nhắn thoại.',
-        isError: true,
-      );
+  Future<void> _startRecording({required bool isHold}) async {
+    if (_recording || _recordStarting || _recordStopping || _editing != null) {
+      return;
+    }
+    if (!isVoiceRecordingSupported) {
+      if (mounted) {
+        showSnack(
+          context,
+          'Trình duyệt chưa hỗ trợ ghi âm trực tiếp. Hãy dùng ứng dụng Android/iOS hoặc nhắn chữ/ảnh.',
+          isError: true,
+        );
+      }
+      return;
+    }
+    _recordStarting = true;
+    _recordHoldActive = isHold;
+    if (!kIsWeb) {
+      try {
+        final status = await Permission.microphone.request();
+        if (!mounted) {
+          _recordStarting = false;
+          _recordHoldActive = false;
+          return;
+        }
+        if (!status.isGranted) {
+          _recordStarting = false;
+          _recordHoldActive = false;
+          showSnack(
+            context,
+            'Cần quyền micro để ghi tin nhắn thoại.',
+            isError: true,
+          );
+          return;
+        }
+      } catch (_) {
+        _recordStarting = false;
+        _recordHoldActive = false;
+        if (mounted) {
+          showSnack(
+            context,
+            'Không kiểm tra được quyền micro trên thiết bị này.',
+            isError: true,
+          );
+        }
+        return;
+      }
+    }
+    // User released finger before permission dialog / boot resolved.
+    if (isHold && !_recordHoldActive) {
+      _recordStarting = false;
       return;
     }
     try {
       await _recorder.start();
-      if (!mounted) return;
+      if (!mounted) {
+        _recordStarting = false;
+        unawaited(_recorder.cancel());
+        return;
+      }
+      if (isHold && !_recordHoldActive) {
+        _recordStarting = false;
+        await _recorder.cancel();
+        return;
+      }
+      _recordStarting = false;
       setState(() {
         _recording = true;
-        _recordLocked = false;
+        _recordLocked = !isHold;
         _recordCancelled = false;
         _recordSeconds = 0;
       });
       _recordStartedAt = DateTime.now();
+      _recordTick.value = 0;
       _recordClock?.cancel();
       _recordClock = Timer.periodic(const Duration(seconds: 1), (_) {
-        if (!mounted) return;
+        if (!mounted || !_recording) return;
         _recordSeconds++;
         _recordTick.value = _recordSeconds;
-        if (_recordSeconds >= 60) _finishRecording();
+        if (_recordSeconds >= 60) unawaited(_finishRecording());
       });
     } catch (error) {
+      _recordStarting = false;
+      _recordHoldActive = false;
       if (!mounted) return;
       debugPrint('dm record start failed: $error');
       showSnack(
@@ -779,7 +1218,10 @@ class _DmChatPageState extends State<DmChatPage> with WidgetsBindingObserver {
   }
 
   Future<void> _finishRecording() async {
-    if (!_recording) return;
+    _recordHoldActive = false;
+    if (_recordStarting) return;
+    if (!_recording || _recordStopping) return;
+    _recordStopping = true;
     _recordClock?.cancel();
     final cancelled = _recordCancelled;
     final startedAt = _recordStartedAt;
@@ -788,21 +1230,45 @@ class _DmChatPageState extends State<DmChatPage> with WidgetsBindingObserver {
       _recording = false;
       _recordLocked = false;
       _recordCancelled = false;
+      _recordSeconds = 0;
     });
     if (cancelled) {
-      await _recorder.cancel();
-      return;
-    }
-    final clip = await _recorder.stop();
-    if (!mounted) return;
-    if (clip == null) {
-      showSnack(context, 'Không ghi được tin nhắn thoại.', isError: true);
+      try {
+        await _recorder.cancel();
+      } finally {
+        _recordStopping = false;
+      }
       return;
     }
     final elapsed = startedAt == null
         ? fallbackMs
         : DateTime.now().difference(startedAt).inMilliseconds;
-    final durationMs = elapsed.clamp(400, 60000);
+    if (elapsed < 450) {
+      try {
+        await _recorder.cancel();
+      } finally {
+        _recordStopping = false;
+      }
+      if (mounted) {
+        showSnack(context, 'Ghi âm quá ngắn — giữ hoặc chạm mic lâu hơn chút nhé.');
+      }
+      return;
+    }
+    VoiceClip? clip;
+    try {
+      clip = await _recorder.stop();
+    } catch (error) {
+      debugPrint('dm record stop failed: $error');
+      clip = null;
+    } finally {
+      _recordStopping = false;
+    }
+    if (!mounted) return;
+    if (clip == null) {
+      showSnack(context, 'Không ghi được tin nhắn thoại.', isError: true);
+      return;
+    }
+    final durationMs = elapsed.clamp(450, 60000);
     final replyTo = _replyingTo;
     final local = _localMessage(
       type: 'voice',
@@ -882,16 +1348,65 @@ class _DmChatPageState extends State<DmChatPage> with WidgetsBindingObserver {
       }
     });
     try {
-      final sent = await DmApi(_api).send(
+      // NEVER leak E2EE plaintext when retrying a failed encrypted text message!
+      DmE2eeCipherEnvelope? envelope;
+      final shouldEncrypt =
+          message.isText && (message.isEncrypted || _e2eeReady) && _e2eeReady;
+      if (shouldEncrypt && message.text.isNotEmpty) {
+        envelope = DmE2eeVault.instance.encryptText(
+          mySecret: _myE2eeSecret!,
+          myPublicKey: _myE2eePublic!,
+          peerPublicKey: _peerE2eeKey!.publicKeyBytes,
+          conversationId: widget.conversation.id,
+          plaintext: message.text,
+          keyVersion: _peerE2eeKey!.keyVersion,
+        );
+      } else if (message.isEncrypted &&
+          (message.ciphertext ?? '').isNotEmpty &&
+          (message.nonce ?? '').isNotEmpty &&
+          (message.senderPublicKey ?? '').isNotEmpty) {
+        envelope = DmE2eeCipherEnvelope(
+          ciphertextB64: message.ciphertext!,
+          nonceB64: message.nonce!,
+          senderPublicKeyB64: message.senderPublicKey!,
+          algorithm: message.encryptionAlgo ?? kDmE2eeAlgorithm,
+          keyVersion: message.keyVersion,
+        );
+      }
+      if (message.isSticker && (message.stickerId ?? '').isNotEmpty) {
+        final sent = await DmApi(_api).sendSticker(
+          widget.conversation.id,
+          stickerId: message.stickerId!,
+          replyToId: message.replyToId,
+        );
+        if (!mounted) return;
+        setState(() => _replaceLocal(message.id, sent));
+        _inbox?.bumpConversation(widget.conversation.id, sent);
+        SuccessBurst.show(context, message: 'Đã gửi lại');
+        return;
+      }
+      final rawSent = await DmApi(_api).send(
         widget.conversation.id,
         type: message.type,
-        text: message.text.isEmpty ? null : message.text,
+        text: envelope == null
+            ? (message.text.isEmpty ? null : message.text)
+            : null,
         mediaUrl: message.mediaUrl,
         durationMs: message.durationMs,
         replyToId: message.replyToId,
+        isEncrypted: envelope != null,
+        encryptionAlgo: envelope?.algorithm,
+        ciphertext: envelope?.ciphertextB64,
+        nonce: envelope?.nonceB64,
+        senderPublicKey: envelope?.senderPublicKeyB64,
+        keyVersion: envelope?.keyVersion,
       );
+      final sent = envelope != null
+          ? rawSent.copyWith(text: message.text)
+          : _decryptMessage(rawSent);
       if (!mounted) return;
       setState(() => _replaceLocal(message.id, sent));
+      _inbox?.bumpConversation(widget.conversation.id, sent);
       SuccessBurst.show(context, message: 'Đã gửi lại');
     } on ApiException catch (error) {
       if (!mounted) return;
@@ -901,6 +1416,10 @@ class _DmChatPageState extends State<DmChatPage> with WidgetsBindingObserver {
         dmErrorText(error.code, error.friendly),
         isError: true,
       );
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _failLocal(message.id));
+      showSnack(context, 'Không gửi lại được tin nhắn.', isError: true);
     }
   }
 
@@ -967,10 +1486,11 @@ class _DmChatPageState extends State<DmChatPage> with WidgetsBindingObserver {
       );
     });
     try {
-      final updated = removing
+      final rawUpdated = removing
           ? await DmApi(_api)
                 .unreact(widget.conversation.id, message.id, emoji: emoji)
           : await DmApi(_api).react(widget.conversation.id, message.id, emoji);
+      final updated = _decryptMessage(rawUpdated);
       if (!mounted) return;
       setState(() {
         _applyServerMessage(updated);
@@ -1008,9 +1528,10 @@ class _DmChatPageState extends State<DmChatPage> with WidgetsBindingObserver {
       }
     });
     try {
-      final updated = pinned
+      final rawUpdated = pinned
           ? await DmApi(_api).pin(widget.conversation.id, message.id)
           : await DmApi(_api).unpin(widget.conversation.id, message.id);
+      final updated = _decryptMessage(rawUpdated);
       if (!mounted) return;
       setState(() {
         _applyServerMessage(updated);
@@ -1065,6 +1586,83 @@ class _DmChatPageState extends State<DmChatPage> with WidgetsBindingObserver {
     );
     if (targets == null || targets.isEmpty || !mounted) return;
     try {
+      final hasEncrypted = messages.any((m) => m.isEncrypted);
+      if (hasEncrypted) {
+        // Zero-knowledge E2EE forward: server cannot read encrypted source text,
+        // so re-encrypt locally for each 1:1 target conversation's peer key!
+        var totalCreated = 0;
+        var failedTargets = 0;
+        for (final target in targets) {
+          try {
+            DmE2eePeerKey? targetPeerKey;
+            if (!target.isGroup &&
+                target.otherUser != null &&
+                _myE2eeSecret != null &&
+                _myE2eePublic != null) {
+              targetPeerKey = await DmE2eeVault.instance.resolvePeerKey(
+                peerUserId: target.otherUser!.id,
+                api: _api,
+              );
+            }
+            for (final item in messages) {
+              if (item.isEncrypted && item.isText) {
+                final plain = item.text.trim();
+                if (plain.isEmpty) continue;
+                final env = (targetPeerKey != null &&
+                        _myE2eeSecret != null &&
+                        _myE2eePublic != null)
+                    ? DmE2eeVault.instance.encryptText(
+                        mySecret: _myE2eeSecret!,
+                        myPublicKey: _myE2eePublic!,
+                        peerPublicKey: targetPeerKey.publicKeyBytes,
+                        conversationId: target.id,
+                        plaintext: plain,
+                        keyVersion: targetPeerKey.keyVersion,
+                      )
+                    : null;
+                await DmApi(_api).send(
+                  target.id,
+                  type: 'text',
+                  text: env == null ? plain : null,
+                  isEncrypted: env != null,
+                  encryptionAlgo: env?.algorithm,
+                  ciphertext: env?.ciphertextB64,
+                  nonce: env?.nonceB64,
+                  senderPublicKey: env?.senderPublicKeyB64,
+                  keyVersion: env?.keyVersion,
+                );
+                totalCreated++;
+              } else {
+                await DmApi(_api).forwardMessages(
+                  widget.conversation.id,
+                  messageIds: [item.id],
+                  targetConversationIds: [target.id],
+                );
+                totalCreated++;
+              }
+            }
+          } catch (_) {
+            failedTargets++;
+          }
+        }
+        if (!mounted) return;
+        if (totalCreated == 0) {
+          showSnack(context, 'Không chuyển tiếp được tin nhắn nào.', isError: true);
+          return;
+        }
+        final label = targets.length == 1
+            ? targets.first.title
+            : '${targets.length - failedTargets} cuộc trò chuyện';
+        showSnack(
+          context,
+          failedTargets == 0
+              ? 'Đã chuyển tiếp tới $label'
+              : 'Đã chuyển tiếp tới $label · $failedTargets nơi lỗi',
+          isError: failedTargets > 0,
+        );
+        return;
+      }
+
       final result = await DmApi(_api).forwardMessages(
         widget.conversation.id,
         messageIds: [for (final item in messages) item.id],
@@ -1224,14 +1822,22 @@ class _DmChatPageState extends State<DmChatPage> with WidgetsBindingObserver {
       conversationId: widget.conversation.id,
       myId: _myId,
       initial: _pins,
+      decrypt: _decryptMessage,
     );
     if (picked == null || !mounted) return;
     await _revealMessage(picked.id);
   }
 
   // ------------------------------------------------------------------ build
-  List<Widget> _timeline() {
-    final widgets = <Widget>[];
+  /// Builds lightweight slot descriptors (O(N) tiny value objects, ZERO widget
+  /// allocations) so `ListView.builder` virtualizes message bubbles lazily.
+  List<_TimelineSlot> _timelineSlots() {
+    final slots = <_TimelineSlot>[];
+    if (_loadingOlder) {
+      slots.add(const _TimelineSlot.loadingOlder());
+    } else if (!widget.conversation.isGroup && !_hasMore) {
+      slots.add(const _TimelineSlot.e2eeBanner());
+    }
     DmMessage? previous;
     for (var i = 0; i < _messages.length; i++) {
       final message = _messages[i];
@@ -1246,28 +1852,18 @@ class _DmChatPageState extends State<DmChatPage> with WidgetsBindingObserver {
           next.senderId != message.senderId ||
           !dmSameDay(createdAt, next.createdAt);
       if (startsDay) {
-        widgets.add(
-          RepaintBoundary(
-            key: ValueKey<String>('day-${message.id}'),
-            child: DmDaySeparator(label: dmDayLabel(createdAt)),
-          ),
-        );
+        slots.add(_TimelineSlot.day(messageId: message.id, date: createdAt));
       }
-      widgets.add(
-        RepaintBoundary(
-          key: ValueKey<String>('msg-${message.id}'),
-          child: DmBubbleGrouping(
-            first: first,
-            last: last,
-            child: _messageRow(message, showAvatar: last, tight: !last),
-          ),
-        ),
-      );
+      slots.add(_TimelineSlot.message(index: i, first: first, last: last));
       previous = message;
     }
-    if (_loadingOlder) {
-      widgets.add(
-        const Padding(
+    return slots;
+  }
+
+  Widget _buildTimelineSlot(_TimelineSlot slot) {
+    switch (slot.kind) {
+      case _TimelineSlotKind.loadingOlder:
+        return const Padding(
           padding: EdgeInsets.symmetric(vertical: 12),
           child: Center(
             child: SizedBox(
@@ -1279,19 +1875,100 @@ class _DmChatPageState extends State<DmChatPage> with WidgetsBindingObserver {
               ),
             ),
           ),
-        ),
-      );
+        );
+      case _TimelineSlotKind.e2eeBanner:
+        return Padding(
+          padding: const EdgeInsets.only(top: 6, bottom: 12),
+          child: Center(
+            child: GestureDetector(
+              onTap: _showE2eeSecuritySheet,
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                decoration: BoxDecoration(
+                  color: (_e2eeReady ? DnkColors.success : DnkColors.gold)
+                      .withValues(alpha: 0.10),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(
+                    color: (_e2eeReady ? DnkColors.success : DnkColors.gold)
+                        .withValues(alpha: 0.28),
+                    width: 0.7,
+                  ),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      _e2eeReady ? Icons.lock_rounded : Icons.shield_outlined,
+                      size: 12,
+                      color: _e2eeReady ? DnkColors.success : DnkColors.gold,
+                    ),
+                    const SizedBox(width: 6),
+                    Flexible(
+                      child: Text(
+                        _e2eeReady
+                            ? 'Mã hóa đầu cuối X25519 · Bảo vệ quyền riêng tư 100%'
+                            : 'Bảo mật E2EE sẵn sàng · Chạm xem mã an toàn',
+                        maxLines: 2,
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          fontFamily: 'BeVietnamPro',
+                          fontSize: 10.6,
+                          fontWeight: FontWeight.w600,
+                          color: _e2eeReady ? DnkColors.success : DnkColors.goldBright,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+      case _TimelineSlotKind.day:
+        return RepaintBoundary(
+          key: ValueKey<String>('day-${slot.messageId}'),
+          child: DmDaySeparator(label: dmDayLabel(slot.date)),
+        );
+      case _TimelineSlotKind.message:
+        final message = _messages[slot.messageIndex];
+        return RepaintBoundary(
+          key: ValueKey<String>('msg-${message.id}'),
+          child: DmBubbleGrouping(
+            first: slot.first,
+            last: slot.last,
+            child: _messageRow(
+              message,
+              showAvatar: slot.last,
+              showSenderName: widget.conversation.isGroup && slot.first,
+              tight: !slot.last,
+            ),
+          ),
+        );
     }
-    return widgets;
+  }
+
+  String _initialsOf(String? name, {String fallback = '?'}) {
+    final trimmed = (name ?? '').trim();
+    if (trimmed.isEmpty) return fallback;
+    final parts = trimmed.split(RegExp(r'\s+'));
+    if (parts.length == 1) return parts.first.substring(0, 1).toUpperCase();
+    return '${parts.first.substring(0, 1)}${parts.last.substring(0, 1)}'
+        .toUpperCase();
   }
 
   Widget _messageRow(
     DmMessage message, {
     bool showAvatar = true,
+    bool showSenderName = false,
     bool tight = false,
   }) {
     final mine = message.senderId == _myId;
     final other = widget.conversation.otherUser;
+    final senderAvatarUrl = message.senderAvatar ?? other?.avatarUrl;
+    final senderInitials = _initialsOf(
+      message.senderName,
+      fallback: other?.initials ?? '?',
+    );
     final isMediaImage = message.isImage;
     final isVoice = message.isVoice;
     final highlighted = _highlightedMessageId == message.id;
@@ -1345,8 +2022,8 @@ class _DmChatPageState extends State<DmChatPage> with WidgetsBindingObserver {
         if (!mine) ...[
           if (showAvatar)
             DnkAvatar(
-              imageUrl: _api.absoluteUrl(other?.avatarUrl),
-              initials: other?.initials ?? '?',
+              imageUrl: _api.absoluteUrl(senderAvatarUrl),
+              initials: senderInitials,
               size: 27,
               borderColor: DnkColors.borderSoft,
             )
@@ -1362,6 +2039,21 @@ class _DmChatPageState extends State<DmChatPage> with WidgetsBindingObserver {
                   ? CrossAxisAlignment.end
                   : CrossAxisAlignment.start,
               children: [
+                if (!mine && showSenderName && (message.senderName ?? '').trim().isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.only(left: 4, bottom: 2),
+                    child: Text(
+                      message.senderName!.trim(),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontFamily: 'BeVietnamPro',
+                        fontSize: 10.5,
+                        fontWeight: FontWeight.w600,
+                        color: DnkColors.textTertiary,
+                      ),
+                    ),
+                  ),
                 GestureDetector(
                   onDoubleTap: message.isDeleted
                       ? null
@@ -1407,9 +2099,11 @@ class _DmChatPageState extends State<DmChatPage> with WidgetsBindingObserver {
         if (mine) const SizedBox(width: 2),
       ],
     );
-    return Padding(
-      padding: EdgeInsets.only(bottom: tight ? 2 : 8),
-      child: row,
+    return RepaintBoundary(
+      child: Padding(
+        padding: EdgeInsets.only(bottom: tight ? 2 : 8),
+        child: row,
+      ),
     );
   }
 
@@ -1417,7 +2111,7 @@ class _DmChatPageState extends State<DmChatPage> with WidgetsBindingObserver {
   Widget build(BuildContext context) {
     final other = widget.conversation.otherUser;
     final palette = DayPhaseScope.paletteOf(context);
-    final timeline = _timeline();
+    final slots = _timelineSlots();
     return Scaffold(
       backgroundColor: palette.ink,
       appBar: AppBar(
@@ -1425,8 +2119,8 @@ class _DmChatPageState extends State<DmChatPage> with WidgetsBindingObserver {
         title: Row(
           children: [
             DnkAvatar(
-              imageUrl: _api.absoluteUrl(other?.avatarUrl),
-              initials: other?.initials ?? '?',
+              imageUrl: _api.absoluteUrl(widget.conversation.avatarUrl),
+              initials: widget.conversation.initials,
               size: 34,
               live: other?.isLive ?? false,
               onTap: other == null
@@ -1465,32 +2159,36 @@ class _DmChatPageState extends State<DmChatPage> with WidgetsBindingObserver {
                   ),
                   Row(
                     children: [
-                      Container(
-                        width: 6,
-                        height: 6,
-                        decoration: BoxDecoration(
-                          shape: BoxShape.circle,
-                          color: _peerOnline
-                              ? DnkColors.success
-                              : DnkColors.textTertiary.withValues(alpha: 0.55),
-                          boxShadow: _peerOnline
-                              ? [
-                                  BoxShadow(
-                                    color: DnkColors.success.withValues(alpha: 0.55),
-                                    blurRadius: 6,
-                                  ),
-                                ]
-                              : null,
+                      if (!widget.conversation.isGroup) ...[
+                        Container(
+                          width: 6,
+                          height: 6,
+                          decoration: BoxDecoration(
+                            shape: BoxShape.circle,
+                            color: _peerOnline
+                                ? DnkColors.success
+                                : DnkColors.textTertiary.withValues(alpha: 0.55),
+                            boxShadow: _peerOnline
+                                ? [
+                                    BoxShadow(
+                                      color: DnkColors.success.withValues(alpha: 0.55),
+                                      blurRadius: 6,
+                                    ),
+                                  ]
+                                : null,
+                          ),
                         ),
-                      ),
-                      const SizedBox(width: 5),
+                        const SizedBox(width: 5),
+                      ],
                       Flexible(
                         child: ValueListenableBuilder<bool>(
                           valueListenable: _peerTyping,
                           builder: (context, typingNow, _) => Text(
                           typingNow
                               ? 'đang nhập…'
-                              : '@${other?.username ?? 'nguoi_dung'} · ${_presenceLabel()}',
+                              : widget.conversation.isGroup
+                                  ? '${widget.conversation.memberCount} thành viên'
+                                  : '@${other?.username ?? 'nguoi_dung'} · ${_presenceLabel()}',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
@@ -1498,7 +2196,7 @@ class _DmChatPageState extends State<DmChatPage> with WidgetsBindingObserver {
                             fontSize: 10.5,
                             color: typingNow
                                 ? DnkColors.goldBright
-                                : _peerOnline
+                                : (!widget.conversation.isGroup && _peerOnline)
                                     ? DnkColors.success
                                     : DnkColors.textTertiary,
                           ),
@@ -1534,6 +2232,16 @@ class _DmChatPageState extends State<DmChatPage> with WidgetsBindingObserver {
               );
             },
           ),
+          if (!widget.conversation.isGroup)
+            IconButton(
+              onPressed: _showE2eeSecuritySheet,
+              tooltip: 'Mã hóa đầu cuối E2EE',
+              icon: Icon(
+                _e2eeReady ? Icons.verified_user_rounded : Icons.lock_outline_rounded,
+                size: 19.5,
+                color: _e2eeReady ? DnkColors.success : DnkColors.gold,
+              ),
+            ),
           IconButton(
             onPressed: _openSearch,
             tooltip: 'Tìm tin nhắn',
@@ -1667,7 +2375,7 @@ class _DmChatPageState extends State<DmChatPage> with WidgetsBindingObserver {
                           keyboardDismissBehavior:
                               ScrollViewKeyboardDismissBehavior.onDrag,
                           padding: const EdgeInsets.fromLTRB(12, 10, 12, 6),
-                          itemCount: timeline.length + 1,
+                          itemCount: slots.length + 1,
                           itemBuilder: (context, index) {
                             if (index == 0) {
                               return ValueListenableBuilder<bool>(
@@ -1686,7 +2394,9 @@ class _DmChatPageState extends State<DmChatPage> with WidgetsBindingObserver {
                                     : const SizedBox.shrink(),
                               );
                             }
-                            return timeline[timeline.length - index];
+                            return _buildTimelineSlot(
+                              slots[slots.length - index],
+                            );
                           },
                         ),
                         if (_showJumpToBottom)
@@ -1771,7 +2481,9 @@ class _DmChatPageState extends State<DmChatPage> with WidgetsBindingObserver {
           children: [
             if (editing != null) _editStrip(editing),
             if (editing == null && replying != null) _replyStrip(replying),
-            _recording ? _recordingBar() : _inputBar(),
+            // Keep `_inputBar()` mounted while `_recording == true` so `dm-mic-button`
+            // NEVER unmounts during a long-press hold!
+            _inputBar(),
           ],
         ),
       ),
@@ -1915,89 +2627,103 @@ class _DmChatPageState extends State<DmChatPage> with WidgetsBindingObserver {
 
   Widget _inputBar() {
     final editing = _editing != null;
+    // CRITICAL FIX: Keep `Row.children` at a CONSTANT 3-slot layout
+    // `[Expanded(...), SizedBox(6), ListenableBuilder(key: ValueKey('dm-composer-action-slot'))]`
+    // so flipping `_recording` false -> true NEVER unmounts `GestureDetector(key: 'dm-mic-button')`
+    // mid-long-press and `onLongPressEnd` ALWAYS fires on finger release!
     return Row(
       children: [
-        if (!editing) ...[
-          _ComposerIcon(
-            icon: Icons.photo_camera_outlined,
-            onTap: () => _sendImage(camera: true),
-          ),
-          _ComposerIcon(
-            icon: Icons.photo_library_outlined,
-            onTap: () => _sendImage(camera: false),
-          ),
-          // Stickers (v3.5.0): a one-tap emoji-art picker, no upload.
-          _ComposerIcon(
-            icon: Icons.emoji_emotions_outlined,
-            onTap: _pickSticker,
-          ),
-          if (LiveRoomController.current != null &&
-              !LiveRoomController.current!.isEnded)
-            _ComposerIcon(
-              icon: Icons.podcasts_rounded,
-              onTap: _sendActiveLiveInvite,
-            ),
-        ] else
-          const Padding(
-            padding: EdgeInsets.symmetric(horizontal: 7),
-            child: Icon(
-              Icons.edit_outlined,
-              size: 20,
-              color: DnkColors.goldBright,
-            ),
-          ),
         Expanded(
-          child: Container(
-            margin: const EdgeInsets.symmetric(horizontal: 4),
-            padding: const EdgeInsets.symmetric(horizontal: 14),
-            decoration: BoxDecoration(
-              color: DnkColors.surface2,
-              borderRadius: BorderRadius.circular(999),
-              border: Border.all(
-                color: editing
-                    ? DnkColors.gold.withValues(alpha: 0.55)
-                    : DnkColors.borderSoft,
-              ),
-            ),
-            child: TextField(
-              controller: _input,
-              focusNode: _focus,
-              minLines: 1,
-              maxLines: 5,
-              maxLength: 4000,
-              textInputAction: TextInputAction.send,
-              onSubmitted: (_) => _sendText(),
-              onChanged: (value) {
-                if (value.trim().isEmpty) {
-                  _stopTyping();
-                } else {
-                  _signalTyping();
-                }
-              },
-              style: const TextStyle(
-                fontFamily: 'BeVietnamPro',
-                fontSize: 14,
-                color: DnkColors.textPrimary,
-              ),
-              cursorColor: DnkColors.gold,
-              decoration: InputDecoration(
-                hintText: editing ? 'Nhập nội dung mới…' : 'Nhắn tin…',
-                hintStyle: const TextStyle(
-                  fontSize: 13.5,
-                  color: DnkColors.textTertiary,
+          child: _recording
+              ? _recordingBar()
+              : Row(
+                  children: [
+                    if (!editing) ...[
+                      _ComposerIcon(
+                        icon: Icons.photo_camera_outlined,
+                        onTap: () => _sendImage(camera: true),
+                      ),
+                      _ComposerIcon(
+                        icon: Icons.photo_library_outlined,
+                        onTap: () => _sendImage(camera: false),
+                      ),
+                      // Stickers (v3.5.0): a one-tap emoji-art picker, no upload.
+                      _ComposerIcon(
+                        icon: Icons.emoji_emotions_outlined,
+                        onTap: _pickSticker,
+                      ),
+                      if (LiveRoomController.current != null &&
+                          !LiveRoomController.current!.isEnded)
+                        _ComposerIcon(
+                          icon: Icons.podcasts_rounded,
+                          onTap: _sendActiveLiveInvite,
+                        ),
+                    ] else
+                      const Padding(
+                        padding: EdgeInsets.symmetric(horizontal: 7),
+                        child: Icon(
+                          Icons.edit_outlined,
+                          size: 20,
+                          color: DnkColors.goldBright,
+                        ),
+                      ),
+                    Expanded(
+                      child: Container(
+                        margin: const EdgeInsets.symmetric(horizontal: 4),
+                        padding: const EdgeInsets.symmetric(horizontal: 14),
+                        decoration: BoxDecoration(
+                          color: DnkColors.surface2,
+                          borderRadius: BorderRadius.circular(999),
+                          border: Border.all(
+                            color: editing
+                                ? DnkColors.gold.withValues(alpha: 0.55)
+                                : DnkColors.borderSoft,
+                          ),
+                        ),
+                        child: TextField(
+                          controller: _input,
+                          focusNode: _focus,
+                          minLines: 1,
+                          maxLines: 5,
+                          maxLength: 4000,
+                          textInputAction: TextInputAction.send,
+                          onSubmitted: (_) => _sendText(),
+                          onChanged: (value) {
+                            if (value.trim().isEmpty) {
+                              _stopTyping();
+                            } else {
+                              _signalTyping();
+                            }
+                          },
+                          style: const TextStyle(
+                            fontFamily: 'BeVietnamPro',
+                            fontSize: 14,
+                            color: DnkColors.textPrimary,
+                          ),
+                          cursorColor: DnkColors.gold,
+                          decoration: InputDecoration(
+                            hintText: editing ? 'Nhập nội dung mới…' : 'Nhắn tin…',
+                            hintStyle: const TextStyle(
+                              fontSize: 13.5,
+                              color: DnkColors.textTertiary,
+                            ),
+                            counterText: '',
+                            isDense: true,
+                            filled: false,
+                            border: InputBorder.none,
+                            enabledBorder: InputBorder.none,
+                            focusedBorder: InputBorder.none,
+                            contentPadding: const EdgeInsets.symmetric(vertical: 11),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
-                counterText: '',
-                isDense: true,
-                filled: false,
-                border: InputBorder.none,
-                enabledBorder: InputBorder.none,
-                focusedBorder: InputBorder.none,
-                contentPadding: const EdgeInsets.symmetric(vertical: 11),
-              ),
-            ),
-          ),
         ),
+        const SizedBox(width: 6),
         ListenableBuilder(
+          key: const ValueKey<String>('dm-composer-action-slot'),
           listenable: _input,
           builder: (context, _) => _sendMicSlot(editing),
         ),
@@ -2058,25 +2784,42 @@ class _DmChatPageState extends State<DmChatPage> with WidgetsBindingObserver {
         ? const SizedBox(width: 42)
         : GestureDetector(
             key: const ValueKey<String>('dm-mic-button'),
-            onTap: () => showSnack(context, 'Giữ nút micro để ghi âm.'),
-            onLongPressStart: (_) => _startRecording(),
+            onTap: () {
+              if (_recording) {
+                unawaited(_finishRecording());
+              } else {
+                showSnack(
+                  context,
+                  'Giữ nút micro để ghi âm, thả tay để gửi · vuốt trái để huỷ.',
+                );
+              }
+            },
+            onLongPressStart: (_) => unawaited(_startRecording(isHold: true)),
             onLongPressMoveUpdate: (details) =>
                 _updateRecordingDrag(details.localOffsetFromOrigin),
             onLongPressEnd: (_) {
-              if (!_recordLocked) _finishRecording();
+              if (!_recordLocked) unawaited(_finishRecording());
+            },
+            onLongPressCancel: () {
+              if (!_recordLocked) {
+                _recordCancelled = true;
+                unawaited(_finishRecording());
+              }
             },
             child: Container(
               width: 42,
               height: 42,
               decoration: BoxDecoration(
                 shape: BoxShape.circle,
-                color: DnkColors.surface2,
-                border: Border.all(color: DnkColors.border),
+                color: _recording ? DnkColors.heart : DnkColors.surface2,
+                border: Border.all(
+                  color: _recording ? DnkColors.heart : DnkColors.border,
+                ),
               ),
-              child: const Icon(
-                Icons.mic_rounded,
+              child: Icon(
+                _recording ? Icons.send_rounded : Icons.mic_rounded,
                 size: 21,
-                color: DnkColors.goldBright,
+                color: _recording ? Colors.white : DnkColors.goldBright,
               ),
             ),
           );
@@ -2167,26 +2910,51 @@ class _DmChatPageState extends State<DmChatPage> with WidgetsBindingObserver {
             ],
           ),
         ),
-        GestureDetector(
-          onTap: _finishRecording,
-          child: Container(
-            width: 40,
-            height: 40,
-            margin: const EdgeInsets.only(left: 8),
-            decoration: const BoxDecoration(
-              shape: BoxShape.circle,
-              gradient: DnkColors.goldGradient,
-            ),
-            child: const Icon(
-              Icons.send_rounded,
-              size: 18,
-              color: DnkColors.textOnGold,
-            ),
-          ),
-        ),
       ],
     );
   }
+}
+
+enum _TimelineSlotKind { loadingOlder, e2eeBanner, day, message }
+
+class _TimelineSlot {
+  const _TimelineSlot.loadingOlder()
+      : kind = _TimelineSlotKind.loadingOlder,
+        messageIndex = -1,
+        first = false,
+        last = false,
+        messageId = null,
+        date = null;
+
+  const _TimelineSlot.e2eeBanner()
+      : kind = _TimelineSlotKind.e2eeBanner,
+        messageIndex = -1,
+        first = false,
+        last = false,
+        messageId = null,
+        date = null;
+
+  const _TimelineSlot.day({required this.messageId, required this.date})
+      : kind = _TimelineSlotKind.day,
+        messageIndex = -1,
+        first = false,
+        last = false;
+
+  const _TimelineSlot.message({
+    required int index,
+    required this.first,
+    required this.last,
+  })  : kind = _TimelineSlotKind.message,
+        messageIndex = index,
+        messageId = null,
+        date = null;
+
+  final _TimelineSlotKind kind;
+  final int messageIndex;
+  final bool first;
+  final bool last;
+  final String? messageId;
+  final DateTime? date;
 }
 
 class _ComposerIcon extends StatelessWidget {

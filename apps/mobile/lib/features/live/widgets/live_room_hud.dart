@@ -164,15 +164,36 @@ class _SpeakingWaveformState extends State<SpeakingWaveform>
     with SingleTickerProviderStateMixin {
   late final AnimationController _c = AnimationController(
     vsync: this,
-    duration: const Duration(milliseconds: 1200),
-  )..repeat();
+    duration: Duration(milliseconds: widget.speaking ? 760 : 1500),
+  );
+
+  void _syncTicker() {
+    final reduceMotion = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
+    final shouldRun = widget.connected && !reduceMotion;
+    if (!shouldRun) {
+      if (_c.isAnimating) _c.stop();
+      return;
+    }
+    if (!_c.isAnimating) {
+      _c.repeat();
+    }
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _syncTicker();
+  }
 
   @override
   void didUpdateWidget(covariant SpeakingWaveform oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (widget.speaking != oldWidget.speaking) {
       _c.duration = Duration(milliseconds: widget.speaking ? 760 : 1500);
-      _c.repeat();
+      if (_c.isAnimating) _c.repeat();
+    }
+    if (widget.connected != oldWidget.connected) {
+      _syncTicker();
     }
   }
 

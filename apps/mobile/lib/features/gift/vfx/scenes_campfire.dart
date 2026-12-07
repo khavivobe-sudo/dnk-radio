@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/widgets.dart';
 
 import '../gift_density_governor.dart';
@@ -65,11 +66,18 @@ class CampfireMeteorScene extends VfxScene {
   int lastFrameAtlasParticles = 0;
   bool get backdropImageReady => HighlandVillageBackdropCache.isBaked;
 
+  static final Path _blossomPetal = Path()
+    ..moveTo(0, -1)
+    ..cubicTo(0.85, -0.5, 0.70, 0.55, 0, 1)
+    ..cubicTo(-0.70, 0.55, -0.85, -0.5, 0, -1)
+    ..close();
+
   @override
-  double get vignetteRadius => 0.94;
+  double get vignetteRadius => 0.98;
 
   @override
   void paint(Canvas canvas, Size size, double t) {
+    if (size.isEmpty || !size.isFinite || !t.isFinite) return;
     final sec = t * kVipSeconds;
     lastFrameBlurCount = 0;
     lastFrameAtlasParticles = 0;
@@ -103,8 +111,13 @@ class CampfireMeteorScene extends VfxScene {
       canvas.scale(camScale, camScale);
       canvas.translate(-L.w * 0.5, -L.h * 0.50);
 
-      // 1. ONE-BLIT Hyper-Detailed Pre-Baked Highland Village Backdrop
-      final bg = HighlandVillageBackdropCache.ensure(size);
+      // 1. ONE-BLIT Hyper-Detailed Pre-Baked Highland Village Backdrop.
+      // On Flutter Web (`kIsWeb`), never block Frame 0 with synchronous 132-path
+      // texture baking while the Gift Drawer dismisses — render a soft twilight
+      // veil immediately and bake cleanly 140 ms later on a calm frame.
+      final bg = kIsWeb
+          ? HighlandVillageBackdropCache.peek(size)
+          : HighlandVillageBackdropCache.ensure(size);
       if (bg != null) {
         canvas.drawImageRect(
           bg,
@@ -114,14 +127,25 @@ class CampfireMeteorScene extends VfxScene {
             ..filterQuality = FilterQuality.medium
             ..color = Color.fromRGBO(255, 255, 255, sceneAlpha),
         );
+      } else if (kIsWeb) {
+        HighlandVillageBackdropCache.scheduleWebBake(size);
+        softGlow(
+          canvas,
+          Offset(L.w * 0.5, L.h * 0.48),
+          L.w * 0.58,
+          L.h * 0.42,
+          const Color(0xFF1A1438),
+          0.78 * sceneAlpha,
+          mode: BlendMode.srcOver,
+        );
       }
 
       // 2. Silky Zero-Blur Aurora Veil + Slow Twinkling Cosmos Stars
       _paintAuroraVeil(canvas, L, sec, sceneAlpha);
       _queueTwinklingStars(L, sec, sceneAlpha);
 
-      // 3. Graceful Slow-Motion Meteor Shower (Acts I–II)
-      if (sec >= 0.7 && sec < 7.4) {
+      // 3. Dramatic Opening & Act II Slow-Motion Meteor Shower (0.20–7.4 s)
+      if (sec >= 0.20 && sec < 7.4) {
         _paintSlowMotionMeteors(canvas, L, sec, buildPulse, sceneAlpha);
       }
 
@@ -150,15 +174,16 @@ class CampfireMeteorScene extends VfxScene {
       _glowBatch.clear();
 
       // 8. 10 Anatomically Proportioned Highland Dancers + Organic 5-Layer Bonfire (Z-ordered!)
-      _paintBonfireAndHighlandCircle(canvas, L, sec, fireInten, fireBreath, sceneAlpha);
+      _paintBonfireAndHighlandCircle(canvas, L, sec, fireInten, fireBreath, buildPulse, sceneAlpha);
 
       // 9. Flush smoke curls (srcOver) + fire embers, sparks & foreground fireflies (plus)
       lastFrameAtlasParticles += _mistBatch.count + _glowBatch.count;
       _mistBatch.flush(canvas, blendMode: BlendMode.srcOver);
       _glowBatch.flush(canvas, blendMode: BlendMode.plus);
 
-      // 10. Foreground swaying firelit meadow grass blades
+      // 10. Foreground swaying firelit meadow grass blades + drifting highland blossom petals
       _paintForegroundGrass(canvas, L, sec, sceneAlpha);
+      _paintCampfireBlossomPetals(canvas, L, sec, sceneAlpha);
 
       canvas.restore();
     }
@@ -254,56 +279,57 @@ class CampfireMeteorScene extends VfxScene {
     double sceneAlpha,
   ) {
     final w = L.w, h = L.h, sc = L.sc;
-    final count = _gov.scale(38);
+    final count = _gov.scale(44);
     const palette = [_gold, _pearl, _pink, _cyan];
-    final pulseBoost = 1.0 + 0.18 * buildPulse;
+    final pulseBoost = 1.0 + 0.22 * buildPulse;
 
     for (var i = 0; i < count; i++) {
-      // Gentle poetic shooting stars in Act I, gracefully blossoming through Act II
-      final startSec = i < 8
-          ? 0.85 + (i / 8.0) * 2.0 + (hash(i + 2) - 0.5) * 0.18
-          : 2.75 + 3.70 * math.pow((i - 8) / (38 - 8), 0.86) + (hash(i + 2) - 0.5) * 0.16;
+      // Dramatic shooting-star cascade opening right from 0.25 s in Act I,
+      // then surging organically across Act II festival peak!
+      final startSec = i < 14
+          ? 0.25 + (i / 14.0) * 2.45 + (hash(i + 2) - 0.5) * 0.14
+          : 2.68 + 3.85 * math.pow((i - 14) / (44 - 14), 0.85) + (hash(i + 2) - 0.5) * 0.16;
       // Longer duration = dreamy slow-motion glide!
-      final durSec = 1.25 + 0.45 * hash(i + 19);
+      final durSec = 1.28 + 0.48 * hash(i + 19);
       final lt = (sec - startSec) / durSec;
       if (lt <= 0 || lt > 1.35) continue;
 
-      final head0 = Offset(w * (0.24 + 0.68 * hash(i + 11)), h * (0.055 + 0.21 * hash(i + 22)));
+      final head0 = Offset(w * (0.20 + 0.74 * hash(i + 11)), h * (0.048 + 0.22 * hash(i + 22)));
       // Gentle organic perspective spread
       final angleSpread = (hash(i + 5) - 0.5) * 0.12;
       final dir = Offset(-0.78 + angleSpread * 0.4, 0.58 + angleSpread);
-      final len = w * (0.26 + 0.18 * hash(i + 33));
+      final len = w * (0.30 + 0.20 * hash(i + 33));
       // Smooth eased deceleration glide (never robotic linear speed!)
       final k = Curves.easeOutCubic.transform(lt.clamp(0.0, 1.0));
       final head = head0 + dir * (len * k);
-      final tailLen = len * (0.42 + 0.20 * hash(i + 44)) * (1.0 - 0.25 * math.max(0.0, lt - 0.8));
-      final tail = head - dir * math.min(tailLen, len * k + 12.0 * sc);
+      final tailLen = len * (0.46 + 0.22 * hash(i + 44)) * (1.0 - 0.24 * math.max(0.0, lt - 0.8));
+      final tail = head - dir * math.min(tailLen, len * k + 14.0 * sc);
 
-      final a = smoothstep(0.0, 0.14, lt) * (1.0 - smoothstep(0.88, 1.35, lt)) * sceneAlpha;
+      final a = smoothstep(0.0, 0.12, lt) * (1.0 - smoothstep(0.86, 1.35, lt)) * sceneAlpha;
       if (a <= 0.01) continue;
       final col = palette[i % 4];
-      final isHero = i % 4 == 0;
+      final isHero = i % 3 == 0;
 
       // Soft translucent outer wake + crisp glowing comet filament (ZERO MaskFilter.blur!)
-      streak(c, tail, head, (isHero ? 4.4 : 2.6) * sc, col, a * 0.34);
-      streak(c, tail, head, (isHero ? 1.7 : 1.15) * sc, _pearl, a * 0.92);
+      streak(c, tail, head, (isHero ? 5.2 : 2.9) * sc, col, a * 0.40);
+      streak(c, tail, head, (isHero ? 2.0 : 1.25) * sc, _pearl, a * 0.96);
 
       // Batched luminous head glow + sleek delicate 4-point diamond glint
       _glowBatch.addColor(
         head.dx,
         head.dy,
-        (isHero ? 9.5 : 5.2) * sc * pulseBoost,
+        (isHero ? 11.5 : 5.8) * sc * pulseBoost,
         col,
-        a * 0.68,
+        a * 0.76,
         tile: VfxGlowSprites.tileRadial,
       );
       if (isHero) {
         _glowBatch.addColor(
           head.dx,
           head.dy,
-          6.8 * sc * pulseBoost,
+          8.4 * sc * pulseBoost,
           _fireCore,
-          a * 0.94,
+          a * 0.96,
           tile: VfxGlowSprites.tileStar,
         );
       }
@@ -399,7 +425,7 @@ class CampfireMeteorScene extends VfxScene {
       _fireAmber,
       0.15 * fireInten * alpha,
     );
-    // Subtle shimmering bronze specular glint pulsing gently on the 3 hung gongs
+    // Subtle shimmering bronze specular glint + sonic gong ripples pulsing on the 3 hung gongs
     for (var i = 0; i < L.gongCenters.length; i++) {
       final tw = 0.55 + 0.45 * math.sin(sec * 2.2 + i * 1.4);
       _glowBatch.addColor(
@@ -407,8 +433,21 @@ class CampfireMeteorScene extends VfxScene {
         L.gongCenters[i].dy - 1.5 * sc,
         (7.5 - i * 1.1) * sc,
         _fireGold,
-        0.24 * tw * fireInten * alpha,
+        0.26 * tw * fireInten * alpha,
       );
+      final gongPh = ((sec * 0.62) + i * 0.34) % 1.0;
+      if (gongPh < 0.72) {
+        final u = gongPh / 0.72;
+        c.drawCircle(
+          L.gongCenters[i],
+          (6.0 + 18.0 * Curves.easeOut.transform(u)) * sc,
+          pooledPaint()
+            ..blendMode = BlendMode.plus
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = (1.15 * (1.0 - u) + 0.25) * sc
+            ..color = withA(_fireGold, (1.0 - u) * 0.34 * alpha),
+        );
+      }
     }
 
     // B. Gentle cozy interior hearth flicker glowing from the Nhà Sàn windows
@@ -534,19 +573,21 @@ class CampfireMeteorScene extends VfxScene {
   }
 
   void _queueAmbientLanterns(HighlandLayout L, double sec, double sceneAlpha) {
-    final fadeOut = (1.0 - smoothstep(5.9, 7.0, sec)) * sceneAlpha;
+    final fadeOut = (1.0 - smoothstep(6.0, 7.1, sec)) * sceneAlpha;
     if (fadeOut <= 0.01) return;
-    final count = _gov.scale(10);
+    // Grow from 10 gentle wishing lanterns in Act I -> 16 rising lantern wave late in Act II
+    final waveRamp = smoothstep(3.6, 5.8, sec);
+    final count = _gov.scale(10 + (6 * waveRamp).round());
     for (var i = 0; i < count; i++) {
-      final ph = ((sec * 0.062 * (0.65 + 0.45 * hash(i + 61))) + hash(i + 17)) % 1.0;
-      final x = L.w * (0.14 + 0.72 * hash(i + 83)) + math.sin(ph * 6.0 + i * 1.4) * 12 * L.sc;
-      final y = L.h * (0.50 - 0.36 * ph);
+      final ph = ((sec * (0.068 + 0.025 * waveRamp) * (0.65 + 0.45 * hash(i + 61))) + hash(i + 17)) % 1.0;
+      final x = L.w * (0.12 + 0.76 * hash(i + 83)) + math.sin(ph * 6.0 + i * 1.4) * 14 * L.sc;
+      final y = L.h * (0.54 - 0.40 * ph);
       final fade = smoothstep(0.0, 0.16, ph) * (1.0 - smoothstep(0.80, 1.0, ph)) * fadeOut;
       if (fade <= 0.02) continue;
-      final lsc = (0.52 + 0.44 * (1.0 - ph * 0.35)) * L.sc;
-      _glowBatch.addColor(x, y, 13.0 * lsc, _fireMid, 0.34 * fade);
-      _glowBatch.addColor(x, y, 4.8 * lsc, _fireGold, 0.82 * fade);
-      _glowBatch.addColor(x, y + 0.8 * lsc, 2.2 * lsc, _fireCore, 0.92 * fade);
+      final lsc = (0.58 + 0.48 * (1.0 - ph * 0.35)) * L.sc;
+      _glowBatch.addColor(x, y, 15.0 * lsc, _fireMid, 0.38 * fade);
+      _glowBatch.addColor(x, y, 5.4 * lsc, _fireGold, 0.86 * fade);
+      _glowBatch.addColor(x, y + 0.8 * lsc, 2.5 * lsc, _fireCore, 0.94 * fade);
     }
   }
 
@@ -558,15 +599,44 @@ class CampfireMeteorScene extends VfxScene {
     double sec,
     double fireInten,
     double fireBreath,
+    double buildPulse,
     double sceneAlpha,
   ) {
     final sc = L.sc;
     final ctr = L.fireCenter;
 
     // Warm golden-amber pulsing firelight pool spilling across the earthen dance floor
-    softGlow(c, ctr.translate(0, 12 * sc), L.w * 0.42, L.h * 0.088, _fireMid, 0.44 * fireInten * sceneAlpha);
-    softGlow(c, ctr.translate(0, 8 * sc), L.w * 0.24, L.h * 0.048, _fireAmber, 0.42 * fireInten * sceneAlpha);
-    softGlow(c, ctr.translate(0, -34 * sc), L.w * 0.25, L.h * 0.14, _fireDeep, 0.28 * fireInten * sceneAlpha);
+    softGlow(c, ctr.translate(0, 12 * sc), L.w * 0.44, L.h * 0.094, _fireMid, 0.48 * fireInten * sceneAlpha);
+    softGlow(c, ctr.translate(0, 8 * sc), L.w * 0.25, L.h * 0.052, _fireAmber, 0.46 * fireInten * sceneAlpha);
+    softGlow(c, ctr.translate(0, -34 * sc), L.w * 0.26, L.h * 0.15, _fireDeep, 0.32 * fireInten * sceneAlpha);
+
+    // Soft luminous golden firelight ground-wave halos synced to the accelerating drumbeat
+    for (var ring = 0; ring < 2; ring++) {
+      final ph = ((sec * 0.78) + ring * 0.5) % 1.0;
+      final ease = 1.0 - math.pow(1.0 - ph, 2.4).toDouble();
+      final rx = L.danceRx * (0.45 + 0.78 * ease);
+      final ry = L.danceRy * (0.50 + 0.86 * ease);
+      final a = (1.0 - ph) * (0.14 + 0.14 * buildPulse) * sceneAlpha;
+      if (a > 0.01) {
+        final rect = Rect.fromCenter(center: L.danceCenter.translate(0, 6 * sc), width: rx * 2, height: ry * 2);
+        c.drawOval(
+          rect,
+          pooledPaint()
+            ..blendMode = BlendMode.plus
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = (4.5 * (1.0 - ph) + 1.2) * sc
+            ..color = withA(_fireAmber, a * 0.42),
+        );
+        c.drawOval(
+          rect,
+          pooledPaint()
+            ..blendMode = BlendMode.plus
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = (1.1 * (1.0 - ph) + 0.3) * sc
+            ..color = withA(_fireGold, a * 0.75),
+        );
+      }
+    }
 
     // Compute 10 highland ethnic dancers' velvety slow-motion Múa Xòe poses
     final poses = computeHighlandCirclePoses(
@@ -579,17 +649,24 @@ class CampfireMeteorScene extends VfxScene {
     final order = List<int>.generate(poses.length, (i) => i)
       ..sort((a, b) => poses[a].depth.compareTo(poses[b].depth));
 
+    // Paint back-half hand links (linkDepth < 0) first, then back-half dancers,
+    // then the central bonfire, then front-half dancers, then front-half hand
+    // links so EVERY single joined pair connects seamlessly with ZERO dropped
+    // left/right boundary clasps!
+    for (var i = 0; i < poses.length; i++) {
+      final nextIdx = (i + 1) % poses.length;
+      final linkDepth = 0.5 * (poses[i].depth + poses[nextIdx].depth);
+      if (linkDepth < 0) {
+        paintDancerHandLink(c, poses[i], poses[nextIdx], sc, sec, sceneAlpha);
+      }
+    }
+
     var firePainted = false;
     for (final idx in order) {
       final pose = poses[idx];
       if (!firePainted && pose.depth >= 0) {
         _paintOrganicBonfire(c, ctr, sc, sec, fireInten, sceneAlpha);
         firePainted = true;
-      }
-      final nextIdx = (idx + 1) % poses.length;
-      final linkDepth = 0.5 * (pose.depth + poses[nextIdx].depth);
-      if ((pose.depth < 0 && linkDepth < 0) || (pose.depth >= 0 && linkDepth >= 0)) {
-        paintDancerHandLink(c, pose, poses[nextIdx], sc, sec, sceneAlpha);
       }
       paintHighlandDancer(
         c,
@@ -603,6 +680,14 @@ class CampfireMeteorScene extends VfxScene {
     }
     if (!firePainted) {
       _paintOrganicBonfire(c, ctr, sc, sec, fireInten, sceneAlpha);
+    }
+
+    for (var i = 0; i < poses.length; i++) {
+      final nextIdx = (i + 1) % poses.length;
+      final linkDepth = 0.5 * (poses[i].depth + poses[nextIdx].depth);
+      if (linkDepth >= 0) {
+        paintDancerHandLink(c, poses[i], poses[nextIdx], sc, sec, sceneAlpha);
+      }
     }
   }
 
@@ -915,6 +1000,32 @@ class CampfireMeteorScene extends VfxScene {
           grassP,
         );
       }
+    }
+  }
+
+  /// Gentle drifting highland Hoa Ban / Hoa Đào blossom petals dancing in the
+  /// bonfire updraft around the Múa Xòe circle (zero per-frame blur!).
+  void _paintCampfireBlossomPetals(Canvas c, HighlandLayout L, double sec, double sceneAlpha) {
+    final w = L.w, h = L.h, sc = L.sc;
+    final n = _gov.scale(16);
+    final pPaint = pooledPaint();
+    for (var i = 0; i < n; i++) {
+      final ph = ((sec * (0.11 + 0.05 * hash(i + 601))) + hash(i + 623)) % 1.0;
+      final fade = smoothstep(0.0, 0.14, ph) * (1.0 - smoothstep(0.76, 1.0, ph)) * sceneAlpha;
+      if (fade <= 0.01) continue;
+      final px = w * (0.08 + 0.84 * hash(i + 641)) + math.sin(ph * 6.0 + sec * 1.2 + i) * 18.0 * sc;
+      final py = h * (0.34 + 0.48 * ph) - math.sin(ph * math.pi) * 14.0 * sc;
+      final flip = 0.45 + 0.55 * math.sin(sec * 3.0 + i * 1.3).abs();
+      final col = i % 3 == 0
+          ? const Color(0xFFFFD8EA)
+          : (i.isEven ? const Color(0xFFFFA8CC) : const Color(0xFFFFE4A0));
+      pPaint.color = withA(col, 0.72 * fade);
+      c.save();
+      c.translate(px, py);
+      c.rotate(sec * (1.1 + 0.7 * hash(i + 661)) + i);
+      c.scale(3.6 * sc * flip, 5.2 * sc);
+      c.drawPath(_blossomPetal, pPaint);
+      c.restore();
     }
   }
 }

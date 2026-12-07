@@ -20,6 +20,7 @@ Future<String?> showDmSearchSheet(
   required DmApi api,
   required String conversationId,
   String? peerName,
+  List<DmMessage> localMessages = const [],
 }) {
   return showModalBottomSheet<String>(
     context: context,
@@ -30,6 +31,7 @@ Future<String?> showDmSearchSheet(
       api: api,
       conversationId: conversationId,
       peerName: peerName,
+      localMessages: localMessages,
     ),
   );
 }
@@ -39,11 +41,13 @@ class _DmSearchSheet extends StatefulWidget {
     required this.api,
     required this.conversationId,
     this.peerName,
+    this.localMessages = const [],
   });
 
   final DmApi api;
   final String conversationId;
   final String? peerName;
+  final List<DmMessage> localMessages;
 
   @override
   State<_DmSearchSheet> createState() => _DmSearchSheetState();
@@ -116,14 +120,42 @@ class _DmSearchSheetState extends State<_DmSearchSheet> {
           _loading = false;
         });
       } else {
-        final page = await widget.api.searchInConversation(
-          widget.conversationId,
-          query: query,
-        );
+        // Search locally decrypted E2EE messages instantaneously on-device
+        // (server never holds plaintext for E2EE threads) and merge with server hits.
+        final needle = query.toLowerCase();
+        final localHits = widget.localMessages
+            .where((m) =>
+                !m.isDeleted &&
+                m.text.isNotEmpty &&
+                m.text.toLowerCase().contains(needle))
+            .toList(growable: false);
+        ({List<DmMessage> items, String? nextCursor, int total})? page;
+        try {
+          page = await widget.api.searchInConversation(
+            widget.conversationId,
+            query: query,
+          );
+        } catch (_) {
+          if (localHits.isEmpty) rethrow;
+        }
         if (!mounted || _lastQuery != query) return;
+        final mergedMap = <String, DmMessage>{
+          for (final m in localHits) m.id: m,
+          if (page != null)
+            for (final m in page.items)
+              if (!m.isEncrypted) m.id: m,
+        };
+        final merged = mergedMap.values.toList()
+          ..sort((a, b) {
+            final ta = a.createdAt?.millisecondsSinceEpoch ?? 0;
+            final tb = b.createdAt?.millisecondsSinceEpoch ?? 0;
+            return tb.compareTo(ta);
+          });
         setState(() {
-          _local = page.items;
-          _localTotal = page.total;
+          _local = merged;
+          _localTotal = merged.length > (page?.total ?? 0)
+              ? merged.length
+              : (page?.total ?? merged.length);
           _loading = false;
         });
       }

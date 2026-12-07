@@ -1,6 +1,6 @@
 # Âm thanh ứng dụng — chuẩn kỹ thuật & số đo thực tế
 
-> Cập nhật: 2026-11-24 (v5.1.1 — sinh lại 5 file nhạc quà, sửa lỗi "đấm vào tai").
+> Cập nhật: 2026-12-07 (v8.1.2 — gỡ bỏ hoàn toàn `ui_paper.m4a` và `door_open.m4a` để ra/vào phòng Live và mở app hoàn toàn êm ái, không còn tiếng bước chân/lạo xạo).
 > Mọi con số trong file này đo trên chính các file đang nằm trong `assets/audio/`
 > — không phải số ước lượng. Phổ tần đo bằng FFT trong `tools/gen_gift_stings.mjs`.
 
@@ -18,20 +18,19 @@ Nhạc hiệu Hằng Nga giờ **chỉ** dùng `chang_e_moon.wav` — tổng h�
 > cộng hưởng sin + noise lọc — không sample, không nguồn ngoài.
 > **Không được thêm lại** bất kỳ file nào nguồn gốc từ clip tham chiếu đó.
 
-## Bộ file hiện có (10 file, mono PCM 16-bit)
+## Bộ file UI SFX hiện có (`assets/audio/`, 5 file M4A)
 
 | File | Dài | Sample rate | Loudness đích | Vai trò |
 |---|---|---|---|---|
-| `door_open.wav` | 3.00 s | 48 kHz | −18 LUFS | Tiếng mở cửa vòm lúc mở app |
-| `seat_up.wav` | 1.10 s | 48 kHz | −18 LUFS | Lên ghế |
-| `ui_chime.wav` | 0.95 s | 48 kHz | −18 LUFS | Chuông chuyển tab / cổng |
-| `ui_tap.wav` | 0.16 s | 48 kHz | −18 LUFS | Chạm nút |
-| `heart.wav` | 0.34 s | 44.1 kHz | −23 dBFS | Thả tim |
-| `gift_pop.wav` | 0.55 s | 44.1 kHz | −19 dBFS | Quà nhỏ (pop) |
-| `ui_paper.wav` | 0.55 s | 48 kHz | −20 LUFS | Lụa/giấy khi vào phòng Live |
-| `chang_e_moon.wav` | 14.00 s | 44.1 kHz | −18 dBFS | Nhạc hiệu Hằng Nga |
-| `fireworks.wav` | 6.00 s | 44.1 kHz | −18 dBFS | Nhạc hiệu Pháo hoa (`phaohoa`) |
-| `canhdong_night.wav` | 12.00 s | 44.1 kHz | −18 dBFS | Nhạc hiệu Cánh đồng quê (`canhdong`) |
+| `seat_up.m4a` | 1.10 s | 48 kHz | −18 LUFS | Lên ghế |
+| `ui_chime.m4a` | 0.95 s | 48 kHz | −18 LUFS | Chuông chuyển cổng / đổi giao diện trong Cài đặt |
+| `ui_tap.m4a` | 0.16 s | 48 kHz | −18 LUFS | Chạm nút |
+| `heart.m4a` | 0.34 s | 44.1 kHz | −23 dBFS | Thả tim |
+| `gift_pop.m4a` | 0.55 s | 44.1 kHz | −19 dBFS | Quà nhỏ (pop) |
+
+> **v8.1.2 — Đã gỡ bỏ hoàn toàn `ui_paper.m4a` và `door_open.m4a`:**
+> - `ui_paper.m4a` ("Lụa/giấy khi vào phòng Live") gây tiếng lạo xạo/bước chân khó chịu mỗi khi vào hoặc mở lại phòng Live từ thanh thu nhỏ. Đã xóa file và gỡ trigger khỏi `AppNav.push(Routes.liveRoom)` + vô hiệu hóa `AmbientSound.playPaper()`.
+> - `door_open.m4a` ("Tiếng mở cửa vòm lúc mở app") dài 3.00 s trên `SplashPage` cũng đã bị xóa để việc mở app và ra/vào phòng hoàn toàn im lặng, giữ nguyên WebRTC voice, DJ Soundboard, nhạc phòng và `GiftAudioEngine`.
 
 > **v5.1.1 — sửa "âm thanh đấm vào tai".** Năm file nhạc quà (`heart`,
 > `gift_pop`, `chang_e_moon`, `fireworks`, `canhdong_night`) đã được sinh lại

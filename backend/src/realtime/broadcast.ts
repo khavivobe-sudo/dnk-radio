@@ -101,6 +101,7 @@ export interface BatchChatLine {
   text: string;
   imageUrl: string | null;
   crownTier: number;
+  vipTier?: number;
   teamBadge: string | null;
   isHostOrSpeaker: boolean;
   ts: number;
@@ -140,7 +141,7 @@ function ensureRoomBatcher(roomId: string): RoomBatchState {
       chatDropped: 0,
       heartDelta: 0,
       heartTotal: 0,
-      reactions: {},
+      reactions: Object.create(null) as Record<string, number>,
       tickCount: 0,
       timer: null,
     };
@@ -178,7 +179,7 @@ function flushRoomBatch(roomId: string): void {
     }
     if (Object.keys(state.reactions).length > 0) {
       reactions = { ...state.reactions };
-      state.reactions = {};
+      state.reactions = Object.create(null) as Record<string, number>;
     }
   }
 
@@ -257,6 +258,7 @@ export function enqueueRoomReaction(roomId: string, emoji: string, count = 1): v
   if (!getIo()) return;
   const safeCount = Math.max(1, Math.trunc(count));
   const state = ensureRoomBatcher(roomId);
+  if (state.reactions[emoji] === undefined && Object.keys(state.reactions).length >= 64) return;
   state.reactions[emoji] = (state.reactions[emoji] ?? 0) + safeCount;
 }
 

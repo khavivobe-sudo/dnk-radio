@@ -66,15 +66,36 @@ class SpeakingRing extends StatefulWidget {
 class _SpeakingRingState extends State<SpeakingRing> with SingleTickerProviderStateMixin {
   late final AnimationController _c = AnimationController(
     vsync: this,
-    duration: const Duration(milliseconds: 1600),
-  )..repeat();
+    duration: Duration(milliseconds: widget.speaking ? 900 : 1900),
+  );
+
+  void _syncTicker() {
+    final reduceMotion = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
+    final shouldRun = widget.connected && !reduceMotion;
+    if (!shouldRun) {
+      if (_c.isAnimating) _c.stop();
+      return;
+    }
+    if (!_c.isAnimating) {
+      _c.repeat();
+    }
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _syncTicker();
+  }
 
   @override
   void didUpdateWidget(covariant SpeakingRing oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (widget.speaking != oldWidget.speaking) {
       _c.duration = Duration(milliseconds: widget.speaking ? 900 : 1900);
-      _c.repeat();
+      if (_c.isAnimating) _c.repeat();
+    }
+    if (widget.connected != oldWidget.connected) {
+      _syncTicker();
     }
   }
 
@@ -84,7 +105,6 @@ class _SpeakingRingState extends State<SpeakingRing> with SingleTickerProviderSt
     super.dispose();
   }
 
-  @override
   @override
   Widget build(BuildContext context) {
     final size = widget.dimension;
@@ -267,20 +287,27 @@ class _RingPainter extends CustomPainter {
             ? const [DnkColors.goldBright, DnkColors.gold, DnkColors.goldDeep]
             : const [DnkColors.border, DnkColors.border, DnkColors.border];
 
-    // A blurred stroke is the most expensive thing in this painter, and there is
-    // one of these per occupied seat, repainting every frame. A silent person has
-    // levelOpacity 0, so the draw would land with alpha 0 — pure fill-rate spent
-    // to paint nothing. Skipping it means only the person actually talking pays.
+    // Layered soft strokes deliver an equivalent halo glow without a per-frame
+    // Gaussian blur pass (`MaskFilter.blur`), eliminating GPU frame drops when
+    // multiple guests speak simultaneously on mid-range devices.
     final glowAlpha = levelOpacity * (0.30 + pulse * 0.55);
     if (glow && glowAlpha > 0.004) {
+      final glowColor = speaking ? DnkColors.gold : DnkColors.goldDeep;
       canvas.drawCircle(
         center,
-        radius + 2.5,
+        radius + 3.0,
         Paint()
           ..style = PaintingStyle.stroke
-          ..strokeWidth = strokeWidth * 3.2
-          ..color = (speaking ? DnkColors.gold : DnkColors.goldDeep).withValues(alpha: glowAlpha)
-          ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 9),
+          ..strokeWidth = strokeWidth * 3.6
+          ..color = glowColor.withValues(alpha: (glowAlpha * 0.24).clamp(0.0, 1.0)),
+      );
+      canvas.drawCircle(
+        center,
+        radius + 2.0,
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = strokeWidth * 2.1
+          ..color = glowColor.withValues(alpha: (glowAlpha * 0.48).clamp(0.0, 1.0)),
       );
     }
 

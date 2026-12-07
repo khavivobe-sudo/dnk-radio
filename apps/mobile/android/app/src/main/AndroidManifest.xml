@@ -46,7 +46,9 @@
         android:label="DNK Radio"
         android:name="${applicationName}"
         android:icon="@mipmap/launcher_icon"
-        android:usesCleartextTraffic="true"
+        android:allowBackup="false"
+        android:fullBackupContent="false"
+        android:usesCleartextTraffic="false"
         android:largeHeap="true">
         <!-- RENDERER: the live room paints large blurred backdrops and animated
              gradients. Impeller's Vulkan backend aborts the process on a number

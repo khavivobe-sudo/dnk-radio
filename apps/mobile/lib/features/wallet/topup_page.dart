@@ -589,6 +589,7 @@ class _MbVietQrSheet extends StatefulWidget {
 
 class _MbVietQrSheetState extends State<_MbVietQrSheet> {
   Timer? _pollTimer;
+  StreamSubscription<Map<String, dynamic>>? _walletSub;
   bool _checking = false;
   String _statusText = 'Đang chờ giao dịch chuyển khoản MB Bank…';
 
@@ -596,11 +597,33 @@ class _MbVietQrSheetState extends State<_MbVietQrSheet> {
   void initState() {
     super.initState();
     _pollTimer = Timer.periodic(const Duration(seconds: 6), (_) => _check(silent: true));
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      _walletSub = context.sock.onMap('wallet:update').listen((payload) {
+        if (!mounted) return;
+        final orderId = '${payload['orderId'] ?? ''}'.trim();
+        final transferCode = '${payload['transferCode'] ?? ''}'.trim();
+        if (orderId == widget.orderId ||
+            (transferCode.isNotEmpty && transferCode == widget.transferCode)) {
+          _pollTimer?.cancel();
+          Navigator.of(context).pop(<String, dynamic>{
+            'completed': true,
+            'creditedDiamonds':
+                (payload['creditedDiamonds'] as num?)?.toInt() ??
+                widget.expectedDiamonds,
+            'balance': (payload['diamonds'] as num?)?.toInt() ?? 0,
+          });
+        } else {
+          unawaited(_check(silent: true));
+        }
+      });
+    });
   }
 
   @override
   void dispose() {
     _pollTimer?.cancel();
+    unawaited(_walletSub?.cancel() ?? Future<void>.value());
     super.dispose();
   }
 

@@ -8,6 +8,7 @@
  * `dm` notification is only written when the recipient is NOT actively viewing
  * that conversation (plus per-conversation unread dedupe) — no notification spam.
  */
+import { createHash } from 'node:crypto';
 import type { Db } from '../db/types.ts';
 import { iso, nowMs } from '../lib/clock.ts';
 import { badRequest, badRequestCode, forbidden, notFound } from '../lib/errors.ts';
@@ -92,6 +93,13 @@ export interface DmMessageDto {
   // ---- v7.2 additive: shared post preview ----
   sharedPostId: string | null;
   sharedPost: DmSharedPostPreviewDto | null;
+  // ---- v8.1 additive: true client-side End-to-End Encryption (X25519 + ChaCha20-Poly1305) ----
+  isEncrypted: boolean;
+  encryptionAlgo: string | null;
+  ciphertext: string | null;
+  nonce: string | null;
+  senderPublicKey: string | null;
+  keyVersion: number;
 }
 
 export interface ConversationDto {
@@ -108,6 +116,8 @@ export interface ConversationDto {
   avatarUrl: string | null;
   memberCount: number;
   myRole: 'owner' | 'admin' | 'member';
+  /** Additive (v8.1): peer's last read message id in 1:1 chats for initial double-tick hydration. */
+  peerLastReadMessageId?: string | null;
 }
 
 interface ConversationRow {
@@ -147,6 +157,12 @@ interface DmMessageRow {
   edited_at?: number | null;
   sticker_id?: string | null;
   shared_post_id?: string | null;
+  is_encrypted?: number | null;
+  encryption_algo?: string | null;
+  ciphertext?: string | null;
+  nonce?: string | null;
+  sender_public_key?: string | null;
+  key_version?: number | null;
 }
 
 // "recipient is viewing this conversation" — set by the socket `dm:open` /
@@ -220,6 +236,12 @@ function mapMessage(row: DmMessageRow, sender: DmSenderDto | null): DmMessageDto
       : null,
     sharedPostId: deleted ? null : (row.shared_post_id ?? null),
     sharedPost: null,
+    isEncrypted: deleted ? false : Number(row.is_encrypted ?? 0) === 1,
+    encryptionAlgo: deleted ? null : (row.encryption_algo ?? null),
+    ciphertext: deleted ? null : (row.ciphertext ?? null),
+    nonce: deleted ? null : (row.nonce ?? null),
+    senderPublicKey: deleted ? null : (row.sender_public_key ?? null),
+    keyVersion: Number(row.key_version ?? 1),
   };
 }
 
@@ -340,6 +362,7 @@ async function attachReplyPreviews(db: Db, messages: DmMessageDto[]): Promise<vo
     const deleted = Number(original.deleted_at ?? 0) > 0;
     const senderPublic = senders.get(original.sender_id);
     const originalType = String(original.type ?? 'text');
+    const originalEncrypted = Number(original.is_encrypted ?? 0) === 1;
     message.replyTo = {
       id: original.id,
       senderId: original.sender_id,
@@ -347,7 +370,7 @@ async function attachReplyPreviews(db: Db, messages: DmMessageDto[]): Promise<vo
       type: (originalType === 'image' || originalType === 'voice' || originalType === 'sticker'
         ? originalType
         : 'text') as DmMessageType,
-      text: deleted ? '' : (original.text ?? ''),
+      text: deleted ? '' : (originalEncrypted ? '🔒 Tin nhắn mã hóa đầu cuối' : (original.text ?? '')),
       deleted,
       stickerId: deleted ? null : (original.sticker_id ?? null),
     };
@@ -474,6 +497,7 @@ async function conversationDto(db: Db, row: ConversationRow, viewerId: string): 
     avatarUrl: row.avatar_url ?? null,
     memberCount: participants.length,
     myRole: role === 'owner' || role === 'admin' ? role : 'member',
+    peerLastReadMessageId: kind === 'group' ? null : (other?.last_read_message_id ?? null),
   };
 }
 
@@ -489,7 +513,7 @@ async function findConversationBetween(db: Db, a: string, b: string): Promise<Co
   );
 }
 
-/** GET /conversations — most recent activity first, with unread counts. */
+/** GET /conversations — most recent activity first, with batch-loaded participants, last messages & unread counts (zero N+1). */
 export async function listConversations(db: Db, viewerId: string): Promise<{ items: ConversationDto[] }> {
   const rows = await db.all<ConversationRow>(
     `SELECT c.* FROM conversations c
@@ -498,8 +522,92 @@ export async function listConversations(db: Db, viewerId: string): Promise<{ ite
      LIMIT 200`,
     [viewerId],
   );
-  const items: ConversationDto[] = [];
-  for (const row of rows) items.push(await conversationDto(db, row, viewerId));
+  if (rows.length === 0) return { items: [] };
+
+  const convIds = rows.map((r) => r.id);
+  const convPh = convIds.map(() => '?').join(', ');
+
+  // 1. Batch-load all participants across all conversations
+  const allParts = await db.all<ParticipantRow>(
+    `SELECT * FROM conversation_participants WHERE conversation_id IN (${convPh})`,
+    convIds,
+  );
+  const partsByConv = new Map<string, ParticipantRow[]>();
+  const userIds = new Set<string>();
+  for (const p of allParts) {
+    let arr = partsByConv.get(p.conversation_id);
+    if (!arr) {
+      arr = [];
+      partsByConv.set(p.conversation_id, arr);
+    }
+    arr.push(p);
+    userIds.add(p.user_id);
+  }
+
+  // 2. Batch-load last messages + unread counts in parallel
+  const lastMsgIds = [...new Set(rows.map((r) => r.last_message_id).filter((id): id is string => Boolean(id)))];
+  const [lastMsgRows, unreadRows] = await Promise.all([
+    lastMsgIds.length > 0
+      ? db.all<DmMessageRow>(
+          `SELECT * FROM dm_messages WHERE id IN (${lastMsgIds.map(() => '?').join(', ')})`,
+          lastMsgIds,
+        )
+      : Promise.resolve([] as DmMessageRow[]),
+    db.all<{ conversation_id: string; c: number }>(
+      `SELECT m.conversation_id, COUNT(*) AS c
+         FROM dm_messages m
+         JOIN conversation_participants p
+           ON p.conversation_id = m.conversation_id AND p.user_id = ?
+         LEFT JOIN dm_messages lm ON lm.id = p.last_read_message_id
+        WHERE m.conversation_id IN (${convPh})
+          AND m.sender_id <> ?
+          AND m.deleted_at IS NULL
+          AND m.created_at > COALESCE(lm.created_at, 0)
+        GROUP BY m.conversation_id`,
+      [viewerId, ...convIds, viewerId],
+    ),
+  ]);
+
+  for (const m of lastMsgRows) userIds.add(m.sender_id);
+  const users = await loadUserPublics(db, [...userIds], viewerId);
+
+  const lastMsgById = new Map<string, DmMessageDto>();
+  const lastMsgDtos: DmMessageDto[] = [];
+  for (const m of lastMsgRows) {
+    const sender = users.get(m.sender_id);
+    const dto = mapMessage(m, sender ? { id: sender.id, displayName: sender.displayName, avatarUrl: sender.avatarUrl } : null);
+    lastMsgById.set(m.id, dto);
+    lastMsgDtos.push(dto);
+  }
+  if (lastMsgDtos.length > 0) {
+    await enrichMessages(db, lastMsgDtos, viewerId);
+  }
+
+  const unreadByConv = new Map(unreadRows.map((r) => [r.conversation_id, Number(r.c ?? 0)]));
+
+  const items: ConversationDto[] = rows.map((row) => {
+    const participants = partsByConv.get(row.id) ?? [];
+    const other = participants.find((part) => part.user_id !== viewerId);
+    const selfPart = participants.find((part) => part.user_id === viewerId);
+    const kind: 'direct' | 'group' = row.kind === 'group' ? 'group' : 'direct';
+    const role = (selfPart?.role ?? 'member') as string;
+    return {
+      id: row.id,
+      otherUser: kind === 'group' ? null : other ? users.get(other.user_id) ?? null : null,
+      lastMessage: row.last_message_id ? lastMsgById.get(row.last_message_id) ?? null : null,
+      unreadCount: unreadByConv.get(row.id) ?? 0,
+      lastActivityAt: iso(row.last_message_at ?? row.updated_at) as string,
+      createdAt: iso(row.created_at) as string,
+      participants: participants.map((part) => users.get(part.user_id)).filter(Boolean) as UserPublicDto[],
+      kind,
+      title: row.title ?? null,
+      avatarUrl: row.avatar_url ?? null,
+      memberCount: participants.length,
+      myRole: role === 'owner' || role === 'admin' ? role : 'member',
+      peerLastReadMessageId: kind === 'group' ? null : (other?.last_read_message_id ?? null),
+    };
+  });
+
   return { items };
 }
 
@@ -583,7 +691,8 @@ export async function listMessages(
   return { items, nextCursor };
 }
 
-function previewFor(type: DmMessageType, text: string): string {
+function previewFor(type: DmMessageType, text: string, isEncrypted = false): string {
+  if (isEncrypted) return '🔒 Tin nhắn được mã hóa đầu cuối';
   if (type === 'image') return text || '📷 Đã gửi một ảnh';
   if (type === 'voice') return text || '🎤 Đã gửi tin nhắn thoại';
   if (type === 'sticker') return text || '🙂 Đã gửi một nhãn dán';
@@ -598,7 +707,20 @@ async function hasUnreadDmNotification(db: Db, userId: string, conversationId: s
   return Boolean(row);
 }
 
-/** POST /conversations/:id/messages — text / image / voice / sticker + realtime fan-out. */
+export function validateBase64ByteLength(raw: string, expectedBytes: number, fieldName: string): Buffer {
+  const cleaned = raw.trim();
+  if (!/^[A-Za-z0-9+/=_-]+$/.test(cleaned)) {
+    throw badRequest(`${fieldName} không đúng định dạng base64`);
+  }
+  const normalized = cleaned.replace(/-/g, '+').replace(/_/g, '/');
+  const buf = Buffer.from(normalized, 'base64');
+  if (buf.length !== expectedBytes) {
+    throw badRequest(`${fieldName} phải có độ dài chính xác ${expectedBytes} byte`);
+  }
+  return buf;
+}
+
+/** POST /conversations/:id/messages — text / image / voice / sticker + optional client-side E2EE + realtime fan-out. */
 export async function sendMessage(
   db: Db,
   me: UserRow,
@@ -614,6 +736,13 @@ export async function sendMessage(
     stickerId?: unknown;
     /** Shared post id (v7.2); stored on `dm_messages.shared_post_id`. */
     sharedPostId?: unknown;
+    /** v8.1 client-side E2EE fields (zero-knowledge ciphertext relay). */
+    isEncrypted?: unknown;
+    encryptionAlgo?: unknown;
+    ciphertext?: unknown;
+    nonce?: unknown;
+    senderPublicKey?: unknown;
+    keyVersion?: unknown;
   },
 ): Promise<{ message: DmMessageDto }> {
   const { isGroup } = await assertParticipant(db, conversationId, me.id);
@@ -660,6 +789,9 @@ export async function sendMessage(
       // Forwarding an existing DM message: copy its content verbatim.
       if (Number(source.deleted_at ?? 0) > 0) {
         throw notFound('Không tìm thấy tin nhắn để chuyển tiếp', 'MESSAGE_NOT_FOUND');
+      }
+      if (Number(source.is_encrypted ?? 0) === 1) {
+        throw badRequest('Tin nhắn mã hóa đầu cuối cần được mã hóa lại trên thiết bị khi chuyển tiếp');
       }
       // The forwarder must be able to read the source conversation.
       try {
@@ -710,6 +842,36 @@ export async function sendMessage(
     stickerId = '';
   }
 
+  const isEncrypted = input.isEncrypted === true;
+  let encryptionAlgo: string | null = null;
+  let ciphertext: string | null = null;
+  let nonce: string | null = null;
+  let senderPublicKey: string | null = null;
+  let keyVersion = 1;
+
+  if (isEncrypted) {
+    if (isGroup) {
+      throw badRequest('Mã hóa đầu cuối 1:1 chỉ áp dụng cho hội thoại riêng tư');
+    }
+    const rawCipher = typeof input.ciphertext === 'string' ? input.ciphertext.trim() : '';
+    const rawNonce = typeof input.nonce === 'string' ? input.nonce.trim() : '';
+    const rawPub = typeof input.senderPublicKey === 'string' ? input.senderPublicKey.trim() : '';
+    if (rawCipher.length < 24 || rawCipher.length > 16_000) {
+      throw badRequest('Bản mã E2EE không hợp lệ');
+    }
+    validateBase64ByteLength(rawNonce, 12, 'nonce');
+    validateBase64ByteLength(rawPub, 32, 'senderPublicKey');
+    const rawAlgo = typeof input.encryptionAlgo === 'string' ? input.encryptionAlgo.trim() : 'x25519-chacha20poly1305-v1';
+    encryptionAlgo = rawAlgo.slice(0, 64) || 'x25519-chacha20poly1305-v1';
+    ciphertext = rawCipher;
+    nonce = rawNonce;
+    senderPublicKey = rawPub;
+    const kv = Number(input.keyVersion ?? 1);
+    keyVersion = Number.isInteger(kv) && kv >= 1 && kv <= 10_000 ? kv : 1;
+    // Zero-knowledge guarantee: NEVER persist plaintext alongside an encrypted payload.
+    text = '';
+  }
+
   if (text.length > 4000) throw badRequest('Tin nhắn tối đa 4000 ký tự');
   // A sticker carries no media: its art ships inside the app bundle.
   if (type !== 'text' && type !== 'sticker' && mediaUrl.length === 0) {
@@ -719,7 +881,7 @@ export async function sendMessage(
   if (mediaUrl.length > 0 && !/^(https?:\/\/|\/uploads\/)/.test(mediaUrl)) {
     throw badRequest('mediaUrl phải là URL http(s) hoặc đường dẫn /uploads/');
   }
-  if (type === 'text' && text.length === 0) throw badRequest('Tin nhắn văn bản không được rỗng');
+  if (type === 'text' && !isEncrypted && text.length === 0) throw badRequest('Tin nhắn văn bản không được rỗng');
   if (input.durationMs !== undefined && input.durationMs !== null && !forwardFrom) {
     const parsed = Number(input.durationMs);
     if (!Number.isFinite(parsed) || parsed < 0 || parsed > 600_000) throw badRequest('durationMs không hợp lệ');
@@ -731,8 +893,8 @@ export async function sendMessage(
   await db.tx(async (tx) => {
     await tx.run(
       `INSERT INTO dm_messages
-         (id, conversation_id, sender_id, type, text, media_url, duration_ms, created_at, reply_to_id, forwarded_from_id, sticker_id, shared_post_id)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         (id, conversation_id, sender_id, type, text, media_url, duration_ms, created_at, reply_to_id, forwarded_from_id, sticker_id, shared_post_id, is_encrypted, encryption_algo, ciphertext, nonce, sender_public_key, key_version)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         messageId,
         conversationId,
@@ -746,6 +908,12 @@ export async function sendMessage(
         forwardedFromId,
         stickerId || null,
         sharedPostId,
+        isEncrypted ? 1 : 0,
+        encryptionAlgo,
+        ciphertext,
+        nonce,
+        senderPublicKey,
+        keyVersion,
       ],
     );
     await tx.run('UPDATE conversations SET last_message_id = ?, last_message_at = ?, updated_at = ? WHERE id = ?', [
@@ -781,8 +949,8 @@ export async function sendMessage(
       userId: participant.user_id,
       type: 'dm',
       title: (isGroup ? (await groupTitleFor(db, conversationId)) : null) ?? (me.display_name || me.username),
-      body: previewFor(type, text),
-      data: { conversationId, messageId, senderId: me.id, messageType: type, mediaUrl: mediaUrl || null },
+      body: previewFor(type, text, isEncrypted),
+      data: { conversationId, messageId, senderId: me.id, messageType: type, mediaUrl: mediaUrl || null, isEncrypted },
       actor: actorOf(me),
     });
   }
@@ -954,14 +1122,16 @@ export async function unreactToMessage(
   return { message: fresh.dto };
 }
 
-/** PATCH /conversations/:id/messages/:messageId — edit own text within 15 min. */
+/** PATCH /conversations/:id/messages/:messageId — edit own text (or E2EE ciphertext) within 15 min. */
 export async function editMessage(
   db: Db,
   me: UserRow,
   conversationId: string,
   messageId: string,
   text: string,
+  encrypted?: { isEncrypted?: boolean; ciphertext?: string | null; nonce?: string | null; senderPublicKey?: string | null; encryptionAlgo?: string | null },
 ): Promise<{ message: DmMessageDto }> {
+  const { isGroup } = await assertParticipant(db, conversationId, me.id);
   const { row } = await loadMessageForViewer(db, me.id, conversationId, messageId);
   if (row.sender_id !== me.id && !isSuperAdminUser(me)) {
     throw forbidden('Bạn chỉ có thể sửa tin nhắn của mình', 'NOT_MESSAGE_OWNER');
@@ -971,11 +1141,32 @@ export async function editMessage(
   if (nowMs() - Number(row.created_at) > EDIT_WINDOW_MS) {
     throw badRequestCode('Đã quá 15 phút, không thể sửa tin nhắn', 'EDIT_WINDOW_EXPIRED');
   }
-  const trimmed = String(text ?? '').trim();
-  if (trimmed.length === 0) throw badRequest('Nội dung tin nhắn không được rỗng');
-  if (trimmed.length > 4000) throw badRequest('Tin nhắn tối đa 4000 ký tự');
 
-  await db.run('UPDATE dm_messages SET text = ?, edited_at = ? WHERE id = ?', [trimmed, nowMs(), messageId]);
+  if (encrypted?.isEncrypted) {
+    if (isGroup) {
+      throw badRequest('Mã hóa đầu cuối 1:1 chỉ áp dụng cho hội thoại riêng tư');
+    }
+    const cipher = String(encrypted.ciphertext ?? '').trim();
+    const nonceVal = String(encrypted.nonce ?? '').trim();
+    const pubVal = String(encrypted.senderPublicKey ?? '').trim();
+    if (cipher.length < 24 || cipher.length > 16_000) throw badRequest('Bản mã E2EE không hợp lệ');
+    validateBase64ByteLength(nonceVal, 12, 'nonce');
+    validateBase64ByteLength(pubVal, 32, 'senderPublicKey');
+    await db.run(
+      `UPDATE dm_messages
+          SET text = '', is_encrypted = 1, encryption_algo = ?, ciphertext = ?, nonce = ?, sender_public_key = ?, edited_at = ?
+        WHERE id = ?`,
+      [encrypted.encryptionAlgo || row.encryption_algo || 'x25519-chacha20poly1305-v1', cipher, nonceVal, pubVal, nowMs(), messageId],
+    );
+  } else {
+    if (Number(row.is_encrypted ?? 0) === 1) {
+      throw badRequest('Tin nhắn đã mã hóa đầu cuối chỉ có thể chỉnh sửa bằng bản mã E2EE');
+    }
+    const trimmed = String(text ?? '').trim();
+    if (trimmed.length === 0) throw badRequest('Nội dung tin nhắn không được rỗng');
+    if (trimmed.length > 4000) throw badRequest('Tin nhắn tối đa 4000 ký tự');
+    await db.run('UPDATE dm_messages SET text = ?, edited_at = ? WHERE id = ?', [trimmed, nowMs(), messageId]);
+  }
   const fresh = await loadMessageForViewer(db, me.id, conversationId, messageId);
   await emitDmUpdate(db, conversationId, fresh.dto);
   return { message: fresh.dto };
@@ -1000,7 +1191,10 @@ export async function unsendMessage(
     throw badRequestCode('Đã quá 24 giờ, không thể thu hồi tin nhắn', 'UNSEND_WINDOW_EXPIRED');
   }
   await db.tx(async (tx) => {
-    await tx.run('UPDATE dm_messages SET deleted_at = ? WHERE id = ?', [nowMs(), messageId]);
+    await tx.run(
+      'UPDATE dm_messages SET deleted_at = ?, text = ?, ciphertext = NULL, nonce = NULL, sender_public_key = NULL WHERE id = ?',
+      [nowMs(), '', messageId],
+    );
     await tx.run('DELETE FROM dm_reactions WHERE message_id = ?', [messageId]);
     await tx.run('DELETE FROM conversation_pins WHERE message_id = ?', [messageId]);
     const conversation = await tx.one<ConversationRow>('SELECT * FROM conversations WHERE id = ?', [conversationId]);
@@ -1109,12 +1303,12 @@ export async function searchMessages(
      ORDER BY COALESCE(c.last_message_at, c.updated_at) DESC LIMIT 200`,
     [viewerId],
   );
-  const like = `%${q}%`;
+  const like = likePattern(q);
   const items: Array<{ conversation: ConversationDto; messages: DmMessageDto[] }> = [];
   for (const conversation of conversations) {
     const rows = await db.all<DmMessageRow>(
       `SELECT * FROM dm_messages
-       WHERE conversation_id = ? AND deleted_at IS NULL AND type = 'text' AND text LIKE ?
+       WHERE conversation_id = ? AND deleted_at IS NULL AND COALESCE(is_encrypted, 0) = 0 AND type = 'text' AND text LIKE ? ESCAPE '!'
        ORDER BY created_at DESC, id DESC LIMIT 5`,
       [conversation.id, like],
     );
@@ -1187,7 +1381,13 @@ export async function searchConversationMessages(
   const { limit: rawLimit, cursor: rawCursor } = parsePageQuery(query, SEARCH_PAGE_DEFAULT, SEARCH_PAGE_MAX);
   const limit = Math.max(1, Math.min(SEARCH_PAGE_MAX, rawLimit));
   const cursor = decodeCursor(rawCursor);
-  const conditions = ['conversation_id = ?', 'deleted_at IS NULL', 'type = ?', "text LIKE ? ESCAPE '!'"];
+  const conditions = [
+    'conversation_id = ?',
+    'deleted_at IS NULL',
+    'COALESCE(is_encrypted, 0) = 0',
+    'type = ?',
+    "text LIKE ? ESCAPE '!'",
+  ];
   const params: Array<string | number> = [conversationId, 'text', likePattern(q)];
   if (cursor) {
     conditions.push('(created_at < ? OR (created_at = ? AND id < ?))');
@@ -1209,7 +1409,7 @@ export async function searchConversationMessages(
   }
   const countRow = await db.one<{ c: number }>(
     `SELECT COUNT(*) AS c FROM dm_messages
-     WHERE conversation_id = ? AND deleted_at IS NULL AND type = 'text' AND text LIKE ? ESCAPE '!'`,
+     WHERE conversation_id = ? AND deleted_at IS NULL AND COALESCE(is_encrypted, 0) = 0 AND type = 'text' AND text LIKE ? ESCAPE '!'`,
     [conversationId, likePattern(q)],
   );
   return { items, nextCursor, total: Number(countRow?.c ?? 0) };
@@ -1236,6 +1436,7 @@ export async function searchAllMessages(
   const cursor = decodeCursor(rawCursor);
   const conditions = [
     'm.deleted_at IS NULL',
+    'COALESCE(m.is_encrypted, 0) = 0',
     "m.type = 'text'",
     "m.text LIKE ? ESCAPE '!'",
     // Membership is resolved in SQL so a user can never probe another thread.
@@ -1455,4 +1656,116 @@ export function emitMessageReaction(
   for (const participantId of participantIds) {
     emitUser(participantId, 'message:reaction', payload);
   }
+}
+
+// ===========================================================================
+// v8.1: Client-side End-to-End Encryption (E2EE) Public Key Directory
+// ===========================================================================
+
+export interface UserE2eeKeyDto {
+  userId: string;
+  publicKey: string;
+  keyFingerprint: string;
+  algorithm: string;
+  keyVersion: number;
+  updatedAt: string;
+}
+
+export async function registerE2eePublicKey(
+  db: Db,
+  userId: string,
+  input: { publicKey: string; algorithm?: string | null },
+): Promise<{ key: UserE2eeKeyDto }> {
+  const rawBytes = validateBase64ByteLength(input.publicKey, 32, 'publicKey');
+  if (rawBytes.every((b) => b === 0)) {
+    throw badRequest('Khoá công khai E2EE không hợp lệ');
+  }
+  const normalizedPub = rawBytes.toString('base64');
+  const fingerprint = createHash('sha256').update(rawBytes).digest('hex').toUpperCase();
+  const algorithm = (input.algorithm?.trim() || 'x25519-chacha20poly1305-v1').slice(0, 64);
+  const now = nowMs();
+
+  const existing = await db.one<{ identity_public_key: string; key_version: number }>(
+    'SELECT identity_public_key, key_version FROM user_e2ee_keys WHERE user_id = ?',
+    [userId],
+  );
+  const nextVersion = existing
+    ? existing.identity_public_key === normalizedPub
+      ? Number(existing.key_version ?? 1)
+      : Number(existing.key_version ?? 1) + 1
+    : 1;
+
+  await db.run(
+    `INSERT INTO user_e2ee_keys (user_id, identity_public_key, key_fingerprint, algorithm, key_version, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?)
+     ON CONFLICT (user_id) DO UPDATE SET
+       identity_public_key = excluded.identity_public_key,
+       key_fingerprint = excluded.key_fingerprint,
+       algorithm = excluded.algorithm,
+       key_version = excluded.key_version,
+       updated_at = excluded.updated_at`,
+    [userId, normalizedPub, fingerprint, algorithm, nextVersion, now],
+  );
+
+  return {
+    key: {
+      userId,
+      publicKey: normalizedPub,
+      keyFingerprint: fingerprint,
+      algorithm,
+      keyVersion: nextVersion,
+      updatedAt: iso(now) as string,
+    },
+  };
+}
+
+export async function getE2eePublicKey(db: Db, targetUserId: string): Promise<{ key: UserE2eeKeyDto | null }> {
+  const row = await db.one<{
+    user_id: string;
+    identity_public_key: string;
+    key_fingerprint: string;
+    algorithm: string;
+    key_version: number;
+    updated_at: number;
+  }>('SELECT * FROM user_e2ee_keys WHERE user_id = ?', [targetUserId]);
+  if (!row) return { key: null };
+  return {
+    key: {
+      userId: row.user_id,
+      publicKey: row.identity_public_key,
+      keyFingerprint: row.key_fingerprint,
+      algorithm: row.algorithm,
+      keyVersion: Number(row.key_version ?? 1),
+      updatedAt: iso(Number(row.updated_at)) as string,
+    },
+  };
+}
+
+export async function getE2eePublicKeysBatch(
+  db: Db,
+  userIds: string[],
+): Promise<{ keys: Record<string, UserE2eeKeyDto> }> {
+  const unique = [...new Set(userIds.filter((id) => typeof id === 'string' && id.trim().length > 0))].slice(0, 100);
+  if (unique.length === 0) return { keys: {} };
+  const ph = unique.map(() => '?').join(', ');
+  const rows = await db.all<{
+    user_id: string;
+    identity_public_key: string;
+    key_fingerprint: string;
+    algorithm: string;
+    key_version: number;
+    updated_at: number;
+  }>(`SELECT * FROM user_e2ee_keys WHERE user_id IN (${ph})`, unique);
+  const keys: Record<string, UserE2eeKeyDto> = {};
+  for (const row of rows) {
+    keys[row.user_id] = {
+      userId: row.user_id,
+      publicKey: row.identity_public_key,
+      keyFingerprint: row.key_fingerprint,
+      algorithm: row.algorithm,
+      keyVersion: Number(row.key_version ?? 1),
+      updatedAt: iso(Number(row.updated_at)) as string,
+    };
+  }
+  return { keys };
 }

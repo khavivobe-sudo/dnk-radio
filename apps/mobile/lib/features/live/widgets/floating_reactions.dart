@@ -76,6 +76,7 @@ class _FloatingReactionLayerState extends State<FloatingReactionLayer>
     with SingleTickerProviderStateMixin {
   final List<_ReactionParticle> _particles = <_ReactionParticle>[];
   final ValueNotifier<int> _repaint = ValueNotifier<int>(0);
+  final Map<String, TextPainter> _emojiCache = <String, TextPainter>{};
   final math.Random _random = math.Random();
   late final Ticker _ticker = createTicker(_onTick);
   Duration _last = Duration.zero;
@@ -100,6 +101,10 @@ class _FloatingReactionLayerState extends State<FloatingReactionLayer>
     widget.taps.removeListener(_onTap);
     _ticker.dispose();
     _repaint.dispose();
+    for (final tp in _emojiCache.values) {
+      tp.dispose();
+    }
+    _emojiCache.clear();
     super.dispose();
   }
 
@@ -174,6 +179,7 @@ class _FloatingReactionLayerState extends State<FloatingReactionLayer>
         child: CustomPaint(
           painter: _ReactionPainter(
             particles: _particles,
+            emojiCache: _emojiCache,
             repaint: _repaint,
           ),
           size: Size.infinite,
@@ -222,10 +228,12 @@ class _ReactionParticle {
 class _ReactionPainter extends CustomPainter {
   _ReactionPainter({
     required this.particles,
+    required this.emojiCache,
     required ValueNotifier<int> repaint,
   }) : super(repaint: repaint);
 
   final List<_ReactionParticle> particles;
+  final Map<String, TextPainter> emojiCache;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -273,9 +281,8 @@ class _ReactionPainter extends CustomPainter {
     }
   }
 
-  /// Draws the emoji as text. `TextPainter` is the one platform-correct way to
-  /// render colour emoji, and laying it out once per frame per particle is cheap
-  /// at this count (≤ 40).
+  /// Draws the emoji as text using a bounded layout cache so rapid emoji bursts
+  /// do not allocate and dispose dozens of `TextPainter`s every 16 ms frame.
   void _paintEmojiGlyph(Canvas canvas, String emoji, double fontSize, double opacity, {required bool mine}) {
     if (mine) {
       // A soft halo makes the user's own reaction readable over any backdrop.
@@ -293,20 +300,29 @@ class _ReactionPainter extends CustomPainter {
           ).createShader(Rect.fromCircle(center: Offset(0, -fontSize * 0.05), radius: fontSize * 0.62)),
       );
     }
-    final painter = TextPainter(
-      text: TextSpan(
-        text: emoji,
-        style: TextStyle(
-          fontSize: fontSize,
-          shadows: mine
-              ? const [Shadow(color: Color(0x88000000), blurRadius: 6)]
-              : const [Shadow(color: Color(0x99000000), blurRadius: 4)],
+    final bucketSize = (fontSize / 2).round() * 2;
+    final key = '$emoji|$bucketSize|$mine';
+    var painter = emojiCache[key];
+    if (painter == null) {
+      if (emojiCache.length >= 48) {
+        final oldest = emojiCache.keys.first;
+        emojiCache.remove(oldest)?.dispose();
+      }
+      painter = TextPainter(
+        text: TextSpan(
+          text: emoji,
+          style: TextStyle(
+            fontSize: bucketSize.toDouble(),
+            shadows: mine
+                ? const [Shadow(color: Color(0x88000000), blurRadius: 6)]
+                : const [Shadow(color: Color(0x99000000), blurRadius: 4)],
+          ),
         ),
-      ),
-      textDirection: TextDirection.ltr,
-    )..layout();
+        textDirection: TextDirection.ltr,
+      )..layout();
+      emojiCache[key] = painter;
+    }
     painter.paint(canvas, Offset(-painter.width / 2, -painter.height / 2));
-    painter.dispose();
   }
 
   void _paintName(Canvas canvas, String name, double fontSize, double opacity) {
@@ -329,5 +345,6 @@ class _ReactionPainter extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(covariant _ReactionPainter oldDelegate) => true;
+  bool shouldRepaint(covariant _ReactionPainter oldDelegate) =>
+      oldDelegate.particles != particles;
 }

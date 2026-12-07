@@ -66,8 +66,8 @@ import { createMessage } from './chat.ts';
 import { actorOf, createNotification } from './notifications.ts';
 import { giftLines, recordLedgerTxn } from './ledger.ts';
 import { awardVipPoints, publishVipTransition, type VipTransition } from './vip.ts';
-import { emitRoom } from '../realtime/broadcast.ts';
-import { announceGift } from './liveAnnouncements.ts';
+import { emitRoom, emitUser, enqueueRoomPriority } from '../realtime/broadcast.ts';
+import { announceGift, publishGlobalVipGiftBroadcast } from './liveAnnouncements.ts';
 import {
   assertNotSelfGift,
   assertReceiverActive,
@@ -743,8 +743,8 @@ export async function sendGift(
         [outboxEventId, eventId, roomId, giftTopic(roomId), JSON.stringify(envelope), now],
       );
 
-      return { result, eventId, outboxEventId, giftTransactionId, total };
-    });
+      return { result, eventId, outboxEventId, giftTransactionId, total, receiverCredit, receiverBalanceAfter };
+    }, { immediate: true });
 
     // ---- BƯỚC 4: post-commit ---------------------------------------------
     if (trimmedKey) markCommitted(sender.id, trimmedKey, outcome.eventId, outcome.outboxEventId);
@@ -772,8 +772,11 @@ export async function sendGift(
     await writeRecentGift(roomId, outcome.eventId, now);
 
     try {
+      const receivedPayload = giftReceivedPayload(result.event);
       emitRoom(roomId, 'gift:event', result.event);
-      emitRoom(roomId, 'gift:received', giftReceivedPayload(result.event));
+      emitRoom(roomId, 'gift:received', receivedPayload);
+      // Lane 0 (zero-drop) micro-batch parity: clients dedupe cleanly by eventId + comboKey/comboCount.
+      enqueueRoomPriority(roomId, 'gift:received', receivedPayload);
     } catch (err) {
       // A publish failure is not a failed gift: the outbox row stays PENDING and
       // reconciliation republishes it.
@@ -837,6 +840,10 @@ export async function sendGift(
     // announcement layer must never turn a paid gift into a 500.
     try {
       const totalDiamonds = result.event.paidDiamonds ?? baseTotal;
+      const isExclusiveVipGift =
+        gift.rarity === 'legendary' ||
+        gift.code === 'gift_campfire_meteor_vip' ||
+        baseTotal >= 500;
       announceGift({
         roomId,
         giftCode: gift.code,
@@ -849,8 +856,31 @@ export async function sendGift(
         receiverName: receiverPublic?.displayName ?? receiverRow.username,
         count,
         totalDiamonds,
-        isLegendary: gift.rarity === 'legendary',
+        isLegendary: gift.rarity === 'legendary' || isExclusiveVipGift,
       });
+      if (isExclusiveVipGift) {
+        void publishGlobalVipGiftBroadcast(db, {
+          roomId,
+          roomTitle: room.title,
+          senderId: sender.id,
+          senderName: senderPublic?.displayName ?? sender.username,
+          senderVipTier: senderPublic?.vipTier ?? Number(sender.vip_tier ?? 0),
+          receiverId,
+          receiverName: receiverPublic?.displayName ?? receiverRow.username,
+          giftCode: gift.code,
+          giftName: gift.name,
+          giftEmoji: gift.emoji,
+          count,
+          totalDiamonds,
+          isVfxTest: flag(sender.is_vfx_test_account),
+        }).catch((broadcastErr) => {
+          logger.warn('global_vip_gift_broadcast_failed', {
+            roomId,
+            giftCode: gift.code,
+            error: broadcastErr instanceof Error ? broadcastErr.message : 'unknown',
+          });
+        });
+      }
     } catch (err) {
       logger.warn('gift_announce_failed', {
         roomId,
@@ -879,6 +909,12 @@ export async function sendGift(
     }
     const freshRoom = await getRoomRowOrThrow(db, roomId);
     emitRoom(roomId, 'room:update', { room: await loadRoomDto(db, freshRoom) });
+    if (!result.unlimited && outcome.total > 0) {
+      emitUser(sender.id, 'wallet:update', { diamonds: result.balance });
+    }
+    if (outcome.receiverCredit > 0) {
+      emitUser(receiverId, 'wallet:update', { diamonds: outcome.receiverBalanceAfter });
+    }
     return result;
   } catch (err) {
     // A concurrent duplicate lost the unique-index race inside the transaction:

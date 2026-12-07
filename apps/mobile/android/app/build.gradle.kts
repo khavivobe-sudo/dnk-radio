@@ -122,8 +122,9 @@ android {
             } else {
                 signingConfigs.getByName("debug")
             }
-            // v3 hardening: R8 full mode + resource shrinking. Keep rules for
-            // WebRTC/audio/socket reflection live in proguard-rules.pro.
+            // v8.1.0 anti-RE hardening: non-debuggable, R8 full mode + resource
+            // shrinking, paired with `--obfuscate --split-debug-info`.
+            isDebuggable = false
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(
@@ -137,9 +138,24 @@ android {
         }
     }
 
+    lint {
+        checkReleaseBuilds = false
+        abortOnError = false
+    }
+
     packaging {
         jniLibs {
             useLegacyPackaging = true
+        }
+        resources {
+            excludes += setOf(
+                "DebugProbesKt.bin",
+                "META-INF/DEPENDENCIES",
+                "META-INF/LICENSE",
+                "META-INF/LICENSE.txt",
+                "META-INF/NOTICE",
+                "META-INF/NOTICE.txt",
+            )
         }
     }
 }

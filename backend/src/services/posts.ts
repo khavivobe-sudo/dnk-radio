@@ -491,6 +491,9 @@ export async function sendPostBouquetTip(
         const senderInside = sender.id === firstId ? firstRow : secondRow;
         const authorInside = post.author_id === firstId ? firstRow : secondRow;
         if (!senderInside || !authorInside) throw notFound('Không tìm thấy tài khoản');
+        if (flag(authorInside.is_vfx_test_account)) {
+          throw forbidden('Không thể tặng Bóa Hoa cho tài khoản test hiệu ứng');
+        }
 
         senderUnlimited = flag(senderInside.is_unlimited_diamonds) || isAdminRole(senderInside.role);
         authorUnlimited = flag(authorInside.is_unlimited_diamonds) || isAdminRole(authorInside.role);

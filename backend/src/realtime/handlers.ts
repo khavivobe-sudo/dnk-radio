@@ -9,7 +9,7 @@ import type { Db } from '../db/types.ts';
 import { nowMs } from '../lib/clock.ts';
 import { logger } from '../lib/logger.ts';
 import { RateLimiter } from '../lib/rateLimit.ts';
-import { findRoom, loadRoomDto, loadUserPrivate, type ChatMessageDto, type UserRow } from '../lib/shapes.ts';
+import { findRoom, flag, loadRoomDto, loadUserPrivate, loadUserRows, type ChatMessageDto, type UserRow } from '../lib/shapes.ts';
 import { isAdmin, isGhostUser } from '../lib/roles.ts';
 import { loadUserForToken } from '../middleware/auth.ts';
 import { cancelSeatDisconnectGrace, presence, scheduleSeatDisconnectGrace } from './presence.ts';
@@ -25,6 +25,7 @@ import {
   emitRoomExcept,
   emitUser,
   enqueueRoomChat,
+  enqueueRoomPriority,
   enqueueRoomReaction,
   roomChannel,
   userChannel,
@@ -63,6 +64,7 @@ import { isChatLocked } from '../services/moderation.ts';
 import { clearRoomMusicOnDjGone, currentRoomMusic, type RoomMusicState } from '../services/roomMusic.ts';
 import { scanScheduleReminders } from '../services/schedule.ts';
 import { clearDmActive, markDmActive, setDmTyping } from '../services/dm.ts';
+import { listActiveGlobalBroadcasts } from '../services/liveAnnouncements.ts';
 
 interface SocketUser extends UserRow {}
 
@@ -168,6 +170,15 @@ export function registerRealtimeHandlers(io: Server, deps: { db: Db; config: Con
   const chatBurstLimiter = new RateLimiter(20, 10_000);
   const heartBurstLimiter = new RateLimiter(30, 10_000);
   const seatSyncLimiter = new RateLimiter(15, 10_000);
+  const rtcSignalLimiter = new RateLimiter(120, 10_000);
+  const dmTypingLimiter = new RateLimiter(20, 10_000);
+  const roomJoinLimiter = new RateLimiter(25, 10_000);
+  const roomResyncLimiter = new RateLimiter(15, 10_000);
+  const roomPingLimiter = new RateLimiter(30, 10_000);
+  const rtcAnnounceLimiter = new RateLimiter(25, 10_000);
+  const reportSocketLimiter = new RateLimiter(5, 60_000);
+  const presenceWatchLimiter = new RateLimiter(20, 10_000);
+  const appPingLimiter = new RateLimiter(60, 10_000);
 
   // --- handshake authentication ---
   io.use(async (socket, next) => {
@@ -225,6 +236,7 @@ export function registerRealtimeHandlers(io: Server, deps: { db: Db; config: Con
           user: privateUser,
           serverTimeMs: nowMs(),
           ghostMode: isGhostUser(user),
+          activeGlobalBroadcasts: listActiveGlobalBroadcasts(),
         });
       } catch (err) {
         fail(socket, 'INTERNAL', toErrorPayload(err).message);
@@ -237,6 +249,17 @@ export function registerRealtimeHandlers(io: Server, deps: { db: Db; config: Con
       .catch(() => undefined);
 
     const joinedRooms = (): Set<string> => (socket.data.rooms as Set<string>) ?? new Set<string>();
+    const pendingJoins = new Map<string, Promise<void>>();
+    async function awaitPendingJoin(roomId: string): Promise<void> {
+      const pending = pendingJoins.get(roomId);
+      if (pending) {
+        try {
+          await pending;
+        } catch {
+          // Join already reported its own error.
+        }
+      }
+    }
 
     /**
      * Sends the room snapshot for the person who just joined.
@@ -269,17 +292,20 @@ export function registerRealtimeHandlers(io: Server, deps: { db: Db; config: Con
       } catch (err) {
         logger.warn('room_music_snapshot_failed', { roomId, error: (err as Error).message });
       }
+      const seatVersion = Number((row as typeof row & { seat_version?: number | null }).seat_version ?? 1);
       socket.emit('room:snapshot', {
         room,
+        seatVersion,
         messages: [] as ChatMessageDto[],
         serverTimeMs: nowMs(),
         messageCursorMs: nowMs(),
         ephemeralChat: true,
         music,
+        activeGlobalBroadcasts: listActiveGlobalBroadcasts(),
       });
     }
 
-    /** Author payload for an ephemeral message, built from the socket's user. */
+    /** Author payload for an ephemeral message, built from a UserRow with VIP metadata preserved. */
     function authorOf(userRow: UserRow): EphemeralAuthor {
       return {
         id: userRow.id,
@@ -289,10 +315,28 @@ export function registerRealtimeHandlers(io: Server, deps: { db: Db; config: Con
       };
     }
 
+    /** Enriches an ephemeral DTO's user field with vipTier/level/role for VIP chat rendering. */
+    function enrichChatAuthor(dto: ChatMessageDto, authorRow: UserRow | null | undefined): ChatMessageDto {
+      if (!dto.user || !authorRow) return dto;
+      return {
+        ...dto,
+        user: {
+          ...dto.user,
+          vipTier: Number(authorRow.vip_tier ?? 0),
+          level: Number(authorRow.level ?? 1),
+          role: authorRow.role,
+        } as ChatMessageDto['user'],
+      };
+    }
+
     socket.on('room:join', (payload: unknown) => {
-      void (async () => {
+      const roomId = asString((payload as { roomId?: unknown })?.roomId);
+      const run = (async () => {
         try {
-          const roomId = asString((payload as { roomId?: unknown })?.roomId);
+          if (!roomJoinLimiter.check(`u:${user.id}`).allowed) {
+            fail(socket, 'RATE_LIMITED', 'Thao tác vào phòng quá nhanh, vui lòng chờ giây lát');
+            return;
+          }
           if (!roomId) {
             fail(socket, 'VALIDATION_ERROR', 'roomId là bắt buộc');
             return;
@@ -307,27 +351,50 @@ export function registerRealtimeHandlers(io: Server, deps: { db: Db; config: Con
             fail(socket, 'FORBIDDEN', 'Bạn đã bị chặn khỏi phòng này');
             return;
           }
-          await announcePresenceJoin(db, room, user, { socketId: socket.id });
+          const announced = await announcePresenceJoin(db, room, user, { socketId: socket.id });
           socket.join(roomChannel(roomId));
           joinedRooms().add(roomId);
           await emitSnapshot(roomId);
-          // Always refresh the mesh: a hidden/ghost DJ must still reach the
-          // peers that are already waiting in the room.
-          await emitRtcPeers(db, roomId);
+          // Refresh the RTC mesh: a silent ghost listener receives the peer list
+          // privately without broadcasting room-wide (avoids timing leaks and stops
+          // active speakers from pruning the ghost listener's WebRTC connection).
+          if (announced.ghost && !announced.hidden) {
+            const ghostSeat = await db.one(
+              "SELECT 1 AS x FROM seats WHERE room_id = ? AND user_id = ? AND state = 'occupied'",
+              [roomId, user.id],
+            );
+            if (ghostSeat) {
+              await emitRtcPeers(db, roomId);
+            } else {
+              await emitRtcPeers(db, roomId, { targetUserId: user.id });
+            }
+          } else {
+            await emitRtcPeers(db, roomId);
+          }
         } catch (err) {
           const payloadErr = toErrorPayload(err);
           fail(socket, payloadErr.code, payloadErr.message, payloadErr.details);
         }
       })();
+      if (roomId) {
+        pendingJoins.set(roomId, run);
+        void run.finally(() => {
+          if (pendingJoins.get(roomId) === run) pendingJoins.delete(roomId);
+        });
+      }
     });
 
     // v7.2: client keepalive ping while in a room so quiet connected users never time out.
     socket.on('room:ping', (payload: unknown) => {
-      const roomId = asString((payload as { roomId?: unknown })?.roomId);
-      if (!roomId) return;
-      if (!presence.isPresent(roomId, user.id)) return;
-      presence.touch(roomId, user.id);
-      void touchDjHeartbeat(db, roomId, user.id);
+      void (async () => {
+        if (!roomPingLimiter.check(`u:${user.id}`).allowed) return;
+        const roomId = asString((payload as { roomId?: unknown })?.roomId);
+        if (!roomId) return;
+        await awaitPendingJoin(roomId);
+        if (!presence.isPresent(roomId, user.id)) return;
+        presence.touch(roomId, user.id);
+        await touchDjHeartbeat(db, roomId, user.id);
+      })();
     });
 
     socket.on('room:leave', (payload: unknown) => {
@@ -364,23 +431,75 @@ export function registerRealtimeHandlers(io: Server, deps: { db: Db; config: Con
      * a person walking into the room must start empty.
      */
     socket.on('room:resync', (payload: unknown) => {
-      try {
-        const data = payload as { roomId?: unknown; afterMs?: unknown };
-        const roomId = asString(data?.roomId);
-        if (!roomId) return;
-        if (!presence.isPresent(roomId, user.id)) return;
-        const afterMs = Number(data?.afterMs);
-        if (!Number.isFinite(afterMs)) return;
-        const rows = ephemeralSince(roomId, afterMs);
-        const giftDefs = new Map<string, EphemeralGiftDef>();
-        socket.emit('room:resync', {
-          roomId,
-          messages: rows.map((row) => ephemeralDto(row, authorOf(user), giftDefs, null)),
-          serverTimeMs: nowMs(),
-        });
-      } catch {
-        // Resync is best-effort; a failure must never disconnect the socket.
-      }
+      void (async () => {
+        try {
+          if (!roomResyncLimiter.check(`u:${user.id}`).allowed) return;
+          const data = payload as { roomId?: unknown; afterMs?: unknown };
+          const roomId = asString(data?.roomId);
+          if (!roomId) return;
+          await awaitPendingJoin(roomId);
+          if (!presence.isPresent(roomId, user.id)) return;
+          const afterMs = Number(data?.afterMs);
+          if (!Number.isFinite(afterMs)) return;
+          const rows = ephemeralSince(roomId, afterMs);
+          if (rows.length === 0) {
+            socket.emit('room:resync', {
+              roomId,
+              messages: [] as ChatMessageDto[],
+              serverTimeMs: nowMs(),
+            });
+            return;
+          }
+          // Resolve REAL message authors & gift receivers (never stamp the reconnecting
+          // viewer onto other people's missed messages).
+          const userIds = new Set<string>();
+          const giftCodes = new Set<string>();
+          for (const row of rows) {
+            if (row.user_id) userIds.add(row.user_id);
+            if (row.gift_receiver_id) userIds.add(row.gift_receiver_id);
+            if (row.gift_code) giftCodes.add(row.gift_code);
+          }
+          const authorRows = await loadUserRows(db, [...userIds]);
+          const giftDefs = new Map<string, EphemeralGiftDef>();
+          if (giftCodes.size > 0) {
+            const codes = [...giftCodes];
+            const placeholders = codes.map(() => '?').join(',');
+            const gRows = await db.all<{ code: string; name: string }>(
+              `SELECT code, name FROM gifts WHERE code IN (${placeholders})`,
+              codes,
+            );
+            for (const g of gRows) giftDefs.set(g.code, { code: g.code, name: g.name });
+          }
+          const messages = rows.map((row) => {
+            const authorRow = row.user_id ? authorRows.get(row.user_id) ?? null : null;
+            const receiverRow = row.gift_receiver_id ? authorRows.get(row.gift_receiver_id) ?? null : null;
+            const base = ephemeralDto(
+              row,
+              authorRow ? authorOf(authorRow) : null,
+              giftDefs,
+              receiverRow ? authorOf(receiverRow) : null,
+            );
+            const enriched = enrichChatAuthor(base, authorRow);
+            if (enriched.gift && receiverRow && !enriched.gift.receiver) {
+              return {
+                ...enriched,
+                gift: {
+                  ...enriched.gift,
+                  receiver: authorOf(receiverRow),
+                },
+              };
+            }
+            return enriched;
+          });
+          socket.emit('room:resync', {
+            roomId,
+            messages,
+            serverTimeMs: nowMs(),
+          });
+        } catch {
+          // Resync is best-effort; a failure must never disconnect the socket.
+        }
+      })();
     });
 
     socket.on('chat:send', (payload: any, ack?: (response: unknown) => void) => {
@@ -487,7 +606,11 @@ export function registerRealtimeHandlers(io: Server, deps: { db: Db; config: Con
             );
             if (giftRow) giftDefs.set(giftRow.code, { code: giftRow.code, name: giftRow.name });
           }
-          const message: ChatMessageDto = ephemeralDto(row, authorOf(user), giftDefs, null);
+          const message: ChatMessageDto = enrichChatAuthor(
+            ephemeralDto(row, authorOf(user), giftDefs, null),
+            user,
+          );
+          const userVipTier = Number(user.vip_tier ?? 0);
           const { accepted } = enqueueRoomChat(roomId, {
             id: message.id,
             userId: user.id,
@@ -495,7 +618,8 @@ export function registerRealtimeHandlers(io: Server, deps: { db: Db; config: Con
             kind: type === 'image' ? 'image_webp' : type,
             text: message.text ?? '',
             imageUrl: message.imageUrl ?? null,
-            crownTier: Number((user as UserRow & { crown_tier?: number }).crown_tier ?? 0),
+            crownTier: Math.max(Number((user as UserRow & { crown_tier?: number }).crown_tier ?? 0), userVipTier),
+            vipTier: userVipTier,
             teamBadge: null,
             isHostOrSpeaker: user.id === room.dj_id,
             ts: Number(row.created_at),
@@ -587,31 +711,33 @@ export function registerRealtimeHandlers(io: Server, deps: { db: Db; config: Con
     socket.on('rtc:announce', (payload: any) => {
       void (async () => {
         try {
+          if (!rtcAnnounceLimiter.check(`u:${user.id}`).allowed) return;
           const roomId = asString(payload?.roomId);
           if (!roomId) return;
           const requestedMicOn = Boolean(payload?.micOn);
           const renegotiate = Boolean(payload?.renegotiate);
+          await awaitPendingJoin(roomId);
           if (!presence.isPresent(roomId, user.id)) return;
 
-          // Only the room DJ, room manager, or an occupied seat holder may claim micOn = true.
-          let micOn = false;
-          if (requestedMicOn) {
-            const roomRow = await findRoom(db, roomId);
-            const isHost = roomRow?.dj_id === user.id;
-            const isSeated = isHost
-              ? true
-              : Boolean(
-                  await db.one(
-                    "SELECT 1 AS x FROM seats WHERE room_id = ? AND user_id = ? AND state = 'occupied' AND host_muted = 0",
-                    [roomId, user.id],
-                  ),
-                );
-            micOn = isHost || isSeated;
-          }
+          // Only the room DJ or an occupied unmuted seat holder may claim micOn = true.
+          const roomRow = await findRoom(db, roomId);
+          const isHost = roomRow?.dj_id === user.id;
+          const seatRow = isHost
+            ? null
+            : await db.one<{ host_muted: number | boolean | null }>(
+                "SELECT host_muted FROM seats WHERE room_id = ? AND user_id = ? AND state = 'occupied'",
+                [roomId, user.id],
+              );
+          const isSeated = Boolean(seatRow);
+          const micOn = requestedMicOn && (isHost || (isSeated && !flag(seatRow?.host_muted)));
           socket.data.micOn = micOn;
           presence.setLiveMic(roomId, user.id, micOn, renegotiate || micOn);
           await touchDjHeartbeat(db, roomId, user.id);
-          await emitRtcPeers(db, roomId);
+          if (isGhostUser(user) && !isHost && !isSeated) {
+            await emitRtcPeers(db, roomId, { targetUserId: user.id });
+          } else {
+            await emitRtcPeers(db, roomId);
+          }
         } catch (err) {
           const payloadErr = toErrorPayload(err);
           fail(socket, payloadErr.code, payloadErr.message);
@@ -628,15 +754,37 @@ export function registerRealtimeHandlers(io: Server, deps: { db: Db; config: Con
             fail(socket, 'VALIDATION_ERROR', 'roomId và toUserId là bắt buộc');
             return;
           }
+          await awaitPendingJoin(roomId);
           if (!presence.isPresent(roomId, user.id) && !isGhostUser(user)) {
+            if (kind === 'ice' || kind === 'bye') return;
             fail(socket, 'FORBIDDEN', 'Bạn chưa vào phòng');
             return;
           }
           if (!presence.isPresent(roomId, toUserId)) {
+            // Late ICE candidates or teardown `rtc:bye` after a peer leaves/refreshes are
+            // normal WebRTC lifecycle noise; emitting a Socket.IO `error` event here can
+            // trip client error listeners into a stuck "reconnecting" banner.
+            if (kind === 'ice' || kind === 'bye') return;
             fail(socket, 'NOT_FOUND', 'Người nhận không còn trong phòng');
             return;
           }
+          if (!rtcSignalLimiter.check(`u:${user.id}`).allowed) {
+            return;
+          }
           const signalPayload = kind === 'offer' || kind === 'answer' ? payload?.sdp : kind === 'ice' ? payload?.candidate : null;
+          if (typeof signalPayload === 'string' && signalPayload.length > 65_536) {
+            fail(socket, 'VALIDATION_ERROR', 'Tín hiệu RTC quá lớn');
+            return;
+          }
+          if (
+            signalPayload &&
+            typeof signalPayload === 'object' &&
+            typeof (signalPayload as { sdp?: unknown }).sdp === 'string' &&
+            ((signalPayload as { sdp: string }).sdp.length > 65_536)
+          ) {
+            fail(socket, 'VALIDATION_ERROR', 'Tín hiệu RTC quá lớn');
+            return;
+          }
           emitUser(toUserId, 'rtc:signal', {
             roomId,
             fromUserId: user.id,
@@ -664,7 +812,9 @@ export function registerRealtimeHandlers(io: Server, deps: { db: Db; config: Con
       void (async () => {
         try {
           const roomId = asString(payload?.roomId);
-          if (!roomId || !presence.isPresent(roomId, user.id)) return;
+          if (!roomId) return;
+          await awaitPendingJoin(roomId);
+          if (!presence.isPresent(roomId, user.id)) return;
           if (!seatSyncLimiter.check(`u:${user.id}`).allowed) return;
           await emitRtcPeers(db, roomId);
         } catch {
@@ -676,7 +826,16 @@ export function registerRealtimeHandlers(io: Server, deps: { db: Db; config: Con
     // ---- direct messages (DM) ---------------------------------------------
     socket.on('dm:open', (payload: any) => {
       const conversationId = asString(payload?.conversationId);
-      if (conversationId) markDmActive(user.id, conversationId);
+      if (!conversationId) return;
+      void db
+        .one('SELECT 1 AS x FROM conversation_participants WHERE conversation_id = ? AND user_id = ?', [
+          conversationId,
+          user.id,
+        ])
+        .then((member) => {
+          if (member) markDmActive(user.id, conversationId);
+        })
+        .catch(() => undefined);
     });
 
     socket.on('dm:close', (payload: any) => {
@@ -692,6 +851,7 @@ export function registerRealtimeHandlers(io: Server, deps: { db: Db; config: Con
             fail(socket, 'VALIDATION_ERROR', 'conversationId là bắt buộc');
             return;
           }
+          if (!dmTypingLimiter.check(`u:${user.id}`).allowed) return;
           await setDmTyping(db, user, conversationId, Boolean(payload?.isTyping));
         } catch (err) {
           const e = err as { code?: string; message?: string };
@@ -700,12 +860,17 @@ export function registerRealtimeHandlers(io: Server, deps: { db: Db; config: Con
       })();
     });
     socket.on('ping:app', (payload: any) => {
+      if (!appPingLimiter.check(`u:${user.id}`).allowed) return;
       socket.emit('pong:app', { t: payload?.t ?? null, serverTimeMs: nowMs() });
     });
 
     socket.on('viewer:report', (payload: any) => {
       void (async () => {
         try {
+          if (!reportSocketLimiter.check(`u:${user.id}`).allowed) {
+            fail(socket, 'RATE_LIMITED', 'Bạn gửi báo cáo quá nhanh, vui lòng thử lại sau');
+            return;
+          }
           const targetUserId = asString(payload?.targetUserId);
           const reason = typeof payload?.reason === 'string' && REPORT_REASONS.has(payload.reason) ? payload.reason : 'other';
           if (!targetUserId) {
@@ -730,6 +895,10 @@ export function registerRealtimeHandlers(io: Server, deps: { db: Db; config: Con
     socket.on('presence:watch', (payload: any, ack?: (response: unknown) => void) => {
       void (async () => {
         try {
+          if (!presenceWatchLimiter.check(`u:${user.id}`).allowed) {
+            if (typeof ack === 'function') ack({ error: { code: 'RATE_LIMITED', message: 'Quá nhiều yêu cầu theo dõi trạng thái' } });
+            return;
+          }
           const raw = Array.isArray(payload?.userIds) ? payload.userIds : [];
           const ids = Array.from(
             new Set(raw.filter((id: unknown): id is string => typeof id === 'string' && id.length > 0 && id.length <= 64)),
@@ -738,7 +907,6 @@ export function registerRealtimeHandlers(io: Server, deps: { db: Db; config: Con
             if (typeof ack === 'function') ack({ states: [], serverTimeMs: nowMs() });
             return;
           }
-          for (const id of ids) socket.join(presenceChannel(id));
           const placeholders = ids.map(() => '?').join(',');
           const rows = await db.all<{ id: string; last_seen_at: number; role: string; ghost_mode: number }>(
             `SELECT id, last_seen_at, role, ghost_mode FROM users WHERE id IN (${placeholders})`,
@@ -746,10 +914,16 @@ export function registerRealtimeHandlers(io: Server, deps: { db: Db; config: Con
           );
           const privacy = await privacyMap(db, ids);
           const rowMap = new Map(rows.map((row) => [row.id, row]));
+          const watchedSet: Set<string> = (socket.data.watchedPresence ??= new Set<string>());
           const states = ids.map((targetId) => {
             const target = rowMap.get(targetId);
             const ghostHidden = target && isGhostUser(target) && !isAdmin(user) && targetId !== user.id;
-            const visible = !ghostHidden && onlineStatusVisible(privacy.get(targetId), user.id, targetId, user.role);
+            const visible = Boolean(target) && !ghostHidden && onlineStatusVisible(privacy.get(targetId), user.id, targetId, user.role);
+            // Privacy guard: ONLY subscribe to live `user:presence` broadcasts for targets whose online status is visible!
+            if (visible && watchedSet.size < 200) {
+              watchedSet.add(targetId);
+              socket.join(presenceChannel(targetId));
+            }
             return {
               userId: targetId,
               online: visible ? isUserOnline(targetId) : false,
@@ -766,8 +940,12 @@ export function registerRealtimeHandlers(io: Server, deps: { db: Db; config: Con
 
     socket.on('presence:unwatch', (payload: any) => {
       const raw = Array.isArray(payload?.userIds) ? payload.userIds : [];
+      const watchedSet = socket.data.watchedPresence as Set<string> | undefined;
       for (const id of raw) {
-        if (typeof id === 'string' && id.length > 0 && id.length <= 64) socket.leave(presenceChannel(id));
+        if (typeof id === 'string' && id.length > 0 && id.length <= 64) {
+          socket.leave(presenceChannel(id));
+          watchedSet?.delete(id);
+        }
       }
     });
 
@@ -779,8 +957,9 @@ export function registerRealtimeHandlers(io: Server, deps: { db: Db; config: Con
         const delta = presence.remove(roomId, user.id, socket.id);
         if (!delta.removed) continue;
         forgetRoomMember(roomId, user.id);
-        if (!ghost) {
+        if (!ghost && !delta.hidden) {
           emitRoom(roomId, 'room:viewer_leave', { roomId, userId: user.id, count: delta.count });
+          enqueueRoomPriority(roomId, 'room:count', { roomId, count: delta.count });
         }
         void (async () => {
           try {
@@ -844,7 +1023,11 @@ export function registerRealtimeHandlers(io: Server, deps: { db: Db; config: Con
               }
             }
 
-            await emitRtcPeers(db, roomId);
+            const roomForRtc = await findRoom(db, roomId);
+            const isDjLeaving = roomForRtc?.dj_id === user.id;
+            if (!ghost || isDjLeaving || Boolean(reqSeat) || Boolean(occSeat)) {
+              await emitRtcPeers(db, roomId);
+            }
           } catch (err) {
             logger.warn('socket_disconnect_cleanup_failed', { roomId, error: (err as Error).message });
           }

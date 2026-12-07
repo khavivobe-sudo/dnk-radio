@@ -1,7 +1,7 @@
 name: dnk_radio
 description: "DNK Radio â€” Live audio, real people, real-time."
 publish_to: 'none'
-version: 8.0.0+82
+version: 8.1.0+83
 environment:
   sdk: ^3.13.0
 
@@ -33,6 +33,14 @@ dependencies:
   video_player: ^2.11.1
   file_picker: ^13.3.3
   vector_math: ^2.4.4
+  crypto: ^3.0.6
+
+dependency_overrides:
+  # Prevent upstream google_sign_in_web from injecting external
+  # https://accounts.google.com/gsi/client on Web Studio boot (violates strict
+  # script-src 'self' CSP). Android/iOS google_sign_in plugins stay untouched.
+  google_sign_in_web:
+    path: packages/google_sign_in_web_noop
 
 dev_dependencies:
   flutter_test:
@@ -66,6 +74,7 @@ flutter:
     - assets/gifts/icons/
     - assets/gifts/audio/
     - assets/gifts/plates/
+    - assets/scenes/
 
   fonts:
     - family: BeVietnamPro

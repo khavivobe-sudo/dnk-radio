@@ -93,7 +93,7 @@ const DEFAULT_BOOT_STATE: BootState = {
   seedCompleted: true,
   ready: true,
   dataDir: null,
-  version: '1.0.0',
+  version: '8.1.0',
 };
 
 const DEFAULT_JSON_LIMIT_MB = 2;
@@ -243,6 +243,14 @@ export function createApp(deps: CreateAppDeps): Express {
 
   // ---- uploaded files: read-only + immutable cache ----
   if (deps.serveUploads !== false) {
+    app.use('/uploads', (req: Request, res: Response, next: NextFunction) => {
+      const p = req.path || '';
+      if (p.includes('..') || p.includes('\\') || p.includes('\0') || p.includes('/.')) {
+        res.status(403).json({ error: { code: 'WAF_BLOCKED', message: 'Đường dẫn tệp không hợp lệ' } });
+        return;
+      }
+      next();
+    });
     app.use(
       '/uploads',
       express.static(config.uploadDir, {
@@ -294,12 +302,22 @@ export function createApp(deps: CreateAppDeps): Express {
   // file simply 404s and the app falls back to the CustomPainter puppet tier.
   // Range requests are enabled by express.static, which video players need.
   const giftAssetsDir = resolveGiftAssetsDir();
+  const ALLOWED_GIFT_ASSET_EXT = /\.(mp4|m4a|webp|png|pag|svga|json)$/i;
+  app.use('/gift-assets', (req: Request, res: Response, next: NextFunction) => {
+    const p = req.path || '';
+    if (p.includes('..') || p.includes('\\') || p.includes('\0') || p.includes('/.') || !ALLOWED_GIFT_ASSET_EXT.test(p)) {
+      res.status(404).json({ error: { code: 'NOT_FOUND', message: 'Không tìm thấy tệp quà' } });
+      return;
+    }
+    next();
+  });
   app.use(
     '/gift-assets',
     express.static(giftAssetsDir, {
       fallthrough: true,
       maxAge: '7d',
       etag: true,
+      dotfiles: 'deny',
       setHeaders: (res, filePath) => {
         // Long-lived but not immutable: assets are replaced when the artist
         // delivers a new cut under the same file name.
@@ -367,7 +385,7 @@ export function createApp(deps: CreateAppDeps): Express {
   // scan, so it gets its own per-IP bucket. Mounted before the router so it
   // applies to the route itself and not to every `/feed` request.
   api.use('/feed/community', createCommunityFeedRateLimit(config));
-  api.use('/rooms/:id/gifts', writeLimit);
+  api.use('/rooms', writeLimit);
   api.use('/gifts/send', writeLimit);
   api.use('/wallet/topup', writeLimit);
   api.use('/wallet/mb-order', writeLimit);
@@ -382,8 +400,22 @@ export function createApp(deps: CreateAppDeps): Express {
   api.use('/posts', writeLimit);
   api.use('/stories', writeLimit);
   api.use('/conversations', writeLimit);
-  api.use('/social/posts', writeLimit);
+  api.use('/messages', writeLimit);
+  api.use('/e2ee', writeLimit);
+  api.use('/social', writeLimit);
+  api.use('/users', writeLimit);
+  api.use('/blocks', writeLimit);
+  api.use('/saved', writeLimit);
+  api.use('/comments', writeLimit);
+  api.use('/reports', writeLimit);
+  api.use('/feedback', writeLimit);
+  api.use('/notifications', writeLimit);
+  api.use('/me', writeLimit);
+  api.use('/live', writeLimit);
+  api.use('/rtc', writeLimit);
   api.use('/media', writeLimit);
+  api.use('/admin', writeLimit);
+  api.use('/admin-portal', writeLimit);
 
   // ---- cache invalidation on successful writes (v3.6 perf) ---------------
   // Mounted on the whole API router so no individual route has to remember it.
@@ -511,7 +543,14 @@ export function createApp(deps: CreateAppDeps): Express {
     const adminConnectSrc = config.isProd
       ? `'self' ${config.publicBaseUrl}`
       : "'self' https: http://localhost:* http://127.0.0.1:*";
-    app.use('/admin-portal', portalFirewall, (_req: Request, res: Response, next: NextFunction) => {
+    const BLOCKED_ADMIN_PORTAL_STATIC_RE =
+      /(?:^|\/)(?:functions|test|node_modules)(?:\/|$)|(?:^|\/)(?:package(?:-lock)?\.json|_headers|_redirects|wrangler\.toml|tsconfig\.json|\.env.*)$|\.(?:ts|mjs|cjs|map|sql|sqlite|db|pem|key|bak|log)$/i;
+    app.use('/admin-portal', portalFirewall, (req: Request, res: Response, next: NextFunction) => {
+      const p = req.path || '';
+      if (p.includes('..') || p.includes('\\') || p.includes('\0') || p.includes('/.') || BLOCKED_ADMIN_PORTAL_STATIC_RE.test(p)) {
+        res.status(404).json({ error: { code: 'NOT_FOUND', message: 'Không tìm thấy tài nguyên' } });
+        return;
+      }
       res.setHeader('X-Frame-Options', 'DENY');
       res.setHeader('X-Robots-Tag', 'noindex, nofollow, noarchive');
       res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
@@ -528,6 +567,7 @@ export function createApp(deps: CreateAppDeps): Express {
       '/admin-portal',
       express.static(adminPortalDir, {
         index: 'index.html',
+        dotfiles: 'deny',
         fallthrough: true,
         setHeaders: (res) => {
           res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
@@ -548,10 +588,11 @@ export function createApp(deps: CreateAppDeps): Express {
   // no CORS, and the microphone works because the page is same-origin HTTPS.
   const webDir = config.serveWebDir;
   if (webDir && existsSync(path.join(webDir, 'index.html'))) {
-    const BLOCKED_STATIC_EXT = /\.(zip|tar|gz|tgz|7z|rar|map|env|sql|sqlite|db|pem|key|jks|keystore|p12|bak|log)$/i;
+    const BLOCKED_STATIC_EXT = /\.(zip|tar|gz|tgz|7z|rar|map|env|sql|sqlite|db|pem|key|jks|keystore|p12|bak|log|ts|tsx|mjs|cjs|sh|ps1|py|php|ini|conf|toml|yaml|yml|lock)$/i;
+    const BLOCKED_STATIC_NAMES = /(?:^|\/)(?:package(?:-lock)?\.json|tsconfig\.json|composer\.json|dockerfile|makefile|_headers|_redirects)$/i;
     app.use((req: Request, res: Response, next: NextFunction) => {
       const reqPath = req.path || '';
-      if (reqPath.includes('/.') || BLOCKED_STATIC_EXT.test(reqPath)) {
+      if (reqPath.includes('/.') || BLOCKED_STATIC_EXT.test(reqPath) || BLOCKED_STATIC_NAMES.test(reqPath)) {
         res.status(404).json({ error: { code: 'NOT_FOUND', message: 'Không tìm thấy tài nguyên' } });
         return;
       }
@@ -570,6 +611,8 @@ export function createApp(deps: CreateAppDeps): Express {
             filePath.endsWith('flutter_service_worker.js') ||
             filePath.endsWith('main.dart.js') ||
             filePath.endsWith('boot-config.js') ||
+            filePath.endsWith('web-platform.js') ||
+            filePath.endsWith('splash-hide.js') ||
             filePath.endsWith('version.json')
           ) {
             res.setHeader('Cache-Control', 'no-cache');
@@ -660,7 +703,7 @@ export async function createRuntime(options: RuntimeOptions = {}): Promise<Runti
       }
       return cfg.uploadDir ?? null;
     })(),
-    version: '1.0.0',
+    version: '8.1.0',
   };
 
   if (options.migrate !== false) {

@@ -1,8 +1,6 @@
 /// TikTokComboBanner — left-side stack of frosted pills (max 2 slots).
 library;
 
-import 'dart:ui' as ui;
-
 import 'package:flutter/material.dart';
 
 import '../../core/widgets/common.dart';
@@ -83,24 +81,31 @@ class ComboPill extends StatelessWidget {
   Widget build(BuildContext context) {
     final e = slot.event;
     final glow = giftGlowColor(e.gift.code);
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 6),
-      child: DecoratedBox(
-        decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(9999),
-          boxShadow: [BoxShadow(color: glow.withValues(alpha: 0.40), blurRadius: 16, spreadRadius: 0.5)],
-        ),
-        child: ClipRRect(
-          borderRadius: BorderRadius.circular(9999),
-          child: BackdropFilter(
-            filter: ui.ImageFilter.blur(sigmaX: 10, sigmaY: 10),
+    return RepaintBoundary(
+      child: Padding(
+        padding: const EdgeInsets.only(bottom: 6),
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(9999),
+            boxShadow: [BoxShadow(color: glow.withValues(alpha: 0.38), blurRadius: 14, spreadRadius: 0.4)],
+          ),
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(9999),
             child: Container(
               height: 46,
               padding: const EdgeInsets.fromLTRB(4, 3, 12, 3),
               decoration: BoxDecoration(
-                color: const Color.fromRGBO(15, 17, 26, 0.55),
+                gradient: LinearGradient(
+                  begin: Alignment.centerLeft,
+                  end: Alignment.centerRight,
+                  colors: [
+                    const Color(0xEB151226),
+                    Color.lerp(const Color(0xEB151226), glow, 0.16)!,
+                    const Color(0xDE10121E),
+                  ],
+                ),
                 borderRadius: BorderRadius.circular(9999),
-                border: Border.all(color: glow.withValues(alpha: 0.55)),
+                border: Border.all(color: glow.withValues(alpha: 0.62)),
               ),
               child: Row(
                 mainAxisSize: MainAxisSize.min,
@@ -171,25 +176,28 @@ class _BounceCountState extends State<BounceCount> with SingleTickerProviderStat
 
   @override
   Widget build(BuildContext context) {
-    return AnimatedBuilder(
-      animation: _c,
-      builder: (_, _) {
-        final s = 0.55 + 0.45 * Curves.elasticOut.transform(_c.value);
-        return Transform.scale(
-          scale: s,
-          child: Text(
-            'x${widget.count}',
-            style: TextStyle(
-              color: widget.color,
-              fontSize: 22,
-              fontWeight: FontWeight.w900,
-              fontStyle: FontStyle.italic,
-              height: 1,
-              shadows: [Shadow(color: widget.color.withValues(alpha: 0.7), blurRadius: 10)],
-            ),
+    return RepaintBoundary(
+      child: AnimatedBuilder(
+        animation: _c,
+        child: Text(
+          'x${widget.count}',
+          style: TextStyle(
+            color: widget.color,
+            fontSize: 22,
+            fontWeight: FontWeight.w900,
+            fontStyle: FontStyle.italic,
+            height: 1,
+            shadows: [Shadow(color: widget.color.withValues(alpha: 0.7), blurRadius: 10)],
           ),
-        );
-      },
+        ),
+        builder: (_, textChild) {
+          final s = 0.55 + 0.45 * Curves.elasticOut.transform(_c.value);
+          return Transform.scale(
+            scale: s,
+            child: textChild,
+          );
+        },
+      ),
     );
   }
 }

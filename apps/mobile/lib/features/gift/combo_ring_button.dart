@@ -3,6 +3,7 @@ library;
 
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -61,7 +62,7 @@ class _ComboRingButtonState extends State<ComboRingButton> with SingleTickerProv
 
   Future<void> _tap() async {
     if (!widget.enabled || _busy) return;
-    if (_count > 0) HapticFeedback.lightImpact();
+    if (!kIsWeb && _count > 0) HapticFeedback.lightImpact();
     _busy = true;
     bool ok = false;
     try {

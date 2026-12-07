@@ -7,6 +7,7 @@ import { getPrivacy, updatePrivacy } from '../services/privacy.ts';
 import { deleteAccount, exportAccountData } from '../services/accountData.ts';
 import { writeAudit } from '../services/audit.ts';
 import { requireAuth } from '../middleware/auth.ts';
+import { createLoginRateLimit, createScopedRateLimit } from '../middleware/rateLimit.ts';
 import { bodyOf, h, param, type RouteDeps } from './helpers.ts';
 
 const privacyPatchSchema = z
@@ -38,6 +39,12 @@ function requestMeta(req: import('express').Request): { ip: string; userAgent: s
 export function createAccountRouter(deps: RouteDeps): Router {
   const router = Router();
   const auth = requireAuth(deps.db);
+  const exportLimit = createScopedRateLimit(deps.config, {
+    rpm: 5,
+    windowMs: 10 * 60_000,
+    scope: 'account_export',
+  });
+  const deleteLimit = createLoginRateLimit(deps.config);
 
   router.get(
     '/me/privacy',
@@ -73,6 +80,7 @@ export function createAccountRouter(deps: RouteDeps): Router {
   router.get(
     '/me/export',
     auth,
+    exportLimit,
     h(async (req, res) => {
       const user = currentUser(req);
       await writeAudit(deps.db, { actorId: user.id, action: 'account_export', ...requestMeta(req) });
@@ -89,8 +97,8 @@ export function createAccountRouter(deps: RouteDeps): Router {
     res.json(result);
   });
 
-  router.delete('/me/delete', auth, handleDeleteAccount);
-  router.post('/me/delete', auth, handleDeleteAccount);
+  router.delete('/me/delete', auth, deleteLimit, handleDeleteAccount);
+  router.post('/me/delete', auth, deleteLimit, handleDeleteAccount);
 
   // Small helper route so clients can deep-link to a session by id if needed.
   router.get(

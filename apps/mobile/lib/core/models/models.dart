@@ -76,6 +76,7 @@ class User {
     this.provider,
     this.diamonds,
     this.isUnlimitedDiamonds = false,
+    this.isVfxTestAccount = false,
     this.ghostMode = false,
     this.isBanned = false,
     this.banReason,
@@ -83,6 +84,7 @@ class User {
     this.xp = 0,
     this.vipTier = 0,
     this.vipPoints = 0,
+    this.vipRechargedDiamonds = 0,
     this.followerCount = 0,
     this.followingCount = 0,
     this.isFollowing = false,
@@ -105,6 +107,7 @@ class User {
   /// Only present when the record belongs to the caller (or an admin view).
   final int? diamonds;
   final bool isUnlimitedDiamonds;
+  final bool isVfxTestAccount;
   final bool ghostMode;
   final bool isBanned;
   final String? banReason;
@@ -112,6 +115,7 @@ class User {
   final int xp;
   final int vipTier;
   final int vipPoints;
+  final int vipRechargedDiamonds;
   final int followerCount;
   final int followingCount;
   final bool isFollowing;
@@ -149,6 +153,7 @@ class User {
         provider: _sn(j['provider']),
         diamonds: _in(j['diamonds']),
         isUnlimitedDiamonds: _b(j['isUnlimitedDiamonds']),
+        isVfxTestAccount: _b(j['isVfxTestAccount']),
         ghostMode: _b(j['ghostMode']),
         isBanned: _b(j['isBanned']),
         banReason: _sn(j['banReason']),
@@ -156,6 +161,7 @@ class User {
         xp: _i(j['xp']),
         vipTier: _i(j['vipTier']),
         vipPoints: _i(j['vipPoints']),
+        vipRechargedDiamonds: _i(j['vipRechargedDiamonds']),
         followerCount: _i(j['followerCount']),
         followingCount: _i(j['followingCount']),
         isFollowing: _b(j['isFollowing']),
@@ -176,11 +182,14 @@ class User {
     bool? ghostMode,
     bool? isFollowing,
     int? followerCount,
+    int? followingCount,
     bool? isLive,
     String? liveRoomId,
     bool? isUnlimitedDiamonds,
+    bool? isVfxTestAccount,
     int? vipTier,
     int? vipPoints,
+    int? vipRechargedDiamonds,
   }) =>
       User(
         id: id,
@@ -193,6 +202,7 @@ class User {
         provider: provider,
         diamonds: diamonds ?? this.diamonds,
         isUnlimitedDiamonds: isUnlimitedDiamonds ?? this.isUnlimitedDiamonds,
+        isVfxTestAccount: isVfxTestAccount ?? this.isVfxTestAccount,
         ghostMode: ghostMode ?? this.ghostMode,
         isBanned: isBanned,
         banReason: banReason,
@@ -200,8 +210,9 @@ class User {
         xp: xp,
         vipTier: vipTier ?? this.vipTier,
         vipPoints: vipPoints ?? this.vipPoints,
+        vipRechargedDiamonds: vipRechargedDiamonds ?? this.vipRechargedDiamonds,
         followerCount: followerCount ?? this.followerCount,
-        followingCount: followingCount,
+        followingCount: followingCount ?? this.followingCount,
         isFollowing: isFollowing ?? this.isFollowing,
         isLive: isLive ?? this.isLive,
         liveRoomId: liveRoomId ?? this.liveRoomId,
@@ -656,6 +667,7 @@ class WalletInfo {
   const WalletInfo({
     this.diamonds = 0,
     this.isUnlimited = false,
+    this.isVfxTestAccount = false,
     this.totalTopup = 0,
     this.totalSpent = 0,
     this.level = 1,
@@ -669,6 +681,7 @@ class WalletInfo {
 
   final int diamonds;
   final bool isUnlimited;
+  final bool isVfxTestAccount;
   final int totalTopup;
   final int totalSpent;
   final int level;
@@ -684,6 +697,7 @@ class WalletInfo {
   factory WalletInfo.fromJson(Map<String, dynamic> j) => WalletInfo(
         diamonds: _i(j['diamonds']),
         isUnlimited: _b(j['isUnlimited']),
+        isVfxTestAccount: _b(j['isVfxTestAccount']),
         totalTopup: _i(j['totalTopup']),
         totalSpent: _i(j['totalSpent']),
         level: _i(j['level'], 1),

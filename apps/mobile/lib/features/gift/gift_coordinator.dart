@@ -20,17 +20,29 @@ class VipRibbonData {
     required this.eventId,
     required this.text,
     this.durationMs = kVipDurationMs,
+    this.senderName,
+    this.senderVipTier = 0,
+    this.receiverName,
+    this.roomId,
+    this.roomTitle,
   });
   final String eventId;
   final String text;
   final int durationMs;
+  final String? senderName;
+  final int senderVipTier;
+  final String? receiverName;
+  final String? roomId;
+  final String? roomTitle;
 }
 
 class GiftCoordinator {
   GiftCoordinator({NowMs? now, int maxQueueLength = 12})
-      : tracker = ComboTracker(now: now),
+      : _now = now ?? (() => DateTime.now().millisecondsSinceEpoch),
+        tracker = ComboTracker(now: now),
         queue = PriorityVFXQueueManager(maxQueueLength: maxQueueLength);
 
+  final NowMs _now;
   final ComboTracker tracker;
   final PriorityVFXQueueManager queue;
 
@@ -49,8 +61,13 @@ class GiftCoordinator {
 
   final List<String> _seenIds = <String>[];
   final List<String> _seenCombo = <String>[];
+  final Map<String, ({int atMs, bool isLocal})> _recentFingerprints =
+      <String, ({int atMs, bool isLocal})>{};
   Timer? _pruneTimer;
   bool _disposed = false;
+
+  bool hasSeenEventId(String eventId) =>
+      eventId.isNotEmpty && _seenIds.contains(eventId);
 
   bool _firstSeen(List<String> list, String key) {
     if (list.contains(key)) return false;
@@ -59,7 +76,8 @@ class GiftCoordinator {
     return true;
   }
 
-  /// Returns false when the event is a duplicate (socket + local echo).
+  /// Returns false when the event is a duplicate (socket + local REST echo +
+  /// Lane-0 batch frame).
   bool ingest(GiftEvent raw) {
     if (_disposed) return false;
     final gift = resolveGift(raw.gift);
@@ -68,6 +86,23 @@ class GiftCoordinator {
     if (raw.comboKey != null && raw.comboCount != null) {
       final ck = '${raw.comboKey}#${raw.comboCount}';
       if (!_firstSeen(_seenCombo, ck)) return false;
+    } else {
+      // Fallback dedup ONLY when a synthetic `local-...` echo collides with a
+      // real server event lacking comboKey/comboCount within a 2 s window.
+      final nowMs = _now();
+      final isLocal = raw.eventId.startsWith('local-');
+      final fp = '${raw.roomId}|${raw.sender.id}|${raw.receiver.id}|${gift.code}|${raw.count}';
+      final prev = _recentFingerprints[fp];
+      if (prev != null &&
+          nowMs - prev.atMs < 2000 &&
+          prev.isLocal != isLocal) {
+        _recentFingerprints.remove(fp);
+        return false;
+      }
+      _recentFingerprints[fp] = (atMs: nowMs, isLocal: isLocal);
+      if (_recentFingerprints.length > 64) {
+        _recentFingerprints.removeWhere((_, v) => nowMs - v.atMs > 5000);
+      }
     }
     final e = GiftEvent(
       eventId: raw.eventId,
@@ -105,6 +140,10 @@ class GiftCoordinator {
         text: '🌟 ${e.sender.displayName} vừa thắp sáng bầu trời bằng '
             'Vũ Điệu Sao Băng tặng cho ${e.receiver.displayName}!',
         durationMs: gift.durationMs,
+        senderName: e.sender.displayName,
+        senderVipTier: e.sender.vipTier,
+        receiverName: e.receiver.displayName,
+        roomId: e.roomId,
       );
     }
     _accepted.add(e);

@@ -13,6 +13,7 @@ import '../../core/widgets/common.dart';
 import '../common/motion.dart';
 import '../common/ui.dart';
 import '../profile/user_profile_page.dart';
+import '../vip/vip_badge.dart';
 import 'decree147_gate.dart';
 import 'ig_api.dart';
 import 'ig_caption.dart';
@@ -31,6 +32,7 @@ Future<int?> showCommentsSheet(
   required String postId,
   int initialCommentCount = 0,
   ValueChanged<int>? onCommentCountChanged,
+  void Function(int bouquetCount, bool viewerSent)? onBouquetChanged,
 }) async {
   Haptics.tap();
   return showModalBottomSheet<int>(
@@ -42,6 +44,7 @@ Future<int?> showCommentsSheet(
       postId: postId,
       initialCommentCount: initialCommentCount,
       onCommentCountChanged: onCommentCountChanged,
+      onBouquetChanged: onBouquetChanged,
     ),
   );
 }
@@ -51,11 +54,13 @@ class _CommentsSheetHost extends StatefulWidget {
     required this.postId,
     required this.initialCommentCount,
     this.onCommentCountChanged,
+    this.onBouquetChanged,
   });
 
   final String postId;
   final int initialCommentCount;
   final ValueChanged<int>? onCommentCountChanged;
+  final void Function(int bouquetCount, bool viewerSent)? onBouquetChanged;
 
   @override
   State<_CommentsSheetHost> createState() => _CommentsSheetHostState();
@@ -368,6 +373,14 @@ class _CommentsSheetHostState extends State<_CommentsSheetHost> {
   Future<void> _sendBouquetTip() async {
     if (_sendingBouquet || _bouquetSent) return;
     final me = _me;
+    if (me?.isVfxTestAccount == true) {
+      showSnack(
+        context,
+        'Tài khoản test hiệu ứng chỉ dùng tặng quà phòng Live (không tặng xu Cộng đồng).',
+        isError: true,
+      );
+      return;
+    }
     if (me != null && _postAuthorId != null && _postAuthorId == me.id) {
       showSnack(context, 'Bạn không thể tự gửi Bóa Hoa cho bài viết của chính mình.', isError: true);
       return;
@@ -385,22 +398,33 @@ class _CommentsSheetHostState extends State<_CommentsSheetHost> {
     Haptics.impact();
     setState(() => _sendingBouquet = true);
     try {
-      final res = await context.api.sendPostBouquetTip(widget.postId);
+      final res = await context.api.sendPostBouquetTip(
+        widget.postId,
+        idempotencyKey: 'bouquet-${widget.postId}-${me?.id ?? 'me'}',
+      );
       if (!mounted) return;
-      await context.read<AuthState>().refreshUser();
+      final auth = context.read<AuthState>();
+      final serverBal = (res['balance'] as num?)?.toInt();
+      if (serverBal != null && serverBal >= 0 && auth.user != null && !auth.user!.isUnlimitedDiamonds) {
+        await auth.applyUser(auth.user!.copyWith(diamonds: serverBal));
+      } else {
+        await auth.refreshUser();
+      }
       if (!mounted) return;
       final rawComment = res['comment'];
       final IgComment? tipComment = rawComment != null ? IgComment.tryParse(rawComment) : null;
+      final nextBouquetCount = (res['bouquetCount'] as num?)?.toInt() ?? (_bouquetCount + 1);
       setState(() {
         _bouquetSent = true;
-        _bouquetCount = (res['bouquetCount'] as num?)?.toInt() ?? (_bouquetCount + 1);
-        if (tipComment != null) {
+        _bouquetCount = nextBouquetCount;
+        if (tipComment != null && !_comments.any((c) => c.id == tipComment.id)) {
           _insertComment(tipComment);
           _commentCount += 1;
           widget.onCommentCountChanged?.call(_commentCount);
         }
         _sendingBouquet = false;
       });
+      widget.onBouquetChanged?.call(_bouquetCount, true);
       IgEvents.instance.commentsChanged();
       showSnack(context, 'Đã gửi tặng 1 Bóa Hoa Tri Ân 💐 (-1 💎)!');
     } on ApiException catch (e) {
@@ -408,6 +432,7 @@ class _CommentsSheetHostState extends State<_CommentsSheetHost> {
       setState(() => _sendingBouquet = false);
       if (e.statusCode == 409) {
         setState(() => _bouquetSent = true);
+        widget.onBouquetChanged?.call(_bouquetCount, true);
       }
       showSnack(context, e.friendly, isError: true);
     } catch (_) {
@@ -935,6 +960,10 @@ class _IgCommentRow extends StatelessWidget {
                         ),
                       ),
                     ),
+                    if (author.vipTier > 0) ...[
+                      const SizedBox(width: 5),
+                      VipBadge(level: author.vipTier, compact: true),
+                    ],
                     const SizedBox(width: 6),
                     Text(
                       pending ? 'Đang gửi…' : timeAgo(comment.createdAt),

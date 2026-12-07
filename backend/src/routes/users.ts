@@ -21,6 +21,7 @@ import { listUserPosts } from '../services/posts.ts';
 import { recordProfileVisit } from '../services/insights.ts';
 import { assertCanViewProfile } from '../services/privacy.ts';
 import { requireAuth } from '../middleware/auth.ts';
+import { createScopedRateLimit } from '../middleware/rateLimit.ts';
 import { bodyOf, h, param, queryOf, type RouteDeps } from './helpers.ts';
 
 const profileSchema = z
@@ -44,6 +45,7 @@ const profileSchema = z
 export function createUsersRouter(deps: RouteDeps): Router {
   const router = Router();
   const auth = requireAuth(deps.db);
+  const searchLimit = createScopedRateLimit(deps.config, { rpm: 40, scope: 'users_search' });
 
   router.get(
     '/users/me',
@@ -65,6 +67,7 @@ export function createUsersRouter(deps: RouteDeps): Router {
   router.get(
     '/users/search',
     auth,
+    searchLimit,
     h(async (req, res) => {
       res.json(await searchUsers(deps.db, currentUser(req), queryOf(req)));
     }),

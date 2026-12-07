@@ -119,8 +119,9 @@ export async function verifyCfAccessJwtWithJwks(cfJwt: string, teamDomain: strin
   }
   if (header.alg !== 'RS256' || !header.kid) return false;
 
-  const cleanHost = teamDomain.replace(/^https?:\/\//i, '').replace(/\/.*$/, '').trim();
-  if (!cleanHost) return false;
+  const cleanHost = teamDomain.replace(/^https?:\/\//i, '').replace(/\/.*$/, '').trim().toLowerCase();
+  // Strict hostname allowlist prevents SSRF via malformed CF_ACCESS_TEAM_DOMAIN (must end with .cloudflareaccess.com).
+  if (!cleanHost || !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.cloudflareaccess\.com$/.test(cleanHost)) return false;
 
   let keys: CfAccessJwk[];
   const cached = jwksCache.get(cleanHost);

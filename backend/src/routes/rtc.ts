@@ -10,12 +10,14 @@
  */
 import { Router, type Request } from 'express';
 import { z } from 'zod';
-import { badRequest, rateLimited } from '../lib/errors.ts';
+import { badRequest, forbidden, rateLimited } from '../lib/errors.ts';
 import { RateLimiter } from '../lib/rateLimit.ts';
 import { currentUser } from '../lib/http.ts';
 import { logger } from '../lib/logger.ts';
+import { assertSafeOutboundUrl } from '../lib/ssrf.ts';
 import { parse } from '../lib/validate.ts';
 import { optionalAuth, requireAuth } from '../middleware/auth.ts';
+import { assertRoomLive, getRoomRowOrThrow, isRoomManager } from '../services/rooms.ts';
 import { bodyOf, h, type RouteDeps } from './helpers.ts';
 
 function userIdOrAnonymous(req: Request): string {
@@ -57,6 +59,7 @@ export function resetRtcCachesForTest(): void {
   inFlightIce.clear();
   lastGoodTurn = null;
   roomSfuTracks.clear();
+  sfuSessionOwners.clear();
 }
 
 function firstEnv(...names: string[]): string {
@@ -98,7 +101,13 @@ function getSfuCredentials(): { appId: string; appSecret: string } | null {
 }
 
 function getCloudflareCallsApiBase(): string {
-  return (firstEnv('CLOUDFLARE_CALLS_API_BASE') || 'https://rtc.live.cloudflare.com/v1').replace(/\/+$/, '');
+  const raw = (firstEnv('CLOUDFLARE_CALLS_API_BASE') || 'https://rtc.live.cloudflare.com/v1').replace(/\/+$/, '');
+  assertSafeOutboundUrl(raw, {
+    allowHttpInDev: true,
+    allowLoopbackInTest: true,
+    label: 'CLOUDFLARE_CALLS_API_BASE',
+  });
+  return raw;
 }
 
 async function cloudflareTurn(identity: string): Promise<CachedIce | null> {
@@ -138,6 +147,10 @@ async function meteredTurn(): Promise<CachedIce | null> {
   const domain = firstEnv('METERED_DOMAIN');
   const apiKey = firstEnv('METERED_API_KEY');
   if (!domain || !apiKey) return null;
+  if (!/^[a-z0-9-]+$/i.test(domain)) {
+    logger.warn('rtc_metered_invalid_domain');
+    return null;
+  }
   try {
     const res = await fetch(
       `https://${domain}.metered.live/api/v1/turn/credentials?apiKey=${encodeURIComponent(apiKey)}`,
@@ -259,6 +272,34 @@ interface PublishedSfuTrack {
 
 /** Active published speaker SFU tracks per live room (`roomId -> userId -> track`). */
 const roomSfuTracks = new Map<string, Map<string, PublishedSfuTrack>>();
+const MAX_SFU_ROOMS = 5_000;
+
+/** Ownership map preventing cross-user SFU session hijacking (`sessionId -> owner`). */
+const sfuSessionOwners = new Map<string, { userId: string; createdAt: number }>();
+const MAX_SFU_SESSIONS = 10_000;
+const SFU_SESSION_TTL_MS = 6 * 60 * 60 * 1000;
+
+function registerSfuSessionOwner(sessionId: string, userId: string): void {
+  const now = Date.now();
+  sfuSessionOwners.set(sessionId, { userId, createdAt: now });
+  if (sfuSessionOwners.size > MAX_SFU_SESSIONS) {
+    for (const [k, v] of sfuSessionOwners) {
+      if (now - v.createdAt > SFU_SESSION_TTL_MS) sfuSessionOwners.delete(k);
+    }
+    while (sfuSessionOwners.size > MAX_SFU_SESSIONS) {
+      const oldest = sfuSessionOwners.keys().next().value;
+      if (oldest === undefined) break;
+      sfuSessionOwners.delete(oldest);
+    }
+  }
+}
+
+function assertOwnsSfuSession(sessionId: string, userId: string): void {
+  const owner = sfuSessionOwners.get(sessionId);
+  if (!owner || owner.userId !== userId || Date.now() - owner.createdAt > SFU_SESSION_TTL_MS) {
+    throw forbidden('Bạn không có quyền thao tác trên phiên SFU này');
+  }
+}
 
 async function callCloudflareSfu(pathSuffix: string, method: 'POST' | 'PUT', body?: unknown): Promise<Record<string, unknown>> {
   const creds = getSfuCredentials();
@@ -322,6 +363,19 @@ export function createRtcRouter(deps: RouteDeps): Router {
   const router = Router();
   const auth = requireAuth(deps.db);
   const iceLimiter = new RateLimiter(20, 60_000);
+  const sfuLimiter = new RateLimiter(30, 60_000);
+
+  const checkSfuLimit = (req: Request, res: import('express').Response): string => {
+    const uid = userIdOrAnonymous(req);
+    const verdict = sfuLimiter.check(uid);
+    res.setHeader('X-RateLimit-Limit', '30');
+    res.setHeader('X-RateLimit-Remaining', String(verdict.remaining));
+    if (!verdict.allowed) {
+      res.setHeader('Retry-After', String(verdict.retryAfterSec));
+      throw rateLimited(verdict.retryAfterSec);
+    }
+    return uid;
+  };
 
   router.get(
     '/rtc/ice',
@@ -360,11 +414,15 @@ export function createRtcRouter(deps: RouteDeps): Router {
     '/rtc/sfu/session',
     auth,
     h(async (req, res) => {
+      checkSfuLimit(req, res);
       const user = currentUser(req)!;
       const [sfu, ice] = await Promise.all([
         callCloudflareSfu('/sessions/new', 'POST'),
         resolveIce(user.id),
       ]);
+      if (typeof sfu.sessionId === 'string' && sfu.sessionId.length > 0) {
+        registerSfuSessionOwner(sfu.sessionId, user.id);
+      }
       res.status(201).json({
         sessionId: sfu.sessionId,
         iceServers: ice.servers,
@@ -377,8 +435,34 @@ export function createRtcRouter(deps: RouteDeps): Router {
     '/rtc/sfu/tracks/publish',
     auth,
     h(async (req, res) => {
+      checkSfuLimit(req, res);
       const user = currentUser(req)!;
       const input = parse(sfuPublishSchema, bodyOf(req));
+      assertOwnsSfuSession(input.sessionId, user.id);
+
+      // Verify caller is authorized to broadcast audio in this live room (DJ, manager, or occupied seat).
+      const room = await getRoomRowOrThrow(deps.db, input.roomId);
+      assertRoomLive(room);
+      const banned = await deps.db.one('SELECT 1 AS x FROM role_bans WHERE room_id = ? AND user_id = ?', [
+        input.roomId,
+        user.id,
+      ]);
+      if (banned) throw forbidden('Bạn đã bị chặn khỏi phòng này');
+      const isHost = room.dj_id === user.id;
+      const isMgr = isHost ? false : await isRoomManager(deps.db, input.roomId, user.id);
+      const isSeated =
+        isHost || isMgr
+          ? false
+          : Boolean(
+              await deps.db.one(
+                "SELECT 1 AS x FROM seats WHERE room_id = ? AND user_id = ? AND state = 'occupied'",
+                [input.roomId, user.id],
+              ),
+            );
+      if (!isHost && !isMgr && !isSeated) {
+        throw forbidden('Chỉ DJ hoặc khách đang ngồi ghế mới có quyền phát âm thanh SFU trong phòng này');
+      }
+
       const tunedSdp = tuneOpusSdp(input.sdp, input.mode);
       const out = await callCloudflareSfu(`/sessions/${encodeURIComponent(input.sessionId)}/tracks/new`, 'POST', {
         sessionDescription: { type: 'offer', sdp: tunedSdp },
@@ -393,6 +477,10 @@ export function createRtcRouter(deps: RouteDeps): Router {
 
       let roomMap = roomSfuTracks.get(input.roomId);
       if (!roomMap) {
+        if (roomSfuTracks.size >= MAX_SFU_ROOMS) {
+          const oldestRoom = roomSfuTracks.keys().next().value;
+          if (oldestRoom !== undefined) roomSfuTracks.delete(oldestRoom);
+        }
         roomMap = new Map();
         roomSfuTracks.set(input.roomId, roomMap);
       }
@@ -416,7 +504,14 @@ export function createRtcRouter(deps: RouteDeps): Router {
     '/rtc/sfu/rooms/:roomId/tracks',
     auth,
     h(async (req, res) => {
+      const user = currentUser(req)!;
       const roomId = String(req.params.roomId ?? '').trim();
+      await getRoomRowOrThrow(deps.db, roomId);
+      const banned = await deps.db.one('SELECT 1 AS x FROM role_bans WHERE room_id = ? AND user_id = ?', [
+        roomId,
+        user.id,
+      ]);
+      if (banned) throw forbidden('Bạn đã bị chặn khỏi phòng này');
       const map = roomSfuTracks.get(roomId);
       const tracks = map ? Array.from(map.values()) : [];
       res.json({ roomId, tracks });
@@ -427,7 +522,10 @@ export function createRtcRouter(deps: RouteDeps): Router {
     '/rtc/sfu/tracks/subscribe',
     auth,
     h(async (req, res) => {
+      checkSfuLimit(req, res);
+      const user = currentUser(req)!;
       const input = parse(sfuSubscribeSchema, bodyOf(req));
+      assertOwnsSfuSession(input.sessionId, user.id);
       const out = await callCloudflareSfu(`/sessions/${encodeURIComponent(input.sessionId)}/tracks/new`, 'POST', {
         tracks: input.tracks.map((t) => ({
           location: 'remote',
@@ -443,7 +541,10 @@ export function createRtcRouter(deps: RouteDeps): Router {
     '/rtc/sfu/renegotiate',
     auth,
     h(async (req, res) => {
+      checkSfuLimit(req, res);
+      const user = currentUser(req)!;
       const input = parse(sfuRenegotiateSchema, bodyOf(req));
+      assertOwnsSfuSession(input.sessionId, user.id);
       const out = await callCloudflareSfu(`/sessions/${encodeURIComponent(input.sessionId)}/renegotiate`, 'PUT', {
         sessionDescription: { type: input.type, sdp: input.sdp },
       });

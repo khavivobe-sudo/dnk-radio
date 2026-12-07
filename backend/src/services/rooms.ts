@@ -22,6 +22,7 @@ import {
   loadRoomDtos,
   loadSeatDtos,
   loadUserPublic,
+  loadUserPublics,
   type ChatMessageDto,
   type RoomDto,
   type RoomRow,
@@ -56,6 +57,7 @@ import {
 } from '../realtime/liveLifecycle.ts';
 import { createJoinMessage, createSystemMessage, listRoomMessages, recentMessages } from './chat.ts';
 import { clearEphemeralRoom, createEphemeralMessage, ephemeralDto, pushEphemeral } from './liveChat.ts';
+import { resetRoomAnnouncements } from './liveAnnouncements.ts';
 import { actorOf, createNotification, followerIds } from './notifications.ts';
 import { activateMatchingScheduleForRoom } from './schedule.ts';
 import { assertDecree147ForCoreUgc } from './v6SuperApp.ts';
@@ -326,8 +328,16 @@ async function announceSeatToast(db: Db, roomId: string, reason: string, actorId
   }
 }
 
-/** Authoritative RTC mesh membership: every visible viewer + speaker role + live mic state. */
-export async function emitRtcPeers(db: Db, roomId: string): Promise<void> {
+export interface RtcPeerDto {
+  userId: string;
+  micOn: boolean;
+  role: 'dj' | 'speaker' | 'listener';
+  isSpeaker: boolean;
+  micSeq: number;
+}
+
+/** Computes authoritative RTC mesh membership: visible viewers + DJ + seated speakers (ghost listeners excluded). */
+export async function buildRtcPeers(db: Db, roomId: string): Promise<RtcPeerDto[]> {
   const entries = presence.entries(roomId);
   const [seatRows, room] = await Promise.all([
     db.all<SeatRow>("SELECT * FROM seats WHERE room_id = ? AND state = 'occupied'", [roomId]),
@@ -339,7 +349,7 @@ export async function emitRtcPeers(db: Db, roomId: string): Promise<void> {
     if (seat.user_id) seatByUser.set(seat.user_id, seat);
   }
 
-  const resolvePeer = (userId: string) => {
+  const resolvePeer = (userId: string): RtcPeerDto => {
     const isDj = djId !== null && userId === djId;
     const seat = seatByUser.get(userId);
     const role: 'dj' | 'speaker' | 'listener' = isDj ? 'dj' : seat ? 'speaker' : 'listener';
@@ -371,6 +381,7 @@ export async function emitRtcPeers(db: Db, roomId: string): Promise<void> {
   };
 
   const peers = entries.map((entry) => resolvePeer(entry.userId));
+  const seen = new Set(peers.map((peer) => peer.userId));
 
   // The DJ is the audio source of the room, so they must always belong to the
   // RTC mesh even when the presence projection hides them (ghost mode, or the
@@ -378,11 +389,35 @@ export async function emitRtcPeers(db: Db, roomId: string): Promise<void> {
   // about not appearing in viewer lists - not about disappearing from the
   // broadcast: without this the other side never negotiates with the DJ and
   // every listener stays silent on a `new` peer connection.
-  if (djId && presence.isPresent(roomId, djId) && !peers.some((peer) => peer.userId === djId)) {
+  if (djId && presence.isPresent(roomId, djId) && !seen.has(djId)) {
     peers.push(resolvePeer(djId));
+    seen.add(djId);
   }
 
+  // Occupied seated speakers (including a ghost admin who explicitly stepped onto
+  // a guest mic seat) must also appear in the mesh so listeners hear their mic.
+  for (const seat of seatRows) {
+    if (seat.user_id && presence.isPresent(roomId, seat.user_id) && !seen.has(seat.user_id)) {
+      peers.push(resolvePeer(seat.user_id));
+      seen.add(seat.user_id);
+    }
+  }
+
+  return peers;
+}
+
+/** Authoritative RTC mesh broadcast (or targeted delivery for silent ghost listeners). */
+export async function emitRtcPeers(
+  db: Db,
+  roomId: string,
+  opts: { targetUserId?: string } = {},
+): Promise<void> {
+  const peers = await buildRtcPeers(db, roomId);
   if (peers.length === 0) return;
+  if (opts.targetUserId) {
+    emitUser(opts.targetUserId, 'rtc:peers', { roomId, peers });
+    return;
+  }
   emitRoom(roomId, 'rtc:peers', { roomId, peers });
 }
 
@@ -439,12 +474,21 @@ export async function announcePresenceJoin(
     // built in memory and broadcast once.
     const joinRow = createEphemeralMessage({ roomId: room.id, userId: user.id, type: 'join' });
     pushEphemeral(room.id, joinRow);
-    message = ephemeralDto(joinRow, {
+    const baseJoin = ephemeralDto(joinRow, {
       id: publicUser.id,
       username: publicUser.username,
       displayName: publicUser.displayName,
       avatarUrl: publicUser.avatarUrl,
     }, new Map(), null);
+    message = {
+      ...baseJoin,
+      user: {
+        ...baseJoin.user!,
+        vipTier: publicUser.vipTier,
+        level: publicUser.level,
+        role: publicUser.role,
+      } as ChatMessageDto['user'],
+    };
     const except = opts.socketId ? [opts.socketId] : [];
     emitRoomExcept(room.id, except, 'room:viewer_join', {
       roomId: room.id,
@@ -453,10 +497,30 @@ export async function announcePresenceJoin(
       ghost: false,
     });
     if (message) emitRoomExcept(room.id, except, 'chat:message', { message });
+    enqueueRoomPriority(room.id, 'room:count', { roomId: room.id, count: delta.count });
+  } else if (!ghost && !hidden && room.status === 'live' && (delta.added || opts.socketId)) {
+    // Keep live listener counts strictly synchronized when join toasts are muted OR
+    // when a client's socket attaches right after REST POST /rooms/:id/join (added=false).
+    enqueueRoomPriority(room.id, 'room:count', { roomId: room.id, count: delta.count });
   }
-  // Any new presence can change the mesh (the DJ may be the one joining), so
-  // refresh even for ghost/hidden entries; the projection itself stays hidden.
-  if (delta.added) await emitRtcPeers(db, room.id);
+  // Any new visible/speaker presence can change the mesh (the DJ may be the one
+  // joining), so broadcast to the room. A silent ghost listener receives the peer
+  // list privately so they never leak timing or trigger peer pruning on speakers.
+  if (delta.added) {
+    if (ghost && !hidden) {
+      const ghostSeat = await db.one(
+        "SELECT 1 AS x FROM seats WHERE room_id = ? AND user_id = ? AND state = 'occupied'",
+        [room.id, user.id],
+      );
+      if (ghostSeat) {
+        await emitRtcPeers(db, room.id);
+      } else {
+        await emitRtcPeers(db, room.id, { targetUserId: user.id });
+      }
+    } else {
+      await emitRtcPeers(db, room.id);
+    }
+  }
   return { ghost, hidden, added: delta.added, count: delta.count, message };
 }
 
@@ -620,6 +684,7 @@ async function endRoomInternal(
   presence.clear(row.id);
   clearEphemeralRoom(row.id);
   clearRoomBatcher(row.id);
+  resetRoomAnnouncements(row.id);
   await db
     .run(
       "UPDATE seats SET state = 'empty', user_id = NULL, mic_muted = 0, host_muted = 0, last_heartbeat_at = NULL, updated_at = ? WHERE room_id = ?",
@@ -715,7 +780,7 @@ export async function createRoom(db: Db, user: UserRow, input: CreateRoomInput, 
   const title = (input.title ?? '').trim();
   if (title.length < 1 || title.length > 80) throw badRequest('Tiêu đề phòng phải từ 1-80 ký tự');
   const topic = (input.topic ?? '').trim().slice(0, 60);
-  const coverUrl = input.coverUrl ? String(input.coverUrl).slice(0, 500) : null;
+  const coverUrl = input.coverUrl ? String(input.coverUrl).trim().slice(0, 500) || null : null;
   let maxListeners = Number.isFinite(input.maxListeners) ? Math.floor(input.maxListeners as number) : 100;
   maxListeners = Math.min(10_000, Math.max(2, maxListeners));
   const tags = (input.tags ?? [])
@@ -889,10 +954,11 @@ export async function leaveRoom(db: Db, user: UserRow, roomId: string): Promise<
   }
   const delta = presence.remove(roomId, user.id);
   forgetRoomMember(roomId, user.id);
-  if (delta.removed && !ghost) {
+  if (delta.removed && !ghost && !delta.hidden) {
     emitRoom(roomId, 'room:viewer_leave', { roomId, userId: user.id, count: delta.count });
+    enqueueRoomPriority(roomId, 'room:count', { roomId, count: delta.count });
   }
-  if (delta.removed || seat) {
+  if ((delta.removed && (!ghost || isDj)) || seat) {
     await emitRtcPeers(db, roomId);
   }
   // The host walking out ends the show. `endRoomInternal` owns the guard against
@@ -1078,6 +1144,12 @@ export async function kickFromRoom(
     by: actor.id,
     banned: ban,
   });
+  enqueueRoomPriority(roomId, 'moderation:kick', {
+    roomId,
+    userId: input.userId,
+    banned: ban,
+    by: actor.id,
+  });
   return { ok: true };
 }
 
@@ -1110,6 +1182,12 @@ export async function muteUserInRoom(
     message: input.muted ? 'Bạn đã bị tắt chat trong phòng' : 'Bạn đã được mở chat trở lại',
     roomId,
     at: iso(nowMs()),
+  });
+  enqueueRoomPriority(roomId, 'moderation:mute', {
+    roomId,
+    userId: input.userId,
+    muted: input.muted,
+    by: actor.id,
   });
   return { ok: true };
 }
@@ -1202,9 +1280,11 @@ export async function getViewers(
 ): Promise<{ items: UserPublicDto[]; count: number }> {
   await getRoomRowOrThrow(db, roomId);
   const ids = presence.userIds(roomId);
+  if (ids.length === 0) return { items: [], count: 0 };
+  const byId = await loadUserPublics(db, ids, viewerId);
   const out: UserPublicDto[] = [];
   for (const id of ids) {
-    const user = await loadUserPublic(db, id, viewerId);
+    const user = byId.get(id);
     if (user) out.push(user);
   }
   return { items: out, count: ids.length };

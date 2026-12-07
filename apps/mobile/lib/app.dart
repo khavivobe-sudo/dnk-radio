@@ -1,4 +1,4 @@
-import 'dart:math' as math;
+import 'dart:async' show unawaited;
 
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
@@ -19,6 +19,8 @@ import 'core/theme/app_theme.dart';
 import 'core/theme/day_phase.dart';
 import 'core/widgets/ambient_light.dart';
 import 'core/widgets/app_feedback.dart';
+import 'core/widgets/web_studio_shell.dart';
+import 'features/profile/reading_girl_scene.dart' show ReadingGirlArtworkCache;
 
 /// Root widget: owns the DI graph, the navigation shell and the ambient
 /// sensory layer (time-of-day palette + looping space sound).
@@ -49,6 +51,9 @@ class _DnkRadioAppState extends State<DnkRadioApp> {
     DayPhaseState.instance.start();
     AmbientSound.instance.attach(widget.settings);
     AmbientSound.instance.setDaylight(DayPhaseState.instance.phase.isDaylight);
+    // Pre-decode the high-res Reading Girl cover artwork asynchronously on app
+    // boot so the Profile header renders crisp on frame 0 with zero flash.
+    unawaited(ReadingGirlArtworkCache.ensureLoaded());
   }
 
   @override
@@ -131,68 +136,16 @@ class _DnkRadioAppState extends State<DnkRadioApp> {
                   ),
                 );
 
-                // On a desktop browser a mobile-first app stretched to 1700 px looks
-                // broken. Present it inside a gilded "device stage" instead, and give
-                // the app a phone-sized viewport so every layout keeps its proportions.
-                if (kIsWeb && mq.size.width >= 700) {
-                  final w = math.min(468.0, mq.size.width * 0.34);
-                  final h = math.min(mq.size.height - 48, w * 2.02);
-                  final inner = mq.copyWith(
-                    size: Size(w, h),
-                    padding: EdgeInsets.zero,
-                    viewPadding: EdgeInsets.zero,
-                    viewInsets: EdgeInsets.zero,
-                    devicePixelRatio: mq.devicePixelRatio,
+                // On web, wrap the app in our clean single-column web shell:
+                //  - Desktop/tablet (>= 760 px): ONE widened, balanced centered
+                //    main stage (up to 560 px wide) over a calm dark backdrop
+                //    with MediaSession + tab title sync (zero sidebars/toolbars);
+                //  - Mobile web (< 760 px): 100% full-bleed mobile viewport.
+                if (kIsWeb) {
+                  return DnkWebStudioShell(
+                    palette: palette,
                     textScaler: clamped,
-                  );
-                  return ColoredBox(
-                    color: palette.ink,
-                    child: Stack(
-                      fit: StackFit.expand,
-                      children: [
-                        // ambient glow behind the "device"
-                        DecoratedBox(
-                          decoration: BoxDecoration(
-                            gradient: RadialGradient(
-                              radius: 0.85,
-                              colors: [
-                                palette.haze.withValues(alpha: 0.14),
-                                palette.haze.withValues(alpha: 0.04),
-                                const Color(0x00000000),
-                              ],
-                              stops: const [0.0, 0.45, 1.0],
-                            ),
-                          ),
-                        ),
-                        Center(
-                          child: Container(
-                            width: w,
-                            height: h,
-                            decoration: BoxDecoration(
-                              color: palette.ink2,
-                              borderRadius: BorderRadius.circular(30),
-                              border: Border.all(
-                                color: palette.accent.withValues(alpha: 0.28),
-                                width: 1.2,
-                              ),
-                              boxShadow: [
-                                BoxShadow(
-                                  color: Colors.black.withValues(alpha: 0.65),
-                                  blurRadius: 48,
-                                  spreadRadius: 6,
-                                ),
-                                BoxShadow(
-                                  color: palette.haze.withValues(alpha: 0.10),
-                                  blurRadius: 60,
-                                ),
-                              ],
-                            ),
-                            clipBehavior: Clip.antiAlias,
-                            child: MediaQuery(data: inner, child: body),
-                          ),
-                        ),
-                      ],
-                    ),
+                    child: body,
                   );
                 }
 

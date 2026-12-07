@@ -130,7 +130,7 @@ export function sniffAudioMime(buffer: Buffer): string | null {
 
 /** Rejects HTML/SVG/JS polyglots disguised inside image headers. */
 function looksLikeHtmlOrSvgPolyglot(buffer: Buffer): boolean {
-  const head = buffer.subarray(0, Math.min(buffer.length, 512)).toString('latin1').toLowerCase();
+  const head = buffer.subarray(0, Math.min(buffer.length, 4096)).toString('latin1').toLowerCase();
   return head.includes('<script') || head.includes('<!doctype html') || head.includes('<html') || head.includes('<svg');
 }
 
@@ -439,10 +439,12 @@ async function runImageModeration(
   }
 
   if (config.moderationProvider === 'cloudflare') {
-    const accountId = process.env.CF_ACCOUNT_ID?.trim();
-    const apiToken = process.env.CF_API_TOKEN?.trim();
+    const accountId = process.env.CF_ACCOUNT_ID?.trim() ?? '';
+    const apiToken = process.env.CF_API_TOKEN?.trim() ?? '';
     const model = process.env.CF_MODERATION_MODEL?.trim() || '@cf/microsoft/resnet-50';
-    if (accountId && apiToken) {
+    const validAccount = /^[a-f0-9]{16,64}$/i.test(accountId);
+    const validModel = /^@cf\/[a-z0-9/_-]+$/i.test(model) && !model.includes('..');
+    if (validAccount && apiToken && validModel) {
       try {
         const res = await fetch(
           `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(accountId)}/ai/run/${model}`,
@@ -650,11 +652,18 @@ export async function hydrateUploadFromDb(
   return { mimeType: row.mime_type, buffer };
 }
 
-/** Resolve a stored upload path safely (prevents traversal). */
+/** Resolve a stored upload path safely (strictly prevents traversal, dotfiles, backslashes & null bytes). */
 export function resolveUploadPath(uploadDir: string, requestPath: string): string | null {
-  const clean = path.normalize(requestPath).replace(/^([.][.][/\\])+/, '');
-  const full = path.join(uploadDir, clean);
+  if (typeof requestPath !== 'string' || requestPath.length === 0 || hasPathTraversal(requestPath)) {
+    return null;
+  }
+  const stripped = requestPath.replace(/^\/+/, '');
+  if (!stripped || path.isAbsolute(stripped) || /^[a-zA-Z]:/.test(stripped) || /(?:^|\/)\./.test(stripped)) {
+    return null;
+  }
   const root = path.resolve(uploadDir);
-  if (!path.resolve(full).startsWith(root + path.sep) && path.resolve(full) !== root) return null;
+  const full = path.resolve(root, stripped);
+  const rel = path.relative(root, full);
+  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return null;
   return full;
 }

@@ -898,19 +898,31 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 500));
 
+      // Demo top-up controls must be completely hidden when demoTopupEnabled is false.
       expect(find.text('Ví DNK (Thử nghiệm)'), findsNothing);
-      expect(find.text('VNPay'), findsOneWidget);
+      expect(find.textContaining('Nạp thử nghiệm nội bộ'), findsNothing);
+
+      // Direct MB Bank VietQR flow and transparent legal notice remain visible.
+      expect(find.textContaining('Chuyển khoản tự động · MB Bank'), findsOneWidget);
+      expect(find.textContaining('030903030309'), findsOneWidget);
+
+      await tester.scrollUntilVisible(
+        find.textContaining('Lấy mã QR MB Bank'),
+        200,
+        scrollable: find.byType(Scrollable).first,
+      );
+      expect(find.textContaining('Lấy mã QR MB Bank'), findsOneWidget);
+
+      await tester.scrollUntilVisible(
+        find.textContaining('Tuyên bố miễn trừ & Minh bạch pháp lý'),
+        200,
+        scrollable: find.byType(Scrollable).first,
+      );
       expect(
-        find.textContaining('Thanh toán qua cửa hàng ứng dụng đang được hoàn thiện'),
+        find.textContaining('Tuyên bố miễn trừ & Minh bạch pháp lý'),
         findsOneWidget,
       );
-
-      // Opening the method picker must never list the disabled demo option.
-      await tester.tap(find.text('VNPay'));
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 300));
-      expect(find.text('Ví DNK (Thử nghiệm)'), findsNothing);
-      expect(find.text('MoMo'), findsOneWidget);
+      expect(find.textContaining('Nạp thử nghiệm nội bộ'), findsNothing);
     });
   });
 }

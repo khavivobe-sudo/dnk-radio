@@ -181,17 +181,31 @@ class DmApi {
     int durationMs = 0,
     String? replyToId,
     String? forwardFromId,
+    bool isEncrypted = false,
+    String? encryptionAlgo,
+    String? ciphertext,
+    String? nonce,
+    String? senderPublicKey,
+    int? keyVersion,
   }) async {
     final json = await api.raw(
       'POST',
       '/api/v1/conversations/$conversationId/messages',
       body: {
         'type': type,
-        'text': ?text,
+        if (!isEncrypted) 'text': ?text,
         'mediaUrl': ?mediaUrl,
         if (type == 'voice') 'durationMs': durationMs,
         'replyToId': ?replyToId,
         'forwardFromId': ?forwardFromId,
+        if (isEncrypted) ...{
+          'isEncrypted': true,
+          'encryptionAlgo': ?encryptionAlgo,
+          'ciphertext': ?ciphertext,
+          'nonce': ?nonce,
+          'senderPublicKey': ?senderPublicKey,
+          'keyVersion': ?keyVersion,
+        },
       },
     );
     return _messageFrom(json);
@@ -237,16 +251,30 @@ class DmApi {
     return _messageFrom(json);
   }
 
-  /// `PATCH /conversations/:id/messages/:messageId` — edit own text (§2.4).
+  /// `PATCH /conversations/:id/messages/:messageId` — edit own text or E2EE ciphertext (§2.4).
   Future<DmMessage> editMessage(
     String conversationId,
     String messageId,
-    String text,
-  ) async {
+    String text, {
+    bool isEncrypted = false,
+    String? encryptionAlgo,
+    String? ciphertext,
+    String? nonce,
+    String? senderPublicKey,
+  }) async {
     final json = await api.raw(
       'PATCH',
       '/api/v1/conversations/$conversationId/messages/$messageId',
-      body: {'text': text},
+      body: isEncrypted
+          ? {
+              'text': '',
+              'isEncrypted': true,
+              'encryptionAlgo': ?encryptionAlgo,
+              'ciphertext': ?ciphertext,
+              'nonce': ?nonce,
+              'senderPublicKey': ?senderPublicKey,
+            }
+          : {'text': text},
     );
     return _messageFrom(json);
   }

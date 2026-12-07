@@ -114,15 +114,20 @@ function toPublicTier(t: VipTierDef): PublicVipTierDto {
   return { level: t.level, code: t.code, name: t.name, color: t.color, accentColor: t.accentColor, perk: t.perk };
 }
 
-export function vipProfileFor(rechargedDiamonds: number, lifetimeSpent = 0): VipProfileDto {
+export function vipProfileFor(rechargedDiamonds: number, lifetimeSpent = 0, explicitTier = 0): VipProfileDto {
   const safePoints = Math.max(0, Math.trunc(Number(rechargedDiamonds) || 0));
-  const tier = tierForPoints(safePoints);
+  const computedTier = tierForPoints(safePoints);
+  const clampedExplicit = Math.max(0, Math.min(10, Math.trunc(Number(explicitTier) || 0)));
+  const tier =
+    clampedExplicit > computedTier.level
+      ? (VIP_TIERS.find((item) => item.level === clampedExplicit) ?? computedTier)
+      : computedTier;
   const nextTier = VIP_TIERS.find((item) => item.level === tier.level + 1) ?? null;
   const span = nextTier ? nextTier.minPoints - tier.minPoints : 0;
-  const done = nextTier ? safePoints - tier.minPoints : span;
+  const done = nextTier ? Math.max(0, safePoints - tier.minPoints) : span;
   const progressPct = nextTier && span > 0 ? clampPct((done / span) * 100) : 100;
   return {
-    points: safePoints,
+    points: Math.max(safePoints, tier.minPoints),
     rechargedDiamonds: safePoints,
     tier: toPublicTier(tier),
     nextTier: nextTier ? toPublicTier(nextTier) : null,
@@ -136,14 +141,15 @@ export async function loadVipProfile(db: Db, userId: string): Promise<VipProfile
   const row = await db.one<{
     vip_recharged_diamonds: number | null;
     vip_points: number | null;
+    vip_tier: number | null;
     vip_lifetime_spent: number | null;
   }>(
-    'SELECT vip_recharged_diamonds, vip_points, vip_lifetime_spent FROM users WHERE id = ?',
+    'SELECT vip_recharged_diamonds, vip_points, vip_tier, vip_lifetime_spent FROM users WHERE id = ?',
     [userId],
   );
-  if (!row) return vipProfileFor(0, 0);
+  if (!row) return vipProfileFor(0, 0, 0);
   const recharged = Math.max(0, Number(row.vip_recharged_diamonds ?? 0));
-  return vipProfileFor(recharged, Number(row.vip_lifetime_spent ?? 0));
+  return vipProfileFor(recharged, Number(row.vip_lifetime_spent ?? 0), Number(row.vip_tier ?? 0));
 }
 
 /**
@@ -168,7 +174,7 @@ export async function awardVipRechargeDiamonds(
   const before = Math.max(0, Number(row.vip_recharged_diamonds ?? 0));
   const after = before + delta;
   const tierBefore = Number(row.vip_tier ?? tierForPoints(before).level);
-  const tierAfter = tierForPoints(after).level;
+  const tierAfter = Math.max(tierBefore, tierForPoints(after).level);
   const now = nowMs();
 
   await db.run(
@@ -197,7 +203,7 @@ export async function awardVipRechargeDiamonds(
     tierBefore,
     tierAfter,
     upgraded: tierAfter > tierBefore,
-    profile: vipProfileFor(after, Number(row.vip_lifetime_spent ?? 0)),
+    profile: vipProfileFor(after, Number(row.vip_lifetime_spent ?? 0), tierAfter),
   };
 }
 
@@ -260,7 +266,11 @@ export async function vipLeaderboard(
     }>(
       `SELECT id, username, display_name, avatar_url, vip_tier, vip_recharged_diamonds
          FROM users
-        WHERE deleted_at IS NULL AND is_banned = 0 AND COALESCE(vip_recharged_diamonds, 0) > 0
+        WHERE deleted_at IS NULL
+          AND is_banned = 0
+          AND COALESCE(is_unlimited_diamonds, 0) = 0
+          AND COALESCE(is_vfx_test_account, 0) = 0
+          AND COALESCE(vip_recharged_diamonds, 0) > 0
         ORDER BY vip_recharged_diamonds DESC, id ASC
         LIMIT ?`,
       [capped],
@@ -295,7 +305,12 @@ export async function vipLeaderboard(
             SUM(-t.amount) AS period_points
        FROM transactions t
        JOIN users u ON u.id = t.user_id
-      WHERE t.type = 'gift_sent' AND t.created_at >= ? AND u.deleted_at IS NULL AND u.is_banned = 0
+      WHERE t.type = 'gift_sent'
+        AND t.created_at >= ?
+        AND u.deleted_at IS NULL
+        AND u.is_banned = 0
+        AND COALESCE(u.is_unlimited_diamonds, 0) = 0
+        AND COALESCE(u.is_vfx_test_account, 0) = 0
       GROUP BY u.id, u.username, u.display_name, u.avatar_url, u.vip_tier, u.vip_recharged_diamonds
       HAVING SUM(-t.amount) > 0
       ORDER BY period_points DESC, u.id ASC

@@ -421,3 +421,132 @@ test('invalid socket token is rejected with UNAUTHORIZED', async () => {
     'socket auth must reject invalid tokens',
   );
 });
+
+test('ghost admin receives private rtc:peers without poking DJ mesh and can relay WebRTC offers', async () => {
+  const waitMatch = <T = any>(
+    socket: Socket,
+    event: string,
+    predicate: (payload: T) => boolean,
+    timeoutMs = 5000,
+  ): Promise<T> =>
+    new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        socket.off(event, handler);
+        reject(new Error(`timeout waiting for "${event}"`));
+      }, timeoutMs);
+      const handler = (payload: T): void => {
+        if (!predicate(payload)) return;
+        clearTimeout(timer);
+        socket.off(event, handler);
+        resolve(payload);
+      };
+      socket.on(event, handler);
+    });
+
+  const ghostRoom = expectOk(
+    await server.api('POST', '/api/v1/rooms', {
+      token: dj.accessToken,
+      body: { title: 'Ghost RTC Isolation Room', topic: 'Audio' },
+    }),
+    'create ghost rtc room',
+  );
+  const djConn = await connectSocket(dj.accessToken);
+  const ghostConn = await connectSocket(admin.accessToken);
+  const djPeersEvents: any[] = [];
+  const djPeersListener = (p: any): void => {
+    if (p?.roomId === ghostRoom.id) djPeersEvents.push(p);
+  };
+  try {
+    await Promise.all([djConn.ready, ghostConn.ready]);
+    const djSnap = waitEvent(djConn.socket, 'room:snapshot');
+    djConn.socket.emit('room:join', { roomId: ghostRoom.id });
+    await djSnap;
+    await sleep(150);
+
+    // Clear initial DJ join peer events, then watch while ghost admin joins + announces.
+    djPeersEvents.length = 0;
+    djConn.socket.on('rtc:peers', djPeersListener);
+
+    const ghostPeersP = waitMatch(ghostConn.socket, 'rtc:peers', (p: any) => p?.roomId === ghostRoom.id);
+    const ghostSnapP = waitEvent(ghostConn.socket, 'room:snapshot');
+    ghostConn.socket.emit('room:join', { roomId: ghostRoom.id });
+    const [ghostPeers] = await Promise.all([ghostPeersP, ghostSnapP]);
+    assert.ok(
+      ghostPeers.peers.some((p: any) => p.userId === dj.user.id && p.role === 'dj'),
+      'ghost listener must receive DJ in private rtc:peers',
+    );
+    assert.ok(
+      !ghostPeers.peers.some((p: any) => p.userId === admin.user.id),
+      'ghost listener must never appear in rtc:peers',
+    );
+
+    const ghostAnnouncePeersP = waitMatch(ghostConn.socket, 'rtc:peers', (p: any) => p?.roomId === ghostRoom.id);
+    ghostConn.socket.emit('rtc:announce', { roomId: ghostRoom.id, micOn: false });
+    await ghostAnnouncePeersP;
+    await sleep(200);
+    assert.equal(
+      djPeersEvents.length,
+      0,
+      'silent ghost listener join/announce must not broadcast rtc:peers to DJ',
+    );
+
+    // Bidirectional WebRTC offer/answer relay between ghost listener and DJ works cleanly.
+    const offerToDj = waitMatch(djConn.socket, 'rtc:signal', (p: any) => p?.kind === 'offer');
+    ghostConn.socket.emit('rtc:offer', {
+      roomId: ghostRoom.id,
+      toUserId: dj.user.id,
+      sdp: { type: 'offer', sdp: 'v=0-ghost' },
+    });
+    const receivedOffer = await offerToDj;
+    assert.equal(receivedOffer.fromUserId, admin.user.id);
+
+    const answerToGhost = waitMatch(ghostConn.socket, 'rtc:signal', (p: any) => p?.kind === 'answer');
+    djConn.socket.emit('rtc:answer', {
+      roomId: ghostRoom.id,
+      toUserId: admin.user.id,
+      sdp: { type: 'answer', sdp: 'v=0-dj' },
+    });
+    const receivedAnswer = await answerToGhost;
+    assert.equal(receivedAnswer.fromUserId, dj.user.id);
+
+    // Epic gift (200 xu) stays room-scoped (no spurious global VIP banner); VIP gift (1000 xu) broadcasts globally.
+    const vipEvents: any[] = [];
+    const vipCollector = (p: any): void => {
+      if (p?.roomId === ghostRoom.id) vipEvents.push(p);
+    };
+    djConn.socket.on('app:global_vip_gift', vipCollector);
+    try {
+      const epicEventP = waitMatch(djConn.socket, 'gift:event', (p: any) => p?.gift?.code === 'gift_countryside_couple');
+      expectOk(
+        await server.api('POST', '/api/v1/gifts/send', {
+          token: admin.accessToken,
+          body: { roomId: ghostRoom.id, giftId: 'gift_countryside_couple', receiverId: dj.user.id, quantity: 1 },
+        }),
+        'send epic gift',
+      );
+      await epicEventP;
+      await sleep(200);
+      assert.equal(vipEvents.length, 0, '200-diamond epic gift must not fire global VIP broadcast');
+
+      const vipBroadcastP = waitMatch(
+        djConn.socket,
+        'app:global_vip_gift',
+        (p: any) => p?.roomId === ghostRoom.id && p?.giftCode === 'gift_campfire_meteor_vip',
+      );
+      expectOk(
+        await server.api('POST', '/api/v1/gifts/send', {
+          token: admin.accessToken,
+          body: { roomId: ghostRoom.id, giftId: 'gift_campfire_meteor_vip', receiverId: dj.user.id, quantity: 1 },
+        }),
+        'send vip gift',
+      );
+      await vipBroadcastP;
+    } finally {
+      djConn.socket.off('app:global_vip_gift', vipCollector);
+    }
+  } finally {
+    djConn.socket.off('rtc:peers', djPeersListener);
+    ghostConn.socket.disconnect();
+    djConn.socket.disconnect();
+  }
+});

@@ -239,7 +239,17 @@ async function runShutdown(input: {
         // Nudge again: a keep-alive may have raced the first call. In-flight
         // requests are untouched by this.
         input.server.closeIdleConnections?.();
-        await Promise.race([closed, sleep((input.drainTimeoutMs ?? SHUTDOWN_TIMEOUT_MS) / 2)]);
+        let closeTimer: NodeJS.Timeout | null = null;
+        try {
+          await Promise.race([
+            closed,
+            new Promise<void>((resolve) => {
+              closeTimer = setTimeout(resolve, (input.drainTimeoutMs ?? SHUTDOWN_TIMEOUT_MS) / 2);
+            }),
+          ]);
+        } finally {
+          if (closeTimer) clearTimeout(closeTimer);
+        }
       },
       5_000,
       steps,

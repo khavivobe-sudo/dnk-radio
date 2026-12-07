@@ -87,6 +87,22 @@ class LivePresence extends ChangeNotifier {
   /// Diagnostics only.
   int get endedCount => _endedAt.length;
 
+  /// Count of currently active (non-ended) live rooms known to this registry.
+  int get liveRoomCount => _liveAt.keys.where((id) => !isRoomEnded(id)).length;
+
+  /// Active DJ userIds whose room is currently live (and not ended).
+  List<String> get liveUserIds => _userRoom.entries
+      .where((e) => e.value != null && e.value!.isNotEmpty && !isRoomEnded(e.value!))
+      .map((e) => e.key)
+      .toList(growable: false);
+
+  /// Active live room id for [userId], or null if not currently live.
+  String? roomForUser(String userId) {
+    final r = _userRoom[userId];
+    if (r == null || r.isEmpty || isRoomEnded(r)) return null;
+    return r;
+  }
+
   bool get isAttached => _socket != null;
 
   /// Wires the registry to the socket bus. Idempotent: calling it twice (a hot

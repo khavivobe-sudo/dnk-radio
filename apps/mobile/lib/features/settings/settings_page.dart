@@ -447,7 +447,7 @@ class _SettingsPageState extends State<SettingsPage> {
                 context,
                 icon: Icons.workspace_premium_rounded,
                 title: 'DNK VIP',
-                subtitle: 'Cấp bậc, ưu đãi giảm giá và bảng xếp hạng',
+                subtitle: 'Cấp bậc VIP 1–10, khung hiệu ứng và bảng xếp hạng',
                 onTap: () => AppNav.push(Routes.vip),
               ),
               _navRow(

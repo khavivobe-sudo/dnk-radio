@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:socket_io_client/socket_io_client.dart' as io;
 
 import '../config/server_config.dart';
@@ -37,6 +38,10 @@ class SocketClient {
   bool _ghostMode = false;
   bool get ghostMode => _ghostMode;
 
+  bool _hasConnectedOnce = false;
+  DateTime? _lastInboundAt;
+  Timer? _keepaliveTimer;
+
   /// Server time from `session:ready` (used to seed the clock before REST /time).
   int? lastServerTimeMs;
 
@@ -73,30 +78,30 @@ class SocketClient {
     _emitStatus(SocketStatus.connecting);
 
     final options = io.OptionBuilder()
-        .setTransports(['websocket'])
+        .setTransports(['websocket', 'polling'])
         .setPath(ServerConfig.socketPath)
         .enableForceNew()
         .disableAutoConnect()
         .enableReconnection()
         .setReconnectionAttempts(100000)
-        .setReconnectionDelay(600)
-        .setReconnectionDelayMax(6000)
+        .setReconnectionDelay(500)
+        .setReconnectionDelayMax(5000)
         .setAuth({'token': token})
         .build();
+    // Jittered exponential backoff prevents thundering-herd reconnect storms in mega-rooms.
+    options['randomizationFactor'] = 0.5;
 
     final socket = io.io(ServerConfig.socketOrigin, options);
     _socket = socket;
 
     socket.onConnect((_) {
+      _lastInboundAt = DateTime.now();
+      _startKeepaliveWatchdog();
       _emitStatus(SocketStatus.connected);
     });
 
     socket.onConnectError((_) {
-      _emitStatus(SocketStatus.error);
-    });
-
-    socket.onError((_) {
-      _emitStatus(SocketStatus.error);
+      if (!socket.connected) _emitStatus(SocketStatus.error);
     });
 
     socket.onDisconnect((_) {
@@ -112,10 +117,11 @@ class SocketClient {
       _emitStatus(SocketStatus.reconnecting);
     });
     socket.io.on('reconnect_error', (_) {
-      _emitStatus(SocketStatus.error);
+      if (!socket.connected) _emitStatus(SocketStatus.error);
     });
 
     socket.on('session:ready', (data) {
+      _lastInboundAt = DateTime.now();
       final map = data is Map ? data.map((k, v) => MapEntry('$k', v)) : <String, dynamic>{};
       final user = map['user'];
       if (user is Map) _userId = '${user['id']}';
@@ -126,27 +132,47 @@ class SocketClient {
         lastServerTimeMs = serverMs;
         clock.applyServerTime(serverMs);
       }
+      final isReconnect = _hasConnectedOnce;
+      _hasConnectedOnce = true;
+      _startKeepaliveWatchdog();
       _emitStatus(SocketStatus.connected);
       _authenticatedCtrl?.add(null);
+      if (isReconnect) {
+        _reconnectedCtrl?.add(null);
+      }
       _dispatch('session:ready', data);
     });
 
-    // Keep the local clock honest with cheap pings while in a room.
+    // Keep the local clock honest with RTT-compensated pings while in a room.
     socket.on('pong:app', (data) {
+      _lastInboundAt = DateTime.now();
+      _healConnectedStatusIfAlive(socket);
       final map = data is Map ? data.map((k, v) => MapEntry('$k', v)) : <String, dynamic>{};
       final serverMs = (map['serverTimeMs'] as num?)?.toInt();
-      if (serverMs != null) clock.applyServerTime(serverMs);
+      if (serverMs == null) return;
+      final sentMs = (map['t'] as num?)?.toInt();
+      final localMs = DateTime.now().millisecondsSinceEpoch;
+      if (sentMs != null && sentMs > 0 && localMs >= sentMs && (localMs - sentMs) < 30000) {
+        clock.applyWithRtt(serverMs, sentMs);
+      } else {
+        clock.applyServerTime(serverMs);
+      }
     });
 
+    // Domain `error` payloads (e.g. stale `NOT_FOUND` on late `rtc:ice`,
+    // `RATE_LIMITED`, `CHAT_LOCKED`) must NOT poison a live connected transport
+    // into `SocketStatus.error` (which would stick `Đang kết nối lại...` on
+    // screen even while `/rt` and WebRTC are healthy). Only `UNAUTHORIZED` or
+    // an actually dropped transport may mark `SocketStatus.error`.
     socket.on('error', (data) {
-      _dispatch('error', data);
-      if (data is Map && '${data['code']}' == 'UNAUTHORIZED') {
-        _emitStatus(SocketStatus.error);
-      }
+      _lastInboundAt = DateTime.now();
+      _handleServerErrorEvent(data, transportConnected: socket.connected);
     });
 
     // Catch-all so every contract event is observable without pre-registration.
     socket.onAny((event, data) {
+      _lastInboundAt = DateTime.now();
+      _healConnectedStatusIfAlive(socket);
       if (event == 'session:ready' || event == 'pong:app' || event == 'error') return;
       _dispatch(event, data);
     });
@@ -172,16 +198,48 @@ class SocketClient {
     emit('ping:app', {'t': DateTime.now().millisecondsSinceEpoch, 'seq': _pingSeq});
   }
 
+  void _startKeepaliveWatchdog() {
+    _keepaliveTimer?.cancel();
+    _keepaliveTimer = Timer.periodic(const Duration(seconds: 22), (_) {
+      final socket = _socket;
+      if (socket == null || _token == null) return;
+      if (!socket.connected) {
+        socket.connect();
+        return;
+      }
+      final last = _lastInboundAt;
+      if (last != null && DateTime.now().difference(last) > const Duration(seconds: 55)) {
+        // Half-open mobile NAT zombie socket detected: recycle cleanly once and
+        // reset timestamp so reconnect handshake gets a full window without thrashing.
+        _lastInboundAt = DateTime.now();
+        _emitStatus(SocketStatus.reconnecting);
+        try {
+          socket.disconnect();
+          socket.connect();
+        } catch (_) {}
+        return;
+      }
+      ping();
+    });
+  }
+
   void disconnect() {
+    _keepaliveTimer?.cancel();
+    _keepaliveTimer = null;
+    _hasConnectedOnce = false;
+    _pending.clear();
+    _userId = null;
+    _ghostMode = false;
     final socket = _socket;
     _socket = null;
     _token = null;
+    // Emit disconnected BEFORE disposing so `onDisconnect` never flashes `reconnecting`.
+    _emitStatus(SocketStatus.disconnected);
     try {
       socket?.dispose();
     } catch (_) {
       // ignore
     }
-    _emitStatus(SocketStatus.disconnected);
   }
 
   // ------------------------------------------------------------------ events
@@ -209,6 +267,7 @@ class SocketClient {
   }
 
   /// Like [emit] but queues the payload until the socket reconnects.
+  /// Deduplicates idempotent `room:join` / `room:leave` entries for the same room.
   void emitReliable(String event, [dynamic data]) {
     final socket = _socket;
     if (socket != null && socket.connected) {
@@ -216,6 +275,17 @@ class SocketClient {
         socket.emit(event, data);
         return;
       } catch (_) {}
+    }
+    if ((event == 'room:join' || event == 'room:leave') && data is Map) {
+      final targetRoomId = '${data['roomId'] ?? ''}';
+      if (targetRoomId.isNotEmpty) {
+        _pending.removeWhere(
+          (entry) =>
+              (entry.key == 'room:join' || entry.key == 'room:leave') &&
+              entry.value is Map &&
+              '${(entry.value as Map)['roomId'] ?? ''}' == targetRoomId,
+        );
+      }
     }
     _pending.add(MapEntry(event, data));
     if (_pending.length > 64) _pending.removeAt(0);
@@ -239,6 +309,30 @@ class SocketClient {
     if (event == 'session:ready') _flushPending();
   }
 
+  void _healConnectedStatusIfAlive(io.Socket socket) {
+    if (socket.connected &&
+        _status != SocketStatus.connected &&
+        _status != SocketStatus.disconnected) {
+      _emitStatus(SocketStatus.connected);
+    }
+  }
+
+  void _handleServerErrorEvent(dynamic data, {required bool transportConnected}) {
+    _dispatch('error', data);
+    final isAuthError = data is Map && '${data['code']}' == 'UNAUTHORIZED';
+    if (isAuthError || !transportConnected) {
+      _emitStatus(SocketStatus.error);
+    }
+  }
+
+  @visibleForTesting
+  void debugSetStatusForTest(SocketStatus next) => _emitStatus(next);
+
+  @visibleForTesting
+  void debugHandleServerErrorForTest(dynamic data, {bool transportConnected = true}) {
+    _handleServerErrorEvent(data, transportConnected: transportConnected);
+  }
+
   void _emitStatus(SocketStatus s) {
     final wasConnected = _status == SocketStatus.connected;
     _status = s;
@@ -255,6 +349,8 @@ class SocketClient {
   }
 
   void dispose() {
+    _keepaliveTimer?.cancel();
+    _keepaliveTimer = null;
     for (final c in _controllers.values) {
       c.close();
     }

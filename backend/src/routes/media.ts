@@ -14,6 +14,7 @@ import {
 } from '../services/media.ts';
 import { readMultipartFile } from '../middleware/upload.ts';
 import { requireAuth } from '../middleware/auth.ts';
+import { createScopedRateLimit } from '../middleware/rateLimit.ts';
 import { bodyOf, h, type RouteDeps } from './helpers.ts';
 
 const purposeEnum = z.enum([...UPLOAD_PURPOSES] as [string, ...string[]]);
@@ -38,6 +39,7 @@ function readTestModerationOverrides(req: express.Request): TestModerationOverri
 export function createMediaRouter(deps: RouteDeps): Router {
   const router = Router();
   const auth = requireAuth(deps.db);
+  const uploadLimit = createScopedRateLimit(deps.config, { rpm: 30, scope: 'media_upload' });
   // v3.5.0 — the multipart ceiling must cover the LARGEST allowed upload, not
   // just the image one, or a 15 MB room-music file is rejected by the body
   // parser before `saveUpload` ever sees it. `saveUpload` still enforces the
@@ -48,6 +50,7 @@ export function createMediaRouter(deps: RouteDeps): Router {
   router.post(
     '/media',
     auth,
+    uploadLimit,
     rawMultipart,
     h(async (req, res) => {
       const user = currentUser(req);

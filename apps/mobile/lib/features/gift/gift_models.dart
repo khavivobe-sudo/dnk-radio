@@ -44,11 +44,17 @@ class GiftSendResponse {
 
   factory GiftSendResponse.fromJson(Map<String, dynamic> r) {
     final ev = r['event'];
+    final rawBalance = r['balance'];
+    final safeBalance =
+        (rawBalance is num && rawBalance.isFinite) ? rawBalance.toInt() : 0;
+    final rawCombo = r['comboCount'];
+    final safeCombo =
+        (rawCombo is num && rawCombo.isFinite) ? rawCombo.toInt() : null;
     return GiftSendResponse(
-      balance: (r['balance'] as num?)?.toInt() ?? 0,
+      balance: safeBalance,
       unlimited: r['unlimited'] == true,
       comboKey: r['comboKey']?.toString(),
-      comboCount: (r['comboCount'] as num?)?.toInt(),
+      comboCount: safeCombo,
       event: ev is Map ? ev.map((k, v) => MapEntry('$k', v)) : null,
       transactionId: r['transactionId']?.toString(),
     );

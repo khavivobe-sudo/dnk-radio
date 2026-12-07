@@ -2,10 +2,15 @@ import 'dart:typed_data';
 
 /// A recorded voice clip ready to be uploaded through `/api/v1/media`.
 class VoiceClip {
-  const VoiceClip({required this.bytes, required this.mimeType});
+  const VoiceClip({
+    required this.bytes,
+    required this.mimeType,
+    this.durationMs = 0,
+  });
 
   final Uint8List bytes;
   final String mimeType;
+  final int durationMs;
 }
 
 /// Hold-to-record engine used by the DM composer.

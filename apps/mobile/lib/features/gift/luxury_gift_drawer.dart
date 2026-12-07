@@ -3,7 +3,6 @@ library;
 
 import 'dart:async';
 import 'dart:math' as math;
-import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
@@ -78,7 +77,7 @@ class LuxuryGiftDrawer extends StatefulWidget {
 
 class _LuxuryGiftDrawerState extends State<LuxuryGiftDrawer> with SingleTickerProviderStateMixin {
   late final AnimationController _spin =
-      AnimationController(vsync: this, duration: const Duration(seconds: 4))..repeat();
+      AnimationController(vsync: this, duration: const Duration(seconds: 4));
   late List<GiftDef> _gifts;
   late String _giftId;
   late String _targetId;
@@ -102,6 +101,17 @@ class _LuxuryGiftDrawerState extends State<LuxuryGiftDrawer> with SingleTickerPr
       _targetId = initial;
     } else {
       _targetId = selectable.isNotEmpty ? selectable.first.id : '';
+    }
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final reduced = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
+    if (reduced) {
+      if (_spin.isAnimating) _spin.stop();
+    } else if (!_spin.isAnimating) {
+      _spin.repeat();
     }
   }
 
@@ -142,15 +152,18 @@ class _LuxuryGiftDrawerState extends State<LuxuryGiftDrawer> with SingleTickerPr
     super.dispose();
   }
 
+  bool _closing = false;
+
   void _autoDismissIfCinematic(GiftDef gift) {
-    if (gift.renderType != kRenderComboToast && widget.onClose != null) {
-      scheduleMicrotask(() {
-        if (mounted) widget.onClose?.call();
-      });
+    if (gift.renderType != kRenderComboToast && widget.onClose != null && !_closing) {
+      _closing = true;
+      if (_spin.isAnimating) _spin.stop();
+      widget.onClose?.call();
     }
   }
 
   Future<bool> _send() async {
+    if (_closing) return false;
     final g = _gift;
     final t = _target;
     if (t == null) {
@@ -163,7 +176,9 @@ class _LuxuryGiftDrawerState extends State<LuxuryGiftDrawer> with SingleTickerPr
     switch (out.status) {
       case GiftSendStatus.ok:
         _autoDismissIfCinematic(g);
-        return true;
+        // When dismissing for a cinematic gift, return false so ComboRingButton
+        // doesn't kick off a 3.5 s countdown ticker on an unmounting sheet.
+        return !_closing;
       case GiftSendStatus.insufficient:
         await _showTopUp();
         return false;
@@ -210,14 +225,21 @@ class _LuxuryGiftDrawerState extends State<LuxuryGiftDrawer> with SingleTickerPr
     final bottom = MediaQuery.of(context).padding.bottom;
     final targets = _selectableTargets;
     final hasTarget = _target != null;
-    return ClipRRect(
-      borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
-      child: BackdropFilter(
-        filter: ui.ImageFilter.blur(sigmaX: 20, sigmaY: 20),
+    return RepaintBoundary(
+      child: ClipRRect(
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
         child: Container(
           decoration: BoxDecoration(
-            color: _glass,
-            border: Border(top: BorderSide(color: Colors.white.withValues(alpha: 0.12))),
+            gradient: const LinearGradient(
+              begin: Alignment.topCenter,
+              end: Alignment.bottomCenter,
+              colors: [
+                Color(0xF51A152B),
+                _glass,
+                Color(0xFA0C0D16),
+              ],
+            ),
+            border: Border(top: BorderSide(color: _gold.withValues(alpha: 0.28), width: 1.1)),
           ),
           padding: EdgeInsets.fromLTRB(16, 10, 16, 14 + bottom),
           child: Column(
@@ -485,9 +507,8 @@ class GiftTile extends StatelessWidget {
         clipBehavior: Clip.none,
         children: [
           Positioned.fill(
-            child: AnimatedBuilder(
-              animation: spin,
-              builder: (_, _) => CustomPaint(painter: _VipBorderPainter(spin.value)),
+            child: RepaintBoundary(
+              child: CustomPaint(painter: _VipBorderPainter(spin)),
             ),
           ),
           body,
@@ -505,9 +526,8 @@ class GiftTile extends StatelessWidget {
           ),
           Positioned.fill(
             child: IgnorePointer(
-              child: AnimatedBuilder(
-                animation: spin,
-                builder: (_, _) => CustomPaint(painter: _OrbitStarsPainter(spin.value)),
+              child: RepaintBoundary(
+                child: CustomPaint(painter: _OrbitStarsPainter(spin)),
               ),
             ),
           ),
@@ -527,11 +547,12 @@ class GiftTile extends StatelessWidget {
 }
 
 class _VipBorderPainter extends CustomPainter {
-  _VipBorderPainter(this.t);
-  final double t;
+  _VipBorderPainter(this.clock) : super(repaint: clock);
+  final Animation<double> clock;
 
   @override
   void paint(Canvas canvas, Size size) {
+    final t = clock.value;
     final rect = (Offset.zero & size).deflate(1.5);
     final rr = RRect.fromRectAndRadius(rect, const Radius.circular(17));
     canvas.drawRRect(
@@ -547,30 +568,32 @@ class _VipBorderPainter extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(_VipBorderPainter old) => old.t != t;
+  bool shouldRepaint(_VipBorderPainter old) => old.clock != clock;
 }
 
 class _OrbitStarsPainter extends CustomPainter {
-  _OrbitStarsPainter(this.t);
-  final double t;
+  _OrbitStarsPainter(this.clock) : super(repaint: clock);
+  final Animation<double> clock;
 
   @override
   void paint(Canvas canvas, Size size) {
+    final t = clock.value;
     final c = size.center(Offset.zero);
     final rx = size.width / 2 - 2;
     final ry = size.height / 2 - 2;
     final p = Paint()..color = const Color(0xFFFFF4C2);
+    final halo = Paint()..color = const Color(0x55FFD34E);
     for (var i = 0; i < 3; i++) {
       final a = (t + i / 3) * 2 * math.pi;
       final o = Offset(c.dx + rx * math.cos(a), c.dy + ry * math.sin(a));
       final r = 2.2 + math.sin(a * 2) * 0.8;
+      canvas.drawCircle(o, r * 2.4, halo);
       canvas.drawCircle(o, r, p);
-      canvas.drawCircle(o, r * 2.4, Paint()..color = const Color(0x55FFD34E));
     }
   }
 
   @override
-  bool shouldRepaint(_OrbitStarsPainter old) => old.t != t;
+  bool shouldRepaint(_OrbitStarsPainter old) => old.clock != clock;
 }
 
 /// Golden coin glyph.

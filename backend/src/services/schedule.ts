@@ -1,9 +1,11 @@
 /** Scheduled live rooms + 15-minute reminder fan-out + subscriber reminders (v7.2). */
 import type { Db } from '../db/types.ts';
+import { getConfig } from '../config.ts';
 import { iso, nowMs } from '../lib/clock.ts';
 import { badRequest, conflict, forbidden, notFound } from '../lib/errors.ts';
 import { uuid } from '../lib/ids.ts';
 import { isAdmin } from '../lib/roles.ts';
+import { isSafeMediaUrlString } from '../lib/ssrf.ts';
 import { inClause, loadUserRows, type RoomDto, type UserRow } from '../lib/shapes.ts';
 import { emitUser } from '../realtime/broadcast.ts';
 import { actorOf, createNotification } from './notifications.ts';
@@ -163,7 +165,16 @@ export async function createSchedule(
       ? Math.floor(Number(input.maxListeners))
       : 100;
   maxListeners = Math.min(10_000, Math.max(2, maxListeners));
-  const coverUrl = input.coverUrl ? String(input.coverUrl).trim().slice(0, 500) || null : null;
+  const rawCover = input.coverUrl ? String(input.coverUrl).trim().slice(0, 500) : '';
+  let coverUrl: string | null = null;
+  if (rawCover) {
+    const ownBase = (() => { try { return getConfig().publicBaseUrl.replace(/\/+$/, ''); } catch { return ''; } })();
+    const ok =
+      (ownBase && rawCover.startsWith(`${ownBase}/uploads/`) && !rawCover.includes('..')) ||
+      isSafeMediaUrlString(rawCover, { allowRelativeUploads: true, allowHttpInDev: true });
+    if (!ok) throw badRequest('coverUrl phải là URL https công khai hợp lệ hoặc đường dẫn /uploads/');
+    coverUrl = rawCover;
+  }
   const id = uuid();
   await db.run(
     `INSERT INTO room_schedule (id, dj_id, title, topic, category, cover_url, room_id, max_listeners, scheduled_at, status, reminder_sent, created_at)

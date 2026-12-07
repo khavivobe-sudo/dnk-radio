@@ -17,6 +17,7 @@ class RoomBatchChatLine {
     this.text = '',
     this.imageUrl,
     this.crownTier = 0,
+    this.vipTier = 0,
     this.teamBadge,
     this.isHostOrSpeaker = false,
     required this.ts,
@@ -25,10 +26,11 @@ class RoomBatchChatLine {
   final String id;
   final String userId;
   final String displayName;
-  final String kind; // 'text' | 'image_webp'
+  final String kind; // 'text' | 'image_webp' | 'voice'
   final String text;
   final String? imageUrl;
   final int crownTier;
+  final int vipTier;
   final String? teamBadge;
   final bool isHostOrSpeaker;
   final int ts;
@@ -41,6 +43,7 @@ class RoomBatchChatLine {
         text: '${j['text'] ?? ''}',
         imageUrl: j['imageUrl']?.toString(),
         crownTier: (j['crownTier'] as num?)?.toInt() ?? 0,
+        vipTier: (j['vipTier'] as num?)?.toInt() ?? (j['crownTier'] as num?)?.toInt() ?? 0,
         teamBadge: j['teamBadge']?.toString(),
         isHostOrSpeaker: j['isHostOrSpeaker'] == true,
         ts: (j['ts'] as num?)?.toInt() ?? 0,
@@ -142,9 +145,15 @@ class MicroBatchRoomDecoder {
       StreamController<Map<String, dynamic>>.broadcast();
   final StreamController<String> soundboardFxStream =
       StreamController<String>.broadcast();
+  final StreamController<Map<String, dynamic>> globalAnnouncementStream =
+      StreamController<Map<String, dynamic>>.broadcast();
 
   int _seatVersion = 0;
   int get seatVersion => _seatVersion;
+
+  void syncSeatVersion(int version) {
+    if (version > _seatVersion) _seatVersion = version;
+  }
 
   Future<void> ingestBatchFrame(Map<String, dynamic> frame) async {
     if (frame['t'] != 'room:batch') return;
@@ -191,12 +200,21 @@ class MicroBatchRoomDecoder {
             break;
 
           case 'gift:play':
-            giftPlayStream.add(payload);
+          case 'gift:received':
+            if (!giftPlayStream.isClosed) giftPlayStream.add(payload);
+            break;
+
+          case 'global:announcement':
+            if (!globalAnnouncementStream.isClosed) {
+              globalAnnouncementStream.add(payload);
+            }
             break;
 
           case 'soundboard:fx':
             final fx = payload['fxCode']?.toString();
-            if (fx != null && fx.isNotEmpty) soundboardFxStream.add(fx);
+            if (fx != null && fx.isNotEmpty && !soundboardFxStream.isClosed) {
+              soundboardFxStream.add(fx);
+            }
             break;
         }
       }
@@ -232,6 +250,7 @@ class MicroBatchRoomDecoder {
     seatsNotifier.dispose();
     giftPlayStream.close();
     soundboardFxStream.close();
+    globalAnnouncementStream.close();
   }
 }
 

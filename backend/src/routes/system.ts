@@ -14,7 +14,7 @@ export function createSystemRouter(deps: RouteDeps): Router {
     '/health',
     h(async (_req, res) => {
       const ok = await dbHealth(deps.db);
-      res.json({ ok, version: APP_VERSION_CONST, uptimeSec: uptimeSec(), db: deps.db.driver });
+      res.status(ok ? 200 : 503).json({ ok, version: APP_VERSION_CONST, uptimeSec: uptimeSec(), db: deps.db.driver });
     }),
   );
 

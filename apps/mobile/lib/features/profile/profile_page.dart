@@ -832,102 +832,155 @@ class _ProfilePageState extends State<ProfilePage>
 
   Widget _vipCard(User user) {
     final tier = VipStyles.of(user.vipTier);
+    final isSupreme = user.vipTier >= 10;
     final next = VipTier.fallback.firstWhere(
       (item) => item.level == user.vipTier + 1,
       orElse: () => tier,
     );
     final progress = (user.vipTier.clamp(0, 10) / 10.0);
+    Widget card = Container(
+      padding: const EdgeInsets.fromLTRB(15, 13, 14, 13),
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(DnkRadius.lg),
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: isSupreme
+              ? [
+                  const Color(0xFF442214).withValues(alpha: 0.90),
+                  const Color(0xFF34142E).withValues(alpha: 0.92),
+                  const Color(0xFF1A1026).withValues(alpha: 0.94),
+                ]
+              : [
+                  tier.color.withValues(alpha: 0.24),
+                  StreamPalette.night0.withValues(alpha: 0.72),
+                  DnkColors.ink2.withValues(alpha: 0.74),
+                ],
+        ),
+        border: isSupreme
+            ? null
+            : Border.all(color: tier.color.withValues(alpha: 0.38)),
+        boxShadow: isSupreme
+            ? [
+                BoxShadow(
+                  color: const Color(0xFFFFC846).withValues(alpha: 0.26),
+                  blurRadius: 18,
+                  offset: const Offset(0, 4),
+                ),
+              ]
+            : null,
+      ),
+      child: Row(
+        children: [
+          Container(
+            width: 42,
+            height: 42,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              gradient: isSupreme
+                  ? const LinearGradient(
+                      begin: Alignment.topLeft,
+                      end: Alignment.bottomRight,
+                      colors: [Color(0xFFFFE58A), Color(0xFFFF689C)],
+                    )
+                  : null,
+              color: isSupreme ? null : tier.color.withValues(alpha: 0.14),
+              border: Border.all(
+                color: isSupreme
+                    ? const Color(0xFFFFF4C8)
+                    : tier.color.withValues(alpha: 0.55),
+              ),
+            ),
+            child: Icon(
+              isSupreme
+                  ? Icons.workspace_premium_rounded
+                  : (user.vipTier >= 5
+                      ? Icons.diamond_rounded
+                      : Icons.workspace_premium_rounded),
+              size: 21,
+              color: isSupreme ? const Color(0xFF2B1206) : tier.color,
+            ),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Flexible(
+                      child: Text(
+                        'DNK VIP · ${tier.name}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontFamily: 'BeVietnamPro',
+                          fontSize: 13,
+                          fontWeight: FontWeight.w800,
+                          color: isSupreme ? const Color(0xFFFFEEAA) : tier.color,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    VipBadge(level: user.vipTier, compact: true, showMember: true),
+                  ],
+                ),
+                const SizedBox(height: 3),
+                Text(
+                  isSupreme
+                      ? 'Đặc quyền chí tôn đỉnh cao DNK Radio'
+                      : (tier.perk.isNotEmpty
+                          ? tier.perk
+                          : 'Chạm để khám phá đặc quyền ${next.name}'),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontFamily: 'BeVietnamPro',
+                    fontSize: 10.5,
+                    color: isSupreme
+                        ? const Color(0xFFFFE2C4).withValues(alpha: 0.88)
+                        : DnkColors.textTertiary,
+                  ),
+                ),
+                const SizedBox(height: 7),
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(4),
+                  child: LinearProgressIndicator(
+                    value: progress,
+                    minHeight: 4,
+                    backgroundColor: DnkColors.surface3,
+                    valueColor: AlwaysStoppedAnimation<Color>(
+                      isSupreme ? const Color(0xFFFFD868) : tier.color,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 8),
+          Icon(
+            Icons.chevron_right_rounded,
+            size: 19,
+            color: isSupreme ? const Color(0xFFFFE29A) : DnkColors.textTertiary,
+          ),
+        ],
+      ),
+    );
+    if (isSupreme) {
+      card = AnimatedGradientBorder(
+        borderRadius: BorderRadius.circular(DnkRadius.lg),
+        strokeWidth: 1.35,
+        child: GoldShimmer(
+          borderRadius: BorderRadius.circular(DnkRadius.lg),
+          opacity: 0.28,
+          child: card,
+        ),
+      );
+    }
     return PressableScale(
       onTap: () => AppNav.push(Routes.vip),
       scale: 0.985,
-      child: Container(
-        padding: const EdgeInsets.fromLTRB(15, 13, 14, 13),
-        decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(DnkRadius.lg),
-          gradient: LinearGradient(
-            begin: Alignment.topLeft,
-            end: Alignment.bottomRight,
-            colors: [
-              tier.color.withValues(alpha: 0.24),
-              StreamPalette.night0.withValues(alpha: 0.72),
-              DnkColors.ink2.withValues(alpha: 0.74),
-            ],
-          ),
-          border: Border.all(color: tier.color.withValues(alpha: 0.38)),
-        ),
-        child: Row(
-          children: [
-            Container(
-              width: 42,
-              height: 42,
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                color: tier.color.withValues(alpha: 0.14),
-                border: Border.all(color: tier.color.withValues(alpha: 0.55)),
-              ),
-              child: Icon(
-                user.vipTier >= 5 ? Icons.diamond_rounded : Icons.workspace_premium_rounded,
-                size: 21,
-                color: tier.color,
-              ),
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    children: [
-                      Flexible(
-                        child: Text(
-                          'DNK VIP · ${tier.name}',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontFamily: 'BeVietnamPro',
-                            fontSize: 13,
-                            fontWeight: FontWeight.w800,
-                            color: tier.color,
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 6),
-                      VipBadge(level: user.vipTier, compact: true, showMember: true),
-                    ],
-                  ),
-                  const SizedBox(height: 3),
-                  Text(
-                    user.vipTier >= 10
-                        ? 'Đặc quyền chí tôn đỉnh cao DNK Radio'
-                        : (tier.perk.isNotEmpty
-                            ? tier.perk
-                            : 'Chạm để khám phá đặc quyền ${next.name}'),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      fontFamily: 'BeVietnamPro',
-                      fontSize: 10.5,
-                      color: DnkColors.textTertiary,
-                    ),
-                  ),
-                  const SizedBox(height: 7),
-                  ClipRRect(
-                    borderRadius: BorderRadius.circular(4),
-                    child: LinearProgressIndicator(
-                      value: progress,
-                      minHeight: 4,
-                      backgroundColor: DnkColors.surface3,
-                      valueColor: AlwaysStoppedAnimation<Color>(tier.color),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(width: 8),
-            const Icon(Icons.chevron_right_rounded, size: 19, color: DnkColors.textTertiary),
-          ],
-        ),
-      ),
+      child: card,
     );
   }
 

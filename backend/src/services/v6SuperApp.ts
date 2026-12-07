@@ -18,7 +18,9 @@ import { ApiError, badRequest, conflict, ErrorCodes, forbidden, notFound } from 
 import { uuid } from '../lib/ids.ts';
 import { encryptPii } from '../lib/piiVault.ts';
 import { loadUserPublic, type UserRow } from '../lib/shapes.ts';
-import { emitBroadcast, emitRoom, enqueueRoomPriority } from '../realtime/broadcast.ts';
+import { assertSafeOutboundUrl } from '../lib/ssrf.ts';
+import { emitRoom, enqueueRoomPriority } from '../realtime/broadcast.ts';
+import { publishGlobalVipGiftBroadcast } from './liveAnnouncements.ts';
 import { createNotification } from './notifications.ts';
 import { assertRoomOnAir, getRoomRowOrThrow } from './rooms.ts';
 
@@ -102,8 +104,14 @@ async function verifyProductionStoreReceipt(input: {
     if (!receiptData || receiptData.length < 16) {
       throw new ApiError(403, 'IAP_RECEIPT_INVALID', 'Thiếu dữ liệu biên lai Apple hợp lệ (receiptData)');
     }
-    const appleUrl =
-      process.env.APPLE_IAP_VERIFY_URL?.trim() || 'https://buy.itunes.apple.com/verifyReceipt';
+    const appleUrl = assertSafeOutboundUrl(
+      process.env.APPLE_IAP_VERIFY_URL?.trim() || 'https://buy.itunes.apple.com/verifyReceipt',
+      {
+        allowedHosts: ['buy.itunes.apple.com', 'sandbox.itunes.apple.com'],
+        allowLoopbackInTest: true,
+        label: 'APPLE_IAP_VERIFY_URL',
+      },
+    ).toString();
     const res = await fetch(appleUrl, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -153,8 +161,12 @@ async function verifyProductionStoreReceipt(input: {
       'Cần cấu hình GOOGLE_PLAY_VERIFY_ENDPOINT đã xác thực OAuth2 với Google Play Developer API.',
     );
   }
+  const safeGoogleEndpoint = assertSafeOutboundUrl(googleVerifyEndpoint, {
+    allowLoopbackInTest: true,
+    label: 'GOOGLE_PLAY_VERIFY_ENDPOINT',
+  }).toString();
   const expectedPkg = process.env.GOOGLE_PLAY_PACKAGE_NAME?.trim() || 'app.dnkradio.dnk_radio';
-  const res = await fetch(googleVerifyEndpoint, {
+  const res = await fetch(safeGoogleEndpoint, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -364,7 +376,9 @@ export async function verifyVietnamPhoneOtp(
 ): Promise<{ verified: true; phoneE164: string; verificationMethod: 'vn_phone_otp' }> {
   const now = nowMs();
   // Atomic transaction prevents concurrent OTP guess races past the 5-attempt cap.
-  return db.tx(
+  // IMPORTANT: On a wrong guess we MUST commit the incremented `attempts` counter
+  // before throwing outside `db.tx()`, otherwise rolling back undoes the lockout!
+  const outcome = await db.tx(
     async (tx) => {
       const ch = await tx.one<{
         id: string;
@@ -385,15 +399,16 @@ export async function verifyVietnamPhoneOtp(
       );
 
       if (!ch || Number(ch.consumed) === 1 || Number(ch.expires_at) < now) {
-        throw badRequest('Mã OTP không hợp lệ hoặc đã hết hạn');
+        return { kind: 'expired' as const };
       }
       if (Number(ch.attempts) >= 5) {
-        throw forbidden('Đã nhập sai OTP quá số lần cho phép');
+        return { kind: 'locked' as const };
       }
 
       if (!timingSafeHexEqual(sha256(input.code.trim()), ch.code_hash)) {
-        await tx.run('UPDATE otp_challenges SET attempts = attempts + 1 WHERE id = ?', [ch.id]);
-        throw badRequest('Mã OTP không chính xác');
+        const nextAttempts = Number(ch.attempts) + 1;
+        await tx.run('UPDATE otp_challenges SET attempts = ? WHERE id = ?', [nextAttempts, ch.id]);
+        return { kind: nextAttempts >= 5 ? ('locked' as const) : ('wrong_code' as const) };
       }
 
       const ctx = JSON.parse(ch.context) as {
@@ -404,7 +419,7 @@ export async function verifyVietnamPhoneOtp(
 
       const consumed = await tx.run('UPDATE otp_challenges SET consumed = 1 WHERE id = ? AND consumed = 0', [ch.id]);
       if (consumed.changes !== 1) {
-        throw badRequest('Mã OTP không hợp lệ hoặc đã được sử dụng');
+        return { kind: 'expired' as const };
       }
       await tx.run(
         `UPDATE users
@@ -427,10 +442,29 @@ export async function verifyVietnamPhoneOtp(
         ],
       );
 
-      return { verified: true as const, phoneE164: ctx.phoneE164, verificationMethod: 'vn_phone_otp' as const };
+      return {
+        kind: 'verified' as const,
+        phoneE164: ctx.phoneE164,
+        verificationMethod: 'vn_phone_otp' as const,
+      };
     },
     { immediate: true },
   );
+
+  if (outcome.kind === 'expired') {
+    throw badRequest('Mã OTP không hợp lệ hoặc đã hết hạn');
+  }
+  if (outcome.kind === 'locked') {
+    throw forbidden('Đã nhập sai OTP quá số lần cho phép');
+  }
+  if (outcome.kind === 'wrong_code') {
+    throw badRequest('Mã OTP không chính xác');
+  }
+  return {
+    verified: true,
+    phoneE164: outcome.phoneE164,
+    verificationMethod: outcome.verificationMethod,
+  };
 }
 
 // -----------------------------------------------------------------------------
@@ -458,6 +492,9 @@ export async function verifyIapAndCreditDiamonds(
   storeFeeBps: number;
 }> {
   const effectiveCfg = cfg ?? getConfig();
+  if (Number(user.is_vfx_test_account ?? 0) === 1) {
+    throw forbidden('Tài khoản test hiệu ứng (VFX-only) không được phép nạp Kim Cương thật');
+  }
   if (input.attestationToken.trim().length < 12) {
     throw forbidden('Thiết bị chưa vượt qua kiểm định Play Integrity / App Attest');
   }
@@ -524,12 +561,15 @@ export async function verifyIapAndCreditDiamonds(
       };
     }
 
-    const lockedUser = await tx.one<{ diamonds: number }>(
+    const lockedUser = await tx.one<{ diamonds: number; is_vfx_test_account?: number }>(
       db.driver === 'postgres'
-        ? 'SELECT diamonds FROM users WHERE id = ? FOR UPDATE'
-        : 'SELECT diamonds FROM users WHERE id = ?',
+        ? 'SELECT diamonds, is_vfx_test_account FROM users WHERE id = ? FOR UPDATE'
+        : 'SELECT diamonds, is_vfx_test_account FROM users WHERE id = ?',
       [user.id],
     );
+    if (Number(lockedUser?.is_vfx_test_account ?? 0) === 1) {
+      throw forbidden('Tài khoản test hiệu ứng (VFX-only) không được phép nạp Kim Cương thật');
+    }
     const nextBalance = Number(lockedUser?.diamonds ?? 0) + pkg.diamonds;
     const txnId = uuid();
 
@@ -803,12 +843,24 @@ export async function sendVapPagGiftAtomic(
     emitRoom(input.roomId, 'gift:vap_pag', giftPayload);
     enqueueRoomPriority(input.roomId, 'gift:play', giftPayload);
     if (spec.globalMarquee) {
-      emitBroadcast('app:global_gift_marquee', {
+      const [roomRow, receiverRow] = await Promise.all([
+        db.one<{ title: string }>('SELECT title FROM rooms WHERE id = ?', [input.roomId]),
+        db.one<{ display_name: string; username: string }>('SELECT display_name, username FROM users WHERE id = ?', [input.receiverId]),
+      ]);
+      void publishGlobalVipGiftBroadcast(db, {
         roomId: input.roomId,
+        roomTitle: roomRow?.title ?? 'Phòng Live DNK Radio',
+        senderId: sender.id,
+        senderName: sender.display_name || sender.username,
+        senderVipTier: Number(sender.vip_tier ?? 0),
+        receiverId: input.receiverId,
+        receiverName: receiverRow?.display_name || receiverRow?.username || 'DJ',
+        giftCode: spec.code,
         giftName: spec.name,
-        senderName: sender.display_name,
-        diamonds: diamondCost,
-      });
+        giftEmoji: '🌠',
+        count,
+        totalDiamonds: diamondCost,
+      }).catch(() => {});
     }
   }
 
@@ -982,7 +1034,15 @@ export async function createMoment24h(
   const now = nowMs();
   const expiresAt = now + DAY_MS; // Strictly 24 hours
   const id = uuid();
-  const key = input.r2ObjectKey ?? `moments-24h/${author.id}/${id}.webp`;
+  const expectedPrefix = `moments-24h/${author.id}/`;
+  const rawKey = typeof input.r2ObjectKey === 'string' ? input.r2ObjectKey.trim() : '';
+  if (
+    rawKey &&
+    (rawKey.includes('..') || rawKey.includes('\\') || /[\u0000-\u001f]/.test(rawKey) || !rawKey.startsWith(expectedPrefix))
+  ) {
+    throw badRequest('r2ObjectKey không hợp lệ hoặc không thuộc quyền sở hữu của bạn');
+  }
+  const key = rawKey || `${expectedPrefix}${id}.webp`;
 
   await db.run(
     `INSERT INTO moments_24h (id, author_id, r2_object_key, media_url, media_type, duration_ms, caption, created_at, expires_at)
@@ -1388,6 +1448,15 @@ export async function saveRoomCastReplay(
   if (!room || room.dj_id !== dj.id) throw forbidden('Chỉ DJ chủ phòng mới có thể lưu Cast phát lại');
   const id = uuid();
   const now = nowMs();
+  const expectedCastPrefix = `casts/${dj.id}/`;
+  const rawCastKey = typeof input.audioR2Key === 'string' ? input.audioR2Key.trim() : '';
+  if (
+    rawCastKey &&
+    (rawCastKey.includes('..') || rawCastKey.includes('\\') || /[\u0000-\u001f]/.test(rawCastKey) || !rawCastKey.startsWith(expectedCastPrefix))
+  ) {
+    throw badRequest('audioR2Key không hợp lệ hoặc không thuộc quyền sở hữu của bạn');
+  }
+  const safeCastKey = rawCastKey || `${expectedCastPrefix}${id}.m4a`;
   await db.run(
     `INSERT INTO room_casts (id, room_id, dj_id, title, summary_ai, audio_r2_key, audio_url, duration_ms, play_count, created_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?)`,
@@ -1397,7 +1466,7 @@ export async function saveRoomCastReplay(
       dj.id,
       input.title.trim(),
       (input.summaryAi ?? '').trim(),
-      input.audioR2Key ?? `casts/${dj.id}/${id}.m4a`,
+      safeCastKey,
       input.audioUrl,
       Math.max(1000, Math.trunc(input.durationMs)),
       now,
@@ -1458,7 +1527,7 @@ export async function sendRoomImageComment(
   );
 
   if (verdict === 'block') {
-    throw new ApiError(422, ErrorCodes.VALIDATION, 'Ảnh bình luận bị chặn bởi hệ thống AI kiểm duyệt nội dung nhạy cảm.');
+    throw new ApiError(422, ErrorCodes.VALIDATION_ERROR, 'Ảnh bình luận bị chặn bởi hệ thống AI kiểm duyệt nội dung nhạy cảm.');
   }
 
   emitRoom(roomId, 'chat:image_comment', {

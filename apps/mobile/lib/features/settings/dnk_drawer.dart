@@ -16,6 +16,7 @@ import '../legal/disclaimer_page.dart';
 import '../settings/blocked_users_page.dart';
 import '../settings/feedback_page.dart';
 import '../settings/settings_page.dart';
+import '../vip/vip_badge.dart';
 import '../wallet/wallet_page.dart';
 
 /// Navigation drawer shared by the whole shell. Rendered as the shell
@@ -214,9 +215,9 @@ class DnkDrawer extends StatelessWidget {
                             ),
                           ),
                         ),
-                        if (user != null && user.isAdmin) ...[
+                        if (user != null && user.vipTier > 0) ...[
                           const SizedBox(width: 6),
-                          RoleBadge(role: user.role, fontSize: 7.5),
+                          VipBadge(level: user.vipTier, compact: true),
                         ],
                       ],
                     ),

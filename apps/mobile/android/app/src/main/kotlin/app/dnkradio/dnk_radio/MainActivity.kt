@@ -14,6 +14,7 @@ import android.content.res.Configuration
 import android.graphics.Color
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
+import android.media.MediaRecorder
 import android.net.Uri
 import android.os.Build
 import android.os.Handler
@@ -21,6 +22,7 @@ import android.os.PowerManager
 import android.provider.Settings
 import android.util.Rational
 import android.view.View
+import java.io.File
 import com.ryanheise.audioservice.AudioServiceActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -42,6 +44,9 @@ class MainActivity : AudioServiceActivity() {
     private var audioRouterChannel: MethodChannel? = null
     private var foregroundGuardChannel: MethodChannel? = null
     private var systemNotifChannel: MethodChannel? = null
+    private var voiceRecorderChannel: MethodChannel? = null
+    private var activeVoiceRecorder: MediaRecorder? = null
+    private var activeVoicePath: String? = null
     private var pendingNotifPermResult: MethodChannel.Result? = null
 
     private var initialLink: String? = null
@@ -80,6 +85,7 @@ class MainActivity : AudioServiceActivity() {
         setupAudioDeviceRouter(flutterEngine)
         setupForegroundGuard(flutterEngine)
         setupSystemNotifications(flutterEngine)
+        setupVoiceRecorder(flutterEngine)
     }
 
     override fun onCreate(savedInstanceState: android.os.Bundle?) {
@@ -740,8 +746,126 @@ class MainActivity : AudioServiceActivity() {
         foregroundGuardChannel = null
         systemNotifChannel?.setMethodCallHandler(null)
         systemNotifChannel = null
+        releaseVoiceRecorder(deleteFile = true)
+        voiceRecorderChannel?.setMethodCallHandler(null)
+        voiceRecorderChannel = null
         pendingNotifPermResult = null
         super.onDestroy()
+    }
+
+    private fun setupVoiceRecorder(flutterEngine: FlutterEngine) {
+        val ch = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, VOICE_RECORDER_CHANNEL)
+        voiceRecorderChannel = ch
+        ch.setMethodCallHandler { call, result ->
+            when (call.method) {
+                "start" -> {
+                    val path = call.argument<String>("path")
+                    if (path.isNullOrBlank()) {
+                        result.error("INVALID_ARGS", "Missing output path", null)
+                        return@setMethodCallHandler
+                    }
+                    try {
+                        startVoiceRecording(path)
+                        result.success(true)
+                    } catch (e: Exception) {
+                        releaseVoiceRecorder(deleteFile = true)
+                        result.error("RECORD_START_FAILED", e.message ?: "Cannot start microphone", null)
+                    }
+                }
+                "stop" -> {
+                    val path = stopVoiceRecording()
+                    result.success(path)
+                }
+                "cancel" -> {
+                    releaseVoiceRecorder(deleteFile = true)
+                    result.success(true)
+                }
+                else -> result.notImplemented()
+            }
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun startVoiceRecording(path: String) {
+        releaseVoiceRecorder(deleteFile = true)
+        val outFile = File(path)
+        outFile.parentFile?.mkdirs()
+        if (outFile.exists()) outFile.delete()
+
+        val sources = intArrayOf(
+            MediaRecorder.AudioSource.MIC,
+            MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+        )
+        var lastErr: Exception? = null
+        for (source in sources) {
+            val rec = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                MediaRecorder(this)
+            } else {
+                MediaRecorder()
+            }
+            try {
+                rec.setAudioSource(source)
+                rec.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+                rec.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+                rec.setAudioSamplingRate(44100)
+                rec.setAudioEncodingBitRate(64000)
+                rec.setAudioChannels(1)
+                rec.setOutputFile(outFile.absolutePath)
+                rec.prepare()
+                rec.start()
+                activeVoiceRecorder = rec
+                activeVoicePath = outFile.absolutePath
+                return
+            } catch (e: Exception) {
+                lastErr = e
+                try { rec.reset() } catch (_: Exception) {}
+                try { rec.release() } catch (_: Exception) {}
+            }
+        }
+        throw lastErr ?: IllegalStateException("Unable to initialize MediaRecorder")
+    }
+
+    private fun stopVoiceRecording(): String? {
+        val rec = activeVoiceRecorder
+        val path = activeVoicePath
+        activeVoiceRecorder = null
+        activeVoicePath = null
+        var stoppedCleanly = false
+        if (rec != null) {
+            try {
+                rec.stop()
+                stoppedCleanly = true
+            } catch (_: Exception) {
+                // Short recording (< ~300ms) throws RuntimeException on Android MediaRecorder.stop()
+                stoppedCleanly = false
+            } finally {
+                try { rec.reset() } catch (_: Exception) {}
+                try { rec.release() } catch (_: Exception) {}
+            }
+        }
+        if (!stoppedCleanly || path == null) {
+            if (path != null) {
+                try { File(path).delete() } catch (_: Exception) {}
+            }
+            return null
+        }
+        val f = File(path)
+        return if (f.exists() && f.length() > 0L) path else null
+    }
+
+    private fun releaseVoiceRecorder(deleteFile: Boolean) {
+        val rec = activeVoiceRecorder
+        val path = activeVoicePath
+        activeVoiceRecorder = null
+        activeVoicePath = null
+        if (rec != null) {
+            try { rec.stop() } catch (_: Exception) {}
+            try { rec.reset() } catch (_: Exception) {}
+            try { rec.release() } catch (_: Exception) {}
+        }
+        if (deleteFile && path != null) {
+            try { File(path).delete() } catch (_: Exception) {}
+        }
     }
 
     companion object {
@@ -790,6 +914,7 @@ class MainActivity : AudioServiceActivity() {
         private const val AUDIO_ROUTER_CHANNEL = "app.dnkradio/audio_device_router"
         private const val FOREGROUND_GUARD_CHANNEL = "app.dnkradio/foreground_guard"
         private const val SYSTEM_NOTIF_CHANNEL = "app.dnkradio/system_notifications"
+        private const val VOICE_RECORDER_CHANNEL = "app.dnkradio/voice_recorder"
 
         private const val CH_DM = "dnk_dm_messages"
         private const val CH_LIVE = "dnk_live_alerts"

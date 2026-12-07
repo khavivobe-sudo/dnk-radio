@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
+import worker from '../src/index.ts';
 import {
   BATCH_INTERVAL_MS,
   LiveRoomEngine,
@@ -468,4 +469,72 @@ test('R2 Presigned URL + Workers AI Image Moderation + 15% Small Business Econom
   });
   assert.equal(log2.prevHash, log1.entryHash);
   assert.equal(log2.entryHash.length, 64);
+});
+
+test('Edge Worker /edge/v1/r2/presign blocks mobile upload to admin-only gift_vap_asset prefix (403)', async () => {
+  const mobileSecret = '0123456789abcdef0123456789abcdef_mobile_secret';
+  const exp = Math.floor(Date.now() / 1000) + 600;
+  const validMobileJwt = await signHs256Jwt(
+    {
+      sub: 'u_mobile_verified',
+      aud: 'dnk-mobile-app',
+      username: 'verified_fan',
+      displayName: 'Verified Fan',
+      phoneVerified: true,
+      verificationMethod: 'vn_phone_otp',
+      isMinorUnder16: false,
+      guardianVerified: false,
+      exp,
+    },
+    mobileSecret,
+  );
+
+  const env = {
+    JWT_MOBILE_SECRET: mobileSecret,
+    R2_ACCOUNT_ID: 'acc123',
+    R2_ACCESS_KEY_ID: 'AKIA_TEST',
+    R2_SECRET_ACCESS_KEY: 'SECRET_TEST_KEY',
+    R2_BUCKET_NAME: 'dnk-radio-media',
+    R2_PUBLIC_CDN_URL: 'https://cdn.dnkradio.app',
+  } as any;
+
+  // 1. Mobile user attempting to presign admin-only `gift_vap_asset` MUST receive 403
+  const blockedRes = await worker.fetch(
+    new Request('https://edge.dnkradio.app/edge/v1/r2/presign', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${validMobileJwt}`,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({
+        purpose: 'gift_vap_asset',
+        contentType: 'video/mp4',
+        byteLength: 512_000,
+      }),
+    }),
+    env,
+  );
+  assert.equal(blockedRes.status, 403);
+  const blockedJson = (await blockedRes.json()) as { error?: { code?: string } };
+  assert.equal(blockedJson.error?.code, 'FORBIDDEN_UPLOAD_PURPOSE');
+
+  // 2. Valid mobile purpose (`room_image_comment`) succeeds with 200
+  const okRes = await worker.fetch(
+    new Request('https://edge.dnkradio.app/edge/v1/r2/presign', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${validMobileJwt}`,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({
+        purpose: 'room_image_comment',
+        contentType: 'image/webp',
+        byteLength: 64 * 1024,
+      }),
+    }),
+    env,
+  );
+  assert.equal(okRes.status, 200);
+  const okJson = (await okRes.json()) as { objectKey?: string };
+  assert.match(okJson.objectKey ?? '', /^room-comments-webp\//);
 });

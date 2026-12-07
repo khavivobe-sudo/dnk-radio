@@ -127,20 +127,50 @@ class ProfileHeader extends StatelessWidget {
                           ],
                           const Spacer(),
                           Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3.5),
+                            padding: const EdgeInsets.symmetric(horizontal: 8.5, vertical: 3.5),
                             decoration: BoxDecoration(
-                              color: Colors.black.withValues(alpha: 0.34),
+                              gradient: user.vipTier >= 10
+                                  ? const LinearGradient(
+                                      colors: [Color(0xE83C1826), Color(0xE824112B)],
+                                    )
+                                  : null,
+                              color: user.vipTier >= 10 ? null : Colors.black.withValues(alpha: 0.34),
                               borderRadius: BorderRadius.circular(999),
+                              border: user.vipTier >= 10
+                                  ? Border.all(
+                                      color: const Color(0xFFFFE492).withValues(alpha: 0.85),
+                                      width: 0.9,
+                                    )
+                                  : null,
                             ),
-                            child: Text(
-                              'THÀNH VIÊN DNK',
-                              style: TextStyle(
-                                fontFamily: 'BeVietnamPro',
-                                fontSize: 8.5,
-                                fontWeight: FontWeight.w700,
-                                letterSpacing: 1.5,
-                                color: DnkColors.goldBright.withValues(alpha: 0.88),
-                              ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                if (user.vipTier >= 10) ...[
+                                  const Icon(
+                                    Icons.workspace_premium_rounded,
+                                    size: 11,
+                                    color: Color(0xFFFFEB9E),
+                                  ),
+                                  const SizedBox(width: 4),
+                                ],
+                                Text(
+                                  user.vipTier >= 10
+                                      ? 'VIP 10 CHÍ TÔN'
+                                      : (user.vipTier > 0
+                                          ? 'DNK VIP ${user.vipTier}'
+                                          : 'THÀNH VIÊN DNK'),
+                                  style: TextStyle(
+                                    fontFamily: 'BeVietnamPro',
+                                    fontSize: 8.5,
+                                    fontWeight: FontWeight.w800,
+                                    letterSpacing: 1.2,
+                                    color: user.vipTier >= 10
+                                        ? const Color(0xFFFFF1BA)
+                                        : DnkColors.goldBright.withValues(alpha: 0.88),
+                                  ),
+                                ),
+                              ],
                             ),
                           ),
                         ],
@@ -152,27 +182,45 @@ class ProfileHeader extends StatelessWidget {
             ),
           ),
           Positioned(
-            left: 22,
-            bottom: 4,
-            child: Container(
-              padding: const EdgeInsets.all(3.0),
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                gradient: DnkColors.goldGradient,
-                boxShadow: [
-                  BoxShadow(
-                    color: DnkColors.gold.withValues(alpha: 0.32),
-                    blurRadius: 16,
-                    spreadRadius: 1,
-                  ),
-                ],
-              ),
-              child: DnkAvatar(
-                imageUrl: context.api.absoluteUrl(user.avatarUrl),
-                initials: user.initials,
-                size: 76,
-                live: _live && showLiveRing,
-                borderColor: DnkColors.ink,
+            left: user.vipTier >= 7 ? 14 : 22,
+            bottom: user.vipTier >= 7 ? -2 : 4,
+            child: VipSupremeAura(
+              vipTier: user.vipTier,
+              size: 82,
+              child: Container(
+                padding: const EdgeInsets.all(3.0),
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  gradient: user.vipTier >= 10
+                      ? const LinearGradient(
+                          begin: Alignment.topLeft,
+                          end: Alignment.bottomRight,
+                          colors: [
+                            Color(0xFFFFF4BD),
+                            Color(0xFFFFBE38),
+                            Color(0xFFFF6698),
+                            Color(0xFFFFE580),
+                          ],
+                        )
+                      : DnkColors.goldGradient,
+                  boxShadow: [
+                    BoxShadow(
+                      color: (user.vipTier >= 10
+                              ? const Color(0xFFFFC846)
+                              : DnkColors.gold)
+                          .withValues(alpha: user.vipTier >= 10 ? 0.48 : 0.32),
+                      blurRadius: user.vipTier >= 10 ? 18 : 16,
+                      spreadRadius: 1,
+                    ),
+                  ],
+                ),
+                child: DnkAvatar(
+                  imageUrl: context.api.absoluteUrl(user.avatarUrl),
+                  initials: user.initials,
+                  size: 76,
+                  live: _live && showLiveRing,
+                  borderColor: DnkColors.ink,
+                ),
               ),
             ),
           ),

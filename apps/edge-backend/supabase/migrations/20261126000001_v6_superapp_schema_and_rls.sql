@@ -556,6 +556,55 @@ CREATE POLICY users_self_update ON public.users
     AND public.current_jwt_audience() = 'dnk-mobile-app'
   );
 
+-- Column-level self-escalation guard: PostgreSQL RLS is row-level, so enforce in a BEFORE UPDATE trigger
+-- that mobile client JWTs (`aud = 'dnk-mobile-app'`) can NEVER mutate financial, KYC, Decree 147, VIP,
+-- auth, or moderation columns directly via PostgREST.
+CREATE OR REPLACE FUNCTION public.prevent_mobile_sensitive_user_column_mutation()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+AS $$
+BEGIN
+  IF public.current_jwt_audience() = 'dnk-mobile-app' THEN
+    IF NEW.id IS DISTINCT FROM OLD.id
+      OR NEW.email IS DISTINCT FROM OLD.email
+      OR NEW.provider IS DISTINCT FROM OLD.provider
+      OR NEW.password_hash IS DISTINCT FROM OLD.password_hash
+      OR NEW.phone_e164 IS DISTINCT FROM OLD.phone_e164
+      OR NEW.phone_verified_at IS DISTINCT FROM OLD.phone_verified_at
+      OR NEW.verification_method IS DISTINCT FROM OLD.verification_method
+      OR NEW.citizen_id_sha256 IS DISTINCT FROM OLD.citizen_id_sha256
+      OR NEW.is_minor_under_16 IS DISTINCT FROM OLD.is_minor_under_16
+      OR NEW.guardian_phone_e164 IS DISTINCT FROM OLD.guardian_phone_e164
+      OR NEW.guardian_verified_at IS DISTINCT FROM OLD.guardian_verified_at
+      OR NEW.diamonds IS DISTINCT FROM OLD.diamonds
+      OR NEW.stars IS DISTINCT FROM OLD.stars
+      OR NEW.kyc_status IS DISTINCT FROM OLD.kyc_status
+      OR NEW.kyc_full_name IS DISTINCT FROM OLD.kyc_full_name
+      OR NEW.kyc_verified_at IS DISTINCT FROM OLD.kyc_verified_at
+      OR NEW.age_18_verified IS DISTINCT FROM OLD.age_18_verified
+      OR NEW.exp_points IS DISTINCT FROM OLD.exp_points
+      OR NEW.level IS DISTINCT FROM OLD.level
+      OR NEW.crown_tier IS DISTINCT FROM OLD.crown_tier
+      OR NEW.vip_tier IS DISTINCT FROM OLD.vip_tier
+      OR NEW.vip_points IS DISTINCT FROM OLD.vip_points
+      OR NEW.is_banned IS DISTINCT FROM OLD.is_banned
+      OR NEW.ban_reason IS DISTINCT FROM OLD.ban_reason
+      OR NEW.ban_expires_at IS DISTINCT FROM OLD.ban_expires_at
+      OR NEW.deleted_at IS DISTINCT FROM OLD.deleted_at
+    THEN
+      RAISE EXCEPTION 'RLS_FORBIDDEN_COLUMN_MUTATION: mobile JWTs may only update safe profile fields';
+    END IF;
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS trg_users_guard_mobile_columns ON public.users;
+CREATE TRIGGER trg_users_guard_mobile_columns
+  BEFORE UPDATE ON public.users
+  FOR EACH ROW
+  EXECUTE FUNCTION public.prevent_mobile_sensitive_user_column_mutation();
+
 -- Ledgers, IAP Receipts & Cashout Requests: strictly read-only for the owning user; ZERO direct client INSERT/UPDATE/DELETE
 DROP POLICY IF EXISTS diamond_ledger_owner_select ON public.diamond_ledger;
 CREATE POLICY diamond_ledger_owner_select ON public.diamond_ledger

@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
@@ -8,7 +9,6 @@ import 'api/api_client.dart';
 import 'api/api_exception.dart';
 import 'models/models.dart';
 import 'api/socket_client.dart';
-import 'audio/ambient_sound.dart';
 import 'config/app_config.dart';
 import 'state/live_presence_state.dart';
 import 'config/feature_flags.dart';
@@ -68,11 +68,6 @@ class AppNav {
   static ScaffoldMessengerState? get messenger => messengerKey.currentState;
 
   static Future<T?>? push<T>(String route, {Object? args}) {
-    // Walking through an arch into a live room: a paper / silk rustle.
-    if (route == Routes.liveRoom) {
-      AmbientSound.instance.wake();
-      unawaited(AmbientSound.instance.playPaper());
-    }
     return nav?.pushNamed<T>(route, arguments: args);
   }
 
@@ -205,7 +200,7 @@ class Haptics {
 
   static void bind(AppSettings s) => _settings = s;
 
-  static bool get _enabled => _settings?.hapticsEnabled ?? true;
+  static bool get _enabled => !kIsWeb && (_settings?.hapticsEnabled ?? true);
 
   static void tap() {
     if (!_enabled) return;

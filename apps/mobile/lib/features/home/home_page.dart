@@ -594,7 +594,16 @@ class _HomePageState extends State<HomePage> {
                         ..._djRailSlivers(),
                         if (_upcoming.isNotEmpty) _upcomingStrip(),
                       ],
-                      SliverToBoxAdapter(child: KeyedSubtree(key: _headerKey, child: const SizedBox(height: 4))),
+                      if (_visibleFollowing.isNotEmpty && !_showUpperFacade)
+                        _compactFollowStrip(),
+                      if (_visibleRooms.isNotEmpty)
+                        SliverToBoxAdapter(
+                          child: LobbyFeaturedLiveStrip(
+                            rooms: _visibleRooms,
+                            onOpenRoom: _openRoom,
+                          ),
+                        ),
+                      SliverToBoxAdapter(child: KeyedSubtree(key: _headerKey, child: const SizedBox(height: 2))),
                       _filterBarSliver(),
                       _roomList(),
                       SliverToBoxAdapter(child: _footer()),
@@ -701,7 +710,9 @@ class _HomePageState extends State<HomePage> {
                       ),
                       const SizedBox(width: 4),
                       Flexible(child: Text(
-                        '${_presence.totalOnline} đang online',
+                        _presence.totalOnline >= 1000
+                            ? '${(_presence.totalOnline / 1000).toStringAsFixed(1)}K online'
+                            : '${_presence.totalOnline} online',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: const TextStyle(
@@ -1213,6 +1224,34 @@ class _HomePageState extends State<HomePage> {
     );
   }
 
+  Widget _compactFollowStrip() {
+    final following = _visibleFollowing;
+    return SliverToBoxAdapter(
+      child: Padding(
+        padding: const EdgeInsets.only(top: 4, bottom: 6),
+        child: SizedBox(
+          height: 78,
+          child: ListView.separated(
+            scrollDirection: Axis.horizontal,
+            padding: const EdgeInsets.symmetric(horizontal: 14),
+            itemCount: following.length,
+            separatorBuilder: (_, _) => const SizedBox(width: 8),
+            itemBuilder: (context, index) {
+              final follow = following[index];
+              return ArchRingAvatar(
+                name: follow.user.displayName,
+                imageUrl: context.api.absoluteUrl(follow.user.avatarUrl),
+                initials: follow.user.initials,
+                size: 46,
+                onTap: () => _openFollow(follow),
+              );
+            },
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _roomList() {
     final visible = _visibleRooms;
     if (visible.isEmpty) {
@@ -1231,14 +1270,14 @@ class _HomePageState extends State<HomePage> {
       );
     }
     return SliverPadding(
-      padding: const EdgeInsets.fromLTRB(14, 8, 14, 0),
+      padding: const EdgeInsets.fromLTRB(14, 10, 14, 0),
       sliver: SliverList.builder(
         itemCount: visible.length,
         itemBuilder: (context, index) {
           final room = visible[index];
           return Padding(
             padding: EdgeInsets.only(
-              bottom: index == visible.length - 1 ? 0 : 8,
+              bottom: index == visible.length - 1 ? 0 : 12,
             ),
             child: DnkRise(
               delay: Duration(milliseconds: 38 * (index % 6)),
@@ -1555,7 +1594,7 @@ class _StreakPips extends StatelessWidget {
   }
 }
 
-/// Loading skeleton shaped like the compact live-room row.
+/// Loading skeleton shaped like the flagship luxury live-room card.
 class _RoomSkeleton extends StatelessWidget {
   const _RoomSkeleton();
 
@@ -1563,47 +1602,59 @@ class _RoomSkeleton extends StatelessWidget {
   Widget build(BuildContext context) {
     return RepaintBoundary(
       child: Container(
-        height: kArchedRowHeight,
+        height: 142,
         decoration: BoxDecoration(
-          color: DnkColors.surface2.withValues(alpha: 0.72),
-          borderRadius: ArchedListRow.shape,
-          border: Border.all(color: DnkColors.borderSoft),
+          gradient: LinearGradient(
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            colors: [
+              DnkColors.surface2.withValues(alpha: 0.86),
+              DnkColors.surface.withValues(alpha: 0.90),
+            ],
+          ),
+          borderRadius: BorderRadius.circular(22),
+          border: Border.all(color: DnkColors.gold.withValues(alpha: 0.16)),
         ),
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(10, 10, 12, 10),
-          child: Row(
+        child: const Padding(
+          padding: EdgeInsets.fromLTRB(12, 11, 12, 11),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              const ShimmerBox(
-                width: ArchedListRow.coverWidth,
-                height: ArchedListRow.coverHeight,
-                radius: 12,
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Row(
+                    children: [
+                      ShimmerBox(width: 56, height: 18, radius: 9),
+                      SizedBox(width: 6),
+                      ShimmerBox(width: 72, height: 18, radius: 9),
+                    ],
+                  ),
+                  ShimmerBox(width: 52, height: 18, radius: 9),
+                ],
               ),
-              const SizedBox(width: 11),
-              Expanded(
-                child: Column(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: const [
-                    ShimmerBox(width: 180, height: 14, radius: 5),
-                    SizedBox(height: 9),
-                    Row(
+              Row(
+                children: [
+                  ShimmerBox(width: 54, height: 54, radius: 27),
+                  SizedBox(width: 11),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        ShimmerBox(width: 20, height: 20, radius: 10),
-                        SizedBox(width: 6),
-                        ShimmerBox(width: 84, height: 10, radius: 4),
+                        ShimmerBox(width: 185, height: 14, radius: 6),
+                        SizedBox(height: 8),
+                        ShimmerBox(width: 112, height: 11, radius: 5),
                       ],
                     ),
-                  ],
-                ),
+                  ),
+                ],
               ),
-              const SizedBox(width: 8),
-              Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                crossAxisAlignment: CrossAxisAlignment.end,
-                children: const [
-                  ShimmerBox(width: 38, height: 10, radius: 4),
-                  SizedBox(height: 8),
-                  ShimmerBox(width: 38, height: 10, radius: 4),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  ShimmerBox(width: 120, height: 18, radius: 9),
+                  ShimmerBox(width: 82, height: 24, radius: 12),
                 ],
               ),
             ],

@@ -118,9 +118,12 @@ export async function createR2PresignedPutUrl(
     .toLowerCase()
     .slice(0, 6) || 'bin';
 
+  const safeUserId = String(req.userId ?? '')
+    .replace(/[^a-zA-Z0-9_-]/g, '')
+    .slice(0, 64) || 'anon';
   const nonce = crypto.randomUUID().replace(/-/g, '');
   const { amzDate, dateStamp } = formatAmzDate(now);
-  const objectKey = `${rule.prefix}/${dateStamp}/${encodeURIComponent(req.userId)}/${nonce}.${safeExt}`;
+  const objectKey = `${rule.prefix}/${dateStamp}/${safeUserId}/${nonce}.${safeExt}`;
 
   const host = `${env.R2_ACCOUNT_ID}.r2.cloudflarestorage.com`;
   const canonicalUri = `/${env.R2_BUCKET_NAME}/${objectKey}`;

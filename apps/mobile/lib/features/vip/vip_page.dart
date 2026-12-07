@@ -119,6 +119,22 @@ class _VipPageState extends State<VipPage> with SingleTickerProviderStateMixin {
         _snapshot = snap;
         _loading = false;
       });
+      final auth = context.read<AuthState>();
+      final u = auth.user;
+      if (u != null &&
+          (u.vipTier != snap.profile.tier.level ||
+              u.vipPoints != snap.profile.points ||
+              u.vipRechargedDiamonds != snap.profile.rechargedDiamonds)) {
+        unawaited(
+          auth.applyUser(
+            u.copyWith(
+              vipTier: snap.profile.tier.level,
+              vipPoints: snap.profile.points,
+              vipRechargedDiamonds: snap.profile.rechargedDiamonds,
+            ),
+          ),
+        );
+      }
       await _loadLeaders();
     } catch (e) {
       if (!mounted) return;

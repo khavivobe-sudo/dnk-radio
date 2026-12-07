@@ -1659,6 +1659,7 @@ Future<DmMessage?> showDmPinnedSheet(
   required String conversationId,
   required String myId,
   List<DmMessage> initial = const [],
+  DmMessage Function(DmMessage)? decrypt,
 }) {
   return showModalBottomSheet<DmMessage>(
     context: context,
@@ -1670,6 +1671,7 @@ Future<DmMessage?> showDmPinnedSheet(
       conversationId: conversationId,
       myId: myId,
       initial: initial,
+      decrypt: decrypt,
     ),
   );
 }
@@ -1680,12 +1682,14 @@ class _PinnedSheet extends StatefulWidget {
     required this.conversationId,
     required this.myId,
     this.initial = const [],
+    this.decrypt,
   });
 
   final DmApi api;
   final String conversationId;
   final String myId;
   final List<DmMessage> initial;
+  final DmMessage Function(DmMessage)? decrypt;
 
   @override
   State<_PinnedSheet> createState() => _PinnedSheetState();
@@ -1708,7 +1712,10 @@ class _PinnedSheetState extends State<_PinnedSheet> {
       _error = null;
     });
     try {
-      final items = await widget.api.pins(widget.conversationId);
+      final rawItems = await widget.api.pins(widget.conversationId);
+      final items = widget.decrypt != null
+          ? rawItems.map(widget.decrypt!).toList(growable: false)
+          : rawItems;
       if (!mounted) return;
       setState(() {
         _items = items;

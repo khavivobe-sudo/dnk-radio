@@ -172,7 +172,19 @@ test('Cloudflare TURN multi-user LRU cache, burst fallback, SFU signaling, and d
     assert.equal(iceC.body.provider, 'cloudflare');
     mockState.failTurn = false;
 
-    // 2. Cloudflare Realtime SFU session -> publish -> list room tracks -> subscribe
+    // 2. Cloudflare Realtime SFU session -> publish (DJ only) -> list room tracks -> subscribe
+    const createdRoom = await srv.api<{ id: string }>('POST', '/api/v1/rooms', {
+      token: alice.accessToken,
+      body: { title: 'SFU Live Room 500' },
+    });
+    assert.equal(createdRoom.status, 200);
+    const liveRoomId = createdRoom.body.id;
+
+    const bobJoin = await srv.api('POST', `/api/v1/rooms/${liveRoomId}/join`, {
+      token: bob.accessToken,
+    });
+    assert.equal(bobJoin.status, 200);
+
     const sessDJ = await srv.api<{ sessionId: string }>('POST', '/api/v1/rtc/sfu/session', {
       token: alice.accessToken,
     });
@@ -182,7 +194,7 @@ test('Cloudflare TURN multi-user LRU cache, burst fallback, SFU signaling, and d
     const pub = await srv.api<{ opusMode: string }>('POST', '/api/v1/rtc/sfu/tracks/publish', {
       token: alice.accessToken,
       body: {
-        roomId: 'room-500',
+        roomId: liveRoomId,
         sessionId: 'sfu-sess-1',
         sdp: 'v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=rtpmap:111 opus/48000/2\r\n',
         trackName: 'dj-mic',
@@ -197,7 +209,7 @@ test('Cloudflare TURN multi-user LRU cache, burst fallback, SFU signaling, and d
 
     const tracksRes = await srv.api<{ tracks: Array<{ sessionId: string }> }>(
       'GET',
-      '/api/v1/rtc/sfu/rooms/room-500/tracks',
+      `/api/v1/rtc/sfu/rooms/${liveRoomId}/tracks`,
       { token: bob.accessToken },
     );
     assert.equal(tracksRes.status, 200);
@@ -208,6 +220,18 @@ test('Cloudflare TURN multi-user LRU cache, burst fallback, SFU signaling, and d
       token: bob.accessToken,
     });
     assert.equal(sessListener.status, 201);
+
+    // Unseated listener MUST be blocked (403) from publishing a speaker track into Alice's room
+    const unseatedPub = await srv.api('POST', '/api/v1/rtc/sfu/tracks/publish', {
+      token: bob.accessToken,
+      body: {
+        roomId: liveRoomId,
+        sessionId: sessListener.body.sessionId,
+        sdp: 'v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=rtpmap:111 opus/48000/2\r\n',
+        trackName: 'unauthorized-mic',
+      },
+    });
+    assert.equal(unseatedPub.status, 403);
 
     const sub = await srv.api('POST', '/api/v1/rtc/sfu/tracks/subscribe', {
       token: bob.accessToken,

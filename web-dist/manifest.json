@@ -1,13 +1,39 @@
 {
-    "name": "DNK Radio",
+    "id": "/",
+    "scope": "/",
+    "version": "8.1.0",
+    "name": "DNK Radio — Ngôi nhà âm nhạc",
     "short_name": "DNK Radio",
     "start_url": ".",
     "display": "standalone",
-    "background_color": "#0B0810",
+    "display_override": ["window-controls-overlay", "standalone"],
+    "background_color": "#08060A",
     "theme_color": "#D4A24C",
-    "description": "DNK Radio — nền tảng truyền thanh trực tuyến tương tác thời gian thực.",
-    "orientation": "portrait-primary",
+    "lang": "vi",
+    "categories": ["music", "social", "entertainment"],
+    "description": "DNK Radio — nền tảng truyền thanh trực tuyến 1 DJ + 8 ghế mic Opus Stereo, Bãi Biển Lửa Trại 60 FPS và cộng đồng ấm áp.",
+    "orientation": "any",
     "prefer_related_applications": false,
+    "shortcuts": [
+        {
+            "name": "Sảnh Live Radio",
+            "short_name": "Live Radio",
+            "url": "/#/shell",
+            "icons": [{ "src": "icons/Icon-192.png", "sizes": "192x192", "type": "image/png" }]
+        },
+        {
+            "name": "Mở Phòng Phát Sóng",
+            "short_name": "Mở Live",
+            "url": "/#/live/create",
+            "icons": [{ "src": "icons/Icon-192.png", "sizes": "192x192", "type": "image/png" }]
+        },
+        {
+            "name": "Tìm phòng & DJ",
+            "short_name": "Tìm kiếm",
+            "url": "/#/search",
+            "icons": [{ "src": "icons/Icon-192.png", "sizes": "192x192", "type": "image/png" }]
+        }
+    ],
     "icons": [
         {
             "src": "icons/Icon-192.png",

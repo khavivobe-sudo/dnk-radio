@@ -59,6 +59,7 @@ abstract final class DualModeOpusSdpTransformer {
     AudioBroadcastMode mode, {
     int? maxBitrate,
     bool? useDtx,
+    int? ptimeMs,
   }) {
     final lines = sdp.split(RegExp(r'\r?\n'));
     String? opusPt;
@@ -81,9 +82,11 @@ abstract final class DualModeOpusSdpTransformer {
     final isMusic = mode == AudioBroadcastMode.djMusicStereo;
     final effectiveBitrate = maxBitrate ?? (isMusic ? 128000 : 48000);
     final effectiveDtx = (useDtx ?? !isMusic) ? '1' : '0';
+    final effectivePtime = isMusic ? 20 : (ptimeMs ?? 20).clamp(10, 40);
+    final minPtime = effectivePtime < 10 ? 10 : (effectivePtime == 10 ? 10 : 10);
     final fmtpParams = isMusic
         ? 'minptime=10;ptime=20;useinbandfec=1;usedtx=$effectiveDtx;stereo=1;sprop-stereo=1;maxplaybackrate=48000;sprop-maxcapturerate=48000;maxaveragebitrate=$effectiveBitrate'
-        : 'minptime=10;ptime=20;useinbandfec=1;usedtx=$effectiveDtx;stereo=0;sprop-stereo=0;maxplaybackrate=48000;sprop-maxcapturerate=48000;maxaveragebitrate=$effectiveBitrate';
+        : 'minptime=$minPtime;ptime=$effectivePtime;useinbandfec=1;usedtx=$effectiveDtx;stereo=0;sprop-stereo=0;maxplaybackrate=48000;sprop-maxcapturerate=48000;maxaveragebitrate=$effectiveBitrate';
 
     var fmtpWritten = false;
     final out = <String>[];
@@ -425,9 +428,14 @@ class CloudflareRealtimeSfuAdapter implements MediaEngineAdapter {
 /// Bottom sheet allowing DJs & Seated Guests to manually switch between Built-in Mic,
 /// Wired Earbuds, and Bluetooth Headset right inside the Live Room.
 class MicInputSelectorSheet extends StatefulWidget {
-  const MicInputSelectorSheet({super.key, required this.router});
+  const MicInputSelectorSheet({
+    super.key,
+    required this.router,
+    this.onDeviceSelected,
+  });
 
   final AudioDeviceRouter router;
+  final VoidCallback? onDeviceSelected;
 
   @override
   State<MicInputSelectorSheet> createState() => _MicInputSelectorSheetState();
@@ -497,6 +505,7 @@ class _MicInputSelectorSheetState extends State<MicInputSelectorSheet> {
                   onTap: () async {
                     final nav = Navigator.of(context);
                     await widget.router.selectAudioInput(dev.id);
+                    widget.onDeviceSelected?.call();
                     if (mounted) nav.pop(dev);
                   },
                 ),

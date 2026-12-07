@@ -2,14 +2,18 @@
 library;
 
 
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/scheduler.dart';
 
 class GiftDensityGovernor {
   GiftDensityGovernor({this.budgetMs = 16.0, this.minDensity = 0.35, double initial = 1.0})
       : _density = initial.clamp(minDensity, 1.0);
 
-  /// Shared instance used by the VFX scenes.
-  static final GiftDensityGovernor instance = GiftDensityGovernor();
+  /// Shared instance used by the VFX scenes. Starts lean on Flutter Web (`0.55`)
+  /// so CanvasKit WASM stays silky smooth from frame 0 without waiting for slow
+  /// frames to downscale particle counts.
+  static final GiftDensityGovernor instance =
+      GiftDensityGovernor(initial: kIsWeb ? 0.55 : 1.0);
 
   final double budgetMs;
   final double minDensity;

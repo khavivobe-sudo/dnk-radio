@@ -227,11 +227,13 @@ class VietnamMap {
       seg.add(d);
       total += d;
     }
+    if (count <= 0 || total <= 1e-9) return pts;
     final step = total / count;
     var carry = 0.0;
     for (var i = 0; i < poly.length; i++) {
       final a = poly[i], b = poly[(i + 1) % poly.length];
       final d = seg[i];
+      if (d <= 1e-9) continue;
       var t = carry;
       while (t < d) {
         pts.add(Offset.lerp(a, b, t / d)!);

@@ -182,7 +182,7 @@ async function loadRecentJoins(db: Db, cap: number): Promise<JoinRow[]> {
  */
 export async function buildRoomNow(db: Db, limit = NOW_LIMIT): Promise<RoomNowPage> {
   const cap = Math.min(50, Math.max(1, Math.floor(limit) || NOW_LIMIT));
-  const [gifts, roomStarts] = await Promise.all([
+  const [gifts, roomStarts, joins] = await Promise.all([
     db.all<GiftRow>(
       `SELECT g.id, g.created_at, g.room_id, r.title AS room_title, g.sender_id, g.gift_code, gi.name AS gift_name
        FROM gift_events g
@@ -195,12 +195,10 @@ export async function buildRoomNow(db: Db, limit = NOW_LIMIT): Promise<RoomNowPa
       `SELECT id, status, started_at, title, dj_id FROM rooms ORDER BY started_at DESC LIMIT ?`,
       [cap],
     ),
+    // v3.4.0 — join lines are ephemeral now (they are live chat), so the courtyard
+    // ticker reads them from the in-memory buffer + persisted pre-v3.4.0 rows.
+    loadRecentJoins(db, cap),
   ]);
-  // v3.4.0 — join lines are ephemeral now (they are live chat), so the courtyard
-  // ticker must read them from the in-memory buffer instead of the `messages`
-  // table. Falls back to the table so historical join rows from before this
-  // version still show up on an upgraded database.
-  const joins = await loadRecentJoins(db, cap);
 
   const actorIds: string[] = [
     ...gifts.map((row) => row.sender_id),

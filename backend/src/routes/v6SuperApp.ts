@@ -3,10 +3,12 @@
  */
 import { Router } from 'express';
 import { z } from 'zod';
-import { currentUser } from '../lib/http.ts';
+import { currentUser, currentUserOrNull } from '../lib/http.ts';
+import { isSafeMediaUrlString } from '../lib/ssrf.ts';
 import { parse } from '../lib/validate.ts';
-import { requireAuth } from '../middleware/auth.ts';
-import { createUserOtpRateLimit, createUserOtpVerifyRateLimit } from '../middleware/rateLimit.ts';
+import { optionalAuth, requireAuth } from '../middleware/auth.ts';
+import { createScopedRateLimit, createUserOtpRateLimit, createUserOtpVerifyRateLimit } from '../middleware/rateLimit.ts';
+import { assertCanViewProfile } from '../services/privacy.ts';
 import {
   claimDailyFirstRoomExp,
   computeCrownTierFromExp,
@@ -80,17 +82,10 @@ const zSafeMediaUrl = z
   .string()
   .min(4)
   .max(2048)
-  .refine((val) => {
-    const t = val.trim();
-    if (/[\u0000-\u001f\s]/.test(t)) return false;
-    if (t.startsWith('/uploads/') && !t.startsWith('//') && !t.includes('..')) return true;
-    try {
-      const u = new URL(t);
-      return u.protocol === 'https:';
-    } catch {
-      return false;
-    }
-  }, 'Chỉ chấp nhận URL media https:// hoặc đường dẫn /uploads/ hợp lệ');
+  .refine(
+    (val) => isSafeMediaUrlString(val, { allowRelativeUploads: true, allowHttpInDev: false }),
+    'Chỉ chấp nhận URL media https:// công khai hợp lệ hoặc đường dẫn /uploads/ hợp lệ',
+  );
 
 const iapVerifySchema = z.object({
   store: z.enum(['apple_app_store', 'google_play']),
@@ -165,8 +160,13 @@ const roomImageCommentSchema = z.object({
 export function createV6SuperAppRouter(deps: RouteDeps): Router {
   const router = Router();
   const auth = requireAuth(deps.db);
+  const maybeAuth = optionalAuth(deps.db);
   const phoneOtpLimit = createUserOtpRateLimit(deps.config);
   const phoneOtpVerifyLimit = createUserOtpVerifyRateLimit(deps.config);
+  const iapLimit = createScopedRateLimit(deps.config, { rpm: 15, scope: 'v6_iap_verify' });
+  const kycLimit = createScopedRateLimit(deps.config, { rpm: 10, scope: 'v6_kyc_submit' });
+  const starCashoutLimit = createScopedRateLimit(deps.config, { rpm: 10, scope: 'v6_star_cashout' });
+  const imgCommentLimit = createScopedRateLimit(deps.config, { rpm: 20, scope: 'v6_room_image_comment' });
 
   // Public catalogs
   router.get('/v6/gifts/vap-pag-catalog', (_req, res) => {
@@ -202,6 +202,7 @@ export function createV6SuperAppRouter(deps: RouteDeps): Router {
   router.post(
     '/v6/wallet/iap/verify',
     auth,
+    iapLimit,
     h(async (req, res) => {
       const body = parse(iapVerifySchema, bodyOf(req));
       res.json(await verifyIapAndCreditDiamonds(deps.db, currentUser(req), body, deps.config));
@@ -220,6 +221,7 @@ export function createV6SuperAppRouter(deps: RouteDeps): Router {
   router.post(
     '/v6/wallet/kyc/submit',
     auth,
+    kycLimit,
     h(async (req, res) => {
       const body = parse(kycSchema, bodyOf(req));
       res.json(await submitDjKyc18Plus(deps.db, currentUser(req), body, deps.config));
@@ -229,6 +231,7 @@ export function createV6SuperAppRouter(deps: RouteDeps): Router {
   router.post(
     '/v6/wallet/stars/cashout',
     auth,
+    starCashoutLimit,
     h(async (req, res) => {
       const body = parse(cashoutSchema, bodyOf(req));
       res.json(await requestStarCashout(deps.db, currentUser(req), body, deps.config));
@@ -356,8 +359,12 @@ export function createV6SuperAppRouter(deps: RouteDeps): Router {
 
   router.get(
     '/v6/users/:id/casts',
+    maybeAuth,
     h(async (req, res) => {
-      res.json(await listUserCasts(deps.db, param(req, 'id')));
+      const targetId = param(req, 'id');
+      const viewer = currentUserOrNull(req);
+      await assertCanViewProfile(deps.db, viewer ? { id: viewer.id, role: viewer.role } : { id: '', role: 'guest' }, targetId);
+      res.json(await listUserCasts(deps.db, targetId));
     }),
   );
 
@@ -466,8 +473,12 @@ export function createV6SuperAppRouter(deps: RouteDeps): Router {
 
   router.get(
     '/v6/users/:id/fanboard',
+    maybeAuth,
     h(async (req, res) => {
-      res.json(await listFanboardMessages(deps.db, param(req, 'id')));
+      const targetId = param(req, 'id');
+      const viewer = currentUserOrNull(req);
+      await assertCanViewProfile(deps.db, viewer ? { id: viewer.id, role: viewer.role } : { id: '', role: 'guest' }, targetId);
+      res.json(await listFanboardMessages(deps.db, targetId));
     }),
   );
 
@@ -508,6 +519,7 @@ export function createV6SuperAppRouter(deps: RouteDeps): Router {
   router.post(
     '/v6/rooms/:id/image-comment',
     auth,
+    imgCommentLimit,
     h(async (req, res) => {
       const body = parse(roomImageCommentSchema, bodyOf(req));
       res.status(201).json(await sendRoomImageComment(deps.db, currentUser(req), param(req, 'id'), body, deps.config));

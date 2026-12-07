@@ -20,6 +20,8 @@ import 'retry_policy.dart';
 
 typedef Json = Map<String, dynamic>;
 
+enum _RefreshOutcome { refreshed, authRejected, transientFailure }
+
 /// The single HTTP gateway to the DNK Radio backend.
 ///
 /// Every screen goes through this class — there is no mock data anywhere in the
@@ -58,7 +60,8 @@ class ApiClient {
 
   String? _access;
   String? _refresh;
-  Future<bool>? _refreshInFlight;
+  int _sessionEpoch = 0;
+  Future<_RefreshOutcome>? _refreshInFlight;
 
   // ------------------------------------------------------- resilience layers
   //
@@ -88,12 +91,22 @@ class ApiClient {
   String? get refreshToken => _refresh;
   bool get hasSession => (_access ?? '').isNotEmpty;
 
-  void applySession({String? accessToken, String? refreshToken}) {
+  void applySession({
+    String? accessToken,
+    String? refreshToken,
+    bool bumpEpoch = true,
+  }) {
+    if (bumpEpoch) {
+      _sessionEpoch++;
+      _refreshInFlight = null;
+    }
     if (accessToken != null) _access = accessToken;
     if (refreshToken != null) _refresh = refreshToken;
   }
 
   void clearSession() {
+    _sessionEpoch++;
+    _refreshInFlight = null;
     _access = null;
     _refresh = null;
     clock.reset();
@@ -173,12 +186,13 @@ class ApiClient {
       retryOnAuth: retryOnAuth,
     );
 
-    // Only idempotent requests are deduped. Sharing a `POST /gifts/send` between
-    // two callers would send one gift and report success to both screens — a
-    // duplicate-suppression bug is far cheaper than a double charge.
-    if (RetryPolicy.isIdempotentMethod(method)) {
+    // Only read-only requests (`GET`/`HEAD`) are coalesced in the deduper.
+    // `PUT`/`DELETE` carry side effects / request bodies and must never be
+    // collapsed by URL alone.
+    final upper = method.toUpperCase();
+    if (upper == 'GET' || upper == 'HEAD') {
       return _deduper.run<dynamic>(
-        RequestDeduper.keyFor(method, path, query),
+        RequestDeduper.keyFor(upper, path, query),
         attempt,
       );
     }
@@ -346,12 +360,13 @@ class ApiClient {
     Map<String, String>? headers,
     bool retryOnAuth = true,
   }) async {
+    final requestEpoch = _sessionEpoch;
     final uri = _uri(path, query);
     http.Response res;
     try {
       final encoded = body == null ? null : jsonEncode(body);
       final timeout = ApiConfig.requestTimeout;
-      switch (method) {
+      switch (method.toUpperCase()) {
         case 'GET':
           res = await _http
               .get(uri, headers: _headers(auth: auth, extra: headers))
@@ -360,6 +375,15 @@ class ApiClient {
         case 'POST':
           res = await _http
               .post(
+                uri,
+                headers: _headers(auth: auth, extra: headers),
+                body: encoded,
+              )
+              .timeout(timeout);
+          break;
+        case 'PUT':
+          res = await _http
+              .put(
                 uri,
                 headers: _headers(auth: auth, extra: headers),
                 body: encoded,
@@ -395,12 +419,14 @@ class ApiClient {
       throw ApiException.network();
     }
 
+    var shouldNotifyAuthLost = true;
     if (res.statusCode == 401 &&
         auth &&
         retryOnAuth &&
+        requestEpoch == _sessionEpoch &&
         (_refresh ?? '').isNotEmpty) {
-      final ok = await _tryRefresh();
-      if (ok) {
+      final outcome = await _tryRefresh(requestEpoch);
+      if (outcome == _RefreshOutcome.refreshed && requestEpoch == _sessionEpoch) {
         // Re-enters `_sendOnce`, NOT `_send`: the auth retry must not consume
         // another breaker slot or a fresh retry budget.
         return _sendOnce(
@@ -412,6 +438,11 @@ class ApiClient {
           headers: headers,
           retryOnAuth: false,
         );
+      }
+      if (outcome == _RefreshOutcome.transientFailure) {
+        // Transient network / 5xx error during refresh or session already
+        // rotated/cleared elsewhere: do NOT wipe a valid user session.
+        shouldNotifyAuthLost = false;
       }
     }
 
@@ -427,37 +458,69 @@ class ApiClient {
     final err = ApiException.fromHttp(res.statusCode, text);
     // Carry the server's own backoff hint through to the retry loop.
     err.retryAfter = RetryPolicy.parseRetryAfter(res.headers['retry-after']);
-    if (err.isUnauthorized && auth) onAuthLost?.call();
+    if (err.isUnauthorized &&
+        auth &&
+        shouldNotifyAuthLost &&
+        requestEpoch == _sessionEpoch) {
+      onAuthLost?.call();
+    }
     throw err;
   }
 
-  Future<bool> _tryRefresh() {
-    return _refreshInFlight ??= _doRefresh().whenComplete(
-      () => _refreshInFlight = null,
-    );
+  Future<_RefreshOutcome> _tryRefresh(int epoch) {
+    final inFlight = _refreshInFlight;
+    if (inFlight != null) return inFlight;
+    final created = _doRefresh(epoch);
+    _refreshInFlight = created;
+    created.whenComplete(() {
+      if (identical(_refreshInFlight, created)) {
+        _refreshInFlight = null;
+      }
+    });
+    return created;
   }
 
-  Future<bool> _doRefresh() async {
+  Future<_RefreshOutcome> _doRefresh(int epoch) async {
+    final tokenToUse = _refresh;
+    if (tokenToUse == null || tokenToUse.isEmpty || epoch != _sessionEpoch) {
+      return _RefreshOutcome.transientFailure;
+    }
     try {
       final res = await _send(
         'POST',
         '/api/v1/auth/refresh',
-        body: {'refreshToken': _refresh},
+        body: {'refreshToken': tokenToUse},
         auth: false,
         retryOnAuth: false,
       );
-      if (res is Map && res['accessToken'] is String) {
-        applySession(
-          accessToken: res['accessToken'] as String,
-          refreshToken: res['refreshToken'] as String? ?? _refresh,
-        );
-        await store.saveSession(accessToken: _access!, refreshToken: _refresh);
-        onTokenRefreshed?.call(_access!);
-        return true;
+      if (epoch != _sessionEpoch) {
+        // Session was cleared or replaced by another login while refresh was in
+        // flight — drop the stale tokens instead of resurrecting the old user.
+        return _RefreshOutcome.transientFailure;
       }
-      return false;
+      if (res is Map && res['accessToken'] is String) {
+        final nextAccess = res['accessToken'] as String;
+        final nextRefresh = res['refreshToken'] as String? ?? tokenToUse;
+        applySession(
+          accessToken: nextAccess,
+          refreshToken: nextRefresh,
+          bumpEpoch: false,
+        );
+        await store.saveSession(accessToken: nextAccess, refreshToken: nextRefresh);
+        if (epoch == _sessionEpoch) {
+          onTokenRefreshed?.call(nextAccess);
+          return _RefreshOutcome.refreshed;
+        }
+        return _RefreshOutcome.transientFailure;
+      }
+      return _RefreshOutcome.authRejected;
+    } on ApiException catch (e) {
+      if (e.isUnauthorized || e.statusCode == 403 || e.statusCode == 400) {
+        return _RefreshOutcome.authRejected;
+      }
+      return _RefreshOutcome.transientFailure;
     } catch (_) {
-      return false;
+      return _RefreshOutcome.transientFailure;
     }
   }
 
@@ -1289,6 +1352,46 @@ class ApiClient {
       },
     ),
   );
+
+  // =========================================================== v8.1 global broadcast receiver & E2EE keys
+  /// Lists currently active global broadcasts across all live rooms.
+  Future<List<Json>> fetchActiveGlobalBroadcasts() async {
+    final r = _asJson(await _send('GET', '/api/v1/live/global-broadcasts/active'));
+    return _list(r, 'items').map(_asJson).toList(growable: false);
+  }
+
+  /// Registers the caller's X25519 public key for client-side E2EE private messaging.
+  Future<Json> registerE2eePublicKey({
+    required String publicKey,
+    String algorithm = 'x25519-chacha20poly1305-v1',
+  }) async => _asJson(
+    await _send(
+      'PUT',
+      '/api/v1/e2ee/keys',
+      body: {
+        'publicKey': publicKey,
+        'algorithm': algorithm,
+      },
+    ),
+  );
+
+  /// Fetches another user's X25519 public key for 1:1 E2EE private messaging.
+  Future<Json?> getE2eePublicKey(String userId) async {
+    final r = _asJson(await _send('GET', '/api/v1/e2ee/keys/$userId'));
+    final key = r['key'];
+    return key is Map ? _asJson(key) : null;
+  }
+
+  /// Fetches multiple users' X25519 public keys in a single round-trip.
+  Future<Map<String, Json>> getE2eePublicKeysBatch(List<String> userIds) async {
+    if (userIds.isEmpty) return const <String, Json>{};
+    final r = _asJson(
+      await _send('POST', '/api/v1/e2ee/keys/batch', body: {'userIds': userIds}),
+    );
+    final raw = r['keys'];
+    if (raw is! Map) return const <String, Json>{};
+    return raw.map((k, v) => MapEntry('$k', _asJson(v)));
+  }
 
   // =========================================================== media
   /// Uploads raw bytes as base64 JSON (works identically on mobile and web).

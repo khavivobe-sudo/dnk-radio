@@ -189,6 +189,25 @@ abstract final class PerfectNegotiationLogic {
     wanted.removeWhere((id) => id.isEmpty || id == selfUserId);
     return wanted;
   }
+
+  /// Determines whether an existing peer should be pruned when `rtc:peers` or
+  /// publisher hints change.
+  ///
+  /// Ghost-mode listeners are intentionally omitted from public `rtc:peers`
+  /// rosters (`ghost_mode = 1`) and connect to the DJ/speakers via an inbound
+  /// `rtc:offer`. Speakers MUST NOT prune active inbound listener peers simply
+  /// because they do not appear in the public roster; they are only closed on
+  /// `rtc:bye`, terminal ICE/DTLS failure, or when this client stops speaking.
+  static bool shouldPrunePeer({
+    required bool inWanted,
+    required bool isInboundListener,
+    required bool selfIsSpeaker,
+    required bool isTerminalFailure,
+  }) {
+    if (inWanted) return false;
+    if (isInboundListener && selfIsSpeaker && !isTerminalFailure) return false;
+    return true;
+  }
 }
 
 /// One remote peer connection with a single persistent audio transceiver and
@@ -243,8 +262,13 @@ class _Peer {
   final List<RTCRtpSender> senders = <RTCRtpSender>[];
 
   RTCPeerConnectionState? connectionState;
+  RTCIceConnectionState? iceConnectionState;
   bool hasRemoteDescription = false;
   bool closed = false;
+
+  /// True when this peer initiated an inbound `rtc:offer` to us while we are
+  /// speaking (e.g., a ghost-mode admin listener omitted from public `rtc:peers`).
+  bool isInboundListener = false;
 
   // Per-peer live diagnostics populated by `_pollStats`.
   double? rttMs;
@@ -265,7 +289,13 @@ class _Peer {
     return next;
   }
 
-  bool get isConnected => connectionState == RTCPeerConnectionState.RTCPeerConnectionStateConnected;
+  bool get isConnected =>
+      connectionState == RTCPeerConnectionState.RTCPeerConnectionStateConnected ||
+      ((connectionState == null ||
+              connectionState == RTCPeerConnectionState.RTCPeerConnectionStateNew ||
+              connectionState == RTCPeerConnectionState.RTCPeerConnectionStateConnecting) &&
+          (iceConnectionState == RTCIceConnectionState.RTCIceConnectionStateConnected ||
+              iceConnectionState == RTCIceConnectionState.RTCIceConnectionStateCompleted));
 }
 
 /// WebRTC mesh transport for a DNK Radio live room.
@@ -408,6 +438,7 @@ class LiveAudioEngine {
   final Set<String> _speakerPeers = <String>{};
   bool _hasServerRoleMetadata = false;
   bool _selfIsSpeaker = false;
+  bool _preferInitiator = false;
 
   final Map<String, bool> _peerMic = <String, bool>{};
   final Map<String, int> _peerMicSeq = <String, int>{};
@@ -635,6 +666,7 @@ class LiveAudioEngine {
   /// start a parallel schedule. The delay itself lives on the *existing*
   /// [_reconnectTimer] — there is deliberately no second retry timer.
   bool _retryScheduled = false;
+  bool get isRetryScheduled => _retryScheduled;
 
   /// Last callback fired for the terminal state, so `onPermanentFailure` runs
   /// once per failure rather than once per `failed` transition.
@@ -860,9 +892,21 @@ class LiveAudioEngine {
         } catch (_) {}
       }
       if (fresh != null && fresh.getAudioTracks().isNotEmpty) {
+        if (_disposed || _disposing || !_micOn) {
+          for (final t in fresh.getTracks()) {
+            unawaited(t.stop());
+          }
+          unawaited(fresh.dispose());
+          return;
+        }
         final oldStream = _localStream;
         _localStream = fresh;
         final newTrack = fresh.getAudioTracks().first;
+        newTrack.onEnded = () {
+          if (_disposed || !_micOn || !identical(_localStream, fresh)) return;
+          _log('swapped mic track ended unexpectedly — recovering mic seamlessly');
+          unawaited(_recoverInterruptedMic());
+        };
         if (_pushToTalkEnabled) {
           newTrack.enabled = _pushToTalkPressed;
         }
@@ -877,6 +921,16 @@ class LiveAudioEngine {
       }
     } catch (e) {
       _log('live mic track swap fallback: $e');
+    }
+  }
+
+  /// Re-applies OS audio routing after the user picks a wired/Bluetooth headset
+  /// and seamlessly rebinds the live capture track if currently publishing.
+  Future<void> refreshAudioInput() async {
+    if (_disposed || _disposing) return;
+    await _applyPlatformAudioMode(publishing: _micOn);
+    if (_micOn) {
+      await _swapLiveMicTrackWithCurrentProfiles();
     }
   }
 
@@ -942,11 +996,13 @@ class LiveAudioEngine {
     required String selfUserId,
     required List<String> publisherIds,
     bool isSelfSpeaker = false,
+    bool preferInitiator = false,
   }) async {
     if (_disposed) return;
     _roomId = roomId;
     _selfUserId = selfUserId;
     _selfIsSpeaker = isSelfSpeaker;
+    _preferInitiator = preferInitiator;
     _setState(AudioEngineState.connecting);
     unawaited(_applyPlatformAudioMode(publishing: _micOn));
 
@@ -997,9 +1053,20 @@ class LiveAudioEngine {
     final wanted = _wantedPeerIds();
     _log('mesh wanted=$wanted selfSpeaker=$_selfIsSpeaker hints=$_publishers speakers=$_speakerPeers server=$_serverPeers existing=${_peers.keys.toList()}');
 
-    // Close peers that are no longer needed (left seat / left room / listener pruned).
+    // Close peers that are no longer needed (left seat / left room / listener pruned),
+    // while preserving active inbound ghost-listener peers when we are speaking.
     for (final id in _peers.keys.toList()) {
-      if (!wanted.contains(id)) {
+      final peer = _peers[id];
+      final terminal = peer == null ||
+          peer.closed ||
+          peer.connectionState == RTCPeerConnectionState.RTCPeerConnectionStateFailed ||
+          peer.connectionState == RTCPeerConnectionState.RTCPeerConnectionStateClosed;
+      if (PerfectNegotiationLogic.shouldPrunePeer(
+        inWanted: wanted.contains(id),
+        isInboundListener: peer?.isInboundListener ?? false,
+        selfIsSpeaker: _selfIsSpeaker || _micOn,
+        isTerminalFailure: terminal,
+      )) {
         await _closePeer(id, notify: false, sendBye: false);
       }
     }
@@ -1024,10 +1091,11 @@ class LiveAudioEngine {
     if (existing != null && !existing.closed) return existing;
     if (_disposed) return null;
     final self = _selfUserId ?? '';
-    final initialOfferer = PerfectNegotiationLogic.isInitialOfferer(
-      selfUserId: self,
-      peerUserId: userId,
-    );
+    final initialOfferer = _preferInitiator ||
+        PerfectNegotiationLogic.isInitialOfferer(
+          selfUserId: self,
+          peerUserId: userId,
+        );
     final polite = PerfectNegotiationLogic.isPolite(
       selfUserId: self,
       peerUserId: userId,
@@ -1261,9 +1329,14 @@ class LiveAudioEngine {
     };
 
     pc.onIceConnectionState = (state) {
+      peer.iceConnectionState = state;
       if (state == RTCIceConnectionState.RTCIceConnectionStateConnected ||
           state == RTCIceConnectionState.RTCIceConnectionStateCompleted) {
-        peer.connectionState ??= RTCPeerConnectionState.RTCPeerConnectionStateConnected;
+        if (peer.connectionState == null ||
+            peer.connectionState == RTCPeerConnectionState.RTCPeerConnectionStateNew ||
+            peer.connectionState == RTCPeerConnectionState.RTCPeerConnectionStateConnecting) {
+          peer.connectionState = RTCPeerConnectionState.RTCPeerConnectionStateConnected;
+        }
         peer.iceRestartAttempts = 0;
         _repairTimers.remove(peer.userId)?.cancel();
         _recomputeState();
@@ -1352,8 +1425,12 @@ class LiveAudioEngine {
   }
 
   Future<void> _onOffer(String fromUserId, dynamic payload) async {
+    final wasWanted = _wantedPeerIds().contains(fromUserId);
     final peer = await _ensurePeer(fromUserId);
     if (peer == null || peer.closed) return;
+    if ((_selfIsSpeaker || _micOn) && !wasWanted) {
+      peer.isInboundListener = true;
+    }
     final description = _descriptionFrom(payload, 'offer');
     if (description == null) return;
 
@@ -1689,24 +1766,35 @@ class LiveAudioEngine {
     peer.renegotiateTimer = null;
     peer.needsNegotiation = false;
     peer.audioTransceiver = null;
+    final remoteTrack = peer.remoteTrack;
+    final remoteStream = peer.remoteStream;
     peer.remoteTrack = null;
     peer.remoteTrackId = null;
+    peer.remoteStream = null;
     if (sendBye) {
       _emit('rtc:bye', <String, dynamic>{'roomId': _roomId, 'toUserId': userId});
     }
     _repairTimers.remove(userId)?.cancel();
     try {
+      peer.renderer?.srcObject = null;
       await peer.renderer?.dispose();
     } catch (_) {
       // ignore
     }
     peer.renderer = null;
     try {
-      await peer.remoteStream?.dispose();
+      if (remoteTrack != null) {
+        remoteTrack.enabled = false;
+        await remoteTrack.stop();
+      }
+      for (final track in remoteStream?.getTracks() ?? const <MediaStreamTrack>[]) {
+        track.enabled = false;
+        await track.stop();
+      }
+      await remoteStream?.dispose();
     } catch (_) {
       // ignore
     }
-    peer.remoteStream = null;
     peer.pendingIce.clear();
     peer.senders.clear();
     try {
@@ -1760,6 +1848,13 @@ class LiveAudioEngine {
       }
     }
     if (stream == null || stream.getAudioTracks().isEmpty) return false;
+    if (_disposed || _disposing || _micOn) {
+      for (final t in stream.getTracks()) {
+        unawaited(t.stop());
+      }
+      unawaited(stream.dispose());
+      return false;
+    }
     _previewStream = stream;
     _previewActive = true;
 
@@ -1772,6 +1867,11 @@ class LiveAudioEngine {
         'iceServers': const <Map<String, dynamic>>[],
         'sdpSemantics': 'unified-plan',
       });
+      if (_disposed || _disposing || !_previewActive) {
+        unawaited(pcA.close().then((_) => pcA.dispose()).catchError((Object _) {}));
+        unawaited(pcB.close().then((_) => pcB.dispose()).catchError((Object _) {}));
+        return false;
+      }
       _previewPcA = pcA;
       _previewPcB = pcB;
 
@@ -1869,6 +1969,47 @@ class LiveAudioEngine {
   }
 
   // ------------------------------------------------------------------ mic
+  bool _recoveringMic = false;
+
+  Future<void> _recoverInterruptedMic() async {
+    if (_disposed || !_micOn || _recoveringMic) return;
+    _recoveringMic = true;
+    try {
+      const delaysMs = <int>[350, 900];
+      for (var attempt = 0; attempt < delaysMs.length; attempt++) {
+        await Future<void>.delayed(Duration(milliseconds: delaysMs[attempt]));
+        if (_disposed || !_micOn) return;
+        final old = _localStream;
+        _localStream = null;
+        if (old != null) {
+          for (final t in old.getTracks()) {
+            try {
+              await t.stop();
+            } catch (_) {}
+          }
+          try {
+            await old.dispose();
+          } catch (_) {}
+        }
+        try {
+          await _acquireMic();
+          _log('mic auto-recovery succeeded on attempt ${attempt + 1}');
+          return;
+        } catch (e) {
+          _log('mic auto-recovery attempt ${attempt + 1} failed: $e');
+        }
+      }
+      // All recovery attempts exhausted: keep UI & peers honest instead of showing fake Mic ON.
+      if (!_disposed && _localStream == null) {
+        _micOn = false;
+        _emit('rtc:announce', <String, dynamic>{'roomId': _roomId, 'micOn': false});
+        if (!_stateCtrl.isClosed) _stateCtrl.add(_state);
+      }
+    } finally {
+      _recoveringMic = false;
+    }
+  }
+
   /// Opens the microphone with WebRTC-tuned DSP and attaches it to every peer
   /// on each peer's single persistent audio transceiver (`replaceTrack` + `SendRecv`).
   Future<void> startMic() async {
@@ -1922,9 +2063,27 @@ class LiveAudioEngine {
             : 'Không mở được micro: $lastError',
       );
     }
+    // Guard against room leave/dispose occurring while `getUserMedia()` was pending
+    // so the OS hardware microphone is NEVER leaked open.
+    if (_disposed || _disposing) {
+      for (final track in stream.getTracks()) {
+        unawaited(track.stop());
+      }
+      unawaited(stream.dispose());
+      return;
+    }
     _localStream = stream;
     _micOn = true;
     _selfIsSpeaker = true;
+    // Automatic seamless mic track recovery when Bluetooth/wired headsets unplug
+    // or the mobile OS interrupts the active audio capture session.
+    for (final track in stream.getAudioTracks()) {
+      track.onEnded = () {
+        if (_disposed || !_micOn || !identical(_localStream, stream)) return;
+        _log('local mic track ended unexpectedly (headset/OS route change) — recovering mic seamlessly');
+        unawaited(_recoverInterruptedMic());
+      };
+    }
     if (_pushToTalkEnabled) {
       _setLocalTracksEnabled(_pushToTalkPressed);
     }
@@ -2173,17 +2332,18 @@ class LiveAudioEngine {
 
   void _recomputeState() {
     if (_disposed) return;
-    // A reconnect schedule in progress outranks every heuristic below. Without this,
-    // "no peers means we are live" ends the schedule on the first attempt and the
-    // retry budget is never spent — which silently disables reconnection for the
-    // exact case it exists for (a lone peer whose transport died).
-    if (_retryScheduled || _retryCount > 0) return;
     final anyConnected = _peers.values.any((p) => p.isConnected);
     if (anyConnected) {
-      // Recovers out of `reconnecting` the moment the fresh mesh is up.
+      // Recovers out of `reconnecting` / retry schedule the moment a fresh
+      // WebRTC peer transport is actually connected (`_trackRetries` resets
+      // `_retryCount` and `_retryScheduled` on entering `live`).
       _setState(AudioEngineState.live);
       return;
     }
+    // A reconnect schedule in progress outranks the "no peers means we are live"
+    // heuristic below. Without this, a lone peer whose transport died would exit
+    // the retry schedule on the first attempt before spending its retry budget.
+    if (_retryScheduled || _retryCount > 0) return;
     if (_peers.isEmpty) {
       // A DJ alone (or a room with no other publishers) is immediately “live”.
       if (_wantedPeerIds().isEmpty) {
@@ -2464,6 +2624,19 @@ class LiveAudioEngine {
     if (sink != null) sink(_micLevel);
   }
 
+  /// Optional sink for the room's aggregate output loudness (0..1), used by
+  /// `LiveAtmosphere` via a narrow `ValueNotifier` without full-page rebuilds.
+  void Function(double level)? _audioLevelSink;
+  double _lastEmittedRoomLevel = -1.0;
+
+  set audioLevelSink(void Function(double level)? sink) {
+    _audioLevelSink = sink;
+    if (sink != null) {
+      _lastEmittedRoomLevel = _level;
+      sink(_level);
+    }
+  }
+
   /// Optional sink for the **per-peer** level map, mirroring [_levelSink].
   ///
   /// Same rationale as the mic sink: the engine must not import the controller's
@@ -2472,10 +2645,15 @@ class LiveAudioEngine {
   /// `AudioLevelRelay.setLocalLevel`, which is what SeatView ultimately reads.
   void Function(Map<String, double> levels)? _peerLevelSink;
 
-  /// Installs (or clears) the per-peer level sink.
+  /// Installs (or clears) the per-peer level sink and ensures the monitor exists.
   set peerLevelSink(void Function(Map<String, double> levels)? sink) {
     _peerLevelSink = sink;
-    if (sink != null) sink(_lastPeerLevels);
+    if (sink != null) {
+      _levels ??= AudioLevelMonitor(
+        tickInterval: const Duration(milliseconds: 250),
+      );
+      sink(_lastPeerLevels);
+    }
   }
 
   /// Last per-peer map handed to the monitor, so a late-bound sink can be seeded
@@ -2529,9 +2707,18 @@ class LiveAudioEngine {
     if (_peers.isEmpty) {
       if (!_previewActive) {
         _level = (_level * 0.80).clamp(0.0, 1.0);
+        if (_level < 0.002) _level = 0.0;
         _micLevel = (_micLevel * 0.80).clamp(0.0, 1.0);
+        if (_micLevel < 0.002) _micLevel = 0.0;
         _levelSink?.call(_micLevel);
+        if ((_level - _lastEmittedRoomLevel).abs() > 0.005) {
+          _lastEmittedRoomLevel = _level;
+          _audioLevelSink?.call(_level);
+        }
       }
+      // Keep the relay ticking even with 0 direct peers so stale relayed
+      // speaker rings expire cleanly instead of staying stuck glowing.
+      _peerLevelSink?.call(const <String, double>{});
       return;
     }
 
@@ -2608,11 +2795,18 @@ class LiveAudioEngine {
       final rawOut = outN > 0 ? (outSum / outN).clamp(0.0, 1.0) : 0.0;
 
       _level = _smoothLevel(_level, rawIn);
+      if ((_level - _lastEmittedRoomLevel).abs() > 0.005) {
+        _lastEmittedRoomLevel = _level;
+        _audioLevelSink?.call(_level);
+      }
       if (!_previewActive) {
         _micLevel = _smoothLevel(_micLevel, rawOut);
         _levelSink?.call(_micLevel);
       }
 
+      if (_levels == null && _peerLevelSink != null) {
+        _levels = AudioLevelMonitor(tickInterval: const Duration(milliseconds: 250));
+      }
       final monitor = _levels;
       if (monitor != null) {
         monitor.setKnownPeers(_peers.keys);
@@ -2679,28 +2873,41 @@ class LiveAudioEngine {
       effectiveMode,
       maxBitrate: effectiveBitrate,
       useDtx: false,
+      ptimeMs: effectiveMode == AudioBroadcastMode.djMusicStereo
+          ? 20
+          : _latencyMode.opusPtimeMs,
     );
   }
 
-  /// Pins Opus (`opus/48000/2` — RFC 7587 mandates `channels: 2` even when
-  /// negotiating mono via `stereo=0` fmtp!) so Android/Chrome never reject Opus
-  /// and fall back to narrowband 8 kHz PCMU.
+  /// Pins RED + Opus (`opus/48000/2` — RFC 7587 mandates `channels: 2` even when
+  /// negotiating mono via `stereo=0` fmtp!) so Android/Chrome keep RED packet-loss
+  /// redundancy AND never fall back to narrowband 8 kHz PCMU.
   Future<void> _preferOpus(RTCRtpTransceiver transceiver) async {
+    final isStereo = _broadcastMode == AudioBroadcastMode.djMusicStereo;
+    final bitrate = _effectiveTargetBitrate();
+    final opusCodec = RTCRtpCodecCapability(
+      mimeType: 'audio/opus',
+      clockRate: 48000,
+      channels: 2,
+      sdpFmtpLine: isStereo
+          ? 'minptime=10;ptime=20;useinbandfec=1;usedtx=0;stereo=1;sprop-stereo=1;maxplaybackrate=48000;sprop-maxcapturerate=48000;maxaveragebitrate=$bitrate'
+          : 'minptime=${_latencyMode.opusPtimeMs};ptime=${_latencyMode.opusPtimeMs};useinbandfec=1;usedtx=0;stereo=0;sprop-stereo=0;maxplaybackrate=48000;sprop-maxcapturerate=48000;maxaveragebitrate=$bitrate',
+    );
     try {
-      final isStereo = _broadcastMode == AudioBroadcastMode.djMusicStereo;
-      final bitrate = _effectiveTargetBitrate();
       await transceiver.setCodecPreferences(<RTCRtpCodecCapability>[
         RTCRtpCodecCapability(
-          mimeType: 'audio/opus',
+          mimeType: 'audio/red',
           clockRate: 48000,
           channels: 2,
-          sdpFmtpLine: isStereo
-              ? 'minptime=10;ptime=20;useinbandfec=1;usedtx=0;stereo=1;sprop-stereo=1;maxplaybackrate=48000;sprop-maxcapturerate=48000;maxaveragebitrate=$bitrate'
-              : 'minptime=${_latencyMode.opusPtimeMs};ptime=${_latencyMode.opusPtimeMs};useinbandfec=1;usedtx=0;stereo=0;sprop-stereo=0;maxplaybackrate=48000;sprop-maxcapturerate=48000;maxaveragebitrate=$bitrate',
         ),
+        opusCodec,
       ]);
     } catch (_) {
-      // The SDP tuning in [_tuneSdp] is the portable path.
+      try {
+        await transceiver.setCodecPreferences(<RTCRtpCodecCapability>[opusCodec]);
+      } catch (_) {
+        // The SDP tuning in [_tuneSdp] is the portable path.
+      }
     }
   }
 
@@ -2808,7 +3015,11 @@ class LiveAudioEngine {
     _levelTimer?.cancel();
     _previewTimer?.cancel();
     _statsTimer = null;
+    _levelTimer = null;
     _previewTimer = null;
+    _audioLevelSink = null;
+    _levelSink = null;
+    _peerLevelSink = null;
     if (_previewActive) {
       unawaited(stopMicPreview().catchError((Object _) {}));
     }
@@ -2853,6 +3064,13 @@ class LiveAudioEngine {
     for (final id in _peers.keys.toList()) {
       unawaited(_closePeer(id, notify: false, sendBye: true));
     }
+    _peers.clear();
+    _publishers.clear();
+    _serverPeers.clear();
+    _speakerPeers.clear();
+    _peerMic.clear();
+    _peerMicSeq.clear();
+    _lastPeerLevels = const <String, double>{};
 
     final stream = _localStream;
     _localStream = null;

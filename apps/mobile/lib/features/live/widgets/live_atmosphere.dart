@@ -305,19 +305,28 @@ class _AtmospherePainter extends CustomPainter {
     required double opacity,
   }) {
     if (opacity <= 0.001) return;
-    final steps = 13;
-    final paint = Paint()
-      ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 26)
-      ..blendMode = BlendMode.plus;
+    const steps = 10;
+    final paint = Paint()..blendMode = BlendMode.plus;
     for (var i = 0; i < steps; i++) {
       final f = i / (steps - 1);
       final centre = Offset(
         from.dx + slant * length * f,
         from.dy + length * f,
       );
-      // The beam widens and fades with distance from the source.
-      final r = size.width * (0.04 + 0.13 * f);
-      paint.color = color.withValues(alpha: opacity * (1 - f * 0.75));
+      // Radial gradient soft-feathers each lobe on the GPU without an offscreen
+      // Gaussian blur (`MaskFilter.blur`), keeping frame time flat at 60 FPS.
+      final r = size.width * (0.06 + 0.16 * f);
+      final alpha = (opacity * (1 - f * 0.72)).clamp(0.0, 1.0);
+      paint.shader = ui.Gradient.radial(
+        centre,
+        r,
+        [
+          color.withValues(alpha: alpha),
+          color.withValues(alpha: alpha * 0.38),
+          color.withValues(alpha: 0),
+        ],
+        const [0.0, 0.50, 1.0],
+      );
       canvas.drawCircle(centre, r, paint);
     }
   }

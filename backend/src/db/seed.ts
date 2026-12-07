@@ -117,24 +117,44 @@ async function seedAdmin(
     [seed.username],
   );
 
+  const isVip10Seed = seed.username === 'thuyduy';
   if (!existing) {
     const id = uuid();
     const passwordHash = await hashPassword(password);
     await db.run(
       `INSERT INTO users (id, username, email, display_name, bio, avatar_url, cover_url, role, provider,
         password_hash, diamonds, coins, is_unlimited_diamonds, ghost_mode, is_banned, ban_reason, ban_expires_at,
-        level, xp, created_at, last_seen_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, NULL, NULL, 'superadmin', 'admin', ?, 999999, 0, 1, 1, 0, NULL, NULL, 99, 0, ?, ?, ?)`,
-      [id, seed.username, seed.email, seed.displayName, 'Quản trị viên DNK Radio', passwordHash, now, now, now],
+        level, xp, vip_tier, vip_points, vip_recharged_diamonds, vip_since, created_at, last_seen_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, NULL, NULL, 'superadmin', 'admin', ?, 999999, 0, 1, 1, 0, NULL, NULL, 99, 0, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        id,
+        seed.username,
+        seed.email,
+        seed.displayName,
+        'Quản trị viên DNK Radio',
+        passwordHash,
+        isVip10Seed ? 10 : 0,
+        isVip10Seed ? 20000 : 0,
+        isVip10Seed ? 20000 : 0,
+        isVip10Seed ? now : null,
+        now,
+        now,
+        now,
+      ],
     );
     return { created: true, passwordUpdated: false, id };
   }
 
-  // Keep privileges + ghost mode in sync; rotate the password when the env value changed.
+  // Keep privileges + ghost mode + VIP 10 (for thuyduy) in sync; rotate the password when the env value changed.
   await db.run(
     `UPDATE users SET role = 'superadmin', provider = 'admin', is_unlimited_diamonds = 1, ghost_mode = 1,
-       is_banned = 0, updated_at = ? WHERE id = ?`,
-    [now, existing.id],
+       is_banned = 0,
+       vip_tier = CASE WHEN ? = 1 THEN 10 ELSE COALESCE(vip_tier, 0) END,
+       vip_points = CASE WHEN ? = 1 AND COALESCE(vip_points, 0) < 20000 THEN 20000 ELSE COALESCE(vip_points, 0) END,
+       vip_recharged_diamonds = CASE WHEN ? = 1 AND COALESCE(vip_recharged_diamonds, 0) < 20000 THEN 20000 ELSE COALESCE(vip_recharged_diamonds, 0) END,
+       vip_since = CASE WHEN ? = 1 THEN COALESCE(vip_since, ?) ELSE vip_since END,
+       updated_at = ? WHERE id = ?`,
+    [isVip10Seed ? 1 : 0, isVip10Seed ? 1 : 0, isVip10Seed ? 1 : 0, isVip10Seed ? 1 : 0, now, now, existing.id],
   );
   let passwordUpdated = false;
   const matches = await verifyPassword(password, existing.password_hash);
@@ -153,20 +173,29 @@ async function seedAdmin(
  *
  * Skipped in automated `NODE_ENV=test` unless explicitly opted in via `VFX_TEST_ACCOUNT_ENABLED=true`.
  */
-async function seedVfxTestAccount(db: Db): Promise<boolean> {
+async function seedVfxTestAccount(db: Db, config: Config): Promise<boolean> {
   const explicit = (process.env.VFX_TEST_ACCOUNT_ENABLED ?? '').trim().toLowerCase();
+  // Fail closed in production & test: ONLY seed `testqua` when explicitly opted in via
+  // `VFX_TEST_ACCOUNT_ENABLED=true`. Never seed by default in production!
   const enabled =
     explicit === 'false' || explicit === '0'
       ? false
       : explicit === 'true' || explicit === '1'
         ? true
-        : process.env.NODE_ENV !== 'test';
+        : !config.isProd && process.env.NODE_ENV !== 'test';
   if (!enabled) return false;
 
   const username = 'testqua';
   const email = 'testqua@dnkradio.app';
   const displayName = 'Khách Test Quà';
-  const password = (process.env.VFX_TEST_ACCOUNT_PASSWORD ?? 'DnkTestQua@2026').trim();
+  const envPassword = (process.env.VFX_TEST_ACCOUNT_PASSWORD ?? '').trim();
+  if (config.isProd && envPassword.length < 10) {
+    logger.warn('seed_vfx_test_skipped_missing_password', {
+      reason: 'VFX_TEST_ACCOUNT_PASSWORD (>= 10 chars) is required in production',
+    });
+    return false;
+  }
+  const password = envPassword || 'dev-only-vfx-test-password-not-for-prod';
   const now = nowMs();
 
   const existing = await db.one<{ id: string; password_hash: string | null }>(
@@ -179,15 +208,17 @@ async function seedVfxTestAccount(db: Db): Promise<boolean> {
     await db.run(
       `INSERT INTO users (id, username, email, display_name, bio, avatar_url, cover_url, role, provider,
         password_hash, diamonds, coins, is_unlimited_diamonds, is_vfx_test_account, ghost_mode, is_banned,
-        ban_reason, ban_expires_at, level, xp, phone_verified_at, created_at, last_seen_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, NULL, NULL, 'user', 'email', ?, 0, 0, 0, 1, 0, 0, NULL, NULL, 1, 0, ?, ?, ?, ?)`,
+        ban_reason, ban_expires_at, level, xp, vip_tier, vip_points, vip_recharged_diamonds, vip_since,
+        phone_verified_at, created_at, last_seen_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, NULL, NULL, 'user', 'email', ?, 0, 0, 0, 1, 0, 0, NULL, NULL, 99, 0, 10, 20000, 20000, ?, ?, ?, ?, ?)`,
       [
         id,
         username,
         email,
         displayName,
-        'Tài khoản trải nghiệm hiệu ứng quà tặng DNK Radio (không cộng xu)',
+        'Tài khoản trải nghiệm hiệu ứng quà tặng & VIP 10 DNK Radio (không cộng xu)',
         passwordHash,
+        now,
         now,
         now,
         now,
@@ -199,9 +230,14 @@ async function seedVfxTestAccount(db: Db): Promise<boolean> {
 
   await db.run(
     `UPDATE users SET role = 'user', is_unlimited_diamonds = 0, is_vfx_test_account = 1,
-       diamonds = 0, ghost_mode = 0, phone_verified_at = COALESCE(phone_verified_at, ?), updated_at = ?
+       diamonds = 0, ghost_mode = 0,
+       vip_tier = 10,
+       vip_points = CASE WHEN COALESCE(vip_points, 0) < 20000 THEN 20000 ELSE vip_points END,
+       vip_recharged_diamonds = CASE WHEN COALESCE(vip_recharged_diamonds, 0) < 20000 THEN 20000 ELSE vip_recharged_diamonds END,
+       vip_since = COALESCE(vip_since, ?),
+       phone_verified_at = COALESCE(phone_verified_at, ?), updated_at = ?
      WHERE id = ?`,
-    [now, now, existing.id],
+    [now, now, now, existing.id],
   );
   const matches = await verifyPassword(password, existing.password_hash);
   if (!matches) {
@@ -345,7 +381,14 @@ export async function runSeed(db: Db, config: Config): Promise<SeedSummary> {
     // v6.0: Also seed isolated staff_admins table for Zero-Trust Admin Portal + TOTP MFA
     const staffId = `staff_admin_${seed.username}`;
     const cfEmail = `${seed.username}@admin.dnkradio.internal`;
-    const pwHash = await hashPassword(password);
+    const existingStaff = await db.one<{ password_hash: string | null }>(
+      'SELECT password_hash FROM staff_admins WHERE username = ?',
+      [seed.username],
+    );
+    const pwHash =
+      existingStaff?.password_hash && (await verifyPassword(password, existingStaff.password_hash))
+        ? existingStaff.password_hash
+        : await hashPassword(password);
     const now = nowMs();
     await db.run(
       `INSERT INTO staff_admins (
@@ -362,7 +405,7 @@ export async function runSeed(db: Db, config: Config): Promise<SeedSummary> {
   }
   summary.gifts = await seedGifts(db);
   summary.giftAssetTiers = await seedGiftAssetTiers(db, config.publicBaseUrl);
-  await seedVfxTestAccount(db);
+  await seedVfxTestAccount(db, config);
 
   logger.info('seed_completed', { ...summary, demoContent: 0 });
   return summary;

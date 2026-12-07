@@ -15,7 +15,8 @@ const DANGEROUS_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const SCANNER_PATH_RE =
   /(?:^|\/)(?:\.env(?:\.[^/]*)?|\.git(?:\/|$)|\.svn(?:\/|$)|\.hg(?:\/|$)|\.htaccess|\.htpasswd|wp-admin(?:\/|$)|wp-login\.php|wp-includes(?:\/|$)|xmlrpc\.php|phpmyadmin(?:\/|$)|adminer(?:\.php)?|cgi-bin(?:\/|$)|actuator(?:\/|$)|vendor\/phpunit|etc\/passwd|proc\/self|web\.config|server-status|boaform|HNAP1)(?:$|\/|\?)/i;
 
-const TRAVERSAL_OR_NULL_RE = /(?:^|\/)\.\.(?:\/|$)|%2e%2e|%252e%252e|\x00|%00/i;
+const TRAVERSAL_OR_NULL_RE =
+  /(?:^|[\\/])\.\.(?:[\\/]|$)|\\|\x00|%00|%5c|%255c|%2e%2e|\.%2e|%2e\.|%252e/i;
 
 const URL_INJECTION_PROBE_RE =
   /(?:\bunion\s+(?:all\s+)?select\b|\bpg_sleep\s*\(|\bsleep\s*\(\s*\d|\bbenchmark\s*\(|\bwaitfor\s+delay\b|\binformation_schema\b|<\s*script\b|javascript\s*:)/i;
@@ -108,11 +109,23 @@ export function createIntrusionFirewall() {
     const rawUrl = req.originalUrl || req.url || '';
     let decodedUrl = rawUrl;
     try {
+      // Pass 1 must be valid URI encoding (malformed % sequences fail closed with 400).
       decodedUrl = decodeURIComponent(rawUrl);
     } catch {
       recordStrike(ip, 'malformed_uri_encoding', rawUrl);
       res.status(400).json({ error: { code: 'BAD_REQUEST', message: 'Đường dẫn yêu cầu không hợp lệ' } });
       return;
+    }
+    // Passes 2-3 catch double/triple-encoded traversal (`%252e%252e%252f`, `%255c`)
+    // without rejecting legitimate single-encoded `%25` (literal `%`) in search queries.
+    for (let pass = 0; pass < 2; pass += 1) {
+      try {
+        const nextDecoded = decodeURIComponent(decodedUrl);
+        if (nextDecoded === decodedUrl) break;
+        decodedUrl = nextDecoded;
+      } catch {
+        break;
+      }
     }
 
     const ua = String(req.headers['user-agent'] ?? '');

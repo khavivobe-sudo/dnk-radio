@@ -26,6 +26,14 @@ import { resolveReport } from './reports.ts';
 import { adminStopRoom } from './rooms.ts';
 import { ANOMALY_BALANCE_ALERT_THRESHOLD, VND_PER_DIAMOND, getMbSyncStatus } from './sieuthicodeMb.ts';
 import { getTelegramConfig } from './telegramNotify.ts';
+import {
+  listActiveGlobalBroadcasts,
+  listRecentGlobalBroadcasts,
+  publishAdminGlobalBroadcast,
+  type GlobalBroadcastPayload,
+  type GlobalBroadcastStyle,
+} from './liveAnnouncements.ts';
+import { VIP_TIERS, vipProfileFor } from './vip.ts';
 
 export const ADMIN_LOGIN_MAX_FAILURES = 5;
 export const ADMIN_LOGIN_WINDOW_MS = 5 * 60 * 1000; // 5 minutes
@@ -47,55 +55,81 @@ export interface AuditEntryInput {
   metadata?: Record<string, unknown>;
 }
 
+let _auditAppendQueue: Promise<unknown> = Promise.resolve();
+let _diamondGrantQueue: Promise<unknown> = Promise.resolve();
+
+function enqueueSerialized<T>(getQueue: () => Promise<unknown>, setQueue: (p: Promise<unknown>) => void, fn: () => Promise<T>): Promise<T> {
+  const next = getQueue().then(fn, fn);
+  setQueue(next.then(() => undefined, () => undefined));
+  return next;
+}
+
 /** Appends an immutable SHA-256 hash-chained row into `admin_audit_logs`. */
 export async function appendHashChainedAdminAudit(db: Db, entry: AuditEntryInput): Promise<string> {
   if (entry.reason.trim().length < 3) {
     throw badRequest('Bắt buộc ghi rõ lý do kiểm toán (tối thiểu 3 ký tự)');
   }
-  const prev = await db.one<{ entry_hash: string }>(
-    'SELECT entry_hash FROM admin_audit_logs ORDER BY created_at DESC, id DESC LIMIT 1',
+  return enqueueSerialized(
+    () => _auditAppendQueue,
+    (p) => {
+      _auditAppendQueue = p;
+    },
+    () =>
+      db.tx(
+        async (tx) => {
+          if (tx.driver === 'postgres') {
+            await tx.run('SELECT pg_advisory_xact_lock(739182451)');
+          }
+          const prev = await tx.one<{ entry_hash: string; created_at: number }>(
+            'SELECT entry_hash, created_at FROM admin_audit_logs ORDER BY created_at DESC, id DESC LIMIT 1',
+          );
+          const prevHash = prev?.entry_hash ?? 'GENESIS_AUDIT_HASH';
+          const id = `aud_${uuid()}`;
+          // Strictly monotonic created_at prevents same-millisecond UUID ordering inversions
+          // when verifying `ORDER BY created_at ASC, id ASC`.
+          const createdAt = prev ? Math.max(nowMs(), Number(prev.created_at) + 1) : nowMs();
+          const metadataJson = entry.metadata ?? {};
+
+          const canonical = JSON.stringify({
+            prevHash,
+            id,
+            adminId: entry.adminId,
+            adminUsername: entry.adminUsername,
+            action: entry.action,
+            targetType: entry.targetType,
+            targetId: entry.targetId,
+            reason: entry.reason.trim(),
+            ipAddress: entry.ipAddress,
+            createdAt,
+            metadataJson,
+          });
+
+          const entryHash = createHash('sha256').update(canonical).digest('hex');
+
+          await tx.run(
+            `INSERT INTO admin_audit_logs (
+              id, admin_id, admin_username, action, target_type, target_id, reason, ip_address, cf_ray, metadata_json, prev_hash, entry_hash, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?)`,
+            [
+              id,
+              entry.adminId,
+              entry.adminUsername,
+              entry.action,
+              entry.targetType,
+              entry.targetId,
+              entry.reason.trim(),
+              entry.ipAddress,
+              JSON.stringify(metadataJson),
+              prevHash,
+              entryHash,
+              createdAt,
+            ],
+          );
+          return entryHash;
+        },
+        { immediate: true },
+      ),
   );
-  const prevHash = prev?.entry_hash ?? 'GENESIS_AUDIT_HASH';
-  const id = `aud_${uuid()}`;
-  const createdAt = nowMs();
-  const metadataJson = entry.metadata ?? {};
-
-  const canonical = JSON.stringify({
-    prevHash,
-    id,
-    adminId: entry.adminId,
-    adminUsername: entry.adminUsername,
-    action: entry.action,
-    targetType: entry.targetType,
-    targetId: entry.targetId,
-    reason: entry.reason.trim(),
-    ipAddress: entry.ipAddress,
-    createdAt,
-    metadataJson,
-  });
-
-  const entryHash = createHash('sha256').update(canonical).digest('hex');
-
-  await db.run(
-    `INSERT INTO admin_audit_logs (
-      id, admin_id, admin_username, action, target_type, target_id, reason, ip_address, cf_ray, metadata_json, prev_hash, entry_hash, created_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?)`,
-    [
-      id,
-      entry.adminId,
-      entry.adminUsername,
-      entry.action,
-      entry.targetType,
-      entry.targetId,
-      entry.reason.trim(),
-      entry.ipAddress,
-      JSON.stringify(metadataJson),
-      prevHash,
-      entryHash,
-      createdAt,
-    ],
-  );
-  return entryHash;
 }
 
 // ---------------------------------------------------------------------------
@@ -1004,8 +1038,10 @@ export async function listPortalMembers(
     diamonds: number;
     stars: number | null;
     is_unlimited_diamonds: number;
+    is_vfx_test_account?: number | null;
     level: number;
     vip_tier: number | null;
+    vip_recharged_diamonds?: number | null;
     is_banned: number;
     ban_reason: string | null;
     ban_expires_at: number | null;
@@ -1014,7 +1050,8 @@ export async function listPortalMembers(
   }>(
     `SELECT u.id, u.username, u.display_name, u.email, u.avatar_url, u.role, u.provider,
             u.phone_e164, u.phone_verified_at, u.is_minor_under_16, u.guardian_verified_at,
-            u.kyc_status, u.diamonds, u.stars, u.is_unlimited_diamonds, u.level, u.vip_tier,
+            u.kyc_status, u.diamonds, u.stars, u.is_unlimited_diamonds, u.is_vfx_test_account,
+            u.level, u.vip_tier, u.vip_recharged_diamonds,
             u.is_banned, u.ban_reason, u.ban_expires_at, u.created_at, u.last_seen_at
        FROM users u
       WHERE ${whereSql}
@@ -1030,7 +1067,7 @@ export async function listPortalMembers(
   const ids = rows.map((r) => r.id);
   const ph = ids.map(() => '?').join(', ');
 
-  const [postCounts, followerCounts, roomAggs, prRows, ipRows, devCounts] = await Promise.all([
+  const [postCounts, followerCounts, roomAggs, prRows, ipRows, devCounts, e2eeRows] = await Promise.all([
     db.all<{ author_id: string; c: number }>(
       `SELECT author_id, COUNT(*) AS c FROM posts WHERE deleted = 0 AND author_id IN (${ph}) GROUP BY author_id`,
       ids,
@@ -1055,12 +1092,17 @@ export async function listPortalMembers(
       `SELECT user_id, COUNT(*) AS c FROM devices WHERE user_id IN (${ph}) GROUP BY user_id`,
       ids,
     ),
+    db.all<{ user_id: string; key_fingerprint: string }>(
+      `SELECT user_id, key_fingerprint FROM user_e2ee_keys WHERE user_id IN (${ph})`,
+      ids,
+    ),
   ]);
 
   const postMap = new Map(postCounts.map((r) => [r.author_id, Number(r.c)]));
   const folMap = new Map(followerCounts.map((r) => [r.following_id, Number(r.c)]));
   const prMap = new Map(prRows.map((r) => [r.user_id, r]));
   const devMap = new Map(devCounts.map((r) => [r.user_id, Number(r.c)]));
+  const e2eeMap = new Map(e2eeRows.map((r) => [r.user_id, r.key_fingerprint]));
   const ipMap = new Map<string, string>();
   for (const row of ipRows) {
     if (row.ip && !ipMap.has(row.user_id)) ipMap.set(row.user_id, normalizeIp(row.ip));
@@ -1096,8 +1138,12 @@ export async function listPortalMembers(
       diamonds: Number(u.diamonds ?? 0),
       stars: Number(u.stars ?? 0),
       isUnlimitedDiamonds: flag(u.is_unlimited_diamonds),
+      isVfxTestAccount: flag(u.is_vfx_test_account),
       level: Number(u.level ?? 1),
       vipTier: Number(u.vip_tier ?? 0),
+      vipRechargedDiamonds: Number(u.vip_recharged_diamonds ?? 0),
+      e2eeEnabled: e2eeMap.has(u.id),
+      passwordHidden: true,
       isBanned: flag(u.is_banned),
       banReason: u.ban_reason,
       banExpiresAt: u.ban_expires_at != null ? Number(u.ban_expires_at) : null,
@@ -1134,7 +1180,7 @@ export async function getPortalMemberDetail(
   const u = await db.one<Record<string, unknown>>('SELECT * FROM users WHERE id = ?', [userId]);
   if (!u) throw notFound('Không tìm thấy thành viên');
 
-  const [pr, rooms, txns, devices, sessions, reportsAgainst, reportsBy, feedbacks, counts] = await Promise.all([
+  const [pr, rooms, txns, devices, sessions, reportsAgainst, reportsBy, feedbacks, counts, e2eeKey] = await Promise.all([
     db.one<Record<string, unknown>>('SELECT * FROM admin_pr_hosts WHERE user_id = ?', [userId]),
     db.all<{
       id: string;
@@ -1185,6 +1231,10 @@ export async function getPortalMemberDetail(
       db.one<{ c: number }>('SELECT COUNT(*) AS c FROM follows WHERE following_id = ?', [userId]),
       db.one<{ c: number }>('SELECT COUNT(*) AS c FROM follows WHERE follower_id = ?', [userId]),
     ]),
+    db.one<{ key_fingerprint: string; key_version: number; updated_at: number }>(
+      'SELECT key_fingerprint, key_version, updated_at FROM user_e2ee_keys WHERE user_id = ?',
+      [userId],
+    ),
   ]);
 
   let totalLiveSeconds = 0;
@@ -1217,27 +1267,42 @@ export async function getPortalMemberDetail(
       bio: u.bio ?? '',
       email: u.email ?? null,
       avatarUrl: u.avatar_url ?? null,
+      coverUrl: u.cover_url ?? null,
       role: u.role,
       provider: u.provider,
+      verificationMethod: u.verification_method ?? null,
       phoneE164: u.phone_e164 ?? null,
       phoneVerifiedAt: u.phone_verified_at != null ? Number(u.phone_verified_at) : null,
       isMinorUnder16: Number(u.is_minor_under_16 ?? 0) === 1,
       guardianPhoneE164: u.guardian_phone_e164 ?? null,
       guardianVerifiedAt: u.guardian_verified_at != null ? Number(u.guardian_verified_at) : null,
       kycStatus: u.kyc_status ?? 'unverified',
+      kycVerifiedAt: u.kyc_verified_at != null ? Number(u.kyc_verified_at) : null,
       kycFullName: decryptPii(u.kyc_full_name, 'pii:kyc', u.id, cfg),
       age18Verified: Number(u.age_18_verified ?? 0) === 1,
       diamonds: Number(u.diamonds ?? 0),
       stars: Number(u.stars ?? 0),
       isUnlimitedDiamonds: Number(u.is_unlimited_diamonds ?? 0) === 1,
+      isVfxTestAccount: Number(u.is_vfx_test_account ?? 0) === 1,
+      ghostMode: Number(u.ghost_mode ?? 0) === 1,
       level: Number(u.level ?? 1),
       xp: Number(u.xp ?? 0),
       vipTier: Number(u.vip_tier ?? 0),
       vipPoints: Number(u.vip_points ?? 0),
+      vipRechargedDiamonds: Number(u.vip_recharged_diamonds ?? 0),
+      vipLifetimeSpent: Number(u.vip_lifetime_spent ?? 0),
+      vipSince: u.vip_since != null ? Number(u.vip_since) : null,
+      e2eeEnabled: Boolean(e2eeKey),
+      e2eeKeyFingerprint: e2eeKey?.key_fingerprint ?? null,
+      e2eeKeyVersion: e2eeKey ? Number(e2eeKey.key_version) : null,
+      e2eeUpdatedAt: e2eeKey ? Number(e2eeKey.updated_at) : null,
+      // Explicitly never expose password hashes or TOTP secrets in admin portal DTOs.
+      passwordHidden: true,
       isBanned: Number(u.is_banned ?? 0) === 1,
       banReason: u.ban_reason ?? null,
       banExpiresAt: u.ban_expires_at != null ? Number(u.ban_expires_at) : null,
       createdAt: Number(u.created_at),
+      updatedAt: u.updated_at != null ? Number(u.updated_at) : null,
       lastSeenAt: Number(u.last_seen_at),
       postsCount: Number(counts[0]?.c ?? 0),
       followersCount: Number(counts[1]?.c ?? 0),
@@ -1346,40 +1411,159 @@ export async function portalGrantDiamonds(
       `Vượt hạn mức an toàn tối đa ${ADMIN_MAX_SINGLE_DIAMOND_GRANT.toLocaleString('en-US')} Kim Cương cho mỗi lần cấp phát`,
     );
   }
-  if (input.amount > 0) {
-    const since = nowMs() - DAY_MS;
-    const recentGrants = await db.all<{ metadata_json: string }>(
-      "SELECT metadata_json FROM admin_audit_logs WHERE action = 'grant_diamonds' AND created_at >= ?",
-      [since],
-    );
-    let granted24h = 0;
-    for (const row of recentGrants) {
-      try {
-        const meta = JSON.parse(row.metadata_json) as { amount?: number };
-        if (typeof meta.amount === 'number' && meta.amount > 0) granted24h += meta.amount;
-      } catch {
-        // ignore malformed legacy metadata
+  return enqueueSerialized(
+    () => _diamondGrantQueue,
+    (p) => {
+      _diamondGrantQueue = p;
+    },
+    async () => {
+      if (input.amount > 0) {
+        const since = nowMs() - DAY_MS;
+        const recentGrants = await db.all<{ metadata_json: string }>(
+          "SELECT metadata_json FROM admin_audit_logs WHERE action = 'grant_diamonds' AND created_at >= ?",
+          [since],
+        );
+        let granted24h = 0;
+        for (const row of recentGrants) {
+          try {
+            const meta = JSON.parse(row.metadata_json) as { amount?: number };
+            if (typeof meta.amount === 'number' && meta.amount > 0) granted24h += meta.amount;
+          } catch {
+            // ignore malformed legacy metadata
+          }
+        }
+        if (granted24h + input.amount > ADMIN_MAX_24H_DIAMOND_GRANT_TOTAL) {
+          throw forbidden(
+            `Đã chạm cầu chì bảo vệ kinh tế 24h (${ADMIN_MAX_24H_DIAMOND_GRANT_TOTAL.toLocaleString('en-US')} Kim Cương/ngày)`,
+          );
+        }
       }
-    }
-    if (granted24h + input.amount > ADMIN_MAX_24H_DIAMOND_GRANT_TOTAL) {
-      throw forbidden(
-        `Đã chạm cầu chì bảo vệ kinh tế 24h (${ADMIN_MAX_24H_DIAMOND_GRANT_TOTAL.toLocaleString('en-US')} Kim Cương/ngày)`,
-      );
-    }
-  }
-  const actor = await resolveStaffActorUser(db, admin);
-  const res = await grantDiamonds(db, actor, targetUserId, { amount: input.amount, note: input.reason });
+      const actor = await resolveStaffActorUser(db, admin);
+      const res = await grantDiamonds(db, actor, targetUserId, { amount: input.amount, note: input.reason });
+      const auditHash = await appendHashChainedAdminAudit(db, {
+        adminId: admin.sub,
+        adminUsername: admin.username,
+        action: input.amount > 0 ? 'grant_diamonds' : 'deduct_diamonds',
+        targetType: 'user',
+        targetId: targetUserId,
+        reason: input.reason,
+        ipAddress: normalizeIp(actorIp),
+        metadata: { amount: input.amount, balanceAfter: res.balance },
+      });
+      return { balance: res.balance, auditHash };
+    },
+  );
+}
+
+export async function portalSetMemberVipTier(
+  db: Db,
+  admin: StaffAdminIdentity,
+  targetUserId: string,
+  input: { vipTier: number; reason: string },
+  actorIp: string,
+): Promise<{ ok: true; vipTier: number; auditHash: string }> {
+  const tier = Math.max(0, Math.min(10, Math.trunc(input.vipTier)));
+  const target = await db.one<{
+    id: string;
+    username: string;
+    vip_tier: number | null;
+    vip_points: number | null;
+    vip_recharged_diamonds: number | null;
+    vip_lifetime_spent: number | null;
+    vip_since: number | null;
+  }>('SELECT id, username, vip_tier, vip_points, vip_recharged_diamonds, vip_lifetime_spent, vip_since FROM users WHERE id = ?', [targetUserId]);
+  if (!target) throw notFound('Không tìm thấy thành viên');
+
+  const now = nowMs();
+  const tierBefore = Number(target.vip_tier ?? 0);
+  const tierMeta = VIP_TIERS[tier] ?? VIP_TIERS[0];
+  const minThreshold = tierMeta.minPoints;
+  // Never fabricate fake `vip_recharged_diamonds` for admin-granted prestige tiers
+  // (that would pollute the paid VIP leaderboard); `vipProfileFor` honors `vip_tier`.
+  const nextPoints = tier === 0 ? 0 : Math.max(Number(target.vip_points ?? 0), minThreshold);
+  const nextRecharged = tier === 0 ? 0 : Number(target.vip_recharged_diamonds ?? 0);
+  const lifetimeSpent = Number(target.vip_lifetime_spent ?? 0);
+  const nextSince = tier === 0 ? null : Number(target.vip_since ?? now);
+
+  await db.run(
+    `UPDATE users
+        SET vip_tier = ?,
+            vip_points = ?,
+            vip_recharged_diamonds = ?,
+            vip_since = ?,
+            updated_at = ?
+      WHERE id = ?`,
+    [tier, nextPoints, nextRecharged, nextSince, now, targetUserId],
+  );
+
+  const profile = vipProfileFor(nextRecharged, lifetimeSpent, tier);
+  emitUser(targetUserId, 'vip:update', {
+    userId: targetUserId,
+    tier,
+    points: profile.points,
+    rechargedDiamonds: nextRecharged,
+    upgraded: tier > tierBefore,
+    profile,
+    serverTimeMs: now,
+  });
+
   const auditHash = await appendHashChainedAdminAudit(db, {
     adminId: admin.sub,
     adminUsername: admin.username,
-    action: input.amount > 0 ? 'grant_diamonds' : 'deduct_diamonds',
+    action: 'set_vip_tier',
     targetType: 'user',
     targetId: targetUserId,
     reason: input.reason,
     ipAddress: normalizeIp(actorIp),
-    metadata: { amount: input.amount, balanceAfter: res.balance },
+    metadata: {
+      username: target.username,
+      vipTierBefore: Number(target.vip_tier ?? 0),
+      vipTierAfter: tier,
+    },
   });
-  return { balance: res.balance, auditHash };
+  return { ok: true, vipTier: tier, auditHash };
+}
+
+export async function portalPublishGlobalBroadcast(
+  db: Db,
+  admin: StaffAdminIdentity,
+  input: { message: string; durationMs?: number; style?: GlobalBroadcastStyle },
+  actorIp: string,
+): Promise<{ ok: true; broadcast: GlobalBroadcastPayload; auditHash: string }> {
+  const staff = await db.one<{ display_name: string }>('SELECT display_name FROM staff_admins WHERE id = ?', [admin.sub]);
+  const broadcast = await publishAdminGlobalBroadcast(db, {
+    senderId: admin.sub,
+    senderName: staff?.display_name || admin.username || 'Admin DNK Radio',
+    message: input.message,
+    durationMs: input.durationMs ?? 15_000,
+    style: input.style ?? 'imperial_gold',
+  });
+  const auditHash = await appendHashChainedAdminAudit(db, {
+    adminId: admin.sub,
+    adminUsername: admin.username,
+    action: 'global_broadcast',
+    targetType: 'global_broadcast',
+    targetId: broadcast.id,
+    reason: `Phát thông báo toàn phòng live (${Math.round(broadcast.durationMs / 1000)}s): ${broadcast.message.slice(0, 120)}`,
+    ipAddress: normalizeIp(actorIp),
+    metadata: {
+      message: broadcast.message,
+      durationMs: broadcast.durationMs,
+      style: broadcast.style,
+    },
+  });
+  return { ok: true, broadcast, auditHash };
+}
+
+export async function listPortalGlobalBroadcasts(db: Db): Promise<{
+  active: Array<GlobalBroadcastPayload & { remainingMs: number }>;
+  recent: Array<Record<string, unknown>>;
+}> {
+  const recent = await listRecentGlobalBroadcasts(db, 30);
+  return {
+    active: listActiveGlobalBroadcasts(),
+    recent,
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -1702,7 +1886,10 @@ export async function verifyAdminAuditLogChain(db: Db): Promise<{
 // 8. v8.0.0 Finance Watchdog, Whale / Anomaly Detector & 30% Buyback Approvals
 // ---------------------------------------------------------------------------
 
-export async function getPortalFinanceWatchdog(db: Db): Promise<Record<string, unknown>> {
+export async function getPortalFinanceWatchdog(
+  db: Db,
+  cfg?: { dataEncryptionKey: string; jwtRefreshSecret: string },
+): Promise<Record<string, unknown>> {
   const now = nowMs();
 
   // Every non-unlimited user with diamonds > 0 OR recharged > 0 OR recent cashouts, sorted by diamonds DESC
@@ -1897,8 +2084,8 @@ export async function getPortalFinanceWatchdog(db: Db): Promise<Record<string, u
     feeDiamonds: Number(c.fee_diamonds),
     netPayoutVnd: Number(c.net_payout_vnd),
     bankName: c.bank_name,
-    bankAccountNumber: c.bank_account_number,
-    accountHolderName: c.account_holder_name,
+    bankAccountNumber: decryptPii(c.bank_account_number, 'pii:bank', c.user_id, cfg) ?? c.bank_account_number,
+    accountHolderName: decryptPii(c.account_holder_name, 'pii:bank', c.user_id, cfg) ?? c.account_holder_name,
     userNote: c.user_note ?? '',
     status: c.status,
     reviewReason: c.review_reason,
@@ -1976,6 +2163,10 @@ export async function reviewDiamondCashoutFromPortal(
 
   await db.tx(
     async (tx) => {
+      const reqLockSql =
+        tx.driver === 'postgres'
+          ? 'SELECT id, user_id, diamonds_gross, fee_diamonds, net_payout_vnd, status FROM diamond_cashout_requests WHERE id = ? FOR UPDATE'
+          : 'SELECT id, user_id, diamonds_gross, fee_diamonds, net_payout_vnd, status FROM diamond_cashout_requests WHERE id = ?';
       const req = await tx.one<{
         id: string;
         user_id: string;
@@ -1983,10 +2174,7 @@ export async function reviewDiamondCashoutFromPortal(
         fee_diamonds: number;
         net_payout_vnd: number;
         status: string;
-      }>(
-        'SELECT id, user_id, diamonds_gross, fee_diamonds, net_payout_vnd, status FROM diamond_cashout_requests WHERE id = ?',
-        [requestId],
-      );
+      }>(reqLockSql, [requestId]);
       if (!req) throw notFound('Không tìm thấy lệnh thu hồi Kim Cương');
       if (req.status !== 'pending') throw badRequest('Lệnh thu hồi này đã được xử lý trước đó');
 
@@ -1994,12 +2182,15 @@ export async function reviewDiamondCashoutFromPortal(
       grossDiamonds = Number(req.diamonds_gross);
       netPayoutVnd = Number(req.net_payout_vnd);
 
-      await tx.run(
+      const upd = await tx.run(
         `UPDATE diamond_cashout_requests
             SET status = ?, reviewed_by_admin_id = ?, review_reason = ?, reviewed_at = ?
           WHERE id = ? AND status = 'pending'`,
         [input.decision, admin.sub, input.reason.trim(), now, requestId],
       );
+      if (upd.changes !== 1) {
+        throw badRequest('Lệnh thu hồi này đã được xử lý trước đó');
+      }
 
       if (input.decision === 'rejected') {
         const lockSql = tx.driver === 'postgres' ? 'SELECT * FROM users WHERE id = ? FOR UPDATE' : 'SELECT * FROM users WHERE id = ?';

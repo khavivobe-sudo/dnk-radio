@@ -5,8 +5,9 @@
 import type { Db } from '../db/types.ts';
 import type { Config } from '../config.ts';
 import { iso, nowMs } from '../lib/clock.ts';
-import { ApiError, ErrorCodes, badRequest, forbidden, notFound } from '../lib/errors.ts';
+import { ApiError, ErrorCodes, badRequest, conflict, forbidden, notFound } from '../lib/errors.ts';
 import { uuid } from '../lib/ids.ts';
+import { decryptPii, encryptPii } from '../lib/piiVault.ts';
 import { isAdminRole } from '../lib/roles.ts';
 import {
   flag,
@@ -175,6 +176,9 @@ export async function createMbBankOrder(
   if (flag(user.is_banned)) {
     throw forbidden('Tài khoản đang bị tạm khóa không thể tạo lệnh nạp');
   }
+  if (flag(user.is_vfx_test_account)) {
+    throw forbidden('Tài khoản test hiệu ứng (VFX-only) không được phép nạp Kim Cương thật');
+  }
   const key = String(input.idempotencyKey ?? '').trim();
   if (key.length < 3 || key.length > 120) {
     throw badRequest('idempotencyKey là bắt buộc (3-120 ký tự)');
@@ -336,6 +340,9 @@ export async function topup(
   user: UserRow,
   input: TopupInput,
 ): Promise<{ order: ReturnType<typeof mapWalletOrder>; balance: number }> {
+  if (flag(user.is_vfx_test_account)) {
+    throw forbidden('Tài khoản test hiệu ứng (VFX-only) không được phép nạp Kim Cương thật');
+  }
   const pkg = findPackage(String(input.packageId));
   if (!pkg) throw notFound('Không tìm thấy gói kim cương');
   const method = String(input.method ?? 'demo');
@@ -401,6 +408,9 @@ export async function topup(
       );
       const inside = await tx.one<UserRow>(lockUserSql(tx), [user.id]);
       if (!inside) throw notFound('Không tìm thấy người dùng');
+      if (flag(inside.is_vfx_test_account)) {
+        throw forbidden('Tài khoản test hiệu ứng (VFX-only) không được phép nạp Kim Cương thật');
+      }
       const unlimited = flag(inside.is_unlimited_diamonds) || isAdminRole(inside.role);
       if (!completed) return unlimited ? -1 : Number(inside.diamonds);
 
@@ -469,7 +479,10 @@ export interface DiamondCashoutRow {
   reviewed_at: number | null;
 }
 
-export function mapDiamondCashout(row: DiamondCashoutRow) {
+export function mapDiamondCashout(
+  row: DiamondCashoutRow,
+  cfg?: Pick<Config, 'dataEncryptionKey' | 'jwtRefreshSecret'>,
+) {
   return {
     id: row.id,
     diamondsGross: Number(row.diamonds_gross),
@@ -477,8 +490,8 @@ export function mapDiamondCashout(row: DiamondCashoutRow) {
     feeDiamonds: Number(row.fee_diamonds),
     netPayoutVnd: Number(row.net_payout_vnd),
     bankName: row.bank_name,
-    bankAccountNumber: row.bank_account_number,
-    accountHolderName: row.account_holder_name,
+    bankAccountNumber: decryptPii(row.bank_account_number, 'pii:bank', row.user_id, cfg) ?? row.bank_account_number,
+    accountHolderName: decryptPii(row.account_holder_name, 'pii:bank', row.user_id, cfg) ?? row.account_holder_name,
     userNote: row.user_note ?? '',
     status: row.status,
     reviewReason: row.review_reason ?? null,
@@ -496,7 +509,12 @@ export interface DiamondCashoutInput {
   idempotencyKey: string;
 }
 
-export async function requestDiamondCashout(db: Db, user: UserRow, input: DiamondCashoutInput) {
+export async function requestDiamondCashout(
+  db: Db,
+  user: UserRow,
+  input: DiamondCashoutInput,
+  cfg?: Pick<Config, 'dataEncryptionKey' | 'jwtRefreshSecret'>,
+) {
   if (flag(user.is_banned)) {
     throw forbidden('Tài khoản đang bị tạm khóa không thể gửi yêu cầu thu hồi Kim Cương');
   }
@@ -537,7 +555,7 @@ export async function requestDiamondCashout(db: Db, user: UserRow, input: Diamon
   );
   if (existing) {
     const fresh = await db.one<UserRow>('SELECT * FROM users WHERE id = ?', [user.id]);
-    return { request: mapDiamondCashout(existing), balance: Number(fresh?.diamonds ?? 0) };
+    return { request: mapDiamondCashout(existing, cfg), balance: Number(fresh?.diamonds ?? 0) };
   }
 
   const feeDiamonds = Math.ceil((diamonds * DIAMOND_CASHOUT_FEE_PCT) / 100);
@@ -556,6 +574,21 @@ export async function requestDiamondCashout(db: Db, user: UserRow, input: Diamon
         const inside = await tx.one<UserRow>(lockUserSql(tx), [user.id]);
         if (!inside) throw notFound('Không tìm thấy tài khoản');
         if (flag(inside.is_banned)) throw forbidden('Tài khoản đang bị tạm khóa');
+        if (flag(inside.is_vfx_test_account)) {
+          throw forbidden('Tài khoản test hiệu ứng quà tặng không được phép thực hiện đổi ngược / rút tiền');
+        }
+        if (flag(inside.is_unlimited_diamonds) || isAdminRole(inside.role)) {
+          throw forbidden('Tài khoản quản trị vô hạn không được phép gửi yêu cầu thu hồi tiền mặt');
+        }
+        const dup = await tx.one<DiamondCashoutRow>(
+          'SELECT * FROM diamond_cashout_requests WHERE user_id = ? AND idempotency_key = ?',
+          [user.id, key],
+        );
+        if (dup) {
+          createdRow = dup;
+          remainingBalance = Number(inside.diamonds ?? 0);
+          return;
+        }
         const currentBal = Number(inside.diamonds ?? 0);
         if (currentBal < diamonds) {
           throw new ApiError(402, ErrorCodes.INSUFFICIENT_COINS, 'Số dư Kim Cương không đủ để thu hồi', {
@@ -595,6 +628,9 @@ export async function requestDiamondCashout(db: Db, user: UserRow, input: Diamon
           }),
         });
 
+        const encBankAccount = encryptPii(bankAccountNumber, 'pii:bank', user.id, cfg);
+        const encAccountHolder = encryptPii(accountHolderName, 'pii:bank', user.id, cfg);
+
         await tx.run(
           `INSERT INTO diamond_cashout_requests (
              id, user_id, diamonds_gross, fee_pct, fee_diamonds, gross_vnd, fee_vnd, net_payout_vnd,
@@ -611,8 +647,8 @@ export async function requestDiamondCashout(db: Db, user: UserRow, input: Diamon
             feeVnd,
             netPayoutVnd,
             bankName,
-            bankAccountNumber,
-            accountHolderName,
+            encBankAccount,
+            encAccountHolder,
             userNote,
             key,
             now,
@@ -627,8 +663,8 @@ export async function requestDiamondCashout(db: Db, user: UserRow, input: Diamon
           fee_diamonds: feeDiamonds,
           net_payout_vnd: netPayoutVnd,
           bank_name: bankName,
-          bank_account_number: bankAccountNumber,
-          account_holder_name: accountHolderName,
+          bank_account_number: encBankAccount,
+          account_holder_name: encAccountHolder,
           user_note: userNote,
           status: 'pending',
           reviewed_by_admin_id: null,
@@ -647,7 +683,14 @@ export async function requestDiamondCashout(db: Db, user: UserRow, input: Diamon
     );
     if (raced) {
       const fresh = await db.one<UserRow>('SELECT * FROM users WHERE id = ?', [user.id]);
-      return { request: mapDiamondCashout(raced), balance: Number(fresh?.diamonds ?? 0) };
+      return { request: mapDiamondCashout(raced, cfg), balance: Number(fresh?.diamonds ?? 0) };
+    }
+    const otherOwner = await db.one<{ id: string }>(
+      'SELECT id FROM diamond_cashout_requests WHERE idempotency_key = ?',
+      [key],
+    );
+    if (otherOwner) {
+      throw conflict('Mã giao dịch idempotencyKey đã được sử dụng, vui lòng tạo mã mới');
     }
     throw err;
   }
@@ -668,15 +711,19 @@ export async function requestDiamondCashout(db: Db, user: UserRow, input: Diamon
   });
 
   return {
-    request: mapDiamondCashout(createdRow!),
+    request: mapDiamondCashout(createdRow!, cfg),
     balance: remainingBalance,
   };
 }
 
-export async function listMyDiamondCashouts(db: Db, userId: string) {
+export async function listMyDiamondCashouts(
+  db: Db,
+  userId: string,
+  cfg?: Pick<Config, 'dataEncryptionKey' | 'jwtRefreshSecret'>,
+) {
   const rows = await db.all<DiamondCashoutRow>(
     'SELECT * FROM diamond_cashout_requests WHERE user_id = ? ORDER BY created_at DESC LIMIT 50',
     [userId],
   );
-  return { items: rows.map(mapDiamondCashout) };
+  return { items: rows.map((row) => mapDiamondCashout(row, cfg)) };
 }

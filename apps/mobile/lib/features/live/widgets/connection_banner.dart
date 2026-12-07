@@ -77,6 +77,7 @@ class _ConnectionBannerState extends State<ConnectionBanner> {
   void didUpdateWidget(covariant ConnectionBanner oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.connected != widget.connected ||
+        oldWidget.failed != widget.failed ||
         oldWidget.showAfter != widget.showAfter) {
       _sync();
     }

@@ -395,7 +395,7 @@ void main() {
     expect(find.textContaining('Tìm kiếm'), findsOneWidget);
   });
 
-  testWidgets('ProfilePage renders Instagram TabBar with Bài viết, Được gắn thẻ, Đã lưu', (
+  testWidgets('ProfilePage renders Instagram TabBar with Bài viết, Gắn thẻ, Đã lưu', (
     tester,
   ) async {
     final env = await _makeEnv();
@@ -416,11 +416,12 @@ void main() {
     await tester.pump(const Duration(milliseconds: 100));
 
     expect(find.byType(TabBar), findsOneWidget);
-    expect(find.text('Được gắn thẻ'), findsOneWidget);
+    expect(find.text('Bài viết'), findsOneWidget);
+    expect(find.text('Gắn thẻ'), findsOneWidget);
     expect(find.text('Đã lưu'), findsOneWidget);
 
-    // Switch to Được gắn thẻ -> calls taggedPosts
-    await tester.tap(find.text('Được gắn thẻ'));
+    // Switch to Gắn thẻ -> calls taggedPosts
+    await tester.tap(find.text('Gắn thẻ'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
     expect(env.api.taggedCalls, greaterThanOrEqualTo(1));

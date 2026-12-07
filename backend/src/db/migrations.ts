@@ -842,7 +842,21 @@ export function ddlStatements(driver: DbDriver): string[] {
              SELECT RAISE(ABORT, 'IMMUTABLE_AUDIT_LEDGER');
            END`,
         ]
-      : []),
+      : [
+          `CREATE OR REPLACE FUNCTION prevent_admin_audit_mutation()
+           RETURNS TRIGGER
+           LANGUAGE plpgsql
+           AS $$
+           BEGIN
+             RAISE EXCEPTION 'IMMUTABLE_AUDIT_LEDGER: admin_audit_logs is append-only (operation: %)', TG_OP;
+           END;
+           $$`,
+          `DROP TRIGGER IF EXISTS trg_admin_audit_no_mutation ON admin_audit_logs`,
+          `CREATE TRIGGER trg_admin_audit_no_mutation
+           BEFORE UPDATE OR DELETE ON admin_audit_logs
+           FOR EACH ROW
+           EXECUTE FUNCTION prevent_admin_audit_mutation()`,
+        ]),
 
     // ---- v6.0: Dual-Ledger Stars, IAP Receipts & DJ Cashouts (KYC 18+) ----
     `CREATE TABLE IF NOT EXISTS star_ledger (
@@ -1142,6 +1156,35 @@ export function ddlStatements(driver: DbDriver): string[] {
       PRIMARY KEY (post_id, sender_id)
     )`,
     `CREATE INDEX IF NOT EXISTS idx_post_bouquet_post ON post_bouquet_tips (post_id, created_at)`,
+
+    // ---- v8.1: True E2EE DM Public Key Registry & Global 15s Broadcasts ----
+    `CREATE TABLE IF NOT EXISTS user_e2ee_keys (
+      user_id             TEXT PRIMARY KEY,
+      identity_public_key TEXT NOT NULL,
+      key_fingerprint     TEXT NOT NULL,
+      algorithm           TEXT NOT NULL DEFAULT 'X25519-CHACHA20-POLY1305',
+      key_version         INTEGER NOT NULL DEFAULT 1,
+      updated_at          ${BIG} NOT NULL
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_user_e2ee_keys_updated ON user_e2ee_keys (updated_at)`,
+
+    `CREATE TABLE IF NOT EXISTS global_broadcasts (
+      id            TEXT PRIMARY KEY,
+      kind          TEXT NOT NULL,
+      sender_id     TEXT NOT NULL,
+      sender_name   TEXT NOT NULL,
+      message       TEXT NOT NULL,
+      style         TEXT NOT NULL DEFAULT 'imperial_gold',
+      room_id       TEXT,
+      room_title    TEXT,
+      receiver_name TEXT,
+      gift_code     TEXT,
+      gift_name     TEXT,
+      duration_ms   INTEGER NOT NULL DEFAULT 15000,
+      created_at    ${BIG} NOT NULL,
+      expires_at    ${BIG} NOT NULL
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_global_broadcasts_created ON global_broadcasts (created_at)`,
   ];
 }
 
@@ -1327,6 +1370,13 @@ const ADDITIVE_COLUMNS: AdditiveColumn[] = [
   { table: 'diamond_cashout_requests', column: 'fee_pct', sqlite: 'INTEGER NOT NULL DEFAULT 30', postgres: 'INTEGER NOT NULL DEFAULT 30' },
   { table: 'diamond_cashout_requests', column: 'reviewed_by_admin_id', sqlite: 'TEXT', postgres: 'TEXT' },
   { table: 'post_bouquet_tips', column: 'idempotency_key', sqlite: 'TEXT', postgres: 'TEXT' },
+  // ---- v8.1: E2EE encrypted DM message envelope columns -------------------
+  { table: 'dm_messages', column: 'is_encrypted', sqlite: 'INTEGER NOT NULL DEFAULT 0', postgres: 'INTEGER NOT NULL DEFAULT 0' },
+  { table: 'dm_messages', column: 'encryption_algo', sqlite: 'TEXT', postgres: 'TEXT' },
+  { table: 'dm_messages', column: 'ciphertext', sqlite: 'TEXT', postgres: 'TEXT' },
+  { table: 'dm_messages', column: 'nonce', sqlite: 'TEXT', postgres: 'TEXT' },
+  { table: 'dm_messages', column: 'sender_public_key', sqlite: 'TEXT', postgres: 'TEXT' },
+  { table: 'dm_messages', column: 'key_version', sqlite: 'INTEGER NOT NULL DEFAULT 1', postgres: 'INTEGER NOT NULL DEFAULT 1' },
 ];
 
 async function tableColumns(db: Db, table: string): Promise<Set<string>> {
@@ -1469,6 +1519,28 @@ export async function retireLegacyGifts(db: Db): Promise<void> {
   }
 }
 
+/**
+ * v8.1: Idempotently guarantees VIP 10 prestige on existing `thuyduy` and `testqua`
+ * accounts across both SQLite and PostgreSQL without touching balances or paid leaderboards.
+ */
+async function ensureFounderVip10(db: Db): Promise<void> {
+  try {
+    const now = Date.now();
+    await db.run(
+      `UPDATE users
+          SET vip_tier = 10,
+              vip_points = CASE WHEN COALESCE(vip_points, 0) < 20000 THEN 20000 ELSE vip_points END,
+              vip_recharged_diamonds = CASE WHEN COALESCE(vip_recharged_diamonds, 0) < 20000 THEN 20000 ELSE vip_recharged_diamonds END,
+              vip_since = COALESCE(vip_since, ?),
+              updated_at = ?
+        WHERE LOWER(username) IN ('thuyduy', 'testqua')`,
+      [now, now],
+    );
+  } catch {
+    // Partial legacy fixture schema — safe to skip.
+  }
+}
+
 export async function runMigrations(db: Db): Promise<MigrationResult> {
   const statements = ddlStatements(db.driver);
   await db.tx(async (tx) => {
@@ -1487,6 +1559,7 @@ export async function runMigrations(db: Db): Promise<MigrationResult> {
   }
   await backfillPostReactionsFromLikes(db);
   await retireLegacyGifts(db);
+  await ensureFounderVip10(db);
 
   const existing = await db.one<{ version: string }>('SELECT version FROM schema_migrations WHERE version = ?', [
     SCHEMA_VERSION,

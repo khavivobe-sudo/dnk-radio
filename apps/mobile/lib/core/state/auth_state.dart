@@ -5,6 +5,8 @@ import 'package:flutter/foundation.dart';
 import 'package:google_sign_in/google_sign_in.dart';
 
 import '../../features/settings/account_api.dart';
+import '../../features/chat/dm_e2ee.dart';
+import '../../features/chat/dm_inbox_state.dart';
 import '../api/api_client.dart';
 import '../api/api_exception.dart';
 import '../api/socket_client.dart';
@@ -33,6 +35,7 @@ class AuthState extends ChangeNotifier {
     api.onTokenRefreshed = (_) => refreshSocketAuth();
     _socketSubs.add(socket.onMap('vip:update').listen(_onVipUpdate));
     _socketSubs.add(socket.onMap('vip:upgraded').listen(_onVipUpgraded));
+    _socketSubs.add(socket.onMap('wallet:update').listen(_onWalletUpdate));
   }
 
   final ApiClient api;
@@ -117,6 +120,13 @@ class AuthState extends ChangeNotifier {
       final me = await api.me();
       await _applyUser(me);
       _connectSocket();
+      unawaited(
+        DmE2eeVault.instance.publishPublicKeyIfNeeded(
+          userId: me.id,
+          api: api,
+          store: store,
+        ),
+      );
     } on ApiException catch (e) {
       if (e.isUnauthorized) {
         await _hardSignOut();
@@ -395,11 +405,21 @@ class AuthState extends ChangeNotifier {
     }
     try {
       await socket.disposeAsync();
+    } catch (_) {
+      // ignore socket teardown failure so session cleanup always proceeds
+    }
+    try {
       await api.logout();
     } catch (_) {
-      // ignore
+      // ignore server logout failure — always wipe local state below
     } finally {
+      api.clearSession();
+      try {
+        await store.clearSession();
+      } catch (_) {}
       await _googleSignOut();
+      DmE2eeVault.instance.clearMemoryCache();
+      DmInboxState.reset();
       LivePresence.instance.reset();
       _user = null;
       _pending2fa = null;
@@ -427,6 +447,8 @@ class AuthState extends ChangeNotifier {
     api.clearSession();
     await store.clearSession();
     await _googleSignOut();
+    DmE2eeVault.instance.clearMemoryCache();
+    DmInboxState.reset();
     LivePresence.instance.reset();
     _user = null;
     _pending2fa = null;
@@ -465,6 +487,8 @@ class AuthState extends ChangeNotifier {
     api.clearSession();
     await store.clearSession();
     await _googleSignOut();
+    DmE2eeVault.instance.clearMemoryCache();
+    DmInboxState.reset();
     LivePresence.instance.reset();
     _user = null;
     _pending2fa = null;
@@ -489,6 +513,11 @@ class AuthState extends ChangeNotifier {
   }
 
   Future<void> _applyAuth(AuthResult res) async {
+    if (_user != null && _user!.id != res.user.id) {
+      DmE2eeVault.instance.clearMemoryCache();
+      DmInboxState.reset();
+      LivePresence.instance.reset();
+    }
     api.applySession(
       accessToken: res.accessToken,
       refreshToken: res.refreshToken,
@@ -500,6 +529,13 @@ class AuthState extends ChangeNotifier {
     );
     await _applyUser(res.user);
     _connectSocket();
+    unawaited(
+      DmE2eeVault.instance.publishPublicKeyIfNeeded(
+        userId: res.user.id,
+        api: api,
+        store: store,
+      ),
+    );
     await api.syncTime();
   }
 
@@ -535,19 +571,33 @@ class AuthState extends ChangeNotifier {
     'provider': u.provider,
     'diamonds': u.diamonds,
     'isUnlimitedDiamonds': u.isUnlimitedDiamonds,
+    'isVfxTestAccount': u.isVfxTestAccount,
     'ghostMode': u.ghostMode,
     'isBanned': u.isBanned,
     'level': u.level,
     'xp': u.xp,
     'vipTier': u.vipTier,
     'vipPoints': u.vipPoints,
+    'vipRechargedDiamonds': u.vipRechargedDiamonds,
     'followerCount': u.followerCount,
     'followingCount': u.followingCount,
     'isFollowing': u.isFollowing,
     'isLive': u.isLive,
     'liveRoomId': u.liveRoomId,
+    'postsCount': u.postsCount,
     'createdAt': u.createdAt?.toIso8601String(),
   };
+
+  void _onWalletUpdate(Map<String, dynamic> payload) {
+    final current = _user;
+    if (current == null || current.isUnlimitedDiamonds) return;
+    final nextDiamonds = _intOf(payload['diamonds']);
+    if (nextDiamonds == null || nextDiamonds < 0) return;
+    if (nextDiamonds == current.diamonds) return;
+    _user = current.copyWith(diamonds: nextDiamonds);
+    unawaited(store.saveUserJson(jsonEncode(_userToJson(_user!))));
+    notifyListeners();
+  }
 
   void _onVipUpdate(Map<String, dynamic> payload) =>
       handleVipSocketEvent(payload, requireMatchingUserId: false);

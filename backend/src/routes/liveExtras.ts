@@ -1,8 +1,14 @@
 /** Additive live-room feature routes: queue, moderation, schedule, insights. */
 import { Router } from 'express';
 import { z } from 'zod';
-import { currentUser } from '../lib/http.ts';
+import { clientIp, currentUser } from '../lib/http.ts';
+import { forbidden, rateLimited } from '../lib/errors.ts';
+import { isAdminRole } from '../lib/roles.ts';
+import { RateLimiter } from '../lib/rateLimit.ts';
 import { parse } from '../lib/validate.ts';
+import { appendHashChainedAdminAudit, normalizeIp } from '../services/adminPortalService.ts';
+import { writeAudit } from '../services/audit.ts';
+import { listActiveGlobalBroadcasts, publishAdminGlobalBroadcast } from '../services/liveAnnouncements.ts';
 import { getModeration, setModeration } from '../services/moderation.ts';
 import { approveQueueEntry, joinQueue, leaveQueue, listQueue, skipQueueEntry } from '../services/queue.ts';
 import {
@@ -57,6 +63,14 @@ const musicControlSchema = z.object({
   positionMs: z.number().int().min(0).nullish(),
   volume: z.number().min(0).max(1).nullish(),
 });
+
+const globalBroadcastSchema = z.object({
+  message: z.string().trim().min(1, 'Nội dung thông báo không được trống').max(280, 'Tối đa 280 ký tự'),
+  durationMs: z.number().int().min(5000).max(30000).optional(),
+  style: z.enum(['imperial_gold', 'royal_crimson', 'celestial_sakura']).optional(),
+});
+
+const globalBroadcastLimiter = new RateLimiter(3, 15_000);
 
 export function createLiveExtrasRouter(deps: RouteDeps): Router {
   const router = Router();
@@ -221,6 +235,67 @@ export function createLiveExtrasRouter(deps: RouteDeps): Router {
     auth,
     h(async (req, res) => {
       res.json(await skipQueueEntry(deps.db, currentUser(req), param(req, 'entryId')));
+    }),
+  );
+
+  // ---- v8.1: Admin 15s Server-Wide Live Broadcast & Active Broadcasts ----
+  router.get(
+    '/live/global-broadcasts/active',
+    maybeAuth,
+    h(async (_req, res) => {
+      res.json({ items: listActiveGlobalBroadcasts() });
+    }),
+  );
+
+  router.post(
+    '/live/global-broadcast',
+    auth,
+    h(async (req, res) => {
+      const actor = currentUser(req);
+      if (!isAdminRole(actor.role)) {
+        throw forbidden('Chỉ tài khoản quản trị mới có quyền phát thông báo toàn phòng live');
+      }
+      const rl = globalBroadcastLimiter.check(actor.id);
+      if (!rl.allowed) {
+        throw rateLimited(rl.retryAfterSec);
+      }
+      const body = parse(globalBroadcastSchema, bodyOf(req));
+      const broadcast = await publishAdminGlobalBroadcast(deps.db, {
+        senderId: actor.id,
+        senderName: actor.display_name || actor.username,
+        message: body.message,
+        durationMs: body.durationMs ?? 15_000,
+        style: body.style ?? 'imperial_gold',
+      });
+      const auditHash = await appendHashChainedAdminAudit(deps.db, {
+        adminId: actor.id,
+        adminUsername: actor.username,
+        action: 'global_live_broadcast',
+        targetType: 'global_broadcast',
+        targetId: broadcast.id,
+        reason: `Admin 15s Global Live Broadcast: ${broadcast.message.slice(0, 120)}`,
+        ipAddress: normalizeIp(clientIp(req)),
+        metadata: {
+          message: broadcast.message,
+          durationMs: broadcast.durationMs,
+          style: broadcast.style,
+          source: 'admin_live_route',
+        },
+      });
+      await writeAudit(deps.db, {
+        actorId: actor.id,
+        action: 'admin_global_broadcast',
+        targetType: 'global_broadcast',
+        targetId: broadcast.id,
+        ip: clientIp(req),
+        metadata: {
+          message: broadcast.message,
+          durationMs: broadcast.durationMs,
+          style: broadcast.style,
+          auditHash,
+        },
+      });
+      res.json({ ok: true, broadcast, auditHash });
     }),
   );
 

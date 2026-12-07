@@ -155,6 +155,9 @@ export async function grantDiamonds(
     const lockSql = tx.driver === 'postgres' ? 'SELECT * FROM users WHERE id = ? FOR UPDATE' : 'SELECT * FROM users WHERE id = ?';
     const target = await tx.one<UserRow>(lockSql, [targetId]);
     if (!target) throw notFound('Không tìm thấy người dùng');
+    if (flag(target.is_vfx_test_account) && amount > 0) {
+      throw forbidden('Tài khoản test hiệu ứng (VFX-only) không được phép cộng Kim Cương thật');
+    }
     const unlimited = flag(target.is_unlimited_diamonds) || isAdmin(target);
     const beforeBalance = Number(target.diamonds);
     const newBalance = Math.max(0, beforeBalance + amount);

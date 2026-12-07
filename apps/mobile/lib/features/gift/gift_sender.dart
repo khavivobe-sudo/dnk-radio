@@ -1,6 +1,8 @@
 /// Optimistic gift sender: deducts the wallet immediately, rolls back on error.
 library;
 
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 
 import '../../core/api/api_exception.dart';
@@ -39,6 +41,7 @@ class GiftSender {
     required this.roomId,
     int balance = 0,
     this.unlimited = false,
+    this.requestTimeout = const Duration(seconds: 12),
     String Function()? idFactory,
   })  : balance = ValueNotifier<int>(balance),
         _idFactory = idFactory ?? _defaultId;
@@ -47,9 +50,11 @@ class GiftSender {
   final String roomId;
   final ValueNotifier<int> balance;
   bool unlimited;
+  final Duration requestTimeout;
   final String Function() _idFactory;
   int _seq = 0;
   int _inflight = 0;
+  bool _disposed = false;
 
   static String _defaultId() => 'g${DateTime.now().microsecondsSinceEpoch}';
 
@@ -72,13 +77,16 @@ class GiftSender {
     required String receiverId,
     int quantity = 1,
   }) async {
+    if (_disposed) {
+      return const GiftSendOutcome(GiftSendStatus.failed, message: 'Phòng đã đóng.');
+    }
     final cost = gift.price * quantity;
     if (!unlimited && cost > balance.value) {
       return const GiftSendOutcome(GiftSendStatus.insufficient);
     }
     final before = balance.value;
     _inflight++;
-    if (!unlimited) balance.value = before - cost; // optimistic
+    if (!unlimited && !_disposed) balance.value = before - cost; // optimistic
     try {
       final res = await transport(GiftSendRequest(
         roomId: roomId,
@@ -86,17 +94,26 @@ class GiftSender {
         giftId: gift.id,
         quantity: quantity,
         clientRequestId: nextClientRequestId(),
-      ));
+      )).timeout(requestTimeout);
       _inflight--;
       // Trust the server balance only when no other tap is still in flight;
       // otherwise it would erase those taps' optimistic deductions (flicker/refund).
-      if (!(res.unlimited || unlimited) && _inflight == 0) balance.value = res.balance;
+      if (!_disposed && !(res.unlimited || unlimited) && _inflight == 0) {
+        balance.value = res.balance;
+      }
       unlimited = res.unlimited || unlimited;
       return GiftSendOutcome(GiftSendStatus.ok, response: res);
+    } on TimeoutException {
+      _inflight--;
+      if (!_disposed && !unlimited) balance.value = balance.value + cost;
+      return const GiftSendOutcome(
+        GiftSendStatus.failed,
+        message: 'Mạng chậm — gửi quà hết thời gian chờ. Vui lòng thử lại.',
+      );
     } catch (e) {
       _inflight--;
       // rollback exactly this tap's deduction (other in-flight taps keep theirs)
-      if (!unlimited) balance.value = balance.value + cost;
+      if (!_disposed && !unlimited) balance.value = balance.value + cost;
       if (isInsufficientCoins(e)) {
         return GiftSendOutcome(GiftSendStatus.insufficient,
             message: e is ApiException ? e.friendly : null);
@@ -106,5 +123,8 @@ class GiftSender {
     }
   }
 
-  void dispose() => balance.dispose();
+  void dispose() {
+    _disposed = true;
+    balance.dispose();
+  }
 }

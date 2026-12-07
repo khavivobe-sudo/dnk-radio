@@ -127,16 +127,38 @@ class _ChatRow extends StatelessWidget {
     );
   }
 
-  Widget _wrap(Widget child, {double opacity = 1}) {
+  Widget _wrap(Widget child, {double opacity = 1, int vipLevel = 0}) {
+    final isSupreme = vipLevel >= 10;
+    final isHighVip = vipLevel >= 8;
     return Opacity(
       opacity: opacity,
       child: Container(
         margin: const EdgeInsets.only(bottom: 5),
         padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
         decoration: BoxDecoration(
-          color: DnkColors.ink.withValues(alpha: 0.34),
+          gradient: isSupreme
+              ? LinearGradient(
+                  colors: [
+                    const Color(0xFF3A1E08).withValues(alpha: 0.74),
+                    const Color(0xFF4B142C).withValues(alpha: 0.68),
+                    const Color(0xFF2A160A).withValues(alpha: 0.72),
+                  ],
+                )
+              : null,
+          color: isSupreme
+              ? null
+              : (isHighVip
+                  ? VipStyles.colorOf(vipLevel).withValues(alpha: 0.16)
+                  : DnkColors.ink.withValues(alpha: 0.34)),
           borderRadius: BorderRadius.circular(DnkRadius.md),
-          border: Border.all(color: Colors.white.withValues(alpha: 0.05)),
+          border: Border.all(
+            color: isSupreme
+                ? const Color(0xFFFFD868).withValues(alpha: 0.78)
+                : (isHighVip
+                    ? VipStyles.accentOf(vipLevel).withValues(alpha: 0.42)
+                    : Colors.white.withValues(alpha: 0.05)),
+            width: isSupreme ? 1.1 : 1.0,
+          ),
         ),
         child: child,
       ),
@@ -182,6 +204,7 @@ class _ChatRow extends StatelessWidget {
         ),
       ),
       opacity: message.pending ? 0.55 : 1,
+      vipLevel: vipLevel,
     );
     final user = message.user;
     if (user == null || (onTapUser == null && onLongPressUser == null)) return row;

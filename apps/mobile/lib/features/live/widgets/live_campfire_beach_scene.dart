@@ -1,7 +1,9 @@
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
+import 'package:flutter/foundation.dart' show ValueListenable, kIsWeb;
 import 'package:flutter/material.dart';
+import 'package:flutter/scheduler.dart' show Ticker;
 
 import '../../social/stream_scene.dart' show streamReduceMotion;
 
@@ -34,17 +36,31 @@ class _LiveCampfireBeachSceneState extends State<LiveCampfireBeachScene>
     with SingleTickerProviderStateMixin {
   // 24 s seamless master loop: every ocean wave, flame harmonic, spark updraft,
   // twinkle, and sea-breeze wave uses an integer multiple of 2*pi / 24 s.
-  late final AnimationController _clock = AnimationController(
-    vsync: this,
-    duration: const Duration(seconds: 24),
-  );
+  // On Flutter Web (`kIsWeb`), throttle repaint cadence to 15 FPS so the serene
+  // campfire backdrop never saturates CanvasKit WASM on software/integrated GPUs.
+  static const Duration _kWebFrameGap = Duration(milliseconds: 66);
+
+  late final Ticker _ticker = createTicker(_onTick);
+  final ValueNotifier<double> _clock = ValueNotifier<double>(0.0);
+  Duration _lastPaintAt = Duration.zero;
   final _CampfireCache _cache = _CampfireCache();
+
+  void _onTick(Duration elapsed) {
+    if (kIsWeb &&
+        _lastPaintAt > Duration.zero &&
+        elapsed - _lastPaintAt < _kWebFrameGap) {
+      return;
+    }
+    _lastPaintAt = elapsed;
+    const periodMs = 24000;
+    _clock.value = (elapsed.inMilliseconds % periodMs) / periodMs;
+  }
 
   @override
   void initState() {
     super.initState();
     if (widget.fixedSeconds == null) {
-      _clock.repeat();
+      _ticker.start();
     }
   }
 
@@ -66,14 +82,16 @@ class _LiveCampfireBeachSceneState extends State<LiveCampfireBeachScene>
     final shouldRun =
         widget.fixedSeconds == null && !streamReduceMotion(context);
     if (!shouldRun) {
-      if (_clock.isAnimating) _clock.stop();
-    } else if (!_clock.isAnimating) {
-      _clock.repeat();
+      if (_ticker.isActive) _ticker.stop();
+    } else if (!_ticker.isActive) {
+      _lastPaintAt = Duration.zero;
+      _ticker.start();
     }
   }
 
   @override
   void dispose() {
+    _ticker.dispose();
     _clock.dispose();
     _cache.dispose();
     super.dispose();
@@ -380,7 +398,7 @@ class _LiveCampfireBeachPainter extends CustomPainter {
     this.fixed,
   }) : super(repaint: clock);
 
-  final Animation<double> clock;
+  final ValueListenable<double> clock;
   final _CampfireCache cache;
   final bool animate;
   final double? fixed;

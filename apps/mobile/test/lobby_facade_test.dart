@@ -161,12 +161,15 @@ Future<void> _settle(WidgetTester t) async {
 }
 
 Future<void> _snap(WidgetTester t, String name) async {
+  final outDir = Platform.environment['DNK_EXPORT_SHOWCASE_DIR'];
+  if (outDir == null || outDir.trim().isEmpty) return;
   await t.runAsync(() async {
     final boundary = _shot.currentContext!.findRenderObject()! as RenderRepaintBoundary;
     final image = await boundary.toImage(pixelRatio: 1.6);
     final data = await image.toByteData(format: ui.ImageByteFormat.png);
-    final dir = Directory(r'D:\dnk-review\lobby')..createSync(recursive: true);
-    File('${dir.path}\\$name.png').writeAsBytesSync(data!.buffer.asUint8List());
+    image.dispose();
+    final dir = Directory(outDir)..createSync(recursive: true);
+    File('${dir.path}${Platform.pathSeparator}$name.png').writeAsBytesSync(data!.buffer.asUint8List());
   });
 }
 
@@ -176,17 +179,19 @@ void main() {
   });
   setUp(() => LivePresence.instance.reset());
 
-  testWidgets('populated lobby renders clean room list directly without upper clutter', (t) async {
+  testWidgets('populated lobby renders flagship featured live strip and room cards cleanly', (t) async {
     _pin(t);
     final e = await _env(rooms: _rooms(), schedule: true, djs: true);
     await t.pumpWidget(_app(e.services, e.auth));
     await _settle(t);
     expect(t.takeException(), isNull);
+    expect(find.byKey(const ValueKey<String>('lobby-featured-live-strip')), findsOneWidget);
+    expect(find.text('Sân khấu nổi bật'), findsOneWidget);
     expect(find.text('Phòng Live đang mở'), findsOneWidget);
     expect(find.text('NỔI BẬT HÔM NAY'), findsNothing);
     expect(find.text('Đang sôi động'), findsNothing);
     expect(find.text('Khám phá theo chủ đề'), findsNothing);
-    expect(find.text('Đêm Bolero cho người xa quê'), findsOneWidget);
+    expect(find.text('Đêm Bolero cho người xa quê'), findsWidgets);
     await _snap(t, 'populated_top');
     await t.drag(find.byType(CustomScrollView), const Offset(0, -500));
     await _settle(t);
@@ -235,7 +240,7 @@ void main() {
     final e = await _env(rooms: _rooms(), djs: true);
     await t.pumpWidget(_app(e.services, e.auth));
     await _settle(t);
-    final pill = find.text('Tâm sự đêm khuya').first;
+    final pill = find.byKey(const ValueKey<String>('lobby-topic-pill-tam_su'));
     expect(pill, findsOneWidget);
     await t.tap(pill);
     await _settle(t);

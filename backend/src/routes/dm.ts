@@ -14,6 +14,8 @@ import {
   editMessage,
   forwardMessages,
   getConversationDetail,
+  getE2eePublicKey,
+  getE2eePublicKeysBatch,
   getOrCreateConversation,
   listConversations,
   listMessages,
@@ -22,6 +24,7 @@ import {
   pinMessage,
   reactToMessage,
   reactToMessageById,
+  registerE2eePublicKey,
   searchAllMessages,
   searchConversationMessages,
   searchMessages,
@@ -32,6 +35,7 @@ import {
   unsendMessage,
 } from '../services/dm.ts';
 import { requireAuth } from '../middleware/auth.ts';
+import { createScopedRateLimit } from '../middleware/rateLimit.ts';
 import { bodyOf, h, param, queryOf, type RouteDeps } from './helpers.ts';
 
 const createSchema = z.object({ userId: zUuid });
@@ -45,6 +49,22 @@ const sendSchema = z.object({
   forwardFromId: zUuid.nullish(),
   /** Built-in sticker id (v3.5.0); required when `type: 'sticker'`. */
   stickerId: z.string().min(1).max(64).nullish(),
+  /** v8.1 client-side E2EE zero-knowledge ciphertext fields. */
+  isEncrypted: z.boolean().optional(),
+  encryptionAlgo: z.string().max(64).nullish(),
+  ciphertext: z.string().max(16_000).nullish(),
+  nonce: z.string().max(64).nullish(),
+  senderPublicKey: z.string().max(128).nullish(),
+  keyVersion: z.number().int().min(1).max(10_000).optional(),
+});
+
+const e2eeKeySchema = z.object({
+  publicKey: z.string().min(32).max(128),
+  algorithm: z.string().max(64).optional(),
+});
+
+const e2eeBatchSchema = z.object({
+  userIds: z.array(zUuid).min(1).max(100),
 });
 
 const forwardSchema = z.object({
@@ -58,12 +78,21 @@ const readSchema = z.object({
 });
 
 const reactSchema = z.object({ emoji: z.string().min(1).max(16) });
-const editSchema = z.object({ text: z.string().max(4000) });
+const editSchema = z.object({
+  text: z.string().max(4000).optional().default(''),
+  isEncrypted: z.boolean().optional(),
+  encryptionAlgo: z.string().max(64).nullish(),
+  ciphertext: z.string().max(16_000).nullish(),
+  nonce: z.string().max(64).nullish(),
+  senderPublicKey: z.string().max(128).nullish(),
+});
 const reactionBodySchema = z.object({ emoji: z.string().min(1).max(16) });
 
 export function createDmRouter(deps: RouteDeps): Router {
   const router = Router();
   const auth = requireAuth(deps.db);
+  const searchLimit = createScopedRateLimit(deps.config, { rpm: 40, scope: 'dm_search' });
+  const e2eeLimit = createScopedRateLimit(deps.config, { rpm: 30, scope: 'e2ee_keys' });
 
   // ---- conversations ----
 
@@ -79,6 +108,7 @@ export function createDmRouter(deps: RouteDeps): Router {
   router.get(
     '/conversations/search',
     auth,
+    searchLimit,
     h(async (req, res) => {
       const q = String((queryOf(req) as Record<string, unknown>).q ?? '');
       res.json(await searchMessages(deps.db, currentUser(req).id, q));
@@ -116,6 +146,7 @@ export function createDmRouter(deps: RouteDeps): Router {
   router.get(
     '/conversations/:id/search',
     auth,
+    searchLimit,
     h(async (req, res) => {
       res.json(await searchConversationMessages(deps.db, currentUser(req).id, param(req, 'id'), queryOf(req)));
     }),
@@ -177,7 +208,15 @@ export function createDmRouter(deps: RouteDeps): Router {
     auth,
     h(async (req, res) => {
       const body = parse(editSchema, bodyOf(req));
-      res.json(await editMessage(deps.db, currentUser(req), param(req, 'id'), param(req, 'messageId'), body.text));
+      res.json(
+        await editMessage(deps.db, currentUser(req), param(req, 'id'), param(req, 'messageId'), body.text, {
+          isEncrypted: body.isEncrypted,
+          encryptionAlgo: body.encryptionAlgo,
+          ciphertext: body.ciphertext,
+          nonce: body.nonce,
+          senderPublicKey: body.senderPublicKey,
+        }),
+      );
     }),
   );
 
@@ -226,6 +265,7 @@ export function createDmRouter(deps: RouteDeps): Router {
   router.get(
     '/messages/search',
     auth,
+    searchLimit,
     h(async (req, res) => {
       res.json(await searchAllMessages(deps.db, currentUser(req).id, queryOf(req)));
     }),
@@ -247,6 +287,35 @@ export function createDmRouter(deps: RouteDeps): Router {
       const raw = (queryOf(req) as Record<string, unknown>).emoji;
       const emoji = typeof raw === 'string' && raw.length > 0 ? raw : null;
       res.json(await unreactToMessageById(deps.db, currentUser(req), param(req, 'messageId'), emoji));
+    }),
+  );
+
+  // ---- v8.1: Client-side E2EE Public Key Directory ----
+  router.put(
+    '/e2ee/keys',
+    auth,
+    e2eeLimit,
+    h(async (req, res) => {
+      const body = parse(e2eeKeySchema, bodyOf(req));
+      res.json(await registerE2eePublicKey(deps.db, currentUser(req).id, body));
+    }),
+  );
+
+  router.post(
+    '/e2ee/keys/batch',
+    auth,
+    e2eeLimit,
+    h(async (req, res) => {
+      const body = parse(e2eeBatchSchema, bodyOf(req));
+      res.json(await getE2eePublicKeysBatch(deps.db, body.userIds));
+    }),
+  );
+
+  router.get(
+    '/e2ee/keys/:userId',
+    auth,
+    h(async (req, res) => {
+      res.json(await getE2eePublicKey(deps.db, param(req, 'userId')));
     }),
   );
 

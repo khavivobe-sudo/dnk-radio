@@ -17,6 +17,7 @@ import '../common/motion.dart';
 import '../../core/app_services.dart';
 import '../social/stream_scene.dart';
 import '../common/ui.dart';
+import '../vip/vip_badge.dart';
 import 'garden_scene.dart';
 
 /// Default resolver: returns the raw path unchanged.
@@ -234,25 +235,44 @@ class ProfileGardenHeader extends StatelessWidget {
                 Row(
                   crossAxisAlignment: CrossAxisAlignment.center,
                   children: [
-                    Container(
-                      padding: const EdgeInsets.all(1.8),
-                      decoration: BoxDecoration(
-                        shape: BoxShape.circle,
-                        gradient: DnkColors.goldGradient,
-                        boxShadow: [
-                          BoxShadow(
-                            color: DnkColors.gold.withValues(alpha: 0.40),
-                            blurRadius: 12,
-                            spreadRadius: 0.6,
-                          ),
-                        ],
-                      ),
-                      child: DnkAvatar(
-                        imageUrl: avatarUrlBuilder(user.avatarUrl),
-                        initials: user.initials,
-                        size: compact ? 42 : 46,
-                        live: user.isLive,
-                        borderColor: DnkColors.ink,
+                    VipSupremeAura(
+                      vipTier: user.vipTier,
+                      size: (compact ? 42 : 46) + 3.6,
+                      animate: debugSeconds == null,
+                      child: Container(
+                        padding: const EdgeInsets.all(1.8),
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          gradient: user.vipTier >= 10
+                              ? const LinearGradient(
+                                  begin: Alignment.topLeft,
+                                  end: Alignment.bottomRight,
+                                  colors: [
+                                    Color(0xFFFFF4BE),
+                                    Color(0xFFFFBC38),
+                                    Color(0xFFFF689C),
+                                    Color(0xFFFFE57C),
+                                  ],
+                                )
+                              : DnkColors.goldGradient,
+                          boxShadow: [
+                            BoxShadow(
+                              color: (user.vipTier >= 10
+                                      ? const Color(0xFFFFC846)
+                                      : DnkColors.gold)
+                                  .withValues(alpha: user.vipTier >= 10 ? 0.52 : 0.40),
+                              blurRadius: user.vipTier >= 10 ? 15 : 12,
+                              spreadRadius: 0.6,
+                            ),
+                          ],
+                        ),
+                        child: DnkAvatar(
+                          imageUrl: avatarUrlBuilder(user.avatarUrl),
+                          initials: user.initials,
+                          size: compact ? 42 : 46,
+                          live: user.isLive,
+                          borderColor: DnkColors.ink,
+                        ),
                       ),
                     ),
                     const SizedBox(width: 10),
@@ -274,6 +294,10 @@ class ProfileGardenHeader extends StatelessWidget {
                                   ).copyWith(shadows: textShadow),
                                 ),
                               ),
+                              if (user.vipTier > 0) ...[
+                                const SizedBox(width: 6),
+                                VipBadge(level: user.vipTier, compact: true),
+                              ],
                               const SizedBox(width: 6),
                               LevelBadge(level: user.level),
                             ],

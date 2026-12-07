@@ -160,6 +160,15 @@ class _HeartsPainter extends CustomPainter {
 
   final List<_HeartParticle> particles;
 
+  // Pre-built unit-scale heart silhouette (reused via canvas.scale — zero per-frame Path allocations).
+  static final Path _unitHeartPath = Path()
+    ..moveTo(0, 0.32)
+    ..cubicTo(-0.55, -0.28, -0.98, 0.22, 0, 0.95)
+    ..cubicTo(0.98, 0.22, 0.55, -0.28, 0, 0.32)
+    ..close();
+
+  final Paint _fillPaint = Paint()..style = PaintingStyle.fill;
+
   @override
   void paint(Canvas canvas, Size size) {
     for (final particle in particles) {
@@ -170,30 +179,15 @@ class _HeartsPainter extends CustomPainter {
           : progress > 0.68
               ? (1 - progress) / 0.32
               : 1.0;
-      final scale = 0.75 + 0.35 * math.sin(progress * math.pi);
+      final scale = (0.75 + 0.35 * math.sin(progress * math.pi)) * particle.size;
+      _fillPaint.color = particle.color.withValues(alpha: opacity.clamp(0.0, 1.0) * 0.92);
       canvas.save();
       canvas.translate(particle.x, particle.y);
       canvas.rotate(particle.rotation);
       canvas.scale(scale);
-      canvas.drawPath(
-        _heartPath(particle.size),
-        Paint()
-          ..color = particle.color.withValues(alpha: opacity.clamp(0.0, 1.0) * 0.92)
-          ..style = PaintingStyle.fill,
-      );
+      canvas.drawPath(_unitHeartPath, _fillPaint);
       canvas.restore();
     }
-  }
-
-  Path _heartPath(double s) {
-    final path = Path();
-    final w = s;
-    final h = s;
-    path.moveTo(0, h * 0.32);
-    path.cubicTo(-w * 0.55, -h * 0.28, -w * 0.98, h * 0.22, 0, h * 0.95);
-    path.cubicTo(w * 0.98, h * 0.22, w * 0.55, -h * 0.28, 0, h * 0.32);
-    path.close();
-    return path;
   }
 
   @override

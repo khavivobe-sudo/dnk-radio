@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:audioplayers/audioplayers.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
@@ -30,13 +31,12 @@ enum AmbientBed {
 /// A one-shot UI sound effect. All five are pre-cached on room entry (A2) so a
 /// tap never pays the 40–120 ms `setSource` cost.
 ///
-/// Note on [volume]: the WAV files themselves are now loudness-normalised to the
-/// spec in `assets/audio/README_AUDIO.md` (−18 LUFS for tap/notif, −20 LUFS for
-/// the silk rustle). That means the *service* must NOT apply per-file gain
-/// multipliers any more — doing so would re-introduce exactly the 13 LU spread
-/// the normalisation removed. Every one-shot SFX therefore plays at the single
-/// [AmbientSound.sfxMasterVolume], so what the user hears is the mastered
-/// loudness of the file.
+/// Note on [volume]: the audio files themselves are loudness-normalised to the
+/// spec in `assets/audio/README_AUDIO.md` (−18 LUFS for tap/notif). That means
+/// the *service* must NOT apply per-file gain multipliers any more — doing so
+/// would re-introduce exactly the 13 LU spread the normalisation removed. Every
+/// one-shot SFX therefore plays at the single [AmbientSound.sfxMasterVolume],
+/// so what the user hears is the mastered loudness of the file.
 enum UiSfx {
   /// Small heart burst when the listener taps the heart button.
   heart('audio/heart.m4a'),
@@ -100,6 +100,21 @@ class AmbientSound with WidgetsBindingObserver {
   /// Size of the rotating heart player pool (A3: never create a player per tap).
   static const int heartPoolSize = 3;
 
+  /// Assets retired in v8.1.2 (room-entry rustle & app-entry door scrape).
+  /// Guarded at the service layer so no caller can ever re-introduce room
+  /// enter/exit or footstep-like transition noises.
+  static const Set<String> _retiredTransitionAssets = <String>{
+    'audio/ui_paper.m4a',
+    'audio/door_open.m4a',
+    'audio/ui_paper.wav',
+    'audio/door_open.wav',
+  };
+
+  /// Optional test hook invoked whenever a live SFX asset actually reaches the
+  /// playback path (after mute and retired-asset guards).
+  @visibleForTesting
+  void Function(String asset, double volume)? debugOnPlaySfxAsset;
+
   // ------------------------------------------------------------------ state
   AppSettings? _settings;
   bool _observerAttached = false;
@@ -108,10 +123,6 @@ class AmbientSound with WidgetsBindingObserver {
   bool _prepared = false;
   Future<void>? _preparing;
   bool _disposed = false;
-
-  AudioPlayer? _bedA;
-  AudioPlayer? _bedB;
-  AudioPlayer? _active;
 
   /// Round-robin pool for the heart burst (A3). Three players so a fast burst
   /// never cuts its own tail off, but never a new player per tap.
@@ -195,8 +206,11 @@ class AmbientSound with WidgetsBindingObserver {
   /// Soft glass bell — gate / tab changes.
   Future<void> playChime() => playSfx(UiSfx.chime);
 
-  /// Paper / silk rustle — walking through an arch into a room.
-  Future<void> playPaper() => _playSfxAsset('audio/ui_paper.m4a', 0.26);
+  /// Room-entry paper/silk rustle — REMOVED (v8.1.2).
+  ///
+  /// Entering or exiting live rooms must emit zero transition/footstep SFX.
+  /// Kept as an inert no-op for source compatibility.
+  Future<void> playPaper() => Future<void>.value();
 
   /// Heart burst — throttled to [heartBurstsPerSecond] and served from a pool
   /// of exactly [heartPoolSize] players (A3).
@@ -258,7 +272,7 @@ class AmbientSound with WidgetsBindingObserver {
     final now = DateTime.now().millisecondsSinceEpoch;
     _heartStamps.removeWhere((t) => now - t >= 1000);
     if (_heartStamps.length >= heartBurstsPerSecond) {
-      HapticFeedback.selectionClick();
+      if (!kIsWeb) HapticFeedback.selectionClick();
       return false;
     }
     _heartStamps.add(now);
@@ -267,13 +281,10 @@ class AmbientSound with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    switch (state) {
-      case AppLifecycleState.resumed:
-      case AppLifecycleState.inactive:
-      case AppLifecycleState.hidden:
-      case AppLifecycleState.paused:
-      case AppLifecycleState.detached:
-        _pauseBeds();
+    // Looping ambient beds were removed in v3.12.0; stop any transient UI SFX
+    // when backgrounding so nothing bleeds outside the app.
+    if (state == AppLifecycleState.paused || state == AppLifecycleState.detached) {
+      unawaited(_stopAllSfx());
     }
   }
 
@@ -306,14 +317,6 @@ class AmbientSound with WidgetsBindingObserver {
     );
   }
 
-  /// Beds are long-form media that should keep playing with the screen off.
-  AudioContext _bedAudioContext() {
-    return AudioContextConfig(
-      focus: AudioContextConfigFocus.mixWithOthers,
-      respectSilence: false,
-    ).build();
-  }
-
   Future<void> _ensurePrepared() {
     if (_prepared) return Future<void>.value();
     final inFlight = _preparing;
@@ -324,29 +327,13 @@ class AmbientSound with WidgetsBindingObserver {
   Future<void> _doPrepare() async {
     if (_disposed) return;
     try {
-      final bedContext = _bedAudioContext();
-      final sfxContext = _sfxAudioContext();
-      final a = _bedA ??= AudioPlayer(playerId: 'dnk-amb-bed-a');
-      final b = _bedB ??= AudioPlayer(playerId: 'dnk-amb-bed-b');
       final sfx = _sfx ??= AudioPlayer(playerId: 'dnk-amb-sfx');
-      for (final player in <AudioPlayer>[a, b]) {
+      if (!kIsWeb) {
+        final sfxContext = _sfxAudioContext();
         try {
-          await player.setAudioContext(bedContext);
+          await sfx.setAudioContext(sfxContext);
         } catch (e) {
-          debugPrint('AmbientSound: bed context unsupported (ignored): $e');
-        }
-      }
-      try {
-        await sfx.setAudioContext(sfxContext);
-      } catch (e) {
-        debugPrint('AmbientSound: sfx context unsupported (ignored): $e');
-      }
-      for (final player in <AudioPlayer>[a, b]) {
-        try {
-          await player.setReleaseMode(ReleaseMode.loop);
-        } catch (e) {
-          // Web ignores release modes — loop is handled by the bed itself.
-          debugPrint('AmbientSound: loop mode unsupported (ignored): $e');
+          debugPrint('AmbientSound: sfx context unsupported (ignored): $e');
         }
       }
       try {
@@ -362,8 +349,10 @@ class AmbientSound with WidgetsBindingObserver {
 
   /// Lazily create the rotating heart pool (A3). Three players, all pre-armed
   /// with the same source so a burst never waits on `setSource`.
+  /// On Flutter Web (`kIsWeb`), skip allocating 3 extra `AudioPlayer`s (= 3
+  /// extra browser `AudioContext`s) and reuse the single `_sfx` player.
   Future<void> _ensureHeartPool() async {
-    if (_heartPool.isNotEmpty || _disposed) return;
+    if (kIsWeb || _heartPool.isNotEmpty || _disposed) return;
     for (var i = 0; i < heartPoolSize; i += 1) {
       try {
         final player = AudioPlayer(playerId: 'dnk-heart-$i');
@@ -378,19 +367,13 @@ class AmbientSound with WidgetsBindingObserver {
   }
 
   // ---------------------------------------------------------------- playback
-  void _pauseBeds() {
-    final active = _active;
-    if (active == null) return;
-    try {
-      unawaited(active.pause());
-    } catch (_) {}
-  }
-
   /// Shared one-shot path for every non-heart SFX. Never throws (A7): a missing
   /// asset or an unsupported platform is logged *with the asset name*.
   Future<void> _playSfxAsset(String asset, double volume) async {
     // A5: enforce the user preference here, not in the widgets.
     if (_disposed || _muted) return;
+    if (_retiredTransitionAssets.contains(asset)) return;
+    debugOnPlaySfxAsset?.call(asset, volume);
     try {
       await _ensurePrepared();
       final sfx = _sfx;
@@ -407,7 +390,7 @@ class AmbientSound with WidgetsBindingObserver {
   /// Heart burst from the rotating pool (A3) — no player allocation per tap.
   Future<void> _playHeartPooled(UiSfx sfx) async {
     if (_disposed || _muted) return;
-    HapticFeedback.selectionClick();
+    if (!kIsWeb) HapticFeedback.selectionClick();
     try {
       await _ensurePrepared();
       await _ensureHeartPool();

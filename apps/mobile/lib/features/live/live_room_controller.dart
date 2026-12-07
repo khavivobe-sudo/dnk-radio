@@ -35,6 +35,8 @@ import 'widgets/live_controls.dart';
 import 'widgets/chat_voice_bubble.dart';
 import 'widgets/floating_reactions.dart' show LiveReactionTap;
 import 'widgets/live_toast_layer.dart' show LiveToastEvent, LiveToastKind;
+import 'widgets/petal_fairy_banner.dart';
+import '../vip/vip_models.dart' show VipStyles;
 
 
 /// A pending "xin lên ghế" request, shown to the DJ in a bottom sheet.
@@ -53,6 +55,46 @@ class SeatInvite {
   final int seatIndex;
   final User by;
   final DateTime at;
+}
+
+/// Immutable snapshot driving [ConnectionBanner] and [ReconnectingPill] without
+/// missing transitions or forcing full-screen rebuilds.
+class LiveConnectionState {
+  const LiveConnectionState({
+    required this.connected,
+    required this.socketConnected,
+    required this.reconnecting,
+    required this.engineState,
+    required this.retryCount,
+  });
+
+  final bool connected;
+  final bool socketConnected;
+  final bool reconnecting;
+  final AudioEngineState engineState;
+  final int retryCount;
+
+  /// True while the room's realtime connection is healthy (not reconnecting
+  /// and not failed). Avoids showing a false "Đang kết nối lại…" banner during
+  /// initial WebRTC handshake or listen-only rooms when Socket.IO `/rt` is live.
+  bool get bannerConnected =>
+      !reconnecting &&
+      socketConnected &&
+      engineState != AudioEngineState.reconnecting &&
+      engineState != AudioEngineState.failed;
+
+  @override
+  bool operator ==(Object other) =>
+      other is LiveConnectionState &&
+      other.connected == connected &&
+      other.socketConnected == socketConnected &&
+      other.reconnecting == reconnecting &&
+      other.engineState == engineState &&
+      other.retryCount == retryCount;
+
+  @override
+  int get hashCode =>
+      Object.hash(connected, socketConnected, reconnecting, engineState, retryCount);
 }
 
 /// The live-room brain: owns the REST join, the Socket.IO room subscription,
@@ -76,8 +118,11 @@ class LiveRoomController extends ChangeNotifier implements LiveAudioSession, Hea
     required this.settings,
     required this.miniPlayer,
     LiveAudioEngine? engine,
-  }) : _providedEngine = engine {
+    GiftAudioEngine? giftAudio,
+  })  : _providedEngine = engine,
+        _providedGiftAudio = giftAudio {
     _wireSocket();
+    _syncConnectionState();
   }
 
   /// The currently alive session (there is at most one live room at a time).
@@ -128,6 +173,7 @@ class LiveRoomController extends ChangeNotifier implements LiveAudioSession, Hea
   final AppSettings settings;
   final MiniPlayerState miniPlayer;
   final LiveAudioEngine? _providedEngine;
+  final GiftAudioEngine? _providedGiftAudio;
 
   String get roomId => args.roomId;
   bool get isHost => args.isHost;
@@ -157,11 +203,14 @@ class LiveRoomController extends ChangeNotifier implements LiveAudioSession, Hea
   // ------------------------------------------------------------------ room state
   Room? _room;
   List<Seat> _seats = const <Seat>[];
+  int _seatVersion = 0;
   int _viewerCount = 0;
   int _heartsTotal = 0;
+  int _giftDiamondTotal = 0;
   int _mySeatIndex = -1;
   DateTime? _startedAt;
   DateTime? _joinedAt;
+  DateTime? _lastDirectHeartAt;
 
   bool _joined = false;
   bool _joining = false;
@@ -187,8 +236,10 @@ class LiveRoomController extends ChangeNotifier implements LiveAudioSession, Hea
   @override
   Room? get room => _room;
   List<Seat> get seats => List<Seat>.unmodifiable(_seats);
+  int get seatVersion => _seatVersion;
   int get viewerCount => _viewerCount;
   int get heartsTotal => _heartsTotal;
+  int get giftDiamondTotal => _giftDiamondTotal;
   int get mySeatIndex => _mySeatIndex;
   bool get isDj => _room?.dj?.id == myId && myId.isNotEmpty;
   bool get isManager => _room?.isManager(myId) ?? false;
@@ -269,6 +320,9 @@ class LiveRoomController extends ChangeNotifier implements LiveAudioSession, Hea
     },
   );
   final ValueNotifier<String?> globalMarqueeBanner = ValueNotifier<String?>(null);
+  final ValueNotifier<GlobalBannerItem?> activeGlobalBanner = ValueNotifier<GlobalBannerItem?>(null);
+  final List<GlobalBannerItem> _globalBannerQueue = <GlobalBannerItem>[];
+  final Set<String> _seenGlobalBannerIds = <String>{};
   Timer? _marqueeClearTimer;
 
   String get title => _room?.title ?? 'Phòng Live';
@@ -478,6 +532,53 @@ class LiveRoomController extends ChangeNotifier implements LiveAudioSession, Hea
   /// layer without rebuilding anything else.
   final ValueNotifier<int> heartPulses = ValueNotifier<int>(0);
 
+  /// Narrow high-frequency live-room counters so 1 Hz duration ticks, audience
+  /// joins/leaves, heart taps, gifts, and 10 Hz audio bloom NEVER trigger
+  /// screen-wide `notifyListeners()` rebuilds (GEMINI.md §1 & §3).
+  final ValueNotifier<Duration> elapsedNotifier = ValueNotifier<Duration>(Duration.zero);
+  final ValueNotifier<int> viewerCountNotifier = ValueNotifier<int>(0);
+  final ValueNotifier<int> heartsTotalNotifier = ValueNotifier<int>(0);
+  final ValueNotifier<int> giftDiamondTotalNotifier = ValueNotifier<int>(0);
+  final ValueNotifier<double> audioLevelNotifier = ValueNotifier<double>(0.0);
+  final ValueNotifier<LiveConnectionState> connectionStateNotifier =
+      ValueNotifier<LiveConnectionState>(
+    const LiveConnectionState(
+      connected: false,
+      socketConnected: false,
+      reconnecting: false,
+      engineState: AudioEngineState.idle,
+      retryCount: 0,
+    ),
+  );
+
+  void _syncConnectionState() {
+    if (_disposed) return;
+    final next = LiveConnectionState(
+      connected: isConnected,
+      socketConnected: socket.isConnected,
+      reconnecting: _reconnecting,
+      engineState: engineState,
+      retryCount: retryCount,
+    );
+    if (connectionStateNotifier.value != next) {
+      connectionStateNotifier.value = next;
+    }
+  }
+
+  /// Clears a stale `_reconnecting` flag when healthy realtime traffic proves
+  /// both Socket.IO `/rt` and the audio transport are live (e.g. after a brief
+  /// transient blip where no second `session:ready` fired).
+  void _healStaleReconnectingIfHealthy() {
+    if (!_reconnecting || _disposed || _ended) return;
+    final eng = _engine;
+    final engineHealthy = eng == null || eng.state == AudioEngineState.live;
+    if (socket.isConnected && engineHealthy) {
+      _reconnecting = false;
+      _syncConnectionState();
+      notifyListeners();
+    }
+  }
+
   /// Latest floating-reaction tap (v3.10.0). Drives `FloatingReactionLayer`
   /// through a `ValueListenable` for the same reason as [heartPulses]: dozens of
   /// emoji per second must never rebuild the room tree.
@@ -660,7 +761,7 @@ class LiveRoomController extends ChangeNotifier implements LiveAudioSession, Hea
   /// Called once the room is joined: before that the socket is not in the room
   /// channel, so a published frame would be dropped server-side anyway.
   void startLevelRelay(String roomId) {
-    _levelRelay ??= AudioLevelRelay(socket: socket);
+    _levelRelay ??= AudioLevelRelay(socket: socket, selfUserId: myId);
     _levelRelay!.start(roomId);
     _levelRelay!.setMuted(!isMicOn);
   }
@@ -817,6 +918,7 @@ class LiveRoomController extends ChangeNotifier implements LiveAudioSession, Hea
       // v6.0 — daily +30 EXP check-in on first live room visit.
       unawaited(api.claimDailyFirstRoomExp().catchError((_) => <String, dynamic>{}));
       await _createEngineAndConnect();
+      _syncConnectionState();
       // The DJ goes on air immediately; listeners stay receive-only.
       if (isDj) {
         unawaited(
@@ -861,6 +963,7 @@ class LiveRoomController extends ChangeNotifier implements LiveAudioSession, Hea
     if (!_joined || _ended) return;
     if (!socket.isConnected) {
       _reconnecting = true;
+      _syncConnectionState();
       notifyListeners();
       socket.ensureConnected();
       return;
@@ -920,32 +1023,34 @@ class LiveRoomController extends ChangeNotifier implements LiveAudioSession, Hea
   }
 
   /// Fully leaves the room: stops audio, music, level relay, voice playback,
-  /// all timers, disconnects the RTC mesh, posts REST leave, drops the socket
-  /// room and detaches from the mini-player.
+  /// all timers, disconnects the RTC mesh, drops the socket room, detaches from
+  /// the mini-player immediately, and posts REST leave with a short timeout so
+  /// audio NEVER leaks on slow or hung networks.
   @override
   Future<void> leaveRoom() async {
     if (_leaving) return;
     _leaving = true;
+    final wasJoinedAndLive = _joined && !_ended;
     try {
-      if (_joined && !_ended) {
-        try {
-          await api.leaveRoom(roomId);
-        } catch (e) {
-          debugPrint('LiveRoomController.leaveRoom api failed: $e');
-        }
-      }
-      socket.emit('room:leave', <String, dynamic>{'roomId': roomId});
       _joined = false;
       _ended = true;
       if (!_kicked) _voluntaryLeave = true;
       _mySeatIndex = -1;
-      await _teardownMediaAndTimers();
+      socket.emit('room:leave', <String, dynamic>{'roomId': roomId});
       _cancelSubscriptions();
       if (identical(LiveRoomController.current, this)) LiveRoomController.current = null;
       if (identical(miniPlayer.session, this)) {
         miniPlayer.detach(this);
       }
+      await _teardownMediaAndTimers();
       if (!_disposed) notifyListeners();
+      if (wasJoinedAndLive) {
+        try {
+          await api.leaveRoom(roomId).timeout(const Duration(seconds: 2));
+        } catch (e) {
+          debugPrint('LiveRoomController.leaveRoom api failed: $e');
+        }
+      }
     } finally {
       _leaving = false;
     }
@@ -1069,11 +1174,15 @@ class LiveRoomController extends ChangeNotifier implements LiveAudioSession, Hea
     _subs.add(socket.onMap('room:batch').listen(_onV6BatchFrame));
     _subs.add(socket.onMap('soundboard:fx').listen(_onSoundboardFxSocket));
     _subs.add(socket.onMap('minigame:word_chain').listen(_onWordChainSocket));
+    _subs.add(socket.onMap('app:global_announcement').listen(_onGlobalBroadcastSocket));
+    _subs.add(socket.onMap('app:global_vip_gift').listen(_onGlobalBroadcastSocket));
     _subs.add(socket.onMap('app:global_gift_marquee').listen(_onGlobalMarqueeSocket));
     _subs.add(socket.onMap('seat:host_muted').listen(_onSeatHostMutedSocket));
     _subs.add(socket.statusStream.listen(_onSocketStatus));
+    // `socket.authenticated` already fires on BOTH initial connect and every
+    // reconnect (`session:ready`). Subscribing `socket.reconnected` as well
+    // triggered a duplicate resync + double WebRTC mesh rebuild on every flap.
     _subs.add(socket.authenticated.listen((_) => _onAuthenticated()));
-    _subs.add(socket.reconnected.listen((_) => _onAuthenticated()));
   }
 
   void _cancelSubscriptions() {
@@ -1112,6 +1221,11 @@ class LiveRoomController extends ChangeNotifier implements LiveAudioSession, Hea
 
   void _onSnapshot(Map<String, dynamic> payload) {
     if (_disposed || _ended) return;
+    final rawSeatVer = payload['seatVersion'];
+    if (rawSeatVer is num && rawSeatVer.toInt() > _seatVersion) {
+      _seatVersion = rawSeatVer.toInt();
+      microBatchDecoder.syncSeatVersion(_seatVersion);
+    }
     final rawRoom = payload['room'];
     if (rawRoom is Map) {
       _applyRoom(Room.fromJson(rawRoom.map((k, v) => MapEntry('$k', v))), initial: false);
@@ -1134,6 +1248,14 @@ class LiveRoomController extends ChangeNotifier implements LiveAudioSession, Hea
     // a late joiner needs to seek into the middle of a song in sync. An older
     // backend has no `music` key at all, which means "no track".
     _publishMusic(RoomMusicState.tryParse(payload['music']));
+    final activeBroadcasts = payload['activeGlobalBroadcasts'];
+    if (activeBroadcasts is List) {
+      for (final raw in activeBroadcasts.whereType<Map>()) {
+        _enqueueGlobalBanner(GlobalBannerItem.fromServerPayload(
+          raw.map((k, v) => MapEntry('$k', v)),
+        ));
+      }
+    }
     final serverMs = payload['serverTimeMs'];
     if (serverMs is num) {
       socket.clock.applyServerTime(serverMs.toInt());
@@ -1144,6 +1266,7 @@ class LiveRoomController extends ChangeNotifier implements LiveAudioSession, Hea
       _advanceMessageCursor(cursorMs.toInt());
     }
     _reconnecting = false;
+    _syncConnectionState();
     _emitResyncIfPending();
     notifyListeners();
   }
@@ -1235,18 +1358,65 @@ class LiveRoomController extends ChangeNotifier implements LiveAudioSession, Hea
   void _onViewerJoin(Map<String, dynamic> payload) {
     if (_disposed || _ended || !_belongsToThisRoom(payload)) return;
     final count = payload['count'];
-    if (count is num) _viewerCount = count.toInt();
-    if (_viewerCount > _peakViewers) _peakViewers = _viewerCount;
+    if (count is num) _setViewerCount(count.toInt());
+    final rawUser = payload['user'];
+    if (rawUser is Map) {
+      final joinedUser = User.fromJson(rawUser.map((k, v) => MapEntry('$k', v)));
+      if (joinedUser.vipTier >= 6 && !joinedUser.ghostMode) {
+        final tier = VipStyles.of(joinedUser.vipTier);
+        final isSupreme = joinedUser.vipTier >= 10;
+        _enqueueGlobalBanner(
+          GlobalBannerItem(
+            id: 'vip-enter-${joinedUser.id}-${DateTime.now().millisecondsSinceEpoch ~/ 3000}',
+            kind: 'vip_entrance',
+            badgeLabel: isSupreme ? '👑 VIP 10 CHÍ TÔN' : '✨ VIP ${joinedUser.vipTier} · ${tier.name.toUpperCase()}',
+            giftEmoji: isSupreme ? '👑' : '✨',
+            senderName: joinedUser.displayName,
+            senderVipTier: joinedUser.vipTier,
+            message: isSupreme
+                ? '${joinedUser.displayName} (VIP 10 Chí Tôn) vừa giá lâm phòng Radio!'
+                : '${joinedUser.displayName} (VIP ${joinedUser.vipTier}) vừa tiến vào phòng Radio!',
+            durationMs: isSupreme ? 9000 : 6500,
+            theme: PetalBannerTheme.vipEntrance,
+            accentOverride: tier.color,
+          ),
+        );
+      }
+    }
     _scheduleViewerRefresh();
-    notifyListeners();
+  }
+
+  void _setViewerCount(int next) {
+    final safe = next < 0 ? 0 : next;
+    _viewerCount = safe;
+    if (_viewerCount > _peakViewers) _peakViewers = _viewerCount;
+    if (!_disposed && viewerCountNotifier.value != safe) {
+      viewerCountNotifier.value = safe;
+    }
+  }
+
+  void _setHeartsTotal(int next) {
+    final safe = next < 0 ? 0 : next;
+    _heartsTotal = safe;
+    if (!_disposed && heartsTotalNotifier.value != safe) {
+      heartsTotalNotifier.value = safe;
+    }
+  }
+
+  void _setGiftDiamondTotal(int next) {
+    final safe = next < 0 ? 0 : next;
+    _giftDiamondTotal = safe;
+    if (!_disposed && giftDiamondTotalNotifier.value != safe) {
+      giftDiamondTotalNotifier.value = safe;
+    }
   }
 
   void _onViewerLeave(Map<String, dynamic> payload) {
     if (_disposed || !_belongsToThisRoom(payload)) return;
     final count = payload['count'];
-    if (count is num) _viewerCount = count.toInt();
-    if (_viewerCount > _peakViewers) _peakViewers = _viewerCount;
+    if (count is num) _setViewerCount(count.toInt());
     final leftUserId = '${payload['userId'] ?? ''}';
+    var selfSeatCleared = false;
     if (leftUserId.isNotEmpty &&
         leftUserId == myId &&
         !_voluntaryLeave &&
@@ -1258,6 +1428,7 @@ class LiveRoomController extends ChangeNotifier implements LiveAudioSession, Hea
       // `room:viewer_leave` (the backend emits them in that order on kick).
       if (_mySeatIndex >= 0) {
         _mySeatIndex = -1;
+        selfSeatCleared = true;
         _syncSeatHeartbeatTimer();
         _syncMesh();
         unawaited(_stopMicInternal());
@@ -1269,7 +1440,7 @@ class LiveRoomController extends ChangeNotifier implements LiveAudioSession, Hea
       });
     }
     _scheduleViewerRefresh();
-    notifyListeners();
+    if (selfSeatCleared) notifyListeners();
   }
 
   void _handleSelfRemovedFromRoom() {
@@ -1389,7 +1560,21 @@ class LiveRoomController extends ChangeNotifier implements LiveAudioSession, Hea
   void _onRoomUpdate(Map<String, dynamic> payload) {
     final raw = payload['room'];
     if (raw is! Map) return;
+    final prev = _room;
     final room = Room.fromJson(raw.map((k, v) => MapEntry('$k', v)));
+    if (room.id.isNotEmpty && room.id != roomId) return;
+    _healStaleReconnectingIfHealthy();
+    final structuralChanged = prev == null ||
+        prev.title != room.title ||
+        prev.topic != room.topic ||
+        prev.coverUrl != room.coverUrl ||
+        prev.isLive != room.isLive ||
+        prev.announceJoin != room.announceJoin ||
+        prev.expiresAtMs != room.expiresAtMs ||
+        prev.dj?.id != room.dj?.id ||
+        !listEquals(prev.managerIds, room.managerIds) ||
+        room.seats.length != _seats.length ||
+        _seatsStructurallyChanged(_seats, room.seats);
     _applyRoom(room, initial: false);
     // `room:update` also carries the final DTO after an end. Without this the
     // screen kept rendering a dead room whenever the `room:ended` event itself
@@ -1398,24 +1583,53 @@ class LiveRoomController extends ChangeNotifier implements LiveAudioSession, Hea
       _handleEnded(message: 'Phòng Live đã kết thúc.', byAdmin: false);
       return;
     }
-    notifyListeners();
+    // High-frequency counters (giftDiamondTotal, likeTotal, listenerCount) are
+    // already published via narrow ValueNotifiers in `_applyRoom`; skip full
+    // page rebuilds when a gift/heart `room:update` changed no structural UI.
+    if (structuralChanged) {
+      notifyListeners();
+    }
+  }
+
+  static bool _seatsStructurallyChanged(List<Seat> a, List<Seat> b) {
+    if (b.isEmpty) return false;
+    if (a.length != b.length) return true;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i].index != b[i].index ||
+          a[i].state != b[i].state ||
+          a[i].locked != b[i].locked ||
+          a[i].micMuted != b[i].micMuted ||
+          a[i].user?.id != b[i].user?.id) {
+        return true;
+      }
+    }
+    return false;
   }
 
   void _onHeartUpdate(Map<String, dynamic> payload) {
-    if (!_belongsToThisRoom(payload)) return;
+    if (_disposed || _ended || !_belongsToThisRoom(payload)) return;
     final total = payload['likeTotal'];
-    if (total is num) _heartsTotal = total.toInt();
+    if (total is num) _setHeartsTotal(total.toInt());
     final byUserId = '${payload['byUserId'] ?? ''}';
     if (byUserId.isEmpty || byUserId != myId) {
+      _lastDirectHeartAt = DateTime.now();
       heartPulses.value = heartPulses.value + 1;
     }
-    notifyListeners();
   }
 
   void _onSeatUpdate(Map<String, dynamic> payload) {
-    if (!_belongsToThisRoom(payload)) return;
+    if (_disposed || _ended || !_belongsToThisRoom(payload)) return;
     final raw = payload['seats'];
     if (raw is! List) return;
+    final rawVer = payload['seatVersion'];
+    if (rawVer is num) {
+      final incomingVer = rawVer.toInt();
+      if (incomingVer > 0 && incomingVer <= _seatVersion) return;
+      if (incomingVer > _seatVersion) {
+        _seatVersion = incomingVer;
+        microBatchDecoder.syncSeatVersion(incomingVer);
+      }
+    }
     final previousSeat = _mySeatIndex;
     _seats = Seat.listFrom(raw);
     _computeMySeat();
@@ -1463,6 +1677,10 @@ class LiveRoomController extends ChangeNotifier implements LiveAudioSession, Hea
   void _onGiftReceived(Map<String, dynamic> payload) {
     if (_disposed || _ended) return;
     if (!_belongsToThisRoom(payload)) return;
+    final rawTotal = payload['roomDiamondTotal'] ?? payload['giftDiamondTotal'];
+    if (rawTotal is num && rawTotal.toInt() > _giftDiamondTotal) {
+      _setGiftDiamondTotal(rawTotal.toInt());
+    }
     try {
       _ingestGift(GiftEvent.fromJson(payload));
     } catch (e) {
@@ -1493,8 +1711,7 @@ class LiveRoomController extends ChangeNotifier implements LiveAudioSession, Hea
         if (roomRaw is Map && '${roomRaw['id'] ?? ''}' == roomId) {
           final likeTotal = raw['likeTotal'];
           if (likeTotal is num && likeTotal.toInt() > _heartsTotal) {
-            _heartsTotal = likeTotal.toInt();
-            notifyListeners();
+            _setHeartsTotal(likeTotal.toInt());
           }
           break;
         }
@@ -1706,17 +1923,28 @@ class LiveRoomController extends ChangeNotifier implements LiveAudioSession, Hea
   }
 
   void _onSocketStatus(SocketStatus status) {
-    if (_disposed || !_joined) return;
+    if (_disposed) return;
+    if (!_joined) {
+      _syncConnectionState();
+      return;
+    }
     final down = status == SocketStatus.disconnected ||
         status == SocketStatus.reconnecting ||
         status == SocketStatus.error;
-    if (down && !_reconnecting) {
+    if (down) {
+      final changed = !_reconnecting;
       _reconnecting = true;
+      _syncConnectionState();
+      if (changed) notifyListeners();
+    } else if (status == SocketStatus.connected) {
+      final eng = _engine;
+      if (_reconnecting && (eng == null || eng.state == AudioEngineState.live)) {
+        _reconnecting = false;
+      }
+      _syncConnectionState();
       notifyListeners();
-    } else if (status == SocketStatus.connected && _reconnecting) {
-      // `authenticated` re-joins and snaps to the live edge; keep the pill until
-      // the snapshot/engine confirms.
-      notifyListeners();
+    } else {
+      _syncConnectionState();
     }
   }
 
@@ -1735,7 +1963,16 @@ class LiveRoomController extends ChangeNotifier implements LiveAudioSession, Hea
     socket.ping();
     unawaited(_resyncRoom());
     if (wasReconnecting) {
-      unawaited(_engine?.reconnectToLiveEdge());
+      final engine = _engine;
+      if (engine != null &&
+          !engine.isRetryScheduled &&
+          engine.state != AudioEngineState.reconnecting) {
+        unawaited(engine.reconnectToLiveEdge());
+      }
+    }
+    if (_mySeatIndex >= 0) {
+      final idx = _mySeatIndex;
+      unawaited(api.heartbeatSeat(roomId, idx).catchError((Object _) {}));
     }
   }
 
@@ -1764,6 +2001,7 @@ class LiveRoomController extends ChangeNotifier implements LiveAudioSession, Hea
     }
     if (_disposed || _ended) return;
     _reconnecting = false;
+    _syncConnectionState();
     // Re-sync the LIVE-PRO surfaces too (queue/moderations may have changed
     // while we were offline).
     unawaited(refreshLivePro());
@@ -1775,9 +2013,11 @@ class LiveRoomController extends ChangeNotifier implements LiveAudioSession, Hea
     _room = room;
     joinNotice = room.announceJoin;
     if (room.seats.isNotEmpty || initial) _seats = room.seats;
-    _viewerCount = room.listenerCount;
-    _heartsTotal = room.likeTotal;
+    _setViewerCount(room.listenerCount);
+    _setHeartsTotal(room.likeTotal);
+    _setGiftDiamondTotal(room.giftDiamondTotal);
     _startedAt ??= room.startedAt;
+    if (!_disposed) elapsedNotifier.value = elapsed;
     _computeMySeat();
     _syncMesh();
     final bg = _background;
@@ -1853,11 +2093,13 @@ class LiveRoomController extends ChangeNotifier implements LiveAudioSession, Hea
     // ordering regardless of which path joined the room.
     startLevelRelay(roomId);
     try {
+      final isSpeaker = isDj || isSeated;
       await engine.connect(
         roomId: roomId,
         selfUserId: myId,
         publisherIds: _publisherIds(),
-        isSelfSpeaker: isDj || isSeated,
+        isSelfSpeaker: isSpeaker,
+        preferInitiator: (auth.user?.ghostMode ?? false) && !isSpeaker,
       );
     } catch (e) {
       debugPrint('LiveRoomController: engine connect failed: $e');
@@ -1866,34 +2108,45 @@ class LiveRoomController extends ChangeNotifier implements LiveAudioSession, Hea
       await _stopAudio();
       return;
     }
-    // Re-seed both sinks now that the relay exists: assigning a sink immediately
+    // Re-seed all sinks now that the relay exists: assigning a sink immediately
     // pushes the current value (see the engine setters), so no sample is lost.
     engine.levelSink = _publishMicLevel;
     engine.peerLevelSink = _publishPeerLevels;
+    engine.audioLevelSink = (level) {
+      if (!_disposed && (audioLevelNotifier.value - level).abs() > 0.005) {
+        audioLevelNotifier.value = level;
+      }
+    };
   }
 
   void _onEngineState(AudioEngineState state) {
     if (_disposed) return;
     switch (state) {
       case AudioEngineState.reconnecting:
-        if (!_reconnecting) {
-          _reconnecting = true;
-          notifyListeners();
-        }
+        _reconnecting = true;
+        _syncConnectionState();
+        notifyListeners();
         break;
       case AudioEngineState.live:
-        if (_reconnecting) {
+        // ALWAYS sync & notify on entering `live` — even when `_reconnecting`
+        // was false (e.g. initial WebRTC connect took > 1.5 s and tripped
+        // `ConnectionBanner.showAfter`). Skipping `notifyListeners()` left
+        // "Đang kết nối lại…" stuck on screen while WebRTC audio was live!
+        if (socket.isConnected) {
           _reconnecting = false;
-          notifyListeners();
         }
+        _syncConnectionState();
+        notifyListeners();
         break;
       case AudioEngineState.failed:
         _reconnecting = false;
         _error = 'Không kết nối được âm thanh phòng Live.';
+        _syncConnectionState();
         notifyListeners();
         break;
       case AudioEngineState.idle:
       case AudioEngineState.connecting:
+        _syncConnectionState();
         break;
     }
   }
@@ -1910,7 +2163,7 @@ class LiveRoomController extends ChangeNotifier implements LiveAudioSession, Hea
     }
   }
 
-  Future<bool> _startMicInternal({bool fromDjStart = false}) async {
+  Future<bool> _startMicInternal({bool fromDjStart = false, bool syncServer = true}) async {
     if (_disposed || _ended) return false;
     if (micRequestsBlocked && !fromDjStart) {
       // Listen-only mode: only the DJ may publish.
@@ -1945,7 +2198,7 @@ class LiveRoomController extends ChangeNotifier implements LiveAudioSession, Hea
       _micPermissionDenied = false;
       // Enable audio level relay so this speaker's avatar ring pulses live for everyone!
       syncLevelRelayMute(false);
-      if (_mySeatIndex >= 0) {
+      if (syncServer && _mySeatIndex >= 0) {
         final index = _mySeatIndex;
         unawaited(api.setSeatMic(roomId, index, false).catchError((Object _) => _seatFallback(index)));
       }
@@ -1984,22 +2237,21 @@ class LiveRoomController extends ChangeNotifier implements LiveAudioSession, Hea
     return existing.copyWith(micMuted: false);
   }
 
-  Future<void> _stopMicInternal() async {
+  Future<void> _stopMicInternal({bool syncServer = true}) async {
     if (_engine == null) {
       _micOn = false;
+      syncLevelRelayMute(true);
+      notifyListeners();
       return;
     }
     await _engine!.stopMic();
     _micOn = false;
     syncLevelRelayMute(true);
-    if (_mySeatIndex >= 0) {
-      try {
-        await api.setSeatMic(roomId, _mySeatIndex, true);
-      } catch (_) {
-        // best effort — server seat:update will correct us
-      }
-    }
     notifyListeners();
+    if (syncServer && _mySeatIndex >= 0) {
+      final index = _mySeatIndex;
+      unawaited(api.setSeatMic(roomId, index, true).catchError((Object _) => _seatFallback(index)));
+    }
   }
 
   Future<void> _stopAudio() async {
@@ -2024,10 +2276,12 @@ class LiveRoomController extends ChangeNotifier implements LiveAudioSession, Hea
 
   void _startTicker() {
     _ticker?.cancel();
+    if (!_disposed) elapsedNotifier.value = elapsed;
     _ticker = Timer.periodic(const Duration(seconds: 1), (_) {
       if (_disposed || _ended) return;
-      _background?.updateElapsed(elapsed);
-      notifyListeners();
+      final nowElapsed = elapsed;
+      elapsedNotifier.value = nowElapsed;
+      _background?.updateElapsed(nowElapsed);
     });
   }
 
@@ -2393,7 +2647,8 @@ class LiveRoomController extends ChangeNotifier implements LiveAudioSession, Hea
   void sendHearts([int count = 1]) {
     if (!_joined || _ended) return;
     final n = count.clamp(1, 50);
-    _heartsTotal += n;
+    _setHeartsTotal(_heartsTotal + n);
+    _lastDirectHeartAt = DateTime.now();
     heartPulses.value = heartPulses.value + 1;
     _heartBuffer += n;
     _heartFlush ??= Timer.periodic(const Duration(milliseconds: 250), (_) {
@@ -2406,7 +2661,6 @@ class LiveRoomController extends ChangeNotifier implements LiveAudioSession, Hea
         unawaited(_sendHeartsRest(pending));
       }
     });
-    notifyListeners();
   }
 
   DateTime? _lastRestHeartAt;
@@ -2419,8 +2673,7 @@ class LiveRoomController extends ChangeNotifier implements LiveAudioSession, Hea
     try {
       final result = await api.sendHearts(roomId, count.clamp(1, 50));
       final total = result['likeTotal'];
-      if (total is num) _heartsTotal = total.toInt();
-      notifyListeners();
+      if (total is num) _setHeartsTotal(total.toInt());
     } catch (_) {
       // offline hearts are best-effort — the room must stay calm
     }
@@ -2545,9 +2798,9 @@ class LiveRoomController extends ChangeNotifier implements LiveAudioSession, Hea
       _upsertSeat(seat);
       if (seat.user?.id == myId) {
         if (muted) {
-          await _stopMicInternal();
+          await _stopMicInternal(syncServer: false);
         } else {
-          await _startMicInternal();
+          await _startMicInternal(syncServer: false);
         }
       }
       notifyListeners();
@@ -2575,7 +2828,8 @@ class LiveRoomController extends ChangeNotifier implements LiveAudioSession, Hea
   /// Listens ONLY to `gift:received`; legacy gift events are ignored.
   final GiftCoordinator giftCoordinator = GiftCoordinator();
 
-  late final GiftAudioEngine giftAudio = GiftAudioEngine(voiceActive: _anyoneSpeaking);
+  late final GiftAudioEngine giftAudio =
+      _providedGiftAudio ?? GiftAudioEngine(voiceActive: _anyoneSpeaking);
 
   late final GiftSender giftSender = GiftSender(
     roomId: roomId,
@@ -2675,8 +2929,11 @@ class LiveRoomController extends ChangeNotifier implements LiveAudioSession, Hea
       unawaited(auth.applyUser(user.copyWith(diamonds: res.balance)));
     }
     // Local echo: same eventId as the socket broadcast => shown exactly once.
+    // On real 2-device networks Socket `gift:received` often beats the HTTP
+    // response; bail early if the coordinator already accepted this eventId.
     final raw = res.event;
-    final eventId = (raw?['eventId'] ?? '').toString();
+    final eventId = (raw?['eventId'] ?? raw?['id'] ?? '').toString();
+    if (eventId.isNotEmpty && giftCoordinator.hasSeenEventId(eventId)) return;
     final cfg = giftById(r.giftId);
     final sender = user;
     final receiver = _userById(r.receiverId);
@@ -2931,8 +3188,7 @@ class LiveRoomController extends ChangeNotifier implements LiveAudioSession, Hea
   Future<List<User>> fetchViewers() async {
     try {
       final viewers = await api.roomViewers(roomId);
-      if (viewers.length > _viewerCount) _viewerCount = viewers.length;
-      notifyListeners();
+      if (viewers.length > _viewerCount) _setViewerCount(viewers.length);
       return viewers;
     } on ApiException catch (e) {
       AppNav.snack(e.friendly, isError: true);
@@ -3444,35 +3700,118 @@ class LiveRoomController extends ChangeNotifier implements LiveAudioSession, Hea
 
   // ------------------------------------------------------------------ v6.0 Super-App Handlers
   void _onV6BatchFrame(Map<String, dynamic> payload) {
-    if (_disposed) return;
+    if (_disposed || _ended || !_belongsToThisRoom(payload)) return;
+    _healStaleReconnectingIfHealthy();
     unawaited(microBatchDecoder.ingestBatchFrame(payload));
-    final rawChat = payload['chat'];
-    if (rawChat is List) {
-      for (final item in rawChat.whereType<Map>()) {
-        final m = item.map((k, v) => MapEntry('$k', v));
-        _appendMessage(
-          ChatMessage(
-            id: '${m['id'] ?? 'b-${DateTime.now().microsecondsSinceEpoch}'}',
-            roomId: roomId,
-            type: m['kind'] == 'image_webp' ? 'image' : 'text',
-            text: '${m['text'] ?? ''}',
-            imageUrl: m['imageUrl']?.toString(),
-            user: User(
-              id: '${m['userId'] ?? ''}',
-              username: '${m['userId'] ?? 'user'}',
-              displayName: '${m['displayName'] ?? 'Thính giả'}',
-            ),
-            createdAt: DateTime.now(),
-          ),
-        );
+
+    final rawListenerCount = payload['listenerCount'];
+    if (rawListenerCount is num) {
+      _setViewerCount(rawListenerCount.toInt());
+    }
+
+    // Priority Lane 0 (zero-drop): seat, manager, gift, count & global broadcast frames.
+    final rawPriority = payload['priority'];
+    if (rawPriority is List) {
+      for (final item in rawPriority.whereType<Map>()) {
+        final type = '${item['type'] ?? ''}';
+        final rawData = item['data'];
+        if (rawData is! Map) continue;
+        final data = rawData.map((k, v) => MapEntry('$k', v));
+        switch (type) {
+          case 'room:count':
+            final c = data['count'];
+            if (c is num) _setViewerCount(c.toInt());
+            break;
+          case 'seat:update':
+            if (data['seats'] is List) {
+              _onSeatUpdate(data);
+            }
+            break;
+          case 'dj:managers_update':
+            final rawIds = data['managerIds'];
+            if (rawIds is List) {
+              _applyManagerIds(rawIds.map((e) => '$e').toList(growable: false));
+            }
+            break;
+          case 'gift:received':
+          case 'gift:play':
+            _onGiftReceived(data);
+            break;
+          case 'global:announcement':
+            _onGlobalBroadcastSocket(data);
+            break;
+        }
       }
     }
+
+    // Priority Lane 1 (capped chat): batch-append in a single list copy & preserve VIP badges.
+    final rawChat = payload['chat'];
+    if (rawChat is List && rawChat.isNotEmpty) {
+      final list = List<ChatMessage>.from(_messages.value);
+      final seenIds = <String>{
+        for (final m in list)
+          if (m.id.isNotEmpty && !m.pending) m.id,
+      };
+      var changed = false;
+      for (final item in rawChat.whereType<Map>()) {
+        final m = item.map((k, v) => MapEntry('$k', v));
+        final msgId = '${m['id'] ?? 'b-${DateTime.now().microsecondsSinceEpoch}'}';
+        if (msgId.isNotEmpty && !seenIds.add(msgId)) continue;
+        final userId = '${m['userId'] ?? ''}';
+        final vipTier = (m['vipTier'] as num?)?.toInt() ?? (m['crownTier'] as num?)?.toInt() ?? 0;
+        final tsMs = (m['ts'] as num?)?.toInt();
+        final createdAt = tsMs != null && tsMs > 0
+            ? DateTime.fromMillisecondsSinceEpoch(tsMs)
+            : DateTime.now();
+        final msg = ChatMessage(
+          id: msgId,
+          roomId: roomId,
+          type: m['kind'] == 'image_webp' ? 'image' : 'text',
+          text: '${m['text'] ?? ''}',
+          imageUrl: m['imageUrl']?.toString(),
+          user: User(
+            id: userId,
+            username: userId.isNotEmpty ? userId : 'user',
+            displayName: '${m['displayName'] ?? 'Thính giả'}',
+            vipTier: vipTier,
+          ),
+          createdAt: createdAt,
+        );
+        if (userId.isNotEmpty && userId == myId) {
+          final pendingIdx = list.indexWhere(
+            (existing) =>
+                existing.pending &&
+                existing.type == msg.type &&
+                (existing.text ?? '') == (msg.text ?? '') &&
+                (existing.imageUrl ?? '') == (msg.imageUrl ?? ''),
+          );
+          if (pendingIdx >= 0) list.removeAt(pendingIdx);
+        }
+        list.add(msg);
+        _advanceMessageCursor(tsMs);
+        changed = true;
+      }
+      if (changed) {
+        _messages.value = List<ChatMessage>.unmodifiable(_trim(list));
+      }
+    }
+
+    // Priority Lane 2 (aggregated hearts): update total and avoid double-pulsing when
+    // direct `heart:update` already animated within the last 700ms.
     final rawHearts = payload['hearts'];
     if (rawHearts is Map) {
       final delta = (rawHearts['delta'] as num?)?.toInt() ?? 0;
+      final rawTotal = (rawHearts['total'] as num?)?.toInt();
+      if (rawTotal != null && rawTotal > _heartsTotal) {
+        _setHeartsTotal(rawTotal);
+      } else if (delta > 0 && rawTotal == null) {
+        _setHeartsTotal(_heartsTotal + delta);
+      }
       if (delta > 0) {
-        _heartsTotal = (rawHearts['total'] as num?)?.toInt() ?? (_heartsTotal + delta);
-        heartPulses.value = heartPulses.value + 1;
+        final lastDirect = _lastDirectHeartAt;
+        if (lastDirect == null || DateTime.now().difference(lastDirect) > const Duration(milliseconds: 700)) {
+          heartPulses.value = heartPulses.value + 1;
+        }
       }
     }
   }
@@ -3492,15 +3831,92 @@ class LiveRoomController extends ChangeNotifier implements LiveAudioSession, Hea
     _appendMessage(ChatMessage.system(roomId, '🎲 Nối từ · $name: "$phrase"'));
   }
 
+  static int _bannerPriority(String kind) {
+    if (kind == 'admin_broadcast') return 3;
+    if (kind == 'vip_gift') return 2;
+    return 1;
+  }
+
+  void _enqueueGlobalBanner(GlobalBannerItem item) {
+    if (_disposed) return;
+    if (item.id.isNotEmpty && !_seenGlobalBannerIds.add(item.id)) return;
+    if (_seenGlobalBannerIds.length > 120) {
+      _seenGlobalBannerIds.clear();
+      _seenGlobalBannerIds.add(item.id);
+    }
+    final incomingPrio = _bannerPriority(item.kind);
+    final current = activeGlobalBanner.value;
+    if (current == null) {
+      activeGlobalBanner.value = item;
+      return;
+    }
+    // Admin broadcasts and exclusive VIP gifts always preempt ordinary VIP entrances.
+    final currentPrio = _bannerPriority(current.kind);
+    if (incomingPrio > currentPrio && current.kind == 'vip_entrance') {
+      _globalBannerQueue.insert(0, current);
+      activeGlobalBanner.value = item;
+      return;
+    }
+    // Insert ahead of lower-priority items in the queue (stable FIFO within same priority).
+    var insertIdx = _globalBannerQueue.length;
+    for (var i = 0; i < _globalBannerQueue.length; i++) {
+      if (incomingPrio > _bannerPriority(_globalBannerQueue[i].kind)) {
+        insertIdx = i;
+        break;
+      }
+    }
+    _globalBannerQueue.insert(insertIdx, item);
+    if (_globalBannerQueue.length > 8) {
+      // Evict the lowest-priority oldest entry from the tail.
+      _globalBannerQueue.removeLast();
+    }
+  }
+
+  /// Advances the global petal/fairy-dust banner queue after the current banner finishes.
+  void dismissActiveGlobalBanner() {
+    if (_disposed) return;
+    if (_globalBannerQueue.isNotEmpty) {
+      activeGlobalBanner.value = _globalBannerQueue.removeAt(0);
+    } else {
+      activeGlobalBanner.value = null;
+    }
+  }
+
+  void _onGlobalBroadcastSocket(Map<String, dynamic> payload) {
+    if (_disposed) return;
+    _enqueueGlobalBanner(GlobalBannerItem.fromServerPayload(payload));
+  }
+
   void _onGlobalMarqueeSocket(Map<String, dynamic> payload) {
     if (_disposed) return;
+    final hasStructured = payload['id'] != null && payload['kind'] != null;
+    if (hasStructured) {
+      _enqueueGlobalBanner(GlobalBannerItem.fromServerPayload(payload));
+      return;
+    }
     final sender = '${payload['senderName'] ?? 'Đại gia'}';
+    final receiver = '${payload['receiverName'] ?? ''}'.trim();
+    final roomTitle = '${payload['roomTitle'] ?? ''}'.trim();
     final giftName = '${payload['giftName'] ?? 'Vũ Điệu Sao Băng (VIP)'}';
-    globalMarqueeBanner.value = '🌠 $sender vừa tặng siêu quà $giftName toàn server!';
-    _marqueeClearTimer?.cancel();
-    _marqueeClearTimer = Timer(const Duration(seconds: 7), () {
-      if (!_disposed) globalMarqueeBanner.value = null;
-    });
+    final msg = receiver.isNotEmpty
+        ? '🌠 $sender vừa tặng quà VIP độc quyền $giftName đến $receiver${roomTitle.isNotEmpty ? ' tại phòng 「$roomTitle」' : ''}!'
+        : '🌠 $sender vừa tặng siêu quà $giftName toàn server!';
+    _enqueueGlobalBanner(
+      GlobalBannerItem(
+        id: 'marquee-${payload['eventId'] ?? DateTime.now().millisecondsSinceEpoch}',
+        kind: 'vip_gift',
+        badgeLabel: 'QUÀ VIP ĐỘC QUYỀN',
+        giftEmoji: '🌠',
+        senderName: sender,
+        receiverName: receiver.isNotEmpty ? receiver : null,
+        roomId: payload['roomId']?.toString(),
+        roomTitle: roomTitle.isNotEmpty ? roomTitle : null,
+        giftName: giftName,
+        message: msg,
+        durationMs: 15000,
+        theme: PetalBannerTheme.celestialSakura,
+      ),
+    );
   }
 
   Timer? _seatHeartbeatTimer;
@@ -3617,6 +4033,11 @@ class LiveRoomController extends ChangeNotifier implements LiveAudioSession, Hea
     notifyListeners();
   }
 
+  /// Re-acquires the active microphone after a wired/Bluetooth headset switch.
+  Future<void> refreshAudioInput() async {
+    await _engine?.refreshAudioInput();
+  }
+
   Future<bool> startMicPreview() async {
     if (_micOn) return false;
     final granted = await _ensureMicPermission();
@@ -3697,6 +4118,7 @@ class LiveRoomController extends ChangeNotifier implements LiveAudioSession, Hea
     microBatchDecoder.dispose();
     sleepTimer.dispose();
     globalMarqueeBanner.dispose();
+    activeGlobalBanner.dispose();
     _voicePlayback.dispose();
     _music?.dispose();
     _music = null;
@@ -3719,6 +4141,12 @@ class LiveRoomController extends ChangeNotifier implements LiveAudioSession, Hea
     if (!_leaderboardUpdateCtrl.isClosed) unawaited(_leaderboardUpdateCtrl.close());
     _messages.dispose();
     heartPulses.dispose();
+    elapsedNotifier.dispose();
+    viewerCountNotifier.dispose();
+    heartsTotalNotifier.dispose();
+    giftDiamondTotalNotifier.dispose();
+    audioLevelNotifier.dispose();
+    connectionStateNotifier.dispose();
     reactionTap.dispose();
     if (!_micLevelCtrl.isClosed) unawaited(_micLevelCtrl.close());
     marqueeViewers.dispose();

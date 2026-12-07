@@ -29,6 +29,10 @@ void main() {
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
 
+      // Ensure the bundled Reading Girl artwork is decoded BEFORE capture #1 so
+      // even the very first wide banner render shows the complete painting.
+      await tester.runAsync(() => ReadingGirlArtworkCache.ensureLoaded());
+
       // 1. Calm breeze wide header banner (780x440 @2x)
       final bannerKey = GlobalKey();
       await tester.pumpWidget(

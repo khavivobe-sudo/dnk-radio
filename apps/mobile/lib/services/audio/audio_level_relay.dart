@@ -30,12 +30,14 @@ import '../../core/api/socket_client.dart';
 class AudioLevelRelay {
   AudioLevelRelay({
     required SocketClient socket,
+    this.selfUserId,
     this.publishIntervalMs = 100,
     this.staleAfterMs = 900,
     this.enabled = true,
   }) : _socket = socket; // ignore: prefer_initializing_formals — documented field
 
   final SocketClient _socket;
+  final String? selfUserId;
 
   /// How often the local level is published.
   final int publishIntervalMs;
@@ -97,11 +99,24 @@ class AudioLevelRelay {
   /// A muted publisher must not send level frames: the relay drops them anyway, but
   /// not sending them saves the bandwidth and makes the intent clear at the source.
   void setMuted(bool muted) {
+    final wasMuted = _muted;
     _muted = muted;
     if (muted) {
-      // Seed the local level to zero so the seat stops glowing immediately rather
-      // than waiting for the next stats sample.
-      _local.clear();
+      final hadVoice = !wasMuted && _ownLevel >= 0.02;
+      _ownLevel = 0.0;
+      // Clear ONLY our own level, never other remote speakers' locally measured levels.
+      final selfId = selfUserId;
+      if (selfId != null && selfId.isNotEmpty) {
+        _local.remove(selfId);
+        _relayed.remove(selfId);
+      }
+      if (hadVoice && enabled && !_disposed && _roomId != null && _roomId!.isNotEmpty) {
+        _socket.emit('audio:level', <String, Object?>{
+          'roomId': _roomId,
+          'level': 0.0,
+          'speaking': false,
+        });
+      }
       _emit();
     }
   }

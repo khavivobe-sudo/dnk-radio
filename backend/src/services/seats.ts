@@ -71,14 +71,25 @@ async function writeSeat(
   state: 'empty' | 'requested' | 'occupied',
   userId: string | null,
   micMuted = 0,
-  opts: { clearHeartbeat?: boolean; resetHostMute?: boolean } = {},
+  opts: { clearHeartbeat?: boolean; stampHeartbeat?: boolean; resetHostMute?: boolean } = {},
 ): Promise<void> {
   const now = nowMs();
   const existing = await findSeat(db, roomId, index);
-  const clearHb = opts.clearHeartbeat ?? state !== 'occupied';
+  const stampHb = opts.stampHeartbeat ?? false;
+  const clearHb = !stampHb && (opts.clearHeartbeat ?? state !== 'occupied');
   const resetHost = opts.resetHostMute ?? state !== 'occupied';
   if (existing) {
-    if (clearHb && resetHost) {
+    if (stampHb && resetHost) {
+      await db.run(
+        'UPDATE seats SET state = ?, user_id = ?, mic_muted = ?, host_muted = 0, last_heartbeat_at = ?, updated_at = ? WHERE room_id = ? AND seat_index = ?',
+        [state, userId, micMuted, now, now, roomId, index],
+      );
+    } else if (stampHb) {
+      await db.run(
+        'UPDATE seats SET state = ?, user_id = ?, mic_muted = ?, last_heartbeat_at = ?, updated_at = ? WHERE room_id = ? AND seat_index = ?',
+        [state, userId, micMuted, now, now, roomId, index],
+      );
+    } else if (clearHb && resetHost) {
       await db.run(
         'UPDATE seats SET state = ?, user_id = ?, mic_muted = ?, host_muted = 0, last_heartbeat_at = NULL, updated_at = ? WHERE room_id = ? AND seat_index = ?',
         [state, userId, micMuted, now, roomId, index],
@@ -101,8 +112,8 @@ async function writeSeat(
     }
   } else {
     await db.run(
-      'INSERT INTO seats (room_id, seat_index, state, user_id, mic_muted, host_muted, last_heartbeat_at, updated_at) VALUES (?, ?, ?, ?, ?, 0, NULL, ?)',
-      [roomId, index, state, userId, micMuted, now],
+      'INSERT INTO seats (room_id, seat_index, state, user_id, mic_muted, host_muted, last_heartbeat_at, updated_at) VALUES (?, ?, ?, ?, ?, 0, ?, ?)',
+      [roomId, index, state, userId, micMuted, stampHb ? now : null, now],
     );
   }
 }
@@ -299,7 +310,7 @@ export async function acceptSeat(
         "UPDATE seats SET state = 'empty', user_id = NULL, mic_muted = 0, host_muted = 0, last_heartbeat_at = NULL, updated_at = ? WHERE room_id = ? AND user_id = ? AND seat_index != ? AND state IN ('occupied', 'requested')",
         [now, roomId, requestedUserId, index],
       );
-      await writeSeat(tx, roomId, index, 'occupied', requestedUserId, 0, { clearHeartbeat: true, resetHostMute: true });
+      await writeSeat(tx, roomId, index, 'occupied', requestedUserId, 0, { stampHeartbeat: true, resetHostMute: true });
       if (queueEntryId) {
         await tx.run(
           "UPDATE room_queue SET status = 'approved', seat_index = ?, updated_at = ? WHERE id = ?",
@@ -331,7 +342,7 @@ export async function acceptSeat(
         "UPDATE seats SET state = 'empty', user_id = NULL, mic_muted = 0, host_muted = 0, last_heartbeat_at = NULL, updated_at = ? WHERE room_id = ? AND user_id = ? AND seat_index != ? AND state IN ('occupied', 'requested')",
         [now, roomId, actor.id, index],
       );
-      await writeSeat(tx, roomId, index, 'occupied', actor.id, 0, { clearHeartbeat: true, resetHostMute: true });
+      await writeSeat(tx, roomId, index, 'occupied', actor.id, 0, { stampHeartbeat: true, resetHostMute: true });
       await tx.run('DELETE FROM seat_invites WHERE room_id = ? AND seat_index = ? AND user_id = ?', [
         roomId,
         index,

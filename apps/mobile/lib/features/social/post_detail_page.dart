@@ -18,10 +18,12 @@ import '../common/dnk_ui.dart';
 import '../common/motion.dart';
 import '../profile/user_profile_page.dart';
 import '../settings/report_page.dart';
+import '../vip/vip_badge.dart';
 import 'comments_sheet.dart';
 import 'community_api.dart';
 import 'community_models.dart';
 import 'decree147_gate.dart';
+import 'feed_super_widgets.dart';
 import 'ig_api.dart';
 import 'ig_caption.dart';
 import 'ig_events.dart';
@@ -449,6 +451,15 @@ class _PostDetailPageState extends State<PostDetailPage>
         if (!mounted) return;
         setState(() => _post = _post?.copyWith(commentCount: count));
       },
+      onBouquetChanged: (bouquetCount, viewerSent) {
+        if (!mounted) return;
+        setState(
+          () => _post = _post?.copyWith(
+            bouquetCount: bouquetCount,
+            viewerSentBouquet: viewerSent,
+          ),
+        );
+      },
     );
     if (!mounted) return;
     if (updated != null && updated != _post?.commentCount) {
@@ -618,6 +629,8 @@ class _PostDetailPageState extends State<PostDetailPage>
     final post = _post;
     if (post == null) return const SizedBox.shrink();
     final author = post.author;
+    final voiceNote = PostVoiceNote.parse(post.content);
+    final cleanContent = (voiceNote?.cleanText ?? post.content).trim();
     return PaperSurface(
       seed: post.id.hashCode,
       glow: 0.18,
@@ -662,9 +675,9 @@ class _PostDetailPageState extends State<PostDetailPage>
                                 style: InkType.serif(17),
                               ),
                             ),
-                            if (author.isAdmin) ...[
+                            if (author.vipTier > 0) ...[
                               const SizedBox(width: 6),
-                              RoleBadge(role: author.role, fontSize: 8),
+                              VipBadge(level: author.vipTier, compact: true),
                             ],
                           ],
                         ),
@@ -699,11 +712,11 @@ class _PostDetailPageState extends State<PostDetailPage>
               ],
             ),
             const SizedBox(height: 18),
-            if (post.content.trim().isNotEmpty)
+            if (cleanContent.isNotEmpty)
               GestureDetector(
                 onDoubleTap: _doubleTapLike,
                 child: IgCaption(
-                  text: post.content,
+                  text: cleanContent,
                   style: InkType.body.copyWith(fontSize: 15.5, height: 1.75),
                   hashtagStyle: InkType.body.copyWith(
                     fontSize: 15.5,
@@ -721,6 +734,13 @@ class _PostDetailPageState extends State<PostDetailPage>
                   onMention: (username) => openMention(context, username),
                 ),
               ),
+            if (voiceNote != null) ...[
+              const SizedBox(height: 12),
+              PostVoicePlayerCard(
+                voice: voiceNote,
+                resolvedUrl: context.api.absoluteUrl(voiceNote.url),
+              ),
+            ],
             if (post.imageUrls.isNotEmpty) ...[
               const SizedBox(height: 16),
               _paperImages(context, post),
@@ -757,7 +777,17 @@ class _PostDetailPageState extends State<PostDetailPage>
                   label: formatCount(post.commentCount),
                   onTap: _openCommentsSheet,
                 ),
-                const SizedBox(width: 14),
+                const SizedBox(width: 12),
+                _InkMeta(
+                  icon: post.viewerSentBouquet
+                      ? Icons.local_florist_rounded
+                      : Icons.local_florist_outlined,
+                  label: post.bouquetCount > 0
+                      ? '${post.bouquetCount}'
+                      : 'Tặng hoa',
+                  onTap: _openCommentsSheet,
+                ),
+                const SizedBox(width: 12),
                 _InkMeta(
                   icon: Icons.ios_share_rounded,
                   label: 'Chia sẻ',

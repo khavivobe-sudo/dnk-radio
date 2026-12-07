@@ -282,6 +282,7 @@ export function createAuthRouter(deps: RouteDeps): Router {
   router.post(
     '/auth/password',
     auth,
+    loginLimit,
     h(async (req, res) => {
       const body = parse(changePasswordSchema, bodyOf(req));
       const user = currentUser(req);
@@ -324,6 +325,7 @@ export function createAuthRouter(deps: RouteDeps): Router {
     '/auth/admin/change-password',
     auth,
     requireAdmin,
+    loginLimit,
     h(async (req, res) => {
       const body = parse(changePasswordSchema, bodyOf(req));
       res.json(await changeAdminPassword(deps.db, currentUser(req).id, body, requestMeta(req)));

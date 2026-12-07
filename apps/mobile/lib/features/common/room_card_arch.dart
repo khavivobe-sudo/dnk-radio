@@ -246,16 +246,17 @@ class ArchFramePainter extends CustomPainter {
     final r = math.min(bottom, h * 0.24);
     final path = ArchWindow.path(size, head: head, bottom: bottom);
 
-    // Soft inner/outer edge shadow so the aperture sits *in* the wall.
+    // Soft layered inner/outer edge shadow (zero MaskFilter.blur per card)
     if (shadow) {
-      canvas.drawPath(
-        path,
-        Paint()
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = 7
-          ..color = Colors.black.withValues(alpha: 0.30)
-          ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 5),
-      );
+      final shadowPaint = Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 9
+        ..color = Colors.black.withValues(alpha: 0.11);
+      canvas.drawPath(path, shadowPaint);
+      shadowPaint
+        ..strokeWidth = 4.5
+        ..color = Colors.black.withValues(alpha: 0.22);
+      canvas.drawPath(path, shadowPaint);
     }
 
     // Gold hairline around the whole silhouette.
@@ -370,6 +371,14 @@ class _ArchLightSweepState extends State<ArchLightSweep>
   void didChangeDependencies() {
     super.didChangeDependencies();
     _sync();
+  }
+
+  @override
+  void didUpdateWidget(covariant ArchLightSweep oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.animate != widget.animate) {
+      _sync();
+    }
   }
 
   void _sync() {

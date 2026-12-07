@@ -12,6 +12,7 @@ import '../../core/widgets/common.dart';
 import '../common/motion.dart';
 import '../common/ui.dart';
 import '../profile/user_profile_page.dart';
+import '../vip/vip_badge.dart';
 import 'comments_sheet.dart';
 import 'community_api.dart';
 import 'community_models.dart';
@@ -131,6 +132,8 @@ class _IgPostCardState extends State<IgPostCard> with TickerProviderStateMixin {
         a.likedByMe != b.likedByMe ||
         a.likeCount != b.likeCount ||
         a.commentCount != b.commentCount ||
+        a.bouquetCount != b.bouquetCount ||
+        a.viewerSentBouquet != b.viewerSentBouquet ||
         a.savedByMe != b.savedByMe ||
         a.editedAt != b.editedAt) {
       setState(() => _post = b);
@@ -257,6 +260,15 @@ class _IgPostCardState extends State<IgPostCard> with TickerProviderStateMixin {
         setState(() => _post = updated);
         widget.onChanged?.call(updated);
       },
+      onBouquetChanged: (bouquetCount, viewerSent) {
+        if (!mounted) return;
+        final updated = _post.copyWith(
+          bouquetCount: bouquetCount,
+          viewerSentBouquet: viewerSent,
+        );
+        setState(() => _post = updated);
+        widget.onChanged?.call(updated);
+      },
     );
     if (latest != null && latest != _post.commentCount && mounted) {
       final updated = _post.copyWith(commentCount: latest);
@@ -299,85 +311,113 @@ class _IgPostCardState extends State<IgPostCard> with TickerProviderStateMixin {
     final hasImages = _post.imageUrls.isNotEmpty;
     final multiImage = _post.imageUrls.length > 1;
 
-    return Container(
-      decoration: const BoxDecoration(
-        color: DnkColors.ink,
-        border: Border(
-          bottom: BorderSide(color: DnkColors.borderSoft, width: 0.6),
+    return RepaintBoundary(
+      child: Container(
+        margin: const EdgeInsets.fromLTRB(12, 6, 12, 8),
+        clipBehavior: Clip.antiAlias,
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(20),
+          gradient: LinearGradient(
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            colors: [
+              DnkColors.surface.withValues(alpha: 0.96),
+              DnkColors.surface2.withValues(alpha: 0.78),
+            ],
+          ),
+          border: Border.all(
+            color: author.vipTier >= 8
+                ? DnkColors.gold.withValues(alpha: 0.38)
+                : DnkColors.borderSoft.withValues(alpha: 0.68),
+            width: 0.9,
+          ),
+          boxShadow: [
+            BoxShadow(
+              color: Colors.black.withValues(alpha: 0.24),
+              blurRadius: 14,
+              offset: const Offset(0, 5),
+            ),
+          ],
         ),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          // ---------------------------------------------------------- Header
-          Padding(
-            padding: const EdgeInsets.fromLTRB(14, 10, 6, 10),
-            child: Row(
-              children: [
-                GestureDetector(
-                  onTap: _openAuthor,
-                  child: DnkAvatar(
-                    imageUrl: context.api.absoluteUrl(author.avatarUrl),
-                    initials: author.initials,
-                    size: 36,
-                    live: author.isLive,
-                    borderColor: author.isLive
-                        ? DnkColors.live
-                        : DnkColors.gold.withValues(alpha: 0.45),
-                  ),
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: GestureDetector(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            // ---------------------------------------------------------- Header
+            Padding(
+              padding: const EdgeInsets.fromLTRB(13, 11, 6, 10),
+              child: Row(
+                children: [
+                  GestureDetector(
                     onTap: _openAuthor,
-                    behavior: HitTestBehavior.opaque,
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Row(
-                          children: [
-                            Flexible(
-                              child: Text(
-                                author.displayName.isNotEmpty
-                                    ? author.displayName
-                                    : author.username,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(
-                                  fontFamily: 'BeVietnamPro',
-                                  fontSize: 13.5,
-                                  fontWeight: FontWeight.w700,
-                                  color: DnkColors.textPrimary,
-                                ),
-                              ),
-                            ),
-                            if (_post.isFollowersOnly) ...[
-                              const SizedBox(width: 5),
-                              const Icon(
-                                Icons.lock_outline_rounded,
-                                size: 12,
-                                color: DnkColors.gold,
-                              ),
-                            ],
-                          ],
-                        ),
-                        const SizedBox(height: 1),
-                        Text(
-                          '@${author.username}'
-                          '${_post.isEdited ? ' · đã chỉnh sửa' : ''}'
-                          ' · ${timeAgo(_post.createdAt)}',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                            fontFamily: 'BeVietnamPro',
-                            fontSize: 11,
-                            color: DnkColors.textTertiary,
-                          ),
-                        ),
-                      ],
+                    child: VipAvatarRing(
+                      level: author.vipTier,
+                      child: DnkAvatar(
+                        imageUrl: context.api.absoluteUrl(author.avatarUrl),
+                        initials: author.initials,
+                        size: 36,
+                        live: author.isLive,
+                        borderColor: author.isLive
+                            ? DnkColors.live
+                            : DnkColors.gold.withValues(alpha: 0.45),
+                      ),
                     ),
                   ),
-                ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: GestureDetector(
+                      onTap: _openAuthor,
+                      behavior: HitTestBehavior.opaque,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              Flexible(
+                                child: Text(
+                                  author.displayName.isNotEmpty
+                                      ? author.displayName
+                                      : author.username,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    fontFamily: 'BeVietnamPro',
+                                    fontSize: 13.5,
+                                    fontWeight: FontWeight.w700,
+                                    color: DnkColors.textPrimary,
+                                  ),
+                                ),
+                              ),
+                              if (author.vipTier > 0) ...[
+                                const SizedBox(width: 6),
+                                VipBadge(level: author.vipTier, compact: true),
+                              ],
+                              if (_post.isFollowersOnly) ...[
+                                const SizedBox(width: 5),
+                                const Icon(
+                                  Icons.lock_outline_rounded,
+                                  size: 12,
+                                  color: DnkColors.gold,
+                                ),
+                              ],
+                            ],
+                          ),
+                          const SizedBox(height: 1),
+                          Text(
+                            '@${author.username}'
+                            '${_post.isEdited ? ' · đã chỉnh sửa' : ''}'
+                            ' · ${timeAgo(_post.createdAt)}',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontFamily: 'BeVietnamPro',
+                              fontSize: 11,
+                              color: DnkColors.textTertiary,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
                 if (widget.showMenu)
                   IconButton(
                     tooltip: 'Tuỳ chọn',
@@ -566,6 +606,7 @@ class _IgPostCardState extends State<IgPostCard> with TickerProviderStateMixin {
 
           const SizedBox(height: 12),
         ],
+      ),
       ),
     );
   }
@@ -756,8 +797,8 @@ class _IgPostCardState extends State<IgPostCard> with TickerProviderStateMixin {
     final handle = _post.author.username.isNotEmpty
         ? _post.author.username
         : _post.author.displayName;
-    _usernameTap?.dispose();
-    _usernameTap = TapGestureRecognizer()..onTap = _openAuthor;
+    final usernameTap = _usernameTap ??= TapGestureRecognizer()
+      ..onTap = _openAuthor;
 
     final longCaption = caption.length > 90 || caption.contains('\n');
     return Padding(
@@ -771,7 +812,7 @@ class _IgPostCardState extends State<IgPostCard> with TickerProviderStateMixin {
             leadingSpans: [
               TextSpan(
                 text: '$handle ',
-                recognizer: _usernameTap,
+                recognizer: usernameTap,
                 style: const TextStyle(
                   fontFamily: 'BeVietnamPro',
                   fontSize: 13.5,

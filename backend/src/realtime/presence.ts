@@ -38,6 +38,8 @@ export interface PresenceDelta {
   removed: boolean;
   /** visible (non-ghost) viewer count for the room after the operation */
   count: number;
+  /** true when the affected entry was hidden (e.g. DJ in their own room) */
+  hidden?: boolean;
 }
 
 const FINALIZE_GRACE_MS = 30_000;
@@ -164,7 +166,7 @@ export class PresenceStore {
       clearTimeout(timer);
       this.finalizeTimers.delete(roomId);
     }
-    return { added, removed: false, count: this.count(roomId) };
+    return { added, removed: false, count: this.count(roomId), hidden };
   }
 
   /**
@@ -186,13 +188,14 @@ export class PresenceStore {
         return { added: false, removed: false, count: this.count(roomId) };
       }
     }
+    const wasHidden = entry.hidden;
     const removed = room.delete(userId);
     const count = this.count(roomId);
     // Finalize only when EVERY occupant (including hidden DJ and ghost admins)
     // has left; otherwise the last listener leaving wipes the live DJ's
     // presence 30 s later and causes roomReaper to end an active broadcast.
     if (room.size === 0) this.scheduleFinalize(roomId);
-    return { added: false, removed, count };
+    return { added: false, removed, count, hidden: wasHidden };
   }
 
   /** Number of active sockets tracked for `(roomId, userId)`. */

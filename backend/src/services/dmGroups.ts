@@ -10,9 +10,11 @@
  * which is already group-aware. This module only owns membership + metadata.
  */
 import type { Db } from '../db/types.ts';
+import { getConfig } from '../config.ts';
 import { iso, nowMs } from '../lib/clock.ts';
 import { badRequest, badRequestCode, conflict, forbidden, notFound } from '../lib/errors.ts';
 import { uuid } from '../lib/ids.ts';
+import { isSafeMediaUrlString } from '../lib/ssrf.ts';
 import { loadUserPublics, type UserPublicDto, type UserRow } from '../lib/shapes.ts';
 import { emitUser } from '../realtime/broadcast.ts';
 
@@ -133,8 +135,14 @@ export async function createGroup(
   }
 
   const avatarUrlRaw = typeof input.avatarUrl === 'string' ? input.avatarUrl.trim() : '';
-  if (avatarUrlRaw.length > 0 && !/^(https?:\/\/|\/uploads\/)/.test(avatarUrlRaw)) {
-    throw badRequest('avatarUrl phải là URL http(s) hoặc đường dẫn /uploads/');
+  if (avatarUrlRaw.length > 0) {
+    const ownBase = (() => { try { return getConfig().publicBaseUrl.replace(/\/+$/, ''); } catch { return ''; } })();
+    const ok =
+      (ownBase && avatarUrlRaw.startsWith(`${ownBase}/uploads/`) && !avatarUrlRaw.includes('..')) ||
+      isSafeMediaUrlString(avatarUrlRaw, { allowRelativeUploads: true, allowHttpInDev: true });
+    if (!ok) {
+      throw badRequest('avatarUrl phải là URL https công khai hợp lệ hoặc đường dẫn /uploads/');
+    }
   }
 
   const id = uuid();
@@ -183,8 +191,14 @@ export async function updateGroup(
   }
   if (input.avatarUrl !== undefined) {
     const avatarUrl = String(input.avatarUrl ?? '').trim();
-    if (avatarUrl.length > 0 && !/^(https?:\/\/|\/uploads\/)/.test(avatarUrl)) {
-      throw badRequest('avatarUrl phải là URL http(s) hoặc đường dẫn /uploads/');
+    if (avatarUrl.length > 0) {
+      const ownBase = (() => { try { return getConfig().publicBaseUrl.replace(/\/+$/, ''); } catch { return ''; } })();
+      const ok =
+        (ownBase && avatarUrl.startsWith(`${ownBase}/uploads/`) && !avatarUrl.includes('..')) ||
+        isSafeMediaUrlString(avatarUrl, { allowRelativeUploads: true, allowHttpInDev: true });
+      if (!ok) {
+        throw badRequest('avatarUrl phải là URL https công khai hợp lệ hoặc đường dẫn /uploads/');
+      }
     }
     updates.push('avatar_url = ?');
     params.push(avatarUrl || null);
@@ -226,6 +240,11 @@ export async function addMembers(
     const exists = await db.one('SELECT id FROM users WHERE id = ? AND deleted_at IS NULL', [id]);
     if (!exists) throw notFound('Không tìm thấy người dùng');
     if (existingIds.has(id)) throw conflict('Người dùng này đã ở trong nhóm', 'ALREADY_MEMBER');
+    const blocked = await db.one(
+      'SELECT 1 AS x FROM blocks WHERE (blocker_id = ? AND blocked_id = ?) OR (blocker_id = ? AND blocked_id = ?)',
+      [me.id, id, id, me.id],
+    );
+    if (blocked) throw forbidden('Không thể thêm người dùng đã chặn vào nhóm', 'BLOCKED');
   }
 
   const now = nowMs();

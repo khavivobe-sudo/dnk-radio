@@ -13,12 +13,15 @@ import '../../core/state/mini_player.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/theme/day_phase.dart';
 import '../../core/widgets/offline_banner.dart';
+import '../chat/dm_e2ee.dart';
 import '../chat/dm_entry.dart';
 import '../chat/dm_inbox_state.dart';
 import '../common/welcome_treasure_scroll.dart';
 import '../home/home_page.dart';
 import '../home/ranking_page.dart';
+import '../live/live_room_controller.dart';
 import '../live/widgets/mini_player_bar.dart';
+import '../live/widgets/petal_fairy_banner.dart';
 import '../profile/profile_page.dart';
 import '../settings/dnk_drawer.dart';
 import '../social/community_tab_page.dart';
@@ -76,6 +79,55 @@ class _MainShellState extends State<MainShell>
   StreamSubscription<String>? _linkSub;
   StreamSubscription<String>? _dmLinkSub;
   StreamSubscription<void>? _inboxLinkSub;
+  StreamSubscription<Map<String, dynamic>>? _globalAnnSub;
+  StreamSubscription<Map<String, dynamic>>? _globalVipSub;
+  final ValueNotifier<GlobalBannerItem?> _shellBanner = ValueNotifier<GlobalBannerItem?>(null);
+  final List<GlobalBannerItem> _shellBannerQueue = <GlobalBannerItem>[];
+  final Set<String> _seenShellBannerIds = <String>{};
+
+  static int _shellBannerPriority(String kind) =>
+      kind == 'admin_broadcast' ? 3 : (kind == 'vip_gift' ? 2 : 1);
+
+  void _enqueueShellBanner(Map<String, dynamic> payload) {
+    if (!mounted) return;
+    // LiveRoomPage renders its own top-level PetalFairyBanner when open.
+    if (LiveRoomController.routeOpenOrOpening) return;
+    final item = GlobalBannerItem.fromServerPayload(payload);
+    if (item.id.isNotEmpty && !_seenShellBannerIds.add(item.id)) return;
+    if (_seenShellBannerIds.length > 100) {
+      _seenShellBannerIds.clear();
+      _seenShellBannerIds.add(item.id);
+    }
+    final incomingPrio = _shellBannerPriority(item.kind);
+    final current = _shellBanner.value;
+    if (current == null) {
+      _shellBanner.value = item;
+      return;
+    }
+    if (incomingPrio > _shellBannerPriority(current.kind)) {
+      _shellBannerQueue.insert(0, current);
+      _shellBanner.value = item;
+      return;
+    }
+    var insertIdx = _shellBannerQueue.length;
+    for (var i = 0; i < _shellBannerQueue.length; i++) {
+      if (incomingPrio > _shellBannerPriority(_shellBannerQueue[i].kind)) {
+        insertIdx = i;
+        break;
+      }
+    }
+    _shellBannerQueue.insert(insertIdx, item);
+    if (_shellBannerQueue.length > 6) _shellBannerQueue.removeLast();
+  }
+
+  void _dismissShellBanner() {
+    if (!mounted) return;
+    if (_shellBannerQueue.isNotEmpty) {
+      _shellBanner.value = _shellBannerQueue.removeAt(0);
+    } else {
+      _shellBanner.value = null;
+    }
+  }
 
   @override
   void initState() {
@@ -90,6 +142,15 @@ class _MainShellState extends State<MainShell>
       );
       _dmInbox!.addListener(_onInboxChanged);
       if (user != null && user.id.isNotEmpty) {
+        // Publish local X25519 E2EE public key automatically so 1:1 DM peers can
+        // encrypt immediately on first message.
+        unawaited(
+          DmE2eeVault.instance.publishPublicKeyIfNeeded(
+            userId: user.id,
+            api: context.api,
+            store: context.dnk.store,
+          ),
+        );
         unawaited(
           RealtimeNotificationService.instance
               .attach(api: context.api, socket: context.sock, myId: user.id)
@@ -105,6 +166,8 @@ class _MainShellState extends State<MainShell>
           unawaited(showWelcomeTreasureScrollIfFirstTime(context, userId: user.id));
         });
       }
+      _globalAnnSub = context.sock.onMap('app:global_announcement').listen(_enqueueShellBanner);
+      _globalVipSub = context.sock.onMap('app:global_vip_gift').listen(_enqueueShellBanner);
     });
     _openPendingDeepLink();
     _linkSub = AppLinks.instance.linkStream.listen((roomId) {
@@ -130,6 +193,9 @@ class _MainShellState extends State<MainShell>
     unawaited(_linkSub?.cancel());
     unawaited(_dmLinkSub?.cancel());
     unawaited(_inboxLinkSub?.cancel());
+    unawaited(_globalAnnSub?.cancel());
+    unawaited(_globalVipSub?.cancel());
+    _shellBanner.dispose();
     _homeResume.dispose();
     _feedScrollTop.dispose();
     super.dispose();
@@ -246,34 +312,61 @@ class _MainShellState extends State<MainShell>
         children: [
           // ---- tab pages (kept alive so scroll positions + audio survive)
           //
-          // The stack itself is fixed; only the incoming page is eased in, so
-          // a switch reads as a lift-and-settle rather than a hard cut. Each
-          // page keeps its own state — nothing is rebuilt or re-fetched.
-          AnimatedBuilder(
-            animation: _switchEase,
-            builder: (context, child) {
-              final t = _switchEase.value;
-              if (t >= 0.999) return child!;
-              return Opacity(
-                opacity: (0.18 + 0.82 * t).clamp(0.0, 1.0),
-                child: Transform.translate(
-                  offset: Offset(22.0 * _tabDirection * (1 - t), 6.0 * (1 - t)),
+          // Offscreen tabs sit inside `TickerMode(enabled: false)` so ambient
+          // scenes (Home arched window, Profile moonlit garden) NEVER burn CPU/GPU
+          // while another tab is active. Each tab also gets its own `RepaintBoundary`.
+          RepaintBoundary(
+            child: AnimatedBuilder(
+              animation: _switchEase,
+              builder: (context, child) {
+                final t = _switchEase.value;
+                if (t >= 0.999) return child!;
+                return Transform.translate(
+                  offset: Offset(20.0 * _tabDirection * (1 - t), 5.0 * (1 - t)),
                   child: Transform.scale(
-                    scale: 0.974 + 0.026 * t,
+                    scale: 0.978 + 0.022 * t,
                     child: child,
                   ),
+                );
+              },
+              child: FadeTransition(
+                opacity: Tween<double>(begin: 0.24, end: 1.0).animate(_switchEase),
+                child: IndexedStack(
+                  index: _tabs.indexOf(_index),
+                  children: [
+                    TickerMode(
+                      enabled: _index == Routes.tabHome,
+                      child: RepaintBoundary(
+                        child: HomePage(resumeSignal: _homeResume),
+                      ),
+                    ),
+                    TickerMode(
+                      enabled: _index == Routes.tabFeed,
+                      child: RepaintBoundary(
+                        child: FeedPage(scrollToTopSignal: _feedScrollTop),
+                      ),
+                    ),
+                    TickerMode(
+                      enabled: _index == Routes.tabCommunity,
+                      child: const RepaintBoundary(
+                        child: CommunityTabPage(),
+                      ),
+                    ),
+                    TickerMode(
+                      enabled: _index == Routes.tabRanking,
+                      child: const RepaintBoundary(
+                        child: RankingPage(),
+                      ),
+                    ),
+                    TickerMode(
+                      enabled: _index == Routes.tabProfile,
+                      child: const RepaintBoundary(
+                        child: ProfilePage(),
+                      ),
+                    ),
+                  ],
                 ),
-              );
-            },
-            child: IndexedStack(
-              index: _tabs.indexOf(_index),
-              children: [
-                HomePage(resumeSignal: _homeResume),
-                FeedPage(scrollToTopSignal: _feedScrollTop),
-                const CommunityTabPage(),
-                const RankingPage(),
-                const ProfilePage(),
-              ],
+              ),
             ),
           ),
 
@@ -283,6 +376,25 @@ class _MainShellState extends State<MainShell>
             left: 0,
             right: 0,
             child: OfflineBanner(connectivity: context.dnk.connectivity),
+          ),
+
+          // ---- v8.1 global Admin 15s & Cross-Room VIP Gift petal/fairy banner
+          Positioned(
+            top: MediaQuery.viewPaddingOf(context).top + 8,
+            left: 12,
+            right: 12,
+            child: ValueListenableBuilder<GlobalBannerItem?>(
+              valueListenable: _shellBanner,
+              builder: (context, bannerItem, _) {
+                if (bannerItem == null) return const SizedBox.shrink();
+                return PetalFairyBanner(
+                  key: ValueKey('shell-banner-${bannerItem.id}'),
+                  item: bannerItem,
+                  onExpired: _dismissShellBanner,
+                  onTapRoom: (roomId, _) => _openRoom(roomId),
+                );
+              },
+            ),
           ),
 
           // ---- mini player floats above the nav bar

@@ -394,6 +394,14 @@ class _GoldShimmerState extends State<GoldShimmer> with SingleTickerProviderStat
     _sync(reduceMotion(context));
   }
 
+  @override
+  void didUpdateWidget(covariant GoldShimmer oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.animate != widget.animate) {
+      _sync(reduceMotion(context));
+    }
+  }
+
   void _sync(bool reduced) {
     if (!widget.animate || reduced) {
       if (_c.isAnimating) _c.stop();
@@ -563,6 +571,14 @@ class _PulsingLiveDotState extends State<PulsingLiveDot> with SingleTickerProvid
     _sync();
   }
 
+  @override
+  void didUpdateWidget(covariant PulsingLiveDot oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.animate != widget.animate) {
+      _sync();
+    }
+  }
+
   void _sync() {
     final reduced = reduceMotion(context);
     if (!widget.animate || reduced) {
@@ -581,47 +597,58 @@ class _PulsingLiveDotState extends State<PulsingLiveDot> with SingleTickerProvid
   @override
   Widget build(BuildContext context) {
     final s = widget.size;
-    final static = !widget.animate || reduceMotion(context);
-    if (static) return _dot(s, 1);
-    return AnimatedBuilder(
-      animation: _c,
-      builder: (_, _) => _dot(s, _c.value),
-    );
-  }
-
-  Widget _dot(double s, double t) {
     final glow = s * 2.4;
-    return SizedBox(
-      width: glow,
-      height: glow,
-      child: Stack(
-        alignment: Alignment.center,
-        children: [
-          Container(
-            width: glow,
-            height: glow,
-            decoration: BoxDecoration(
-              shape: BoxShape.circle,
-              gradient: RadialGradient(
-                colors: [
-                  widget.color.withValues(alpha: 0.24 + 0.30 * t),
-                  widget.color.withValues(alpha: 0),
-                ],
-              ),
-            ),
+    final staticMode = !widget.animate || reduceMotion(context);
+    return RepaintBoundary(
+      child: SizedBox(
+        width: glow,
+        height: glow,
+        child: CustomPaint(
+          painter: _LiveDotPainter(
+            progress: staticMode ? null : _c,
+            dotSize: s,
+            color: widget.color,
           ),
-          Transform.scale(
-            scale: 0.92 + 0.08 * t,
-            child: Container(
-              width: s,
-              height: s,
-              decoration: BoxDecoration(color: widget.color, shape: BoxShape.circle),
-            ),
-          ),
-        ],
+        ),
       ),
     );
   }
+}
+
+class _LiveDotPainter extends CustomPainter {
+  _LiveDotPainter({
+    required this.progress,
+    required this.dotSize,
+    required this.color,
+  }) : super(repaint: progress);
+
+  final Animation<double>? progress;
+  final double dotSize;
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final t = progress?.value ?? 1.0;
+    final c = Offset(size.width * 0.5, size.height * 0.5);
+    final haloR = size.shortestSide * 0.5;
+    canvas.drawCircle(
+      c,
+      haloR,
+      Paint()
+        ..shader = RadialGradient(
+          colors: [
+            color.withValues(alpha: 0.24 + 0.30 * t),
+            color.withValues(alpha: 0),
+          ],
+        ).createShader(Rect.fromCircle(center: c, radius: haloR)),
+    );
+    final coreR = dotSize * 0.5 * (0.92 + 0.08 * t);
+    canvas.drawCircle(c, coreR, Paint()..color = color);
+  }
+
+  @override
+  bool shouldRepaint(covariant _LiveDotPainter old) =>
+      old.dotSize != dotSize || old.color != color || old.progress != progress;
 }
 
 /// Tiny animated equaliser bars for “đang phát / đang hát” indicators.
@@ -859,16 +886,16 @@ class _RevealOnScrollState extends State<RevealOnScroll> with SingleTickerProvid
   @override
   Widget build(BuildContext context) {
     if (!widget.animate) return widget.child;
-    return AnimatedBuilder(
-      animation: _t,
-      builder: (_, child) => Opacity(
-        opacity: _t.value,
-        child: Transform.translate(
+    return FadeTransition(
+      opacity: _t,
+      child: AnimatedBuilder(
+        animation: _t,
+        builder: (_, child) => Transform.translate(
           offset: Offset(0, (1 - _t.value) * widget.offset),
           child: child,
         ),
+        child: widget.child,
       ),
-      child: widget.child,
     );
   }
 }
@@ -1034,6 +1061,14 @@ class _PulseScaleState extends State<PulseScale> with SingleTickerProviderStateM
     _sync();
   }
 
+  @override
+  void didUpdateWidget(covariant PulseScale oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.animate != widget.animate) {
+      _sync();
+    }
+  }
+
   void _sync() {
     if (!widget.animate || reduceMotion(context)) {
       if (_c.isAnimating) _c.stop();
@@ -1051,12 +1086,225 @@ class _PulseScaleState extends State<PulseScale> with SingleTickerProviderStateM
   @override
   Widget build(BuildContext context) {
     if (!widget.animate) return widget.child;
-    return AnimatedBuilder(
-      animation: _scale,
-      child: widget.child,
-      builder: (_, child) => Transform.scale(scale: _scale.value, child: child),
+    return RepaintBoundary(
+      child: ScaleTransition(
+        scale: _scale,
+        child: widget.child,
+      ),
     );
   }
+}
+
+/// Zero-blur imperial celestial halo framing VIP 7..VIP 10 avatars across
+/// profiles and headers. VIP 10 receives a rotating imperial champagne-gold &
+/// rose-crimson dual halo with 4 orbiting 4-point starlets isolated inside its
+/// own `RepaintBoundary` so the child avatar bitmap is NEVER repainted per frame.
+class VipSupremeAura extends StatefulWidget {
+  const VipSupremeAura({
+    super.key,
+    required this.vipTier,
+    required this.size,
+    required this.child,
+    this.animate = true,
+  });
+
+  final int vipTier;
+  final double size;
+  final Widget child;
+  final bool animate;
+
+  @override
+  State<VipSupremeAura> createState() => _VipSupremeAuraState();
+}
+
+class _VipSupremeAuraState extends State<VipSupremeAura>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _c = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 4200),
+  );
+
+  bool get _hasAura => widget.vipTier >= 7;
+
+  @override
+  void initState() {
+    super.initState();
+    if (_hasAura && widget.animate) _c.repeat();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _sync();
+  }
+
+  @override
+  void didUpdateWidget(covariant VipSupremeAura oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.vipTier != widget.vipTier || oldWidget.animate != widget.animate) {
+      _sync();
+    }
+  }
+
+  void _sync() {
+    final shouldRun = _hasAura && widget.animate && !reduceMotion(context);
+    if (!shouldRun) {
+      if (_c.isAnimating) _c.stop();
+    } else if (!_c.isAnimating) {
+      _c.repeat();
+    }
+  }
+
+  @override
+  void dispose() {
+    _c.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!_hasAura) return widget.child;
+    final isSupreme = widget.vipTier >= 10;
+    final haloPad = isSupreme ? 10.0 : 6.0;
+    final total = widget.size + haloPad * 2;
+    final activeClock = widget.animate && !reduceMotion(context) ? _c : null;
+    return SizedBox(
+      width: total,
+      height: total,
+      child: Stack(
+        alignment: Alignment.center,
+        clipBehavior: Clip.none,
+        children: [
+          Positioned.fill(
+            child: IgnorePointer(
+              child: RepaintBoundary(
+                child: CustomPaint(
+                  painter: _VipSupremeAuraPainter(
+                    clock: activeClock,
+                    isSupreme: isSupreme,
+                  ),
+                ),
+              ),
+            ),
+          ),
+          widget.child,
+        ],
+      ),
+    );
+  }
+}
+
+class _VipSupremeAuraPainter extends CustomPainter {
+  _VipSupremeAuraPainter({
+    required this.clock,
+    required this.isSupreme,
+  }) : super(repaint: clock);
+
+  final Animation<double>? clock;
+  final bool isSupreme;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final t = clock?.value ?? 0.22;
+    final c = Offset(size.width * 0.5, size.height * 0.5);
+    final outerR = size.shortestSide * 0.5;
+    final ringR = outerR - (isSupreme ? 4.2 : 2.6);
+    final breath = 0.5 + 0.5 * math.sin(t * math.pi * 2.0);
+
+    // 1. Soft zero-blur radial ambient glow behind the ring
+    canvas.drawCircle(
+      c,
+      outerR + 2.0,
+      Paint()
+        ..blendMode = BlendMode.plus
+        ..shader = RadialGradient(
+          colors: isSupreme
+              ? [
+                  const Color(0x00FFD868),
+                  const Color(0xFFFFCA46).withValues(alpha: 0.22 + 0.14 * breath),
+                  const Color(0xFFFF689C).withValues(alpha: 0.12 + 0.08 * breath),
+                  Colors.transparent,
+                ]
+              : [
+                  Colors.transparent,
+                  DnkColors.goldBright.withValues(alpha: 0.18 + 0.08 * breath),
+                  Colors.transparent,
+                ],
+          stops: isSupreme ? const [0.56, 0.78, 0.90, 1.0] : const [0.64, 0.85, 1.0],
+        ).createShader(Rect.fromCircle(center: c, radius: outerR + 2.0)),
+    );
+
+    // 2. Rotating luminous multi-stop sweep halo ring
+    canvas.drawCircle(
+      c,
+      ringR,
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = isSupreme ? 2.4 : 1.7
+        ..shader = SweepGradient(
+          transform: GradientRotation(t * math.pi * 2.0),
+          colors: isSupreme
+              ? const [
+                  Color(0xFFFFF8D6),
+                  Color(0xFFFFC842),
+                  Color(0xFFFF6698),
+                  Color(0xFFFFF2B6),
+                  Color(0xFFD68D24),
+                  Color(0xFFFFF8D6),
+                ]
+              : const [
+                  Color(0xFFFFF2C4),
+                  Color(0xFFE5B552),
+                  Color(0xFFB57F2A),
+                  Color(0xFFFFF2C4),
+                ],
+        ).createShader(Rect.fromCircle(center: c, radius: ringR)),
+    );
+
+    if (!isSupreme) return;
+
+    // 3. Delicate counter-rotating outer filigree hairline
+    canvas.drawCircle(
+      c,
+      ringR + 3.0,
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 0.8
+        ..shader = SweepGradient(
+          transform: GradientRotation(-t * math.pi * 2.0),
+          colors: const [
+            Color(0x00FFE89C),
+            Color(0xAAFFF5CE),
+            Color(0x00FFE89C),
+            Color(0x88FF8EB4),
+            Color(0x00FFE89C),
+          ],
+        ).createShader(Rect.fromCircle(center: c, radius: ringR + 3.0)),
+    );
+
+    // 4. Four orbiting celestial 4-point starlets gliding smoothly around the rim
+    final starP = Paint()..blendMode = BlendMode.plus;
+    for (var i = 0; i < 4; i++) {
+      final a = t * math.pi * 2.0 + i * (math.pi * 0.5);
+      final pt = Offset(c.dx + math.cos(a) * (ringR + 1.2), c.dy + math.sin(a) * (ringR + 1.2));
+      final tw = 0.45 + 0.55 * (0.5 + 0.5 * math.sin(t * math.pi * 4.0 + i * 1.7));
+      final sr = (2.6 + 1.4 * tw);
+      starP.color = (i.isEven ? const Color(0xFFFFF6CE) : const Color(0xFFFFB2D0))
+          .withValues(alpha: 0.92 * tw);
+      final path = Path()
+        ..moveTo(pt.dx, pt.dy - sr)
+        ..quadraticBezierTo(pt.dx, pt.dy, pt.dx + sr, pt.dy)
+        ..quadraticBezierTo(pt.dx, pt.dy, pt.dx, pt.dy + sr)
+        ..quadraticBezierTo(pt.dx, pt.dy, pt.dx - sr, pt.dy)
+        ..quadraticBezierTo(pt.dx, pt.dy, pt.dx, pt.dy - sr)
+        ..close();
+      canvas.drawPath(path, starP);
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _VipSupremeAuraPainter old) =>
+      old.isSupreme != isSupreme || old.clock != clock;
 }
 
 

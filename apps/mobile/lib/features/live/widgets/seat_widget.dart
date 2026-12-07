@@ -411,14 +411,14 @@ class _PulsingRingPainter extends CustomPainter {
     final center = size.center(Offset.zero);
     final radius = size.shortestSide / 2 - 2;
     final glow = Tween<double>(begin: 0.12, end: 0.42).transform(t);
+    // Soft layered halo avoids a per-frame Gaussian blur pass (`MaskFilter.blur`).
     canvas.drawCircle(
       center,
-      radius,
+      radius + 1.0,
       Paint()
         ..style = PaintingStyle.stroke
-        ..strokeWidth = 2.2
-        ..color = DnkColors.gold.withValues(alpha: glow)
-        ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 6),
+        ..strokeWidth = 5.2
+        ..color = DnkColors.gold.withValues(alpha: glow * 0.34),
     );
     canvas.drawCircle(
       center,

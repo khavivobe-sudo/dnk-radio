@@ -22,6 +22,7 @@ import { uuid } from '../lib/ids.ts';
 import { logger } from '../lib/logger.ts';
 import { isAdminRole } from '../lib/roles.ts';
 import { flag, type UserRow, type WalletOrderRow } from '../lib/shapes.ts';
+import { assertSafeOutboundUrl } from '../lib/ssrf.ts';
 import { emitUser } from '../realtime/broadcast.ts';
 import { recordLedgerTxn, topupLines } from './ledger.ts';
 import { createNotification } from './notifications.ts';
@@ -103,12 +104,33 @@ export function getSieuthiCodeConfig(): SieuthiCodeConfig {
 
   let endpointUrl: string | null = null;
   if (directUrl.startsWith('https://') || directUrl.startsWith('http://')) {
-    endpointUrl = directUrl;
-  } else if (token.length > 0 && password.length > 0 && account.length > 0) {
-    endpointUrl = `${baseUrl}/historyapimbv3/${encodeURIComponent(password)}/${encodeURIComponent(account)}/${encodeURIComponent(token)}`;
+    try {
+      endpointUrl = assertSafeOutboundUrl(directUrl, {
+        allowHttpInDev: true,
+        allowLoopbackInTest: true,
+        label: 'SIEUTHICODE_API_URL',
+      }).toString();
+    } catch (err) {
+      logger.warn('sieuthicode_invalid_api_url', { error: err instanceof Error ? err.message : String(err) });
+      endpointUrl = null;
+    }
   } else if (token.length > 0) {
-    // api.sieuthicode.vn MBBank V1 endpoint requires only Token API (no bank password) and returns TranList + availableBalance.
-    endpointUrl = `${baseUrl}/historyapimbbank/${encodeURIComponent(token)}`;
+    try {
+      assertSafeOutboundUrl(baseUrl, {
+        allowHttpInDev: true,
+        allowLoopbackInTest: true,
+        label: 'SIEUTHICODE_BASE_URL',
+      });
+      if (password.length > 0 && account.length > 0) {
+        endpointUrl = `${baseUrl}/historyapimbv3/${encodeURIComponent(password)}/${encodeURIComponent(account)}/${encodeURIComponent(token)}`;
+      } else {
+        // api.sieuthicode.vn MBBank V1 endpoint requires only Token API (no bank password) and returns TranList + availableBalance.
+        endpointUrl = `${baseUrl}/historyapimbbank/${encodeURIComponent(token)}`;
+      }
+    } catch (err) {
+      logger.warn('sieuthicode_invalid_base_url', { error: err instanceof Error ? err.message : String(err) });
+      endpointUrl = null;
+    }
   }
 
   return {
@@ -139,6 +161,23 @@ export interface NormalizedBankTxn {
  * Parses all standard `api.sieuthicode.vn` MB Bank v3 JSON response shapes safely.
  * Returns ONLY normalized records; outgoing/invalid rows have `isCredit = false`.
  */
+function parseNumericAmount(val: unknown): number | null {
+  if (val === null || val === undefined) return null;
+  if (typeof val === 'number') {
+    return Number.isFinite(val) ? Math.trunc(val) : null;
+  }
+  const cleaned = String(val).replace(/[\s,]/g, '').trim();
+  if (!cleaned || !/^-?\d+(?:\.\d+)?$/.test(cleaned)) return null;
+  const num = Number(cleaned);
+  return Number.isFinite(num) ? Math.trunc(num) : null;
+}
+
+function looksLikeSingleTxn(obj: Record<string, unknown>): boolean {
+  const hasRef = Boolean(obj.refNo ?? obj.tranId ?? obj.transactionID ?? obj.transactionId ?? obj.id ?? obj.tid);
+  const hasDesc = Boolean(obj.description ?? obj.content ?? obj.remark ?? obj.addDescription);
+  return hasRef && hasDesc;
+}
+
 export function parseSieuthiCodePayload(payload: unknown): {
   bankBalanceVnd: number | null;
   transactions: NormalizedBankTxn[];
@@ -147,13 +186,15 @@ export function parseSieuthiCodePayload(payload: unknown): {
     return { bankBalanceVnd: null, transactions: [] };
   }
   const root = payload as Record<string, unknown>;
-  const data = (root.data && typeof root.data === 'object' ? root.data : root) as Record<string, unknown>;
+  const data = (root.data && typeof root.data === 'object' && !Array.isArray(root.data) ? root.data : root) as Record<
+    string,
+    unknown
+  >;
 
   const rawBalance = data.balance ?? root.balance ?? data.currentBalance ?? data.availableBalance ?? null;
-  let bankBalanceVnd =
-    rawBalance != null && Number.isFinite(Number(rawBalance)) ? Math.trunc(Number(rawBalance)) : null;
+  let bankBalanceVnd = parseNumericAmount(rawBalance);
 
-  const rawList =
+  const listCandidate =
     (Array.isArray(data.TranList) ? data.TranList : null) ??
     (Array.isArray(root.TranList) ? root.TranList : null) ??
     (Array.isArray(data.transactions) ? data.transactions : null) ??
@@ -161,8 +202,10 @@ export function parseSieuthiCodePayload(payload: unknown): {
     (Array.isArray(data.transactionHistoryList) ? data.transactionHistoryList : null) ??
     (Array.isArray(root.transactions) ? root.transactions : null) ??
     (Array.isArray(root.tranList) ? root.tranList : null) ??
-    (Array.isArray(root.data) ? root.data : null) ??
-    [];
+    (Array.isArray(root.data) ? root.data : null);
+
+  const rawList: unknown[] =
+    listCandidate ?? (looksLikeSingleTxn(data) ? [data] : looksLikeSingleTxn(root) ? [root] : []);
 
   const transactions: NormalizedBankTxn[] = [];
   for (const item of rawList) {
@@ -200,10 +243,7 @@ export function parseSieuthiCodePayload(payload: unknown): {
     }
 
     const rowBalRaw = r.availableBalance ?? r.runningBalance ?? bankBalanceVnd;
-    const rowBal =
-      rowBalRaw != null && String(rowBalRaw).trim() !== '' && Number.isFinite(Number(rowBalRaw))
-        ? Math.trunc(Number(rowBalRaw))
-        : bankBalanceVnd;
+    const rowBal = parseNumericAmount(rowBalRaw) ?? bankBalanceVnd;
     if (bankBalanceVnd === null && rowBal !== null) {
       bankBalanceVnd = rowBal;
     }
@@ -293,11 +333,12 @@ export async function reconcileBankTransactions(
             return;
           }
 
-          // 2. Locate pending wallet order by unique transfer_code
-          const order = await tx.one<WalletOrderRow & { transfer_code?: string | null }>(
-            'SELECT * FROM wallet_orders WHERE transfer_code = ?',
-            [code],
-          );
+          // 2. Locate and row-lock pending wallet order by unique transfer_code (FOR UPDATE on PostgreSQL)
+          const orderLockSql =
+            tx.driver === 'postgres'
+              ? 'SELECT * FROM wallet_orders WHERE transfer_code = ? FOR UPDATE'
+              : 'SELECT * FROM wallet_orders WHERE transfer_code = ?';
+          const order = await tx.one<WalletOrderRow & { transfer_code?: string | null }>(orderLockSql, [code]);
 
           if (!order) {
             // Record unmatched bank credit for admin audit without crediting anyone
@@ -318,6 +359,17 @@ export async function reconcileBankTransactions(
             return;
           }
 
+          // 3B. Strict VFX-only isolation: NEVER credit real diamonds to `testqua` / VFX test accounts.
+          if (flag(user.is_vfx_test_account)) {
+            await tx.run(
+              `INSERT INTO bank_transactions (bank_txn_id, provider, account_number, amount_vnd, description, transfer_code, order_id, user_id, credited_diamonds, bank_balance_vnd, status, raw_json, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 'vfx_test_blocked', ?, ?)`,
+              [txn.bankTxnId, provider, bank.accountNumber, txn.amountVnd, txn.description, code, order.id, user.id, txn.bankBalanceVnd ?? bankBalanceVnd, JSON.stringify(txn.raw), now],
+            );
+            summary.ignoredNonCredit += 1;
+            return;
+          }
+
           // 4. Conditional atomic order settlement (never credit the same pending order twice)
           if (order.status !== 'pending') {
             await tx.run(
@@ -329,7 +381,27 @@ export async function reconcileBankTransactions(
             return;
           }
 
-          // Record bank transaction FIRST (unique PK enforces single settlement)
+          const orderUpd = await tx.run(
+            `UPDATE wallet_orders
+                SET status = 'completed',
+                    bank_txn_id = ?,
+                    received_vnd = ?,
+                    credited_diamonds = ?,
+                    completed_at = ?
+              WHERE id = ? AND status = 'pending'`,
+            [txn.bankTxnId, txn.amountVnd, diamondsToCredit, now, order.id],
+          );
+          if (orderUpd.changes !== 1) {
+            await tx.run(
+              `INSERT INTO bank_transactions (bank_txn_id, provider, account_number, amount_vnd, description, transfer_code, order_id, user_id, credited_diamonds, bank_balance_vnd, status, raw_json, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 'order_already_settled', ?, ?)`,
+              [txn.bankTxnId, provider, bank.accountNumber, txn.amountVnd, txn.description, code, order.id, user.id, txn.bankBalanceVnd ?? bankBalanceVnd, JSON.stringify(txn.raw), now],
+            );
+            summary.duplicatesSkipped += 1;
+            return;
+          }
+
+          // Record bank transaction (unique PK enforces single settlement per bank_txn_id)
           await tx.run(
             `INSERT INTO bank_transactions (bank_txn_id, provider, account_number, amount_vnd, description, transfer_code, order_id, user_id, credited_diamonds, bank_balance_vnd, status, raw_json, created_at)
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'credited', ?, ?)`,
@@ -347,17 +419,6 @@ export async function reconcileBankTransactions(
               JSON.stringify(txn.raw),
               now,
             ],
-          );
-
-          await tx.run(
-            `UPDATE wallet_orders
-                SET status = 'completed',
-                    bank_txn_id = ?,
-                    received_vnd = ?,
-                    credited_diamonds = ?,
-                    completed_at = ?
-              WHERE id = ? AND status = 'pending'`,
-            [txn.bankTxnId, txn.amountVnd, diamondsToCredit, now, order.id],
           );
 
           const unlimited = flag(user.is_unlimited_diamonds) || isAdminRole(user.role);

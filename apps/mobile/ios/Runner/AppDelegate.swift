@@ -9,6 +9,8 @@ import UserNotifications
 @objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate {
   private let callController = CXCallController()
   private var activeCallUuid: UUID?
+  private var voiceRecorder: AVAudioRecorder?
+  private var voiceRecordingUrl: URL?
 
   override func application(
     _ application: UIApplication,
@@ -111,6 +113,87 @@ import UserNotifications
         result(FlutterMethodNotImplemented)
       }
     }
+
+    // 4. iOS Native Voice Recorder Bridge (AVAudioRecorder MPEG4-AAC)
+    let voiceRecorderChannel = FlutterMethodChannel(
+      name: "app.dnkradio/voice_recorder",
+      binaryMessenger: messenger
+    )
+    voiceRecorderChannel.setMethodCallHandler { [weak self] call, result in
+      guard let self = self else { return }
+      switch call.method {
+      case "start":
+        guard let args = call.arguments as? [String: Any],
+              let path = args["path"] as? String, !path.isEmpty else {
+          result(FlutterError(code: "INVALID_ARGS", message: "Missing path", details: nil))
+          return
+        }
+        do {
+          try self.startVoiceRecording(path: path)
+          result(true)
+        } catch {
+          self.cancelVoiceRecording()
+          result(FlutterError(code: "RECORD_START_FAILED", message: error.localizedDescription, details: nil))
+        }
+      case "stop":
+        result(self.stopVoiceRecording())
+      case "cancel":
+        self.cancelVoiceRecording()
+        result(true)
+      default:
+        result(FlutterMethodNotImplemented)
+      }
+    }
+  }
+
+  private func startVoiceRecording(path: String) throws {
+    cancelVoiceRecording()
+    let session = AVAudioSession.sharedInstance()
+    try session.setCategory(
+      .playAndRecord,
+      mode: .default,
+      options: [.allowBluetooth, .allowBluetoothA2DP, .defaultToSpeaker, .mixWithOthers]
+    )
+    try session.setActive(true)
+    let url = URL(fileURLWithPath: path)
+    let settings: [String: Any] = [
+      AVFormatIDKey: Int(kAudioFormatMPEG4AAC),
+      AVSampleRateKey: 44100.0,
+      AVNumberOfChannelsKey: 1,
+      AVEncoderAudioQualityKey: AVAudioQuality.medium.rawValue,
+      AVEncoderBitRateKey: 64000,
+    ]
+    let rec = try AVAudioRecorder(url: url, settings: settings)
+    guard rec.prepareToRecord(), rec.record() else {
+      throw NSError(domain: "app.dnkradio.voice", code: -1, userInfo: [NSLocalizedDescriptionKey: "AVAudioRecorder failed to start"])
+    }
+    self.voiceRecorder = rec
+    self.voiceRecordingUrl = url
+  }
+
+  private func stopVoiceRecording() -> String? {
+    guard let rec = self.voiceRecorder, let url = self.voiceRecordingUrl else {
+      return nil
+    }
+    rec.stop()
+    self.voiceRecorder = nil
+    self.voiceRecordingUrl = nil
+    let attrs = try? FileManager.default.attributesOfItem(atPath: url.path)
+    let size = (attrs?[.size] as? NSNumber)?.int64Value ?? 0
+    if size > 0 {
+      return url.path
+    }
+    try? FileManager.default.removeItem(at: url)
+    return nil
+  }
+
+  private func cancelVoiceRecording() {
+    self.voiceRecorder?.stop()
+    self.voiceRecorder = nil
+    if let url = self.voiceRecordingUrl {
+      try? FileManager.default.removeItem(at: url)
+    }
+    self.voiceRecordingUrl = nil
   }
 
   private func applyAudioProfile(musicStereo: Bool) -> Bool {

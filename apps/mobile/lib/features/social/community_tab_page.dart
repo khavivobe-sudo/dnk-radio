@@ -6,12 +6,16 @@ import '../../core/api/api_exception.dart';
 import '../../core/app_services.dart';
 import '../../core/models/models.dart';
 import '../../core/router/routes.dart';
+import '../../core/state/auth_state.dart';
+import '../../core/state/live_presence_state.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/theme/day_phase.dart';
 import '../../core/widgets/common.dart';
 import '../chat/dm_entry.dart';
 import '../common/ui.dart';
 import '../search/search_page.dart';
+import '../vip/vip_badge.dart';
+import 'package:provider/provider.dart';
 import 'activity_page.dart';
 import 'communities_page.dart';
 import 'create_post_page.dart';
@@ -97,7 +101,7 @@ class _CommunityTabPageState extends State<CommunityTabPage> {
             Expanded(
               child: switch (_segment) {
                 _Segment.feed => _IgVerticalFeed(
-                  key: ValueKey('feed-$_refreshTick'),
+                  key: const ValueKey('feed'),
                   filter: 'all',
                   refreshTick: _refreshTick,
                   header: _feedHeader(),
@@ -108,7 +112,7 @@ class _CommunityTabPageState extends State<CommunityTabPage> {
                   onEmptyAction: _openCreatePost,
                 ),
                 _Segment.following => _IgVerticalFeed(
-                  key: ValueKey('following-$_refreshTick'),
+                  key: const ValueKey('following'),
                   filter: 'following',
                   refreshTick: _refreshTick,
                   header: _feedHeader(),
@@ -135,26 +139,93 @@ class _CommunityTabPageState extends State<CommunityTabPage> {
 
   // ------------------------------------------------------------------ header
   Widget _header(DayPalette palette) {
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 8, 8, 4),
+    return Container(
+      padding: const EdgeInsets.fromLTRB(16, 10, 12, 8),
+      decoration: BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [
+            DnkColors.surface.withValues(alpha: 0.92),
+            DnkColors.ink,
+          ],
+        ),
+        border: Border(
+          bottom: BorderSide(color: DnkColors.borderSoft.withValues(alpha: 0.45), width: 0.6),
+        ),
+      ),
       child: Row(
         children: [
-          const Expanded(
-            child: Text(
-              'Cộng đồng',
-              style: TextStyle(
-                color: DnkColors.textPrimary,
-                fontSize: 25,
-                fontWeight: FontWeight.w800,
-                letterSpacing: -0.4,
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Text(
+                  'Cộng đồng',
+                  style: TextStyle(
+                    color: DnkColors.textPrimary,
+                    fontSize: 23,
+                    fontWeight: FontWeight.w800,
+                    letterSpacing: -0.4,
+                    height: 1.1,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  'Khoảnh khắc · Góc tâm sự · Radio sống động',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w500,
+                    color: DnkColors.gold.withValues(alpha: 0.85),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          GestureDetector(
+            onTap: _openCreatePost,
+            behavior: HitTestBehavior.opaque,
+            child: Container(
+              height: 34,
+              padding: const EdgeInsets.symmetric(horizontal: 11),
+              decoration: BoxDecoration(
+                gradient: DnkColors.goldGradient,
+                borderRadius: BorderRadius.circular(999),
+                boxShadow: [
+                  BoxShadow(
+                    color: DnkColors.gold.withValues(alpha: 0.30),
+                    blurRadius: 10,
+                    offset: const Offset(0, 2),
+                  ),
+                ],
+              ),
+              child: const Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(Icons.add_rounded, size: 17, color: DnkColors.textOnGold),
+                  SizedBox(width: 3),
+                  Text(
+                    'Đăng bài',
+                    style: TextStyle(
+                      fontFamily: 'BeVietnamPro',
+                      fontSize: 12,
+                      fontWeight: FontWeight.w800,
+                      color: DnkColors.textOnGold,
+                    ),
+                  ),
+                ],
               ),
             ),
           ),
+          const SizedBox(width: 6),
           _iconButton(
             palette,
-            Icons.add_box_outlined,
-            'Tạo bài viết',
-            _openCreatePost,
+            Icons.search_rounded,
+            'Tìm kiếm',
+            _openSearch,
           ),
           _iconButton(
             palette,
@@ -164,7 +235,7 @@ class _CommunityTabPageState extends State<CommunityTabPage> {
           ),
           _iconButton(
             palette,
-            Icons.send_outlined,
+            Icons.send_rounded,
             'Tin nhắn',
             () => openDmInbox(context),
           ),
@@ -181,12 +252,25 @@ class _CommunityTabPageState extends State<CommunityTabPage> {
   ) {
     return Tooltip(
       message: tooltip,
-      child: InkResponse(
-        onTap: onTap,
-        radius: 22,
-        child: Padding(
-          padding: const EdgeInsets.all(8),
-          child: Icon(icon, color: DnkColors.textPrimary, size: 25),
+      child: Padding(
+        padding: const EdgeInsets.only(left: 4),
+        child: Material(
+          color: DnkColors.surface2.withValues(alpha: 0.85),
+          shape: const CircleBorder(),
+          child: InkWell(
+            onTap: onTap,
+            customBorder: const CircleBorder(),
+            child: Container(
+              width: 34,
+              height: 34,
+              alignment: Alignment.center,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                border: Border.all(color: DnkColors.borderSoft.withValues(alpha: 0.7)),
+              ),
+              child: Icon(icon, color: DnkColors.textPrimary, size: 18),
+            ),
+          ),
         ),
       ),
     );
@@ -198,20 +282,27 @@ class _CommunityTabPageState extends State<CommunityTabPage> {
       mainAxisSize: MainAxisSize.min,
       children: [
         const StoriesRail(),
+        _QuickComposerCard(onCompose: _openCreatePost),
+        const _LiveSpotlightStrip(),
         _segments(),
-        const Divider(height: 1, color: DnkColors.borderSoft),
+        TrendingVibeStrip(onSelectHashtag: (tag) => openHashtag(context, tag)),
+        const SizedBox(height: 6),
       ],
     );
   }
+
+  Future<({List<Post> items, String? nextCursor})> _fetchExplore(
+    String? cursor,
+  ) => IgApi(context.dnk.api).explore(cursor: cursor);
 
   Widget _explore() {
     final width = MediaQuery.sizeOf(context).width;
     final columns = width >= 600 ? 3 : 2;
     return IgPostGrid(
-      key: ValueKey('explore-$_refreshTick'),
+      key: const ValueKey('explore'),
       refreshTick: _refreshTick,
       columns: columns,
-      fetch: (cursor) => IgApi(context.dnk.api).explore(cursor: cursor),
+      fetch: _fetchExplore,
       emptyTitle: 'Chưa có bài nào',
       emptyMessage:
           'Theo dõi vài người hoặc đăng bài đầu tiên để lấp đầy bảng khám phá.',
@@ -275,51 +366,161 @@ class _CommunityTabPageState extends State<CommunityTabPage> {
         padding: const EdgeInsets.symmetric(horizontal: 14),
         child: Row(
           children: [
-            _segmentPill('Bảng tin', _Segment.feed, palette),
+            _segmentPill('Bảng tin', Icons.dynamic_feed_rounded, _Segment.feed, palette),
             const SizedBox(width: 8),
-            _segmentPill('Đang theo dõi', _Segment.following, palette),
+            _segmentPill('Đang theo dõi', Icons.favorite_rounded, _Segment.following, palette),
             const SizedBox(width: 8),
-            _segmentPill('Khám phá', _Segment.explore, palette),
+            _segmentPill('Khám phá', Icons.explore_rounded, _Segment.explore, palette),
             const SizedBox(width: 8),
-            _segmentPill('Nhóm', _Segment.groups, palette),
+            _segmentPill('Nhóm', Icons.groups_rounded, _Segment.groups, palette),
           ],
         ),
       ),
     );
   }
 
-  Widget _segmentPill(String label, _Segment value, DayPalette palette) {
+  Widget _segmentPill(String label, IconData icon, _Segment value, DayPalette palette) {
     final selected = _segment == value;
     return GestureDetector(
       onTap: () => _select(value),
       behavior: HitTestBehavior.opaque,
       child: AnimatedContainer(
-        duration: const Duration(milliseconds: 180),
-        height: 34,
-        padding: const EdgeInsets.symmetric(horizontal: 14),
+        duration: const Duration(milliseconds: 200),
+        curve: Curves.easeOutCubic,
+        height: 35,
+        padding: const EdgeInsets.symmetric(horizontal: 13),
         alignment: Alignment.center,
         decoration: BoxDecoration(
-          color: selected
-              ? DnkColors.gold.withValues(alpha: 0.18)
-              : DnkColors.surface2.withValues(alpha: 0.7),
+          gradient: selected ? DnkColors.goldGradient : null,
+          color: selected ? null : DnkColors.surface2.withValues(alpha: 0.78),
           borderRadius: BorderRadius.circular(18),
           border: Border.all(
             color: selected
-                ? DnkColors.gold.withValues(alpha: 0.6)
-                : DnkColors.borderSoft.withValues(alpha: 0.6),
+                ? DnkColors.goldBright.withValues(alpha: 0.85)
+                : DnkColors.borderSoft.withValues(alpha: 0.7),
           ),
+          boxShadow: selected
+              ? [
+                  BoxShadow(
+                    color: DnkColors.gold.withValues(alpha: 0.28),
+                    blurRadius: 10,
+                    offset: const Offset(0, 2),
+                  ),
+                ]
+              : null,
         ),
-        child: Text(
-          label,
-          maxLines: 1,
-          style: TextStyle(
-            fontFamily: 'BeVietnamPro',
-            color: selected ? DnkColors.goldBright : DnkColors.textSecondary,
-            fontSize: 12.5,
-            fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
-          ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              icon,
+              size: 14.5,
+              color: selected ? DnkColors.textOnGold : DnkColors.textSecondary,
+            ),
+            const SizedBox(width: 5),
+            Text(
+              label,
+              maxLines: 1,
+              style: TextStyle(
+                fontFamily: 'BeVietnamPro',
+                color: selected ? DnkColors.textOnGold : DnkColors.textSecondary,
+                fontSize: 12.4,
+                fontWeight: selected ? FontWeight.w800 : FontWeight.w600,
+              ),
+            ),
+          ],
         ),
       ),
+    );
+  }
+}
+
+/// Compact horizontal live-radio spotlight strip shown inside the Community feed
+/// whenever rooms are actively on-air (uses horizontal scroll only — preserves
+/// the single-vertical-scrollable invariant!).
+class _LiveSpotlightStrip extends StatelessWidget {
+  const _LiveSpotlightStrip();
+
+  @override
+  Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: LivePresence.instance,
+      builder: (context, _) {
+        final liveCount = LivePresence.instance.liveRoomCount;
+        final users = LivePresence.instance.liveUserIds.toList(growable: false);
+        if (liveCount <= 0 && users.isEmpty) return const SizedBox.shrink();
+        return Padding(
+          padding: const EdgeInsets.fromLTRB(12, 2, 12, 4),
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(14),
+              gradient: LinearGradient(
+                colors: [
+                  DnkColors.live.withValues(alpha: 0.18),
+                  DnkColors.gold.withValues(alpha: 0.12),
+                ],
+              ),
+              border: Border.all(color: DnkColors.live.withValues(alpha: 0.38)),
+            ),
+            child: Row(
+              children: [
+                Container(
+                  width: 8,
+                  height: 8,
+                  decoration: const BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: DnkColors.live,
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    'Đang có ${liveCount > 0 ? liveCount : users.length} phòng Radio phát sóng trực tiếp!',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontFamily: 'BeVietnamPro',
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700,
+                      color: DnkColors.textPrimary,
+                    ),
+                  ),
+                ),
+                if (users.isNotEmpty)
+                  GestureDetector(
+                    onTap: () {
+                      final roomId = LivePresence.instance.roomForUser(users.first);
+                      if (roomId != null && roomId.isNotEmpty) {
+                        Haptics.tap();
+                        AppNav.push(
+                          Routes.liveRoom,
+                          args: LiveRoomArgs(roomId: roomId, isHost: false),
+                        );
+                      }
+                    },
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                      decoration: BoxDecoration(
+                        color: DnkColors.live,
+                        borderRadius: BorderRadius.circular(999),
+                      ),
+                      child: const Text(
+                        'Nghe ngay',
+                        style: TextStyle(
+                          fontFamily: 'BeVietnamPro',
+                          fontSize: 10.8,
+                          fontWeight: FontWeight.w800,
+                          color: Colors.white,
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        );
+      },
     );
   }
 }
@@ -439,8 +640,13 @@ class _IgVerticalFeedState extends State<_IgVerticalFeed> {
         filter: widget.filter,
       );
       if (!mounted) return;
+      final seen = <String>{for (final p in _posts) p.id};
+      final unique = [
+        for (final p in page.items)
+          if (seen.add(p.id)) p,
+      ];
       setState(() {
-        _posts = [..._posts, ...page.items];
+        _posts = [..._posts, ...unique];
         _cursor = page.nextCursor;
         _hasMore = page.hasMore;
         _loadingMore = false;
@@ -545,6 +751,166 @@ class _IgVerticalFeedState extends State<_IgVerticalFeed> {
             ),
           const SliverToBoxAdapter(child: SizedBox(height: 84)),
         ],
+      ),
+    );
+  }
+}
+
+class _QuickComposerCard extends StatelessWidget {
+  const _QuickComposerCard({required this.onCompose});
+
+  final VoidCallback onCompose;
+
+  @override
+  Widget build(BuildContext context) {
+    final slice = context.select<AuthState, ({String? avatarUrl, String initials, int vipTier})>(
+      (auth) => (
+        avatarUrl: auth.user?.avatarUrl,
+        initials: auth.user?.initials ?? 'DN',
+        vipTier: auth.user?.vipTier ?? 0,
+      ),
+    );
+    final avatarUrl = slice.avatarUrl != null
+        ? context.dnk.api.absoluteUrl(slice.avatarUrl)
+        : null;
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 4, 12, 6),
+      child: Container(
+        padding: const EdgeInsets.fromLTRB(12, 11, 12, 10),
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(18),
+          gradient: LinearGradient(
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            colors: [
+              DnkColors.surface2.withValues(alpha: 0.92),
+              DnkColors.surface.withValues(alpha: 0.96),
+            ],
+          ),
+          border: Border.all(
+            color: DnkColors.gold.withValues(alpha: 0.24),
+            width: 1,
+          ),
+          boxShadow: [
+            BoxShadow(
+              color: Colors.black.withValues(alpha: 0.28),
+              blurRadius: 12,
+              offset: const Offset(0, 4),
+            ),
+          ],
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            GestureDetector(
+              onTap: onCompose,
+              behavior: HitTestBehavior.opaque,
+              child: Row(
+                children: [
+                  VipAvatarRing(
+                    level: slice.vipTier,
+                    child: DnkAvatar(
+                      imageUrl: avatarUrl,
+                      initials: slice.initials,
+                      size: 36,
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 9),
+                      decoration: BoxDecoration(
+                        color: DnkColors.ink.withValues(alpha: 0.65),
+                        borderRadius: BorderRadius.circular(999),
+                        border: Border.all(
+                          color: DnkColors.borderSoft.withValues(alpha: 0.7),
+                        ),
+                      ),
+                      child: const Text(
+                        'Bạn muốn chia sẻ cảm xúc gì hôm nay?',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontFamily: 'BeVietnamPro',
+                          fontSize: 12.5,
+                          color: DnkColors.textTertiary,
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 9),
+            Row(
+              children: [
+                _composerActionChip(
+                  icon: Icons.photo_library_rounded,
+                  label: 'Ảnh đẹp',
+                  color: const Color(0xFF56E2B8),
+                  onTap: onCompose,
+                ),
+                const SizedBox(width: 7),
+                _composerActionChip(
+                  icon: Icons.mic_rounded,
+                  label: 'Ghi âm',
+                  color: const Color(0xFFFF86B4),
+                  onTap: onCompose,
+                ),
+                const SizedBox(width: 7),
+                _composerActionChip(
+                  icon: Icons.auto_awesome_rounded,
+                  label: 'Tâm sự',
+                  color: DnkColors.gold,
+                  onTap: onCompose,
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _composerActionChip({
+    required IconData icon,
+    required String label,
+    required Color color,
+    required VoidCallback onTap,
+  }) {
+    return Expanded(
+      child: GestureDetector(
+        onTap: onTap,
+        behavior: HitTestBehavior.opaque,
+        child: Container(
+          padding: const EdgeInsets.symmetric(vertical: 6.5, horizontal: 6),
+          decoration: BoxDecoration(
+            color: color.withValues(alpha: 0.11),
+            borderRadius: BorderRadius.circular(11),
+            border: Border.all(color: color.withValues(alpha: 0.25)),
+          ),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(icon, size: 15, color: color),
+              const SizedBox(width: 5),
+              Flexible(
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontFamily: 'BeVietnamPro',
+                    fontSize: 11.2,
+                    fontWeight: FontWeight.w700,
+                    color: color,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }

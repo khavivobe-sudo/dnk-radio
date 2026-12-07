@@ -174,4 +174,8 @@ class LocalStore {
   }
 
   Future<void> clearRecentSearches() => _prefs.remove(_kRecentSearch);
+
+  // ------------------------------------------------------------------ e2ee / generic
+  String? getString(String key) => _prefs.getString(_k(key));
+  Future<void> setString(String key, String value) => _prefs.setString(_k(key), value);
 }

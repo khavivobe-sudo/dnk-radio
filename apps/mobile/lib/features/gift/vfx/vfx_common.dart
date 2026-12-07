@@ -2,6 +2,7 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/widgets.dart';
 
 const double kVfxFadeInMs = 500;
@@ -9,12 +10,16 @@ const double kVfxFadeOutMs = 800;
 const double kVfxVignetteRadius = 0.76;
 
 double smoothstep(double a, double b, double x) {
-  final t = ((x - a) / (b - a)).clamp(0.0, 1.0);
+  if (!x.isFinite) return 0.0;
+  final span = b - a;
+  if (span.abs() < 1e-9) return x >= b ? 1.0 : 0.0;
+  final t = ((x - a) / span).clamp(0.0, 1.0);
   return t * t * (3 - 2 * t);
 }
 
 /// Temporal envelope: 0 at t=0 and t=1, 500 ms in / 800 ms out.
 double vfxEnvelope(double t, int durationMs) {
+  if (!t.isFinite) return 0.0;
   final d = durationMs <= 0 ? 1.0 : durationMs.toDouble();
   final tin = (t * d / kVfxFadeInMs).clamp(0.0, 1.0);
   final tout = ((1 - t) * d / kVfxFadeOutMs).clamp(0.0, 1.0);
@@ -66,7 +71,8 @@ void glowDot(Canvas c, Offset o, double r, Color col, double a) {
 
 /// Additive streak with gradient tail (tail -> head).
 void streak(Canvas c, Offset tail, Offset head, double w, Color col, double a) {
-  if (a <= 0.003) return;
+  if (a <= 0.003 || w <= 0 || !tail.isFinite || !head.isFinite) return;
+  if ((head - tail).distanceSquared < 1e-6) return;
   final paint = _sp
     ..blendMode = BlendMode.plus
     ..strokeCap = StrokeCap.round
@@ -100,7 +106,14 @@ void star4(Canvas c, Offset o, double r, Color col, double a) {
 /// (zero per-call `Paint` or `ui.Gradient.radial` allocation).
 void softGlow(Canvas c, Offset o, double rx, double ry, Color col, double a,
     {BlendMode mode = BlendMode.plus}) {
-  if (a <= 0.003 || rx <= 0 || ry <= 0) return;
+  if (a <= 0.003 ||
+      rx <= 0.01 ||
+      ry <= 0.01 ||
+      !rx.isFinite ||
+      !ry.isFinite ||
+      !o.isFinite) {
+    return;
+  }
   final img = VfxGlowSprites.ensure();
   if (img != null) {
     final dst = Rect.fromCenter(center: o, width: rx * 2, height: ry * 2);
@@ -393,20 +406,34 @@ class VfxPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
-    if (size.isEmpty) return;
-    final t = progress.value.clamp(0.0, 1.0);
+    if (size.isEmpty || !size.isFinite) return;
+    final rawT = progress.value;
+    if (!rawT.isFinite) return;
+    final t = rawT.clamp(0.0, 1.0);
     final env = vfxEnvelope(t, durationMs);
     if (env <= 0.001) return;
+    // On Flutter Web CanvasKit, allocating a fullscreen offscreen WebGL FBO
+    // (`saveLayer` + `BlendMode.dstOut` vignette) on every single frame doubles
+    // fill-rate cost and triggers shader-link stalls. When at full envelope
+    // opacity (>= 0.985), paint directly onto the main framebuffer (scenes
+    // already self-feather or pre-bake edge vignette on Web); use `saveLayer`
+    // only during the brief 500 ms fade-in / 800 ms fade-out.
+    if (kIsWeb && env >= 0.985) {
+      scene.paint(canvas, size, t);
+      return;
+    }
     final rect = Offset.zero & size;
     canvas.saveLayer(rect, _layer..color = withA(const Color(0xFFFFFFFF), env));
     scene.paint(canvas, size, t);
-    // vignette: erase towards edges
-    canvas.save();
-    canvas.translate(size.width / 2, size.height / 2);
-    canvas.scale(size.width / 2, size.height / 2);
-    final mask = _mask;
-    canvas.drawRect(const Rect.fromLTRB(-1.2, -1.2, 1.2, 1.2), mask);
-    canvas.restore();
+    if (!kIsWeb) {
+      // vignette: erase towards edges
+      canvas.save();
+      canvas.translate(size.width / 2, size.height / 2);
+      canvas.scale(size.width / 2, size.height / 2);
+      final mask = _mask;
+      canvas.drawRect(const Rect.fromLTRB(-1.2, -1.2, 1.2, 1.2), mask);
+      canvas.restore();
+    }
     canvas.restore();
   }
 

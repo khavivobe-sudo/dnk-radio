@@ -5,6 +5,7 @@
 import type { Db, SqlParam, SqlParams } from '../db/types.ts';
 import { ROOM_MAX_DURATION_MS, DJ_OFFLINE_AFTER_MS } from '../jobs/roomReaper.ts';
 import { iso, nowMs } from './clock.ts';
+import { isAdminRole } from './roles.ts';
 import { presence } from '../realtime/presence.ts';
 import { isRoomKnownEnded } from '../realtime/liveLifecycle.ts';
 
@@ -112,6 +113,7 @@ export interface UserPrivateDto {
   diamonds: number;
   isUnlimitedDiamonds: boolean;
   isVfxTestAccount?: boolean;
+  canGlobalBroadcast?: boolean;
   coins: number;
   ghostMode: boolean;
   isBanned: boolean;
@@ -120,6 +122,7 @@ export interface UserPrivateDto {
   xp: number;
   vipTier: number;
   vipPoints: number;
+  vipRechargedDiamonds?: number;
   followerCount: number;
   followingCount: number;
   isFollowing: boolean;
@@ -139,38 +142,40 @@ export async function userStats(db: Db, ids: string[], viewerId?: string | null)
   if (unique.length === 0) return out;
 
   const inIds = inClause(unique);
-  const followers = await db.all<{ id: string; c: number }>(
-    `SELECT following_id AS id, COUNT(*) AS c FROM follows WHERE following_id IN (${inIds.sql}) GROUP BY following_id`,
-    inIds.params,
-  );
+  const [followers, following, followed, live] = await Promise.all([
+    db.all<{ id: string; c: number }>(
+      `SELECT following_id AS id, COUNT(*) AS c FROM follows WHERE following_id IN (${inIds.sql}) GROUP BY following_id`,
+      inIds.params,
+    ),
+    db.all<{ id: string; c: number }>(
+      `SELECT follower_id AS id, COUNT(*) AS c FROM follows WHERE follower_id IN (${inIds.sql}) GROUP BY follower_id`,
+      inIds.params,
+    ),
+    viewerId
+      ? db.all<{ following_id: string }>(
+          `SELECT following_id FROM follows WHERE follower_id = ? AND following_id IN (${inIds.sql})`,
+          [viewerId, ...inIds.params],
+        )
+      : Promise.resolve([] as Array<{ following_id: string }>),
+    db.all<{ dj_id: string; id: string }>(
+      `SELECT dj_id, id FROM rooms
+        WHERE status = 'live' AND dj_id IN (${inIds.sql})
+          AND dj_heartbeat_at IS NOT NULL AND dj_heartbeat_at >= ?`,
+      [...inIds.params, nowMs() - DJ_OFFLINE_AFTER_MS],
+    ),
+  ]);
   for (const row of followers) {
     const stats = out.get(row.id);
     if (stats) stats.followerCount = Number(row.c);
   }
-  const following = await db.all<{ id: string; c: number }>(
-    `SELECT follower_id AS id, COUNT(*) AS c FROM follows WHERE follower_id IN (${inIds.sql}) GROUP BY follower_id`,
-    inIds.params,
-  );
   for (const row of following) {
     const stats = out.get(row.id);
     if (stats) stats.followingCount = Number(row.c);
   }
-  if (viewerId) {
-    const followed = await db.all<{ following_id: string }>(
-      `SELECT following_id FROM follows WHERE follower_id = ? AND following_id IN (${inIds.sql})`,
-      [viewerId, ...inIds.params],
-    );
-    for (const row of followed) {
-      const stats = out.get(row.following_id);
-      if (stats) stats.isFollowing = true;
-    }
+  for (const row of followed) {
+    const stats = out.get(row.following_id);
+    if (stats) stats.isFollowing = true;
   }
-  const live = await db.all<{ dj_id: string; id: string }>(
-    `SELECT dj_id, id FROM rooms
-      WHERE status = 'live' AND dj_id IN (${inIds.sql})
-        AND dj_heartbeat_at IS NOT NULL AND dj_heartbeat_at >= ?`,
-    [...inIds.params, nowMs() - DJ_OFFLINE_AFTER_MS],
-  );
   for (const row of live) {
     // Trust the authoritative SQL above, EXCEPT for a room this process has just
     // announced as ended. Between the `UPDATE rooms SET status='ended'` and this
@@ -221,6 +226,7 @@ export function mapUserPrivate(row: UserRow, stats: UserStats = emptyStats()): U
     diamonds: Number(row.diamonds ?? 0),
     isUnlimitedDiamonds: flag(row.is_unlimited_diamonds) || flag(row.is_vfx_test_account),
     isVfxTestAccount: flag(row.is_vfx_test_account),
+    canGlobalBroadcast: isAdminRole(row.role),
     coins: Number(row.coins ?? 0),
     ghostMode: flag(row.ghost_mode),
     isBanned: flag(row.is_banned),
@@ -229,6 +235,7 @@ export function mapUserPrivate(row: UserRow, stats: UserStats = emptyStats()): U
     xp: Number(row.xp ?? 0),
     vipTier: Number(row.vip_tier ?? 0),
     vipPoints: Number(row.vip_points ?? 0),
+    vipRechargedDiamonds: Number(row.vip_recharged_diamonds ?? row.vip_points ?? 0),
     followerCount: stats.followerCount,
     followingCount: stats.followingCount,
     isFollowing: stats.isFollowing,

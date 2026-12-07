@@ -1,8 +1,12 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
 
 import '../../core/api/api_exception.dart';
 import '../../core/app_services.dart';
 import '../../core/models/models.dart';
+import '../../core/state/auth_state.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/widgets/premium_motion.dart';
 import '../../core/theme/day_phase.dart';
@@ -36,15 +40,23 @@ class _WalletPageState extends State<WalletPage>
   bool _loading = true;
   bool _loadingMore = false;
   Object? _error;
+  StreamSubscription<Map<String, dynamic>>? _walletSub;
 
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) => _load());
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      _walletSub = context.sock.onMap('wallet:update').listen((_) {
+        if (mounted) unawaited(_load(silent: true));
+      });
+      unawaited(_load());
+    });
   }
 
   @override
   void dispose() {
+    unawaited(_walletSub?.cancel() ?? Future<void>.value());
     _tabs.dispose();
     super.dispose();
   }
@@ -81,6 +93,25 @@ class _WalletPageState extends State<WalletPage>
         _loading = false;
         _error = null;
       });
+      // Keep global AuthState diamond & VIP badge counters in lockstep with server wallet truth.
+      final auth = context.read<AuthState>();
+      final u = auth.user;
+      if (u != null &&
+          ((!wallet.isUnlimited && u.diamonds != wallet.diamonds) ||
+              u.vipTier != wallet.vipTier ||
+              u.vipRechargedDiamonds != wallet.vipRechargedDiamonds ||
+              u.isVfxTestAccount != wallet.isVfxTestAccount)) {
+        unawaited(
+          auth.applyUser(
+            u.copyWith(
+              diamonds: wallet.isUnlimited ? u.diamonds : wallet.diamonds,
+              vipTier: wallet.vipTier,
+              vipRechargedDiamonds: wallet.vipRechargedDiamonds,
+              isVfxTestAccount: wallet.isVfxTestAccount,
+            ),
+          ),
+        );
+      }
     } on ApiException catch (e) {
       if (!mounted) return;
       setState(() {
@@ -590,7 +621,10 @@ class _WalletPageState extends State<WalletPage>
       );
       if (!mounted) return;
       showSnack(context, 'Đã tạo lệnh rút Sao thành công, đang chờ đối soát chi trả.');
-      await _load(silent: true);
+      await Future.wait([
+        _load(silent: true),
+        context.read<AuthState>().refreshUser(),
+      ]);
     } on ApiException catch (e) {
       if (!mounted) return;
       showSnack(context, e.friendly, isError: true);
@@ -598,17 +632,28 @@ class _WalletPageState extends State<WalletPage>
   }
 
   Future<void> _openDiamondBuybackDialog(WalletInfo wallet) async {
-    if (wallet.isUnlimited) {
-      showSnack(context, 'Tài khoản quản trị vô hạn không hỗ trợ thu hồi tiền mặt.', isError: true);
+    if (wallet.isVfxTestAccount) {
+      showSnack(
+        context,
+        'Tài khoản test hiệu ứng (0 xu thật) không hỗ trợ thu hồi tiền mặt.',
+        isError: true,
+      );
       return;
     }
+    if (wallet.isUnlimited) {
+      showSnack(context, 'Tài khoản không hỗ trợ thu hồi tiền mặt.', isError: true);
+      return;
+    }
+    final minDiamonds = wallet.minCashoutDiamonds > 0 ? wallet.minCashoutDiamonds : 50;
+    final feePct = wallet.buybackFeePct.clamp(0, 90);
     final diamondsCtrl = TextEditingController(
-      text: '${wallet.diamonds >= 50 ? wallet.diamonds : 50}',
+      text: '${wallet.diamonds >= minDiamonds ? wallet.diamonds : minDiamonds}',
     );
     final bankCtrl = TextEditingController(text: 'MB Bank');
     final accCtrl = TextEditingController();
     final holderCtrl = TextEditingController();
     final noteCtrl = TextEditingController();
+    String? inlineError;
 
     final confirmed = await showDialog<bool>(
       context: context,
@@ -616,7 +661,7 @@ class _WalletPageState extends State<WalletPage>
         builder: (ctx, setLocal) {
           final qty = int.tryParse(diamondsCtrl.text.trim()) ?? 0;
           final grossVnd = qty > 0 ? qty * 1000 : 0;
-          final feeVnd = (grossVnd * 30 / 100).round();
+          final feeVnd = (grossVnd * feePct / 100).round();
           final netVnd = grossVnd - feeVnd;
           return AlertDialog(
             backgroundColor: DnkColors.surface2,
@@ -641,8 +686,8 @@ class _WalletPageState extends State<WalletPage>
                       border: Border.all(color: DnkColors.gold.withValues(alpha: 0.35)),
                     ),
                     child: Text(
-                      'Khi gửi yêu cầu, hệ thống sẽ TRỪ NGAY lập tức số Kim Cương khỏi ví và áp dụng chiết khấu 30% phí duy trì vận hành. '
-                      'Admin sẽ đối soát & chuyển khoản 70% còn lại cho bạn.\n'
+                      'Khi gửi yêu cầu, hệ thống sẽ TRỪ NGAY lập tức số Kim Cương khỏi ví và áp dụng chiết khấu $feePct% phí duy trì vận hành. '
+                      'Hệ thống sẽ đối soát & chuyển khoản ${100 - feePct}% còn lại cho bạn.\n'
                       'Lưu ý: DNK Radio tuyệt đối không có tính năng cá cược/cờ bạc.',
                       style: const TextStyle(fontSize: 11, height: 1.45, color: DnkColors.textSecondary),
                     ),
@@ -651,14 +696,14 @@ class _WalletPageState extends State<WalletPage>
                   TextField(
                     controller: diamondsCtrl,
                     keyboardType: TextInputType.number,
-                    onChanged: (_) => setLocal(() {}),
+                    onChanged: (_) => setLocal(() => inlineError = null),
                     decoration: InputDecoration(
-                      labelText: 'Số Kim Cương muốn thu hồi (Tối thiểu 50 💎)',
+                      labelText: 'Số Kim Cương muốn thu hồi (Tối thiểu $minDiamonds 💎)',
                       helperText: 'Số dư hiện có: ${formatThousands(wallet.diamonds)} 💎',
                     ),
                   ),
                   const SizedBox(height: 8),
-                  if (qty >= 50)
+                  if (qty >= minDiamonds)
                     Container(
                       width: double.infinity,
                       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
@@ -674,11 +719,11 @@ class _WalletPageState extends State<WalletPage>
                             style: const TextStyle(fontSize: 11.5, color: DnkColors.textSecondary),
                           ),
                           Text(
-                            '• Chiết khấu vận hành 30%: -${formatVnd(feeVnd)}',
+                            '• Chiết khấu vận hành $feePct%: -${formatVnd(feeVnd)}',
                             style: const TextStyle(fontSize: 11.5, color: DnkColors.textTertiary),
                           ),
                           Text(
-                            '• Thực nhận về ngân hàng (70%): ${formatVnd(netVnd)}',
+                            '• Thực nhận về ngân hàng (${100 - feePct}%): ${formatVnd(netVnd)}',
                             style: const TextStyle(
                               fontSize: 12.5,
                               fontWeight: FontWeight.w800,
@@ -691,26 +736,40 @@ class _WalletPageState extends State<WalletPage>
                   const SizedBox(height: 10),
                   TextField(
                     controller: bankCtrl,
+                    onChanged: (_) => setLocal(() => inlineError = null),
                     decoration: const InputDecoration(labelText: 'Ngân hàng nhận tiền (VD: MB Bank, Vietcombank)'),
                   ),
                   const SizedBox(height: 8),
                   TextField(
                     controller: accCtrl,
                     keyboardType: TextInputType.number,
+                    onChanged: (_) => setLocal(() => inlineError = null),
                     decoration: const InputDecoration(labelText: 'Số tài khoản ngân hàng'),
                   ),
                   const SizedBox(height: 8),
                   TextField(
                     controller: holderCtrl,
                     textCapitalization: TextCapitalization.characters,
+                    onChanged: (_) => setLocal(() => inlineError = null),
                     decoration: const InputDecoration(labelText: 'Tên chủ tài khoản (viết hoa không dấu)'),
                   ),
                   const SizedBox(height: 8),
                   TextField(
                     controller: noteCtrl,
                     maxLines: 2,
-                    decoration: const InputDecoration(labelText: 'Ghi chú cho Admin (tuỳ chọn)'),
+                    decoration: const InputDecoration(labelText: 'Ghi chú (tuỳ chọn)'),
                   ),
+                  if (inlineError != null) ...[
+                    const SizedBox(height: 8),
+                    Text(
+                      inlineError!,
+                      style: const TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w600,
+                        color: DnkColors.danger,
+                      ),
+                    ),
+                  ],
                 ],
               ),
             ),
@@ -720,7 +779,30 @@ class _WalletPageState extends State<WalletPage>
                 child: const Text('Huỷ'),
               ),
               ElevatedButton(
-                onPressed: () => Navigator.of(ctx).pop(true),
+                onPressed: () {
+                  final parsedQty = int.tryParse(diamondsCtrl.text.trim()) ?? 0;
+                  if (parsedQty < minDiamonds) {
+                    setLocal(() => inlineError = 'Cần tối thiểu $minDiamonds Kim Cương để thu hồi.');
+                    return;
+                  }
+                  if (parsedQty > wallet.diamonds) {
+                    setLocal(() => inlineError = 'Số Kim Cương vượt quá số dư hiện có (${formatThousands(wallet.diamonds)} 💎).');
+                    return;
+                  }
+                  if (bankCtrl.text.trim().length < 2) {
+                    setLocal(() => inlineError = 'Vui lòng nhập tên ngân hàng nhận tiền.');
+                    return;
+                  }
+                  if (accCtrl.text.trim().length < 5) {
+                    setLocal(() => inlineError = 'Số tài khoản ngân hàng không hợp lệ.');
+                    return;
+                  }
+                  if (holderCtrl.text.trim().length < 2) {
+                    setLocal(() => inlineError = 'Vui lòng nhập tên chủ tài khoản.');
+                    return;
+                  }
+                  Navigator.of(ctx).pop(true);
+                },
                 child: const Text('Trừ KC & Gửi yêu cầu'),
               ),
             ],
@@ -751,8 +833,11 @@ class _WalletPageState extends State<WalletPage>
         idempotencyKey: 'buyback-${DateTime.now().microsecondsSinceEpoch}',
       );
       if (!mounted) return;
-      showSnack(context, 'Đã trừ ${formatThousands(qty)} 💎 và gửi yêu cầu tới Admin thành công!');
-      await _load(silent: true);
+      showSnack(context, 'Đã trừ ${formatThousands(qty)} 💎 và gửi yêu cầu thu hồi thành công!');
+      await Future.wait([
+        _load(silent: true),
+        context.read<AuthState>().refreshUser(),
+      ]);
     } on ApiException catch (e) {
       if (!mounted) return;
       showSnack(context, e.friendly, isError: true);
@@ -806,9 +891,11 @@ class _WalletPageState extends State<WalletPage>
                 ),
                 const SizedBox(height: 8),
                 Text(
-                  wallet.isUnlimited
+                  wallet.isVfxTestAccount
+                      ? 'Tài khoản test hiệu ứng (0 xu thật · không rút tiền)'
+                      : wallet.isUnlimited
                       ? 'Số dư: ∞ Kim Cương'
-                      : 'Số dư khả dụng: ${formatThousands(wallet.diamonds)} 💎 (~${formatVnd(wallet.diamonds * 700)} sau chiết khấu 30%)',
+                      : 'Số dư khả dụng: ${formatThousands(wallet.diamonds)} 💎 (~${formatVnd(wallet.diamonds * (1000 - wallet.buybackFeePct * 10))} sau chiết khấu ${wallet.buybackFeePct}%)',
                   style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: DnkColors.goldBright),
                 ),
                 const SizedBox(height: 6),
@@ -1231,7 +1318,11 @@ class _TransactionRow extends StatelessWidget {
       'topup' => Icons.add_card_rounded,
       'gift_sent' => Icons.card_giftcard_rounded,
       'gift_received' => Icons.redeem_rounded,
-      'admin_grant' => Icons.admin_panel_settings_outlined,
+      'bouquet_tip_sent' => Icons.local_florist_rounded,
+      'bouquet_tip_received' => Icons.local_florist_rounded,
+      'diamond_cashout' => Icons.currency_exchange_rounded,
+      'diamond_cashout_refund' => Icons.replay_rounded,
+      'admin_grant' => Icons.workspace_premium_outlined,
       'refund' => Icons.replay_rounded,
       _ => Icons.receipt_long_outlined,
     };
@@ -1239,7 +1330,11 @@ class _TransactionRow extends StatelessWidget {
       'topup' => 'Nạp kim cương',
       'gift_sent' => 'Tặng quà',
       'gift_received' => 'Nhận quà',
-      'admin_grant' => 'Ban quản trị tặng',
+      'bouquet_tip_sent' => 'Tặng Bóa Hoa bài viết',
+      'bouquet_tip_received' => 'Nhận Bóa Hoa bài viết',
+      'diamond_cashout' => 'Thu hồi Kim Cương',
+      'diamond_cashout_refund' => 'Hoàn Kim Cương thu hồi',
+      'admin_grant' => 'Hệ thống thưởng',
       'refund' => 'Hoàn kim cương',
       _ => 'Giao dịch',
     };

@@ -59,7 +59,9 @@ class _GardenSceneState extends State<GardenScene>
   @override
   void initState() {
     super.initState();
-    _sway.repeat();
+    if (widget.fixedSeconds == null) {
+      _sway.repeat();
+    }
   }
 
   @override
@@ -68,8 +70,17 @@ class _GardenSceneState extends State<GardenScene>
     _sync();
   }
 
+  @override
+  void didUpdateWidget(covariant GardenScene oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.fixedSeconds != widget.fixedSeconds) {
+      _sync();
+    }
+  }
+
   void _sync() {
-    if (streamReduceMotion(context)) {
+    final shouldRun = widget.fixedSeconds == null && !streamReduceMotion(context);
+    if (!shouldRun) {
       if (_sway.isAnimating) _sway.stop();
     } else if (!_sway.isAnimating) {
       _sway.repeat();
@@ -79,6 +90,7 @@ class _GardenSceneState extends State<GardenScene>
   @override
   void dispose() {
     _sway.dispose();
+    _cache.dispose();
     super.dispose();
   }
 
@@ -678,6 +690,14 @@ class _LivingCache {
   Size? size;
   ui.Picture? sky;
   ui.Picture? land;
+
+  void dispose() {
+    sky?.dispose();
+    land?.dispose();
+    sky = null;
+    land = null;
+    size = null;
+  }
 }
 
 class _CanopyPuff {
@@ -1013,6 +1033,8 @@ class _LivingPainter extends CustomPainter {
   void paint(Canvas canvas, Size size) {
     if (size.width <= 0 || size.height <= 0) return;
     if (cache.size != size) {
+      cache.sky?.dispose();
+      cache.land?.dispose();
       cache.size = size;
       cache.sky = _recordSky(size);
       cache.land = _recordLand(size);

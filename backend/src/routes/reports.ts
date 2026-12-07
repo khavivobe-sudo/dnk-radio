@@ -6,6 +6,7 @@ import { parse } from '../lib/validate.ts';
 import { createFeedback, createReport, REPORT_REASONS, TARGET_TYPES } from '../services/reports.ts';
 import { listNotifications, markNotificationsRead } from '../services/notifications.ts';
 import { requireAuth } from '../middleware/auth.ts';
+import { createScopedRateLimit } from '../middleware/rateLimit.ts';
 import { bodyOf, h, queryOf, type RouteDeps } from './helpers.ts';
 
 const reportSchema = z.object({
@@ -33,10 +34,12 @@ const readSchema = z
 export function createReportsRouter(deps: RouteDeps): Router {
   const router = Router();
   const auth = requireAuth(deps.db);
+  const reportLimit = createScopedRateLimit(deps.config, { rpm: 15, scope: 'reports_feedback' });
 
   router.post(
     '/reports',
     auth,
+    reportLimit,
     h(async (req, res) => {
       const body = parse(reportSchema, bodyOf(req));
       res.json(await createReport(deps.db, deps.config, currentUser(req), body));
@@ -46,6 +49,7 @@ export function createReportsRouter(deps: RouteDeps): Router {
   router.post(
     '/feedback',
     auth,
+    reportLimit,
     h(async (req, res) => {
       const body = parse(feedbackSchema, bodyOf(req));
       res.json(await createFeedback(deps.db, currentUser(req), body));

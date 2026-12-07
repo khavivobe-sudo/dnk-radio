@@ -479,7 +479,20 @@ class _GoLiveNavSlotState extends State<_GoLiveNavSlot>
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    final reduced = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
+    _syncBreath();
+  }
+
+  @override
+  void didUpdateWidget(covariant _GoLiveNavSlot oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.reduced != widget.reduced) {
+      _syncBreath();
+    }
+  }
+
+  void _syncBreath() {
+    final reduced =
+        widget.reduced || (MediaQuery.maybeDisableAnimationsOf(context) ?? false);
     if (reduced) {
       if (_breath.isAnimating) _breath.stop();
     } else if (!_breath.isAnimating) {
@@ -515,65 +528,69 @@ class _GoLiveNavSlotState extends State<_GoLiveNavSlot>
               clipBehavior: Clip.none,
               alignment: Alignment.center,
               children: [
-                // Raised gold orb floating smoothly above the top rim
+                // Raised gold orb floating smoothly above the top rim (isolated in
+                // its own RepaintBoundary so the breathing halo never repaints the bar!)
                 Positioned(
                   top: -13,
-                  child: AnimatedBuilder(
-                    animation: _breath,
-                    builder: (context, _) {
-                      final breathe = widget.reduced ? 0.5 : _breath.value;
-                      final glow = widget.palette.haze;
-                      final lift = _pressed ? 0.95 : (_hovered ? 1.04 : 1.0);
-                      return Transform.scale(
-                        scale: lift,
-                        child: Stack(
-                          alignment: Alignment.center,
-                          children: [
-                            Container(
-                              width: kAppNavFabSize + 14 + 4 * breathe,
-                              height: kAppNavFabSize + 14 + 4 * breathe,
-                              decoration: BoxDecoration(
-                                shape: BoxShape.circle,
-                                gradient: RadialGradient(
-                                  colors: [
-                                    glow.withValues(alpha: 0.22 + 0.10 * breathe),
-                                    glow.withValues(alpha: 0.0),
-                                  ],
-                                ),
-                              ),
+                  child: RepaintBoundary(
+                    child: AnimatedBuilder(
+                      animation: _breath,
+                      child: Container(
+                        width: kAppNavFabSize,
+                        height: kAppNavFabSize,
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          gradient: DnkColors.goldSheen,
+                          border: Border.all(
+                            color: DnkColors.goldGlow.withValues(
+                              alpha: _pressed ? 0.95 : 0.65,
                             ),
-                            Container(
-                              width: kAppNavFabSize,
-                              height: kAppNavFabSize,
-                              decoration: BoxDecoration(
-                                shape: BoxShape.circle,
-                                gradient: DnkColors.goldSheen,
-                                border: Border.all(
-                                  color: DnkColors.goldGlow.withValues(
-                                    alpha: _pressed ? 0.95 : 0.65,
-                                  ),
-                                  width: 1.2,
-                                ),
-                                boxShadow: [
-                                  BoxShadow(
-                                    color: DnkColors.gold.withValues(
-                                      alpha: _pressed ? 0.55 : 0.34,
-                                    ),
-                                    blurRadius: _pressed ? 22 : 14,
-                                    spreadRadius: _pressed ? 3 : 1,
-                                  ),
-                                ],
+                            width: 1.2,
+                          ),
+                          boxShadow: [
+                            BoxShadow(
+                              color: DnkColors.gold.withValues(
+                                alpha: _pressed ? 0.55 : 0.34,
                               ),
-                              child: const Icon(
-                                Icons.podcasts_rounded,
-                                color: DnkColors.textOnGold,
-                                size: 23,
-                              ),
+                              blurRadius: _pressed ? 20 : 12,
+                              spreadRadius: _pressed ? 2.5 : 0.8,
                             ),
                           ],
                         ),
-                      );
-                    },
+                        child: const Icon(
+                          Icons.podcasts_rounded,
+                          color: DnkColors.textOnGold,
+                          size: 23,
+                        ),
+                      ),
+                      builder: (context, orbChild) {
+                        final breathe = widget.reduced ? 0.5 : _breath.value;
+                        final glow = widget.palette.haze;
+                        final lift = _pressed ? 0.95 : (_hovered ? 1.04 : 1.0);
+                        return Transform.scale(
+                          scale: lift,
+                          child: Stack(
+                            alignment: Alignment.center,
+                            children: [
+                              Container(
+                                width: kAppNavFabSize + 14 + 4 * breathe,
+                                height: kAppNavFabSize + 14 + 4 * breathe,
+                                decoration: BoxDecoration(
+                                  shape: BoxShape.circle,
+                                  gradient: RadialGradient(
+                                    colors: [
+                                      glow.withValues(alpha: 0.22 + 0.10 * breathe),
+                                      glow.withValues(alpha: 0.0),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                              orbChild!,
+                            ],
+                          ),
+                        );
+                      },
+                    ),
                   ),
                 ),
                 // Aligned baseline label matching the 5 tab labels

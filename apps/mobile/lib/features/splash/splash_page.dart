@@ -1,6 +1,3 @@
-import 'dart:async';
-
-import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
@@ -30,28 +27,7 @@ class _SplashPageState extends State<SplashPage> with SingleTickerProviderStateM
   static const Duration _total = Duration(milliseconds: 3000);
 
   late final AnimationController _c = AnimationController(vsync: this, duration: _total);
-  final AudioPlayer _player = AudioPlayer();
   bool _navigated = false;
-
-  /// `_goNext` stops the sting and `dispose` also runs on the same state; a
-  /// second `dispose()` on audioplayers throws "AudioPlayer has been disposed"
-  /// as an unhandled async error, which surfaced in logcat on every launch.
-  bool _playerDisposed = false;
-
-  Future<void> _disposePlayerOnce() async {
-    if (_playerDisposed) return;
-    _playerDisposed = true;
-    try {
-      await _player.stop();
-    } catch (_) {
-      // Player may already be detached from the platform channel.
-    }
-    try {
-      await _player.dispose();
-    } catch (_) {
-      // Already disposed — nothing left to release.
-    }
-  }
 
   late final Animation<double> _doors = CurvedAnimation(
     parent: _c,
@@ -77,19 +53,9 @@ class _SplashPageState extends State<SplashPage> with SingleTickerProviderStateM
   @override
   void initState() {
     super.initState();
-    _playDoorSound();
     // Defer until the first frame so `context` can resolve providers.
+    // Cold-start portal stays completely silent (v8.1.2).
     WidgetsBinding.instance.addPostFrameCallback((_) => _start());
-  }
-
-  Future<void> _playDoorSound() async {
-    try {
-      await _player.setReleaseMode(ReleaseMode.stop);
-      await _player.setVolume(0.85);
-      await _player.play(AssetSource('audio/door_open.m4a'));
-    } catch (_) {
-      // Browsers without a user gesture, or silent mode: ignore.
-    }
   }
 
   Future<void> _start() async {
@@ -145,13 +111,11 @@ class _SplashPageState extends State<SplashPage> with SingleTickerProviderStateM
   void _goNext(AuthState auth) {
     if (_navigated || !mounted) return;
     _navigated = true;
-    unawaited(_disposePlayerOnce());
     AppNav.root(auth.isLoggedIn ? Routes.shell : Routes.login);
   }
 
   @override
   void dispose() {
-    unawaited(_disposePlayerOnce());
     _c.dispose();
     super.dispose();
   }

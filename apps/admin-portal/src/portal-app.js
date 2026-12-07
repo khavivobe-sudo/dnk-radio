@@ -3,6 +3,163 @@
  * DNK Radio Standalone Zero-Trust Admin Portal
  */
 
+export const ADMIN_MAX_SINGLE_DIAMOND_GRANT = 500_000;
+export const ADMIN_MAX_24H_DIAMOND_GRANT_TOTAL = 2_000_000;
+export const ADMIN_MAX_SINGLE_DIAMOND_DEDUCT = 1_000_000;
+
+/**
+ * Validates admin diamond grant/deduct input against the backend Financial Circuit Breaker limits.
+ */
+export function validateDiamondGrantAmount(rawAmount) {
+  const amount = Number(rawAmount);
+  if (!Number.isInteger(amount) || amount === 0) {
+    return { ok: false, error: 'Số Kim Cương phải là số nguyên khác 0.' };
+  }
+  if (amount > ADMIN_MAX_SINGLE_DIAMOND_GRANT) {
+    return {
+      ok: false,
+      error: `Vượt hạn mức cầu chì an toàn: tối đa ${ADMIN_MAX_SINGLE_DIAMOND_GRANT.toLocaleString('vi-VN')} 💎 mỗi lần cấp (giới hạn 24h: ${ADMIN_MAX_24H_DIAMOND_GRANT_TOTAL.toLocaleString('vi-VN')} 💎).`,
+    };
+  }
+  if (amount < -ADMIN_MAX_SINGLE_DIAMOND_DEDUCT) {
+    return {
+      ok: false,
+      error: `Số Kim Cương thu hồi mỗi lần tối đa ${ADMIN_MAX_SINGLE_DIAMOND_DEDUCT.toLocaleString('vi-VN')} 💎.`,
+    };
+  }
+  return { ok: true, amount };
+}
+
+/**
+ * Returns consistent Vietnamese display metadata for KYC 18+ statuses.
+ */
+export function formatKycStatusMeta(status) {
+  const normalized = String(status || 'unverified').toLowerCase();
+  if (normalized === 'verified') {
+    return { label: 'KYC 18+ ✓', fullLabel: 'Đã xác minh KYC 18+', variant: 'emerald' };
+  }
+  if (normalized === 'pending') {
+    return { label: 'KYC Chờ duyệt', fullLabel: 'Chờ Staff xét duyệt KYC 18+', variant: 'amber' };
+  }
+  if (normalized === 'rejected') {
+    return { label: 'KYC Từ chối', fullLabel: 'Hồ sơ KYC 18+ đã bị từ chối', variant: 'crimson' };
+  }
+  return { label: 'Chưa KYC', fullLabel: 'Chưa nộp hồ sơ KYC 18+', variant: 'muted' };
+}
+
+/**
+ * Builds and validates a payload for POST /api/v1/admin-portal/members/:id/kyc/review.
+ * Accepts 'approve'/'verified' or 'reject'/'rejected' and maps cleanly to backend schema ('verified' | 'rejected').
+ */
+export function buildKycReviewPayload(rawDecision, rawReason) {
+  const normalized = String(rawDecision || '').trim().toLowerCase();
+  let decision = null;
+  if (normalized === 'approve' || normalized === 'verified') {
+    decision = 'verified';
+  } else if (normalized === 'reject' || normalized === 'rejected') {
+    decision = 'rejected';
+  }
+  if (!decision) {
+    return { ok: false, error: 'Quyết định xét duyệt KYC không hợp lệ.' };
+  }
+  const reason = String(rawReason ?? '').trim();
+  if (reason.length < 3) {
+    return { ok: false, error: 'Lý do xét duyệt KYC bắt buộc tối thiểu 3 ký tự.' };
+  }
+  if (reason.length > 500) {
+    return { ok: false, error: 'Lý do xét duyệt KYC không được vượt quá 500 ký tự.' };
+  }
+  return { ok: true, payload: { decision, reason } };
+}
+
+/**
+ * Translates server-side SHA-256 audit chain failure codes into clear Vietnamese diagnostics.
+ */
+export function describeAuditChainFailureReason(reason) {
+  switch (reason) {
+    case 'prev_hash_mismatch':
+      return 'Sai liên kết prev_hash giữa các bản ghi';
+    case 'entry_hash_mismatch':
+      return 'Sai mã băm SHA-256 nội dung bản ghi';
+    case 'corrupt_metadata_json':
+      return 'Lỗi cấu trúc metadata_json';
+    default:
+      return reason ? String(reason) : 'Không rõ nguyên nhân';
+  }
+}
+
+/**
+ * Combines Server-side full-table SHA-256 verification and Client-side Web Crypto verification into one dual verdict.
+ */
+export function combineAuditVerificationVerdicts(serverResult, clientResult) {
+  const clientChecked = Number(clientResult?.checked ?? 0);
+  const clientValid = Boolean(clientResult?.valid);
+  const client = clientValid
+    ? {
+        state: 'ok',
+        badgeText: 'Hợp lệ',
+        badgeVariant: 'emerald',
+        detailText: `Web Crypto API (SHA-256) đã xác minh độc lập ${clientChecked.toLocaleString('vi-VN')} bản ghi tải về trình duyệt — toàn vẹn 100%.`,
+      }
+    : {
+        state: 'fail',
+        badgeText: 'Sai lệch SHA-256',
+        badgeVariant: 'crimson',
+        detailText: `Web Crypto API phát hiện sai lệch SHA-256 tại bản ghi ${clientResult?.brokenAtId || 'không xác định'}!`,
+      };
+
+  let server;
+  if (serverResult?.error) {
+    server = {
+      state: 'warn',
+      badgeText: 'Không thể kết nối',
+      badgeVariant: 'amber',
+      detailText: `Không thể gọi kiểm định máy chủ (/audit-logs/verify): ${serverResult.error}`,
+    };
+  } else if (serverResult?.ok === true) {
+    const serverChecked = Number(serverResult.checkedCount ?? 0);
+    server = {
+      state: 'ok',
+      badgeText: 'Hợp lệ toàn bảng',
+      badgeVariant: 'emerald',
+      detailText: `Máy chủ đã quét toàn bộ bảng admin_audit_logs từ GENESIS_AUDIT_HASH: ${serverChecked.toLocaleString('vi-VN')} bản ghi toàn vẹn tuyệt đối.`,
+    };
+  } else {
+    const serverChecked = Number(serverResult?.checkedCount ?? 0);
+    const reasonVi = describeAuditChainFailureReason(serverResult?.reason);
+    server = {
+      state: 'fail',
+      badgeText: 'Phát hiện can thiệp',
+      badgeVariant: 'crimson',
+      detailText: `CẢNH BÁO: Chuỗi CSDL bị phá vỡ tại bản ghi ${serverResult?.brokenAtId || 'không xác định'} (${reasonVi}; tổng quét ${serverChecked.toLocaleString('vi-VN')} bản ghi).`,
+    };
+  }
+
+  let overallState = 'ok';
+  let summaryText = `TOÀN VẸN KÉP TUYỆT ĐỐI: Máy chủ đã xác minh toàn bảng (${Number(serverResult?.checkedCount ?? 0).toLocaleString('vi-VN')} bản ghi) · Trình duyệt Web Crypto đã xác minh độc lập (${clientChecked.toLocaleString('vi-VN')} bản ghi).`;
+  if (server.state === 'fail' || client.state === 'fail') {
+    overallState = 'fail';
+    const brokenTargets = [
+      server.state === 'fail' ? `Server:${serverResult?.brokenAtId || '?'}` : null,
+      client.state === 'fail' ? `Client:${clientResult?.brokenAtId || '?'}` : null,
+    ]
+      .filter(Boolean)
+      .join(' · ');
+    summaryText = `PHÁT HIỆN CAN THIỆP CHUỖI SHA-256 (${brokenTargets}) — Kiểm tra chi tiết hai thẻ bên dưới ngay lập tức!`;
+  } else if (server.state === 'warn') {
+    overallState = 'warn';
+    summaryText = `CẢNH BÁO MỘT PHẦN: Trình duyệt Web Crypto xác minh hợp lệ (${clientChecked.toLocaleString('vi-VN')} bản ghi), nhưng kiểm định máy chủ toàn bảng chưa hoàn tất.`;
+  }
+
+  return {
+    state: overallState,
+    bannerClass: `verdict-banner verdict-${overallState}`,
+    summaryText,
+    server,
+    client,
+  };
+}
+
 export const SIGNATURE_3D_GIFTS = Object.freeze([
   {
     code: 'cafe_sua_da',
@@ -386,6 +543,7 @@ if (typeof document !== 'undefined') {
       if (opts.value != null) node.value = String(opts.value);
       if (opts.placeholder != null) node.placeholder = opts.placeholder;
       if (opts.checked != null) node.checked = Boolean(opts.checked);
+      if (opts.selected != null) node.selected = Boolean(opts.selected);
       if (opts.disabled != null) node.disabled = Boolean(opts.disabled);
       if (opts.required != null) node.required = Boolean(opts.required);
       if (opts.hidden != null) node.hidden = Boolean(opts.hidden);
@@ -528,12 +686,75 @@ if (typeof document !== 'undefined') {
     if (submitBtn) submitBtn.disabled = true;
   }
 
+  function resetAuditVerificationUi() {
+    const verdictEl = document.getElementById('chain-verdict');
+    const srvCard = document.getElementById('server-chain-verdict-card');
+    const srvBadge = document.getElementById('server-chain-badge');
+    const srvDetail = document.getElementById('server-chain-detail');
+    const cliCard = document.getElementById('client-chain-verdict-card');
+    const cliBadge = document.getElementById('client-chain-badge');
+    const cliDetail = document.getElementById('client-chain-detail');
+
+    if (verdictEl) {
+      verdictEl.textContent =
+        'Chưa chạy kiểm định chuỗi băm SHA-256 — bấm nút bên trên để xác minh toàn bảng máy chủ và chuỗi Web Crypto tại trình duyệt.';
+      verdictEl.className = 'verdict-banner';
+    }
+    if (srvCard) srvCard.className = 'audit-verify-card';
+    if (srvBadge) {
+      srvBadge.textContent = 'Chưa chạy';
+      srvBadge.className = 'badge badge-muted';
+    }
+    if (srvDetail) {
+      srvDetail.textContent =
+        'Endpoint: GET /api/v1/admin-portal/audit-logs/verify · Quét toàn bộ admin_audit_logs từ GENESIS_AUDIT_HASH.';
+    }
+    if (cliCard) cliCard.className = 'audit-verify-card';
+    if (cliBadge) {
+      cliBadge.textContent = 'Chưa chạy';
+      cliBadge.className = 'badge badge-muted';
+    }
+    if (cliDetail) {
+      cliDetail.textContent =
+        'Tính lại SHA-256 cục bộ bằng crypto.subtle.digest trên toàn bộ bản ghi đang hiển thị.';
+    }
+  }
+
+  function renderAuditVerificationVerdict(combined) {
+    const verdictEl = document.getElementById('chain-verdict');
+    const srvCard = document.getElementById('server-chain-verdict-card');
+    const srvBadge = document.getElementById('server-chain-badge');
+    const srvDetail = document.getElementById('server-chain-detail');
+    const cliCard = document.getElementById('client-chain-verdict-card');
+    const cliBadge = document.getElementById('client-chain-badge');
+    const cliDetail = document.getElementById('client-chain-detail');
+
+    if (verdictEl) {
+      verdictEl.textContent = combined.summaryText;
+      verdictEl.className = combined.bannerClass;
+    }
+    if (srvCard) srvCard.className = `audit-verify-card audit-verify-card-${combined.server.state}`;
+    if (srvBadge) {
+      srvBadge.textContent = combined.server.badgeText;
+      srvBadge.className = `badge badge-${combined.server.badgeVariant}`;
+    }
+    if (srvDetail) srvDetail.textContent = combined.server.detailText;
+
+    if (cliCard) cliCard.className = `audit-verify-card audit-verify-card-${combined.client.state}`;
+    if (cliBadge) {
+      cliBadge.textContent = combined.client.badgeText;
+      cliBadge.className = `badge badge-${combined.client.badgeVariant}`;
+    }
+    if (cliDetail) cliDetail.textContent = combined.client.detailText;
+  }
+
   function clearSessionState() {
     adminToken = '';
     currentAdmin = null;
     cachedOverview = null;
     cachedLiveHours = null;
     cachedCashouts = [];
+    cachedFinance = null;
     cachedAuditEntries = [];
     activeDrawerUserId = null;
 
@@ -553,6 +774,7 @@ if (typeof document !== 'undefined') {
     closeMemberDrawer();
     closeSessionsModal();
     closeActionModal();
+    resetAuditVerificationUi();
 
     const pwEl = document.getElementById('admin-password');
     const totpEl = document.getElementById('admin-totp');
@@ -622,6 +844,7 @@ if (typeof document !== 'undefined') {
     if (subEl) subEl.textContent = config.subtitle || '';
     if (warnEl) {
       warnEl.textContent = config.warning || '';
+      warnEl.className = config.warningVariant === 'amber' ? 'modal-warning modal-warning-amber' : 'modal-warning';
       warnEl.hidden = !config.warning;
     }
     if (errBox) errBox.hidden = true;
@@ -765,6 +988,17 @@ if (typeof document !== 'undefined') {
           }
           return;
         }
+      }
+    }
+
+    if (typeof activeModalConfig.validate === 'function') {
+      const validationErr = activeModalConfig.validate(values);
+      if (validationErr) {
+        if (errBox) {
+          errBox.textContent = validationErr;
+          errBox.hidden = false;
+        }
+        return;
       }
     }
 
@@ -1069,7 +1303,7 @@ if (typeof document !== 'undefined') {
           body: JSON.stringify({ reason: values.reason.trim() }),
         });
         showToast('Đã dừng phòng Live khẩn cấp', `Audit Hash: ${String(res.auditHash).slice(0, 14)}…`);
-        await Promise.all([loadOverview(), loadLiveMonitor()]);
+        await Promise.all([loadOverview(), loadLiveMonitor(), loadGlobalBroadcasts()]);
       },
     });
   }
@@ -1257,6 +1491,60 @@ if (typeof document !== 'undefined') {
     const data = await apiFetch('/api/v1/admin-portal/live-monitor');
     syncServerClock(data.serverTimeMs);
     renderLiveMonitor(data);
+  }
+
+  function renderGlobalBroadcastHistory(data) {
+    const tbody = document.getElementById('global-broadcast-history-tbody');
+    if (!tbody) return;
+    const recent = Array.isArray(data?.recent) ? data.recent : [];
+    if (recent.length === 0) {
+      tbody.replaceChildren(makeEmptyRow(5, 'Chưa có thông báo toàn phòng live nào gần đây.'));
+      return;
+    }
+    tbody.replaceChildren(
+      ...recent.slice(0, 12).map((b) =>
+        el(
+          'tr',
+          {},
+          el('td', { className: 'mono cell-secondary', text: formatVnDateTime(b.createdAt) }),
+          el(
+            'td',
+            {},
+            b.kind === 'vip_gift'
+              ? makeBadge('Quà VIP Độc Quyền', 'gold')
+              : makeBadge('Admin Thông Báo', 'crimson'),
+          ),
+          el(
+            'td',
+            {},
+            el(
+              'div',
+              { className: 'cell-stack' },
+              el('span', { className: 'cell-primary', text: b.senderName || 'Admin' }),
+              b.roomTitle
+                ? el('span', { className: 'cell-secondary', text: `Phòng: ${b.roomTitle}` })
+                : null,
+            ),
+          ),
+          el('td', { className: 'cell-primary', text: b.message || '—' }),
+          el(
+            'td',
+            { className: 'mono num' },
+            el('span', { text: `${Math.round((Number(b.durationMs) || 15000) / 1000)}s` }),
+            b.isActive ? makeBadge('Đang hiện', 'emerald') : null,
+          ),
+        ),
+      ),
+    );
+  }
+
+  async function loadGlobalBroadcasts() {
+    try {
+      const data = await apiFetch('/api/v1/admin-portal/broadcasts/global');
+      renderGlobalBroadcastHistory(data);
+    } catch {
+      // Non-fatal on older backends
+    }
   }
 
   // =========================================================================
@@ -1624,14 +1912,17 @@ if (typeof document !== 'undefined') {
           u.role && u.role !== 'user' ? makeBadge(u.role, 'cyan') : null,
           u.isPrHost ? makeBadge(u.prTierLabel || 'CTV PR', 'gold') : null,
           Number(u.vipTier) > 0 ? makeBadge(`VIP ${u.vipTier}`, 'gold') : null,
+          u.isVfxTestAccount ? makeBadge('Test VFX (0 xu)', 'cyan') : null,
+          u.e2eeEnabled ? makeBadge('E2EE 🔒', 'emerald') : null,
           makeBadge(`Lv.${u.level || 1}`, 'muted'),
         );
 
+        const kycMeta = formatKycStatusMeta(u.kycStatus);
         const complianceBadges = el(
           'div',
           { className: 'badge-row' },
           u.phoneVerified ? makeBadge('OTP +84 ✓', 'emerald') : makeBadge('Chưa OTP', 'amber'),
-          u.kycStatus === 'verified' ? makeBadge('KYC 18+ ✓', 'emerald') : null,
+          u.kycStatus && u.kycStatus !== 'unverified' ? makeBadge(kycMeta.label, kycMeta.variant) : null,
           u.isMinorUnder16
             ? makeBadge(u.guardianVerified ? '<16 · Giám hộ ✓' : '<16 · Thiếu giám hộ', u.guardianVerified ? 'cyan' : 'crimson')
             : null,
@@ -1657,7 +1948,25 @@ if (typeof document !== 'undefined') {
             el(
               'div',
               { className: 'cell-stack' },
-              el('span', { className: 'cell-secondary', text: u.email || '—' }),
+              el(
+                'div',
+                { className: 'title-with-pill' },
+                el('span', { className: 'cell-primary mono', text: u.email || 'Chưa có email' }),
+                u.email
+                  ? el('button', {
+                      type: 'button',
+                      className: 'btn btn-ghost btn-xs',
+                      text: 'Copy',
+                      title: 'Sao chép email đăng ký',
+                      onClick: () => {
+                        navigator.clipboard?.writeText(u.email).then(
+                          () => showToast('Đã sao chép email', u.email),
+                          () => {},
+                        );
+                      },
+                    })
+                  : null,
+              ),
               el('span', { className: 'mono cell-secondary', text: u.phoneE164 || 'Chưa liên kết SĐT' }),
               complianceBadges,
             ),
@@ -1727,12 +2036,22 @@ if (typeof document !== 'undefined') {
           el(
             'td',
             {},
-            el('button', {
-              type: 'button',
-              className: 'btn btn-gold btn-xs',
-              text: 'Chi tiết',
-              onClick: () => openMemberDrawer(u.id),
-            }),
+            el(
+              'div',
+              { className: 'action-group' },
+              el('button', {
+                type: 'button',
+                className: 'btn btn-gold btn-xs',
+                text: 'Chi tiết',
+                onClick: () => openMemberDrawer(u.id),
+              }),
+              el('button', {
+                type: 'button',
+                className: 'btn btn-ghost btn-xs',
+                text: '💎 Kim cương',
+                onClick: () => openGrantDiamondsModal(u),
+              }),
+            ),
           ),
         );
       }),
@@ -1774,14 +2093,152 @@ if (typeof document !== 'undefined') {
     );
   }
 
+  function openGrantDiamondsModal(member) {
+    const memberId = member.id || member.userId;
+    const balanceText = member.isUnlimitedDiamonds ? '∞ Vô hạn' : `${fmtNum(member.diamonds)} 💎`;
+    openActionModal({
+      title: 'Cấp / Thu Hồi Kim Cương (Sổ cái kép)',
+      subtitle: `${member.displayName || member.username} (@${member.username}) · Số dư hiện tại: ${balanceText}`,
+      warningVariant: 'amber',
+      warning: `🛡 Cầu chì bảo vệ kinh tế (Financial Circuit Breaker): Tối đa ${fmtNum(ADMIN_MAX_SINGLE_DIAMOND_GRANT)} 💎 / mỗi lần cấp phát · Tổng hạn mức toàn hệ thống ${fmtNum(ADMIN_MAX_24H_DIAMOND_GRANT_TOTAL)} 💎 / 24 giờ. Nhập số âm (tối đa -${fmtNum(ADMIN_MAX_SINGLE_DIAMOND_DEDUCT)} 💎) để thu hồi Kim Cương.`,
+      submitLabel: 'Thực thi giao dịch Kim Cương',
+      submitVariant: 'gold',
+      fields: [
+        {
+          name: 'amount',
+          label: 'Số Kim Cương cấp (+) hoặc thu hồi (-)',
+          type: 'number',
+          required: true,
+          min: -ADMIN_MAX_SINGLE_DIAMOND_DEDUCT,
+          max: ADMIN_MAX_SINGLE_DIAMOND_GRANT,
+          step: 1,
+          placeholder: 'Ví dụ: 5000 hoặc -200',
+          helpText: `Cấp phát: +1 đến +${fmtNum(ADMIN_MAX_SINGLE_DIAMOND_GRANT)} 💎/lần (tổng 24h ≤ ${fmtNum(ADMIN_MAX_24H_DIAMOND_GRANT_TOTAL)} 💎) · Thu hồi: -1 đến -${fmtNum(ADMIN_MAX_SINGLE_DIAMOND_DEDUCT)} 💎.`,
+        },
+        {
+          name: 'reason',
+          label: 'Lý do kiểm toán bắt buộc (ghi nối chuỗi SHA-256)',
+          type: 'textarea',
+          rows: 3,
+          required: true,
+          minLength: 3,
+          placeholder: 'Ví dụ: Bù đơn nạp MB Bank mã FT26340... hoặc Thu hồi Kim Cương lỗi hệ thống',
+        },
+      ],
+      validate: (values) => {
+        const check = validateDiamondGrantAmount(values.amount);
+        return check.ok ? null : check.error;
+      },
+      onSubmit: async (values) => {
+        const check = validateDiamondGrantAmount(values.amount);
+        if (!check.ok) throw new Error(check.error);
+        const res = await apiFetch(`/api/v1/admin-portal/members/${encodeURIComponent(memberId)}/diamonds`, {
+          method: 'POST',
+          body: JSON.stringify({ amount: check.amount, reason: String(values.reason || '').trim() }),
+        });
+        showToast(
+          'Đã cập nhật số dư Kim cương',
+          `Số dư mới: ${fmtNum(res.balance)} 💎 · Hash ${String(res.auditHash).slice(0, 12)}…`,
+        );
+        await Promise.all([
+          activeDrawerUserId === memberId ? openMemberDrawer(memberId) : Promise.resolve(),
+          loadOverview(),
+          activeTab === 'members' ? loadMembers() : Promise.resolve(),
+          activeTab === 'finance' ? loadFinanceWatchdog() : Promise.resolve(),
+        ]);
+      },
+    });
+  }
+
   function buildDrawerQuickForms(member, prHost) {
-    // 1. Grant / Deduct Diamonds
+    // 0. Staff KYC 18+ Review (POST /api/v1/admin-portal/members/:id/kyc/review)
+    const kycMeta = formatKycStatusMeta(member.kycStatus);
+    const kycReasonInput = el('input', {
+      type: 'text',
+      placeholder: 'Lý do phê duyệt / từ chối KYC 18+ (bắt buộc >= 3 ký tự)',
+      required: true,
+    });
+    const kycApproveBtn = el('button', {
+      type: 'button',
+      className: 'btn btn-emerald btn-sm',
+      text: member.kycStatus === 'verified' ? 'Đã duyệt KYC 18+' : '✓ Phê duyệt KYC 18+',
+      disabled: member.kycStatus === 'verified',
+    });
+    const kycRejectBtn = el('button', {
+      type: 'button',
+      className: 'btn btn-danger-outline btn-sm',
+      text: '✕ Từ chối KYC',
+    });
+
+    const submitKycReview = async (decision) => {
+      const checked = buildKycReviewPayload(decision, kycReasonInput.value);
+      if (!checked.ok) {
+        showToast('Thiếu thông tin xét duyệt KYC', checked.error, 'error');
+        return;
+      }
+      kycApproveBtn.disabled = true;
+      kycRejectBtn.disabled = true;
+      try {
+        const res = await apiFetch(`/api/v1/admin-portal/members/${encodeURIComponent(member.id)}/kyc/review`, {
+          method: 'POST',
+          body: JSON.stringify(checked.payload),
+        });
+        const approved = res.kycStatus === 'verified';
+        showToast(
+          approved ? 'Đã phê duyệt hồ sơ KYC 18+' : 'Đã từ chối hồ sơ KYC 18+',
+          `Trạng thái: ${res.kycStatus} · Audit Hash ${String(res.auditHash || '').slice(0, 12)}…`,
+        );
+        await Promise.all([
+          openMemberDrawer(member.id),
+          loadOverview(),
+          activeTab === 'members' ? loadMembers() : Promise.resolve(),
+          activeTab === 'cashouts' ? loadCashouts() : Promise.resolve(),
+        ]);
+      } catch (err) {
+        showToast('Lỗi xét duyệt KYC 18+', err.message, 'error');
+        kycApproveBtn.disabled = member.kycStatus === 'verified';
+        kycRejectBtn.disabled = false;
+      }
+    };
+
+    kycApproveBtn.addEventListener('click', () => void submitKycReview('verified'));
+    kycRejectBtn.addEventListener('click', () => void submitKycReview('rejected'));
+
+    const kycForm = el(
+      'form',
+      {
+        className: `drawer-form-card${member.kycStatus === 'pending' ? ' kyc-review-card-pending' : ''}`,
+        onSubmit: (ev) => {
+          ev.preventDefault();
+          if (member.kycStatus !== 'verified') {
+            void submitKycReview('verified');
+          }
+        },
+      },
+      el(
+        'div',
+        { className: 'drawer-form-head' },
+        el('h4', { text: 'Xét Duyệt Hồ Sơ KYC 18+ (Staff Review)' }),
+        makeBadge(kycMeta.fullLabel, kycMeta.variant),
+      ),
+      el(
+        'div',
+        { className: 'kyc-review-meta' },
+        el('span', { text: `Họ tên KYC: ${member.kycFullName || 'Chưa nộp hồ sơ'}` }),
+        el('span', { text: `· 18+: ${member.age18Verified ? 'Đã xác nhận ✓' : 'Chưa xác nhận'}` }),
+        member.kycVerifiedAt ? el('span', { className: 'mono', text: `· Duyệt: ${formatVnDateTime(member.kycVerifiedAt)}` }) : null,
+      ),
+      kycReasonInput,
+      el('div', { className: 'action-group' }, kycApproveBtn, kycRejectBtn),
+    );
+
+    // 1. Grant / Deduct Diamonds (with Financial Circuit Breaker guardrails)
     const diamAmountInput = el('input', {
       type: 'number',
       step: 1,
-      min: -1000000,
-      max: 1000000,
-      placeholder: '+500 hoặc -200',
+      min: -ADMIN_MAX_SINGLE_DIAMOND_DEDUCT,
+      max: ADMIN_MAX_SINGLE_DIAMOND_GRANT,
+      placeholder: '+5000 hoặc -200 (Tối đa +500.000)',
       required: true,
     });
     const diamReasonInput = el('input', {
@@ -1790,16 +2247,22 @@ if (typeof document !== 'undefined') {
       required: true,
     });
     const diamBtn = el('button', { type: 'submit', className: 'btn btn-gold btn-sm', text: 'Cập nhật Kim Cương' });
+    const diamModalBtn = el('button', {
+      type: 'button',
+      className: 'btn btn-ghost btn-xs',
+      text: 'Mở hộp thoại chi tiết',
+      onClick: () => openGrantDiamondsModal(member),
+    });
     const diamForm = el(
       'form',
       {
         className: 'drawer-form-card',
         onSubmit: async (ev) => {
           ev.preventDefault();
-          const amount = Number(diamAmountInput.value);
+          const check = validateDiamondGrantAmount(diamAmountInput.value);
           const reason = diamReasonInput.value.trim();
-          if (!Number.isInteger(amount) || amount === 0) {
-            showToast('Số Kim cương không hợp lệ', 'Nhập số nguyên khác 0.', 'error');
+          if (!check.ok) {
+            showToast('Số Kim cương vượt hạn mức / không hợp lệ', check.error, 'error');
             return;
           }
           if (reason.length < 3) {
@@ -1810,17 +2273,33 @@ if (typeof document !== 'undefined') {
           try {
             const res = await apiFetch(`/api/v1/admin-portal/members/${encodeURIComponent(member.id)}/diamonds`, {
               method: 'POST',
-              body: JSON.stringify({ amount, reason }),
+              body: JSON.stringify({ amount: check.amount, reason }),
             });
             showToast('Đã cập nhật số dư Kim cương', `Số dư mới: ${fmtNum(res.balance)} 💎 · Hash ${String(res.auditHash).slice(0, 12)}…`);
-            await Promise.all([openMemberDrawer(member.id), loadOverview(), activeTab === 'members' ? loadMembers() : Promise.resolve()]);
+            await Promise.all([
+              openMemberDrawer(member.id),
+              loadOverview(),
+              activeTab === 'members' ? loadMembers() : Promise.resolve(),
+              activeTab === 'finance' ? loadFinanceWatchdog() : Promise.resolve(),
+            ]);
           } catch (err) {
             showToast('Lỗi cập nhật Kim cương', err.message, 'error');
             diamBtn.disabled = false;
           }
         },
       },
-      el('h4', { text: 'Cấp / Trừ Kim Cương (Sổ cái kép)' }),
+      el('div', { className: 'drawer-form-head' }, el('h4', { text: 'Cấp / Trừ Kim Cương (Sổ cái kép)' }), diamModalBtn),
+      el(
+        'div',
+        { className: 'circuit-breaker-note' },
+        el('span', { text: '🛡' }),
+        el(
+          'span',
+          {},
+          el('strong', { text: 'Cầu chì bảo vệ kinh tế: ' }),
+          `Tối đa ${fmtNum(ADMIN_MAX_SINGLE_DIAMOND_GRANT)} 💎 / lần cấp · Giới hạn ${fmtNum(ADMIN_MAX_24H_DIAMOND_GRANT_TOTAL)} 💎 / 24h toàn hệ thống.`,
+        ),
+      ),
       el('div', { className: 'drawer-form-row' }, diamAmountInput, diamReasonInput),
       el('div', { className: 'action-group' }, diamBtn),
     );
@@ -2013,7 +2492,59 @@ if (typeof document !== 'undefined') {
       );
     }
 
-    return el('div', { className: 'drawer-actions-grid' }, diamForm, prForm, banForm);
+    // 1B. Set VIP Tier (0 - 10)
+    const vipSelect = el(
+      'select',
+      {},
+      ...Array.from({ length: 11 }, (_, tier) =>
+        el('option', {
+          value: String(tier),
+          text: tier === 0 ? 'VIP 0 (Thường)' : `VIP ${tier}${tier === 10 ? ' · Chí Tôn Hoàng Đế' : ''}`,
+          selected: Number(member.vipTier ?? 0) === tier,
+        }),
+      ),
+    );
+    const vipReasonInput = el('input', {
+      type: 'text',
+      placeholder: 'Lý do thay đổi hạng VIP (bắt buộc >= 3 ký tự)',
+      required: true,
+    });
+    const vipBtn = el('button', { type: 'submit', className: 'btn btn-gold btn-sm', text: 'Cập nhật Hạng VIP' });
+    const vipForm = el(
+      'form',
+      {
+        className: 'drawer-form-card',
+        onSubmit: async (ev) => {
+          ev.preventDefault();
+          const reason = vipReasonInput.value.trim();
+          if (reason.length < 3) {
+            showToast('Thiếu lý do kiểm toán', 'Lý do tối thiểu 3 ký tự.', 'error');
+            return;
+          }
+          vipBtn.disabled = true;
+          try {
+            const res = await apiFetch(`/api/v1/admin-portal/members/${encodeURIComponent(member.id)}/vip`, {
+              method: 'POST',
+              body: JSON.stringify({ vipTier: Number(vipSelect.value), reason }),
+            });
+            showToast(`Đã cập nhật VIP ${res.vipTier}`, `Hash ${String(res.auditHash).slice(0, 12)}…`);
+            await Promise.all([openMemberDrawer(member.id), activeTab === 'members' ? loadMembers() : Promise.resolve()]);
+          } catch (err) {
+            showToast('Lỗi cập nhật VIP', err.message, 'error');
+            vipBtn.disabled = false;
+          }
+        },
+      },
+      el('h4', { text: 'Bật / Chỉnh Hạng VIP (0 – 10)' }),
+      el('div', { className: 'drawer-form-row' }, vipSelect, vipReasonInput),
+      el('div', { className: 'action-group' }, vipBtn),
+    );
+
+    const orderedForms =
+      member.kycStatus === 'pending'
+        ? [kycForm, diamForm, vipForm, prForm, banForm]
+        : [diamForm, kycForm, vipForm, prForm, banForm];
+    return el('div', { className: 'drawer-actions-grid' }, ...orderedForms);
   }
 
   function renderDrawerTable(headers, rows, emptyMsg) {
@@ -2062,39 +2593,70 @@ if (typeof document !== 'undefined') {
       if (titleEl) titleEl.textContent = `${m.displayName || m.username}`;
       if (subEl) subEl.textContent = `@${m.username} · ID: ${m.id}`;
       if (badgesEl) {
+        const drawerKycMeta = formatKycStatusMeta(m.kycStatus);
         const badgeNodes = [
           m.isBanned ? makeBadge('ĐANG BỊ KHÓA', 'crimson') : makeBadge('Hoạt động', 'emerald'),
           pr?.isActive ? makeBadge(`CTV PR · ${pr.tierLabel}`, 'gold') : null,
           m.phoneVerifiedAt ? makeBadge('OTP +84 ✓', 'emerald') : makeBadge('Chưa OTP', 'amber'),
-          m.kycStatus === 'verified' ? makeBadge('KYC 18+ ✓', 'emerald') : null,
+          m.kycStatus && m.kycStatus !== 'unverified' ? makeBadge(drawerKycMeta.label, drawerKycMeta.variant) : null,
           m.isMinorUnder16 ? makeBadge(m.guardianVerifiedAt ? '<16 · Giám hộ ✓' : '<16 · Chưa giám hộ', 'cyan') : null,
           Number(m.vipTier) > 0 ? makeBadge(`VIP ${m.vipTier}`, 'gold') : null,
+          m.isVfxTestAccount ? makeBadge('Test VFX (0 xu)', 'cyan') : null,
+          m.e2eeEnabled ? makeBadge('E2EE 🔒 Bật', 'emerald') : null,
         ].filter(Boolean);
         badgesEl.replaceChildren(...badgeNodes);
       }
 
       const lastSessionIp = sessions.find((s) => s.ip)?.ip || 'Chưa ghi nhận';
 
+      const emailInfoItem = el(
+        'div',
+        { className: 'info-item' },
+        el('span', { className: 'info-item-label', text: 'Email đăng ký (Đầy đủ)' }),
+        el(
+          'div',
+          { className: 'title-with-pill' },
+          el('span', { className: 'info-item-value mono', text: m.email || 'Chưa đăng ký email' }),
+          m.email
+            ? el('button', {
+                type: 'button',
+                className: 'btn btn-ghost btn-xs',
+                text: 'Sao chép',
+                onClick: () => {
+                  navigator.clipboard?.writeText(m.email).then(
+                    () => showToast('Đã sao chép Email đăng ký', m.email),
+                    () => {},
+                  );
+                },
+              })
+            : null,
+        ),
+      );
+
       // Profile Overview Section
       const profileSection = el(
         'section',
         { className: 'drawer-section' },
-        el('div', { className: 'drawer-section-head' }, el('h4', { text: 'Thông tin định danh & Tuân thủ NĐ 147' })),
+        el('div', { className: 'drawer-section-head' }, el('h4', { text: 'Thông tin đầy đủ người dùng & Tuân thủ NĐ 147 (Ẩn mật khẩu)' })),
         el(
           'div',
           { className: 'info-grid' },
+          emailInfoItem,
+          makeInfoItem('Mật khẩu tài khoản', '🔒 Đã ẩn tuyệt đối (chỉ lưu mã băm 1 chiều — bảo vệ quyền riêng tư)'),
+          makeInfoItem('Nguồn đăng ký & Xác thực', `${m.provider || '—'}${m.verificationMethod ? ` · ${m.verificationMethod}` : ''}`),
+          makeInfoItem('Tiểu sử (Bio)', m.bio && String(m.bio).trim() ? m.bio : 'Chưa cập nhật'),
           makeInfoItem('Ngày giờ tạo nick (VN)', formatVnDateTime(m.createdAt, true), true),
           makeInfoItem('Lần online gần nhất', formatVnDateTime(m.lastSeenAt, true), true),
-          makeInfoItem('Email / Nguồn đăng ký', `${m.email || '—'} (${m.provider || '—'})`),
           makeInfoItem('Số điện thoại (+84)', m.phoneE164 ? `${m.phoneE164}${m.phoneVerifiedAt ? ` · OTP ${formatVnDateTime(m.phoneVerifiedAt)}` : ''}` : 'Chưa xác thực', true),
-          makeInfoItem('KYC 18+', `${m.kycStatus}${m.kycFullName ? ` · ${m.kycFullName}` : ''}${m.age18Verified ? ' (18+ ✓)' : ''}`),
+          makeInfoItem('KYC 18+', `${m.kycStatus}${m.kycFullName ? ` · ${m.kycFullName}` : ''}${m.age18Verified ? ' (18+ ✓)' : ''}${m.kycVerifiedAt ? ` · ${formatVnDateTime(m.kycVerifiedAt)}` : ''}`),
           makeInfoItem('Giám hộ (<16 tuổi)', m.isMinorUnder16 ? `${m.guardianPhoneE164 || 'Chưa có'} ${m.guardianVerifiedAt ? '(Đã duyệt)' : '(Chưa duyệt)'}` : 'Không áp dụng (>=16)'),
-          makeInfoItem('Ví Kim cương & Sao', `${m.isUnlimitedDiamonds ? '∞ Vô hạn' : fmtNum(m.diamonds)} 💎 · ${fmtNum(m.stars)} ⭐`),
-          makeInfoItem('Cấp độ & VIP', `Lv.${m.level} (${fmtNum(m.xp)} XP) · VIP ${m.vipTier} (${fmtNum(m.vipPoints)} điểm)`),
+          makeInfoItem('Ví Kim cương & Sao', `${m.isUnlimitedDiamonds ? '∞ Vô hạn' : fmtNum(m.diamonds)} 💎 · ${fmtNum(m.stars)} ⭐${m.isVfxTestAccount ? ' (Tài khoản test VFX 0 xu)' : ''}`),
+          makeInfoItem('Cấp độ & VIP', `Lv.${m.level} (${fmtNum(m.xp)} XP) · VIP ${m.vipTier} (Nạp ${fmtNum(m.vipRechargedDiamonds || m.vipPoints)} 💎 · Tiêu ${fmtNum(m.vipLifetimeSpent || 0)} 💎)`),
+          makeInfoItem('Mã hóa DM Đầu cuối (E2EE)', m.e2eeEnabled ? `🔒 Đã bật (v${m.e2eeKeyVersion || 1}) · ${String(m.e2eeKeyFingerprint || '').slice(0, 16)}…` : 'Chưa tạo khóa E2EE', true),
           makeInfoItem('Mạng xã hội', `${fmtNum(m.postsCount)} bài viết · ${fmtNum(m.followersCount)} followers · ${fmtNum(m.followingCount)} following`),
           makeInfoItem('Tổng giờ Live / Hôm nay', `${formatDurationHoursMin(m.totalLiveSeconds)} tổng · ${formatDurationHoursMin(m.todayLiveSeconds)} hôm nay`),
           makeInfoItem('Thiết bị & IP gần nhất', `${devices.length} thiết bị · IP ${lastSessionIp}`, true),
-          makeInfoItem('Vai trò hệ thống', `${m.role || 'user'}`),
+          makeInfoItem('Vai trò & Trạng thái', `${m.role || 'user'}${m.ghostMode ? ' · Ẩn danh Ghost' : ''}`),
         ),
       );
 
@@ -2622,7 +3184,23 @@ if (typeof document !== 'undefined') {
               onClick: () => openMemberDrawer(c.userId),
             }),
           ),
-          el('td', {}, c.kycVerified ? makeBadge('Đã KYC 18+ ✓', 'emerald') : makeBadge('Chưa KYC', 'crimson')),
+          el(
+            'td',
+            {},
+            c.kycVerified
+              ? makeBadge('Đã KYC 18+ ✓', 'emerald')
+              : el(
+                  'div',
+                  { className: 'action-group' },
+                  makeBadge('Chưa KYC', 'crimson'),
+                  el('button', {
+                    type: 'button',
+                    className: 'btn btn-ghost btn-xs',
+                    text: 'Xét KYC',
+                    onClick: () => openMemberDrawer(c.userId),
+                  }),
+                ),
+          ),
           el('td', { className: 'num', text: `${fmtNum(c.starsDebited)} ⭐` }),
           el('td', { className: 'num cell-highlight', text: fmtVnd(c.payoutVnd) }),
           el('td', { className: 'mono', text: `${c.bankCode} · ${c.bankAccountMasked}` }),
@@ -2967,17 +3545,19 @@ if (typeof document !== 'undefined') {
     openActionModal({
       title: isApprove ? 'Xác nhận ĐÃ CHUYỂN KHOẢN (70%)' : 'Từ chối & Hoàn đủ 100% Kim Cương',
       subtitle: `${item.displayName} (@${item.username}) · ${fmtNum(item.diamondsGross)} 💎 -> ${fmtVnd(item.netPayoutVnd)}`,
-      warningText: isApprove
+      warning: isApprove
         ? `Xác nhận bạn đã chuyển khoản đúng ${fmtVnd(item.netPayoutVnd)} tới ${item.bankName} · STK ${item.bankAccountNumber} (${item.accountHolderName}).`
         : `Từ chối lệnh thu hồi này sẽ HOÀN NGAY LẬP TỨC ${fmtNum(item.diamondsGross)} 💎 về lại ví của @${item.username} trong giao dịch nguyên tử.`,
+      warningVariant: isApprove ? 'amber' : 'crimson',
       submitLabel: isApprove ? 'Xác nhận đã chi trả' : 'Từ chối & Hoàn Kim Cương',
-      submitClass: isApprove ? 'btn btn-emerald' : 'btn btn-danger',
+      submitVariant: isApprove ? 'emerald' : 'danger',
       fields: [
         {
           name: 'reason',
           label: 'Lý do / Mã tham chiếu chuyển khoản (ghi vào sổ kiểm toán SHA-256)',
           type: 'textarea',
           required: true,
+          minLength: 3,
           placeholder: isApprove
             ? 'Ví dụ: Đã CK MB Bank mã FT26340... đủ 70.000đ'
             : 'Ví dụ: Sai số tài khoản hoặc tên chủ tài khoản không khớp',
@@ -2986,7 +3566,7 @@ if (typeof document !== 'undefined') {
       onSubmit: async (values) => {
         const res = await apiFetch(`/api/v1/admin-portal/diamond-cashouts/${encodeURIComponent(item.id)}/review`, {
           method: 'POST',
-          body: JSON.stringify({ decision, reason: values.reason }),
+          body: JSON.stringify({ decision, reason: String(values.reason || '').trim() }),
         });
         showToast(
           isApprove ? 'Đã duyệt chi trả thu hồi Kim Cương' : 'Đã từ chối & hoàn Kim Cương',
@@ -3065,12 +3645,29 @@ if (typeof document !== 'undefined') {
           el(
             'td',
             {},
-            el('button', {
-              type: 'button',
-              className: 'btn btn-ghost btn-xs',
-              text: 'Soi hồ sơ',
-              onClick: () => void openMemberDrawer(h.userId),
-            }),
+            el(
+              'div',
+              { className: 'action-group' },
+              el('button', {
+                type: 'button',
+                className: 'btn btn-ghost btn-xs',
+                text: 'Soi hồ sơ',
+                onClick: () => void openMemberDrawer(h.userId),
+              }),
+              el('button', {
+                type: 'button',
+                className: 'btn btn-gold btn-xs',
+                text: '💎 Cấp/Trừ',
+                onClick: () =>
+                  openGrantDiamondsModal({
+                    id: h.userId,
+                    username: h.username,
+                    displayName: h.displayName,
+                    diamonds: h.diamonds,
+                    isUnlimitedDiamonds: false,
+                  }),
+              }),
+            ),
           ),
         ),
       ),
@@ -3276,7 +3873,7 @@ if (typeof document !== 'undefined') {
     if (!adminToken) return;
     try {
       if (tabName === 'overview') {
-        await Promise.all([loadOverview(), loadLiveMonitor()]);
+        await Promise.all([loadOverview(), loadLiveMonitor(), loadGlobalBroadcasts()]);
       } else if (tabName === 'live-hours') {
         await loadLiveHours();
       } else if (tabName === 'members') {
@@ -3307,7 +3904,7 @@ if (typeof document !== 'undefined') {
     try {
       await loadOverview();
       if (activeTab === 'overview') {
-        await loadLiveMonitor();
+        await Promise.all([loadLiveMonitor(), loadGlobalBroadcasts()]);
       } else {
         await loadTabData(activeTab);
       }
@@ -3445,7 +4042,7 @@ if (typeof document !== 'undefined') {
       applyLiveHoursPreset('today');
       startRealtimeTimers();
       resetIdleAutoLock();
-      await Promise.all([loadOverview(), loadLiveMonitor()]);
+      await Promise.all([loadOverview(), loadLiveMonitor(), loadGlobalBroadcasts()]);
       showToast('Đăng nhập Zero-Trust thành công', `Xin chào ${currentAdmin.displayName || currentAdmin.username}`);
     } catch (err) {
       if (errBox) {
@@ -3477,9 +4074,46 @@ if (typeof document !== 'undefined') {
     });
   });
 
-  // Tab 1 buttons
+  // Tab 1 buttons & Global 15s Broadcast Composer
   document.getElementById('refresh-live-monitor-btn')?.addEventListener('click', () => {
-    void Promise.all([loadOverview(), loadLiveMonitor()]).then(() => showToast('Đã cập nhật danh sách phòng Live'));
+    void Promise.all([loadOverview(), loadLiveMonitor(), loadGlobalBroadcasts()]).then(() => showToast('Đã cập nhật danh sách phòng Live'));
+  });
+  document.getElementById('refresh-broadcasts-btn')?.addEventListener('click', () => {
+    void loadGlobalBroadcasts().then(() => showToast('Đã tải lịch sử thông báo toàn phòng live'));
+  });
+  const gbMsgInput = document.getElementById('gb-message');
+  const gbCharCount = document.getElementById('gb-char-count');
+  gbMsgInput?.addEventListener('input', () => {
+    if (gbCharCount) gbCharCount.textContent = String(gbMsgInput.value.length);
+  });
+  document.getElementById('global-broadcast-form')?.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const message = (gbMsgInput?.value || '').trim();
+    const style = document.getElementById('gb-style')?.value || 'imperial_gold';
+    const durationMs = Number(document.getElementById('gb-duration')?.value || 15000);
+    const btn = document.getElementById('gb-submit-btn');
+    if (!message) {
+      showToast('Thiếu nội dung thông báo', 'Vui lòng nhập nội dung cần phát tới toàn bộ phòng live.', 'error');
+      return;
+    }
+    if (btn) btn.disabled = true;
+    try {
+      const res = await apiFetch('/api/v1/admin-portal/broadcasts/global', {
+        method: 'POST',
+        body: JSON.stringify({ message, style, durationMs }),
+      });
+      if (gbMsgInput) gbMsgInput.value = '';
+      if (gbCharCount) gbCharCount.textContent = '0';
+      showToast(
+        'Đã phát thông báo toàn phòng Live!',
+        `Hiển thị ${Math.round(durationMs / 1000)}s · Audit Hash ${String(res.auditHash).slice(0, 12)}…`,
+      );
+      await loadGlobalBroadcasts();
+    } catch (err) {
+      showToast('Không thể phát thông báo', err.message, 'error');
+    } finally {
+      if (btn) btn.disabled = false;
+    }
   });
 
   // Tab 2 controls
@@ -3612,13 +4246,37 @@ if (typeof document !== 'undefined') {
   document.getElementById('audit-reload-btn')?.addEventListener('click', () => void loadAuditLogs());
 
   document.getElementById('verify-chain-btn')?.addEventListener('click', async () => {
-    const verdictEl = document.getElementById('chain-verdict');
-    const result = await verifyAuditHashChain(cachedAuditEntries);
-    if (verdictEl) {
-      verdictEl.textContent = result.valid
-        ? `TOÀN VẸN TUYỆT ĐỐI: Đã kiểm định ${result.checked} bản ghi nối chuỗi SHA-256 hợp lệ.`
-        : `PHÁT HIỆN CAN THIỆP TRÁI PHÉP tại bản ghi ${result.brokenAtId}!`;
-      verdictEl.className = `verdict-banner ${result.valid ? 'verdict-ok' : 'verdict-fail'}`;
+    const verifyBtn = document.getElementById('verify-chain-btn');
+    const prevLabel = verifyBtn ? verifyBtn.textContent : '';
+    if (verifyBtn) {
+      verifyBtn.disabled = true;
+      verifyBtn.textContent = 'Đang kiểm định Server + Client...';
+    }
+    try {
+      const [serverRes, clientRes] = await Promise.all([
+        apiFetch('/api/v1/admin-portal/audit-logs/verify').catch((err) => ({
+          ok: false,
+          checkedCount: 0,
+          brokenAtId: null,
+          reason: null,
+          error: err?.message || 'Lỗi kết nối máy chủ',
+        })),
+        verifyAuditHashChain(cachedAuditEntries),
+      ]);
+      const combined = combineAuditVerificationVerdicts(serverRes, clientRes);
+      renderAuditVerificationVerdict(combined);
+      if (combined.state === 'ok') {
+        showToast('Kiểm định kép SHA-256 hợp lệ', combined.summaryText);
+      } else if (combined.state === 'fail') {
+        showToast('CẢNH BÁO: Phát hiện sai lệch chuỗi SHA-256!', combined.summaryText, 'error');
+      } else {
+        showToast('Kiểm định máy chủ chưa hoàn tất', combined.server.detailText, 'warn');
+      }
+    } finally {
+      if (verifyBtn) {
+        verifyBtn.disabled = false;
+        verifyBtn.textContent = prevLabel || 'Kiểm định Kép SHA-256 (Server + Client)';
+      }
     }
   });
 

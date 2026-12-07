@@ -19,9 +19,11 @@
 /// Runtime cost per frame: literally ONE GPU `drawImageRect` blit!
 library;
 
+import 'dart:async';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/widgets.dart';
 
 import 'vfx_common.dart';
@@ -36,9 +38,9 @@ class HighlandLayout {
         sc = size.width / 400.0,
         moonCenter = Offset(size.width * 0.765, size.height * 0.175),
         moonRadius = 23.0 * (size.width / 400.0),
-        fireCenter = Offset(size.width * 0.50, size.height * 0.695),
-        danceCenter = Offset(size.width * 0.50, size.height * 0.706),
-        danceRx = size.width * 0.312,
+        fireCenter = Offset(size.width * 0.50, size.height * 0.692),
+        danceCenter = Offset(size.width * 0.50, size.height * 0.708),
+        danceRx = size.width * 0.252,
         danceRy = size.height * 0.052,
         streamY = size.height * 0.578,
         eaveLanternAnchors = <Offset>[
@@ -82,14 +84,47 @@ class HighlandVillageBackdropCache {
   static ui.Image? _cached;
   static int _cachedW = 0;
   static int _cachedH = 0;
+  static Timer? _webBakeTimer;
 
   static bool get isBaked => _cached != null;
 
+  static (int, int) _targetDims(Size size) {
+    final aspect = size.height / math.max(1.0, size.width);
+    final maxW = kIsWeb ? 240 : 540;
+    final maxH = kIsWeb ? 420 : 1080;
+    final rw = size.width.round().clamp(64, maxW);
+    final rh = (rw * aspect).round().clamp(64, maxH);
+    return (rw, rh);
+  }
+
+  /// Non-blocking cache lookup used on Flutter Web frame 0 so the first paint
+  /// of `CampfireMeteorScene` never stalls while the Gift Drawer closes.
+  static ui.Image? peek(Size size) {
+    if (size.isEmpty || !size.isFinite) return _cached;
+    final (rw, rh) = _targetDims(size);
+    if (_cached != null && _cachedW == rw && _cachedH == rh) return _cached;
+    return _cached;
+  }
+
+  /// Schedules a single deferred bake on Flutter Web after frame 0 paints,
+  /// avoiding a stacked `Surface._flush` stall during Gift Drawer dismissal.
+  static void scheduleWebBake(Size size) {
+    if (size.isEmpty || !size.isFinite) return;
+    final (rw, rh) = _targetDims(size);
+    if (_cached != null && _cachedW == rw && _cachedH == rh) return;
+    if (_webBakeTimer?.isActive ?? false) return;
+    _webBakeTimer = Timer(const Duration(milliseconds: 140), () {
+      _webBakeTimer = null;
+      ensure(size);
+    });
+  }
+
   /// Returns a size-matched pre-baked `ui.Image`, baking synchronously ONCE
-  /// when the viewport size changes.
+  /// when the viewport aspect/size changes (capped at 240×420 on Web CanvasKit
+  /// and 540×1080 on native so bake latency & WebGL VRAM stay featherweight).
   static ui.Image? ensure(Size size) {
-    final rw = size.width.round().clamp(64, 1200);
-    final rh = size.height.round().clamp(64, 2100);
+    if (size.isEmpty || !size.isFinite) return _cached;
+    final (rw, rh) = _targetDims(size);
     if (_cached != null && _cachedW == rw && _cachedH == rh) {
       return _cached;
     }
@@ -98,6 +133,26 @@ class HighlandVillageBackdropCache {
       final bakeSize = Size(rw.toDouble(), rh.toDouble());
       final canvas = Canvas(rec, Offset.zero & bakeSize);
       _paintStaticVillage(canvas, HighlandLayout(bakeSize));
+      if (kIsWeb) {
+        // Pre-bake the soft elliptical vignette ONCE into the static texture so
+        // per-frame Web painting needs zero `saveLayer` + `BlendMode.dstOut`.
+        canvas.save();
+        canvas.translate(bakeSize.width / 2, bakeSize.height / 2);
+        canvas.scale(bakeSize.width / 2, bakeSize.height / 2);
+        canvas.drawRect(
+          const Rect.fromLTRB(-1.2, -1.2, 1.2, 1.2),
+          Paint()
+            ..blendMode = BlendMode.dstOut
+            ..shader = ui.Gradient.radial(Offset.zero, 0.98, const [
+              Color(0x00000000),
+              Color(0x00000000),
+              Color(0x59000000),
+              Color(0xBF000000),
+              Color(0xFF000000),
+            ], const [0, 0.65, 0.8, 0.92, 1]),
+        );
+        canvas.restore();
+      }
       final pic = rec.endRecording();
       final img = pic.toImageSync(rw, rh);
       pic.dispose();
@@ -245,14 +300,12 @@ class HighlandVillageBackdropCache {
         ),
     );
 
-    // Subtle poetic lunar mare shadows (cây đa silhouette texture)
-    c.save();
-    c.clipPath(Path()..addOval(Rect.fromCircle(center: pos, radius: r)));
+    // Subtle poetic lunar mare shadows (cây đa silhouette texture) — all 3
+    // ovals sit strictly inside radius `r`, avoiding a stencil clipPath shader.
     final mareP = Paint()..color = const Color(0x24B87E34);
     c.drawOval(Rect.fromCenter(center: pos.translate(r * 0.22, -r * 0.08), width: r * 0.68, height: r * 0.46), mareP);
     c.drawOval(Rect.fromCenter(center: pos.translate(-r * 0.26, r * 0.18), width: r * 0.52, height: r * 0.36), mareP);
     c.drawOval(Rect.fromCenter(center: pos.translate(r * 0.06, r * 0.36), width: r * 0.44, height: r * 0.24), mareP);
-    c.restore();
 
     // Fine luminous rim
     c.drawCircle(

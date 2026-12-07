@@ -30,9 +30,11 @@
  * joiner needs, which is why it is persisted rather than kept in memory.
  */
 import type { Db } from '../db/types.ts';
+import { getConfig } from '../config.ts';
 import { nowMs } from '../lib/clock.ts';
 import { badRequest, forbidden, notFound } from '../lib/errors.ts';
 import { isAdmin } from '../lib/roles.ts';
+import { isSafeMediaUrlString } from '../lib/ssrf.ts';
 import type { RoomRow, UserRow } from '../lib/shapes.ts';
 import { emitRoom } from '../realtime/broadcast.ts';
 import { assertRoomLive, getRoomRowOrThrow } from './rooms.ts';
@@ -125,15 +127,29 @@ export function musicPositionAt(state: RoomMusicState, serverNowMs: number): num
   return position;
 }
 
-/** Validates a client-supplied media URL: an audio file we could have stored. */
+/** Validates a client-supplied media URL: an audio file we could have stored (SSRF & traversal hardened). */
 function normaliseMediaUrl(raw: unknown): string {
   const value = typeof raw === 'string' ? raw.trim() : '';
   if (value.length === 0) throw badRequest('Thiếu mediaUrl của tệp nhạc');
-  if (value.length > 1000) throw badRequest('mediaUrl quá dài');
+  if (value.length > 1000 || /[\u0000-\u001f\s"'<>`\\]/.test(value)) throw badRequest('mediaUrl không hợp lệ');
+  if (value.startsWith('//') || value.includes('..') || /%2e%2e|%5c|%00/i.test(value)) {
+    throw badRequest('mediaUrl không hợp lệ');
+  }
+  const ownBase = (() => {
+    try {
+      return getConfig().publicBaseUrl.replace(/\/+$/, '');
+    } catch {
+      return '';
+    }
+  })();
+  const isOwnUploadAbs = ownBase.length > 0 && value.startsWith(`${ownBase}/uploads/`);
+  const isSafe =
+    isOwnUploadAbs ||
+    isSafeMediaUrlString(value, { allowRelativeUploads: true, allowHttpInDev: true });
+  if (!isSafe) {
+    throw badRequest('mediaUrl phải là URL http(s) công khai hợp lệ hoặc đường dẫn /uploads/…');
+  }
   const lower = value.toLowerCase();
-  const isHttp = lower.startsWith('http://') || lower.startsWith('https://');
-  const isRelative = value.startsWith('/');
-  if (!isHttp && !isRelative) throw badRequest('mediaUrl phải là URL http(s) hoặc đường dẫn /uploads/…');
   // Strip a query string before checking the extension (CDN URLs often carry one).
   const withoutQuery = lower.split('?')[0].split('#')[0];
   if (!MUSIC_URL_EXTENSIONS.some((ext) => withoutQuery.endsWith(ext))) {

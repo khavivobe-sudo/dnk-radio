@@ -21,6 +21,7 @@ import { logger } from '../lib/logger.ts';
 import { verifyPassword } from '../lib/password.ts';
 import { decryptPii } from '../lib/piiVault.ts';
 import { parse } from '../lib/validate.ts';
+import { createScopedRateLimit } from '../middleware/rateLimit.ts';
 import {
   ADMIN_LOGIN_MAX_FAILURES,
   appendHashChainedAdminAudit,
@@ -34,6 +35,7 @@ import {
   getPortalMemberDetail,
   getPortalOverview,
   listPortalFeedback,
+  listPortalGlobalBroadcasts,
   listPortalIpBans,
   listPortalMembers,
   listPortalReports,
@@ -41,6 +43,8 @@ import {
   normalizeIp,
   portalBanMember,
   portalGrantDiamonds,
+  portalPublishGlobalBroadcast,
+  portalSetMemberVipTier,
   portalUnbanMember,
   recordAdminLoginFailure,
   resolvePortalReport,
@@ -51,7 +55,7 @@ import {
   verifyAdminAuditLogChain,
 } from '../services/adminPortalService.ts';
 import { syncMbBankTransactions } from '../services/sieuthicodeMb.ts';
-import { sendTelegramMessage } from '../services/telegramNotify.ts';
+import { escapeTelegramHtml, sendTelegramMessage } from '../services/telegramNotify.ts';
 import { generateNodeTotp } from '../services/v6SuperApp.ts';
 import { bodyOf, h, param, queryOf, type RouteDeps } from './helpers.ts';
 
@@ -161,6 +165,17 @@ const grantDiamondsSchema = z.object({
   reason: z.string().min(3).max(500),
 });
 
+const setVipTierSchema = z.object({
+  vipTier: z.number().int().min(0).max(10),
+  reason: z.string().min(3).max(500),
+});
+
+const portalGlobalBroadcastSchema = z.object({
+  message: z.string().trim().min(1, 'Nội dung thông báo không được trống').max(280, 'Tối đa 280 ký tự'),
+  durationMs: z.number().int().min(5000).max(30000).optional(),
+  style: z.enum(['imperial_gold', 'royal_crimson', 'celestial_sakura']).optional(),
+});
+
 const resolveReportSchema = z.object({
   status: z.enum(['resolved', 'dismissed']),
   action: z.enum(['none', 'warn', 'ban_user', 'stop_room', 'delete_post']).optional(),
@@ -174,7 +189,9 @@ const feedbackStatusSchema = z.object({
 });
 
 const kycReviewSchema = z.object({
-  decision: z.enum(['verified', 'rejected']),
+  decision: z
+    .enum(['verified', 'approved', 'approve', 'rejected', 'reject'])
+    .transform((v): 'verified' | 'rejected' => (v === 'rejected' || v === 'reject' ? 'rejected' : 'verified')),
   reason: z.string().min(3).max(500),
 });
 
@@ -192,9 +209,16 @@ export function createAdminIpBanMiddleware(db: RouteDeps['db'], htmlMode = false
       if (ban) {
         logger.warn('admin_portal_banned_ip_rejected', { ip, path: req.originalUrl });
         if (htmlMode) {
-          res.status(403).setHeader('Content-Type', 'text/html; charset=utf-8').send(
-            `<!doctype html><html lang="vi"><head><meta charset="utf-8"><meta name="robots" content="noindex,nofollow"><title>403 — Truy cập bị từ chối</title></head><body style="background:#08070d;color:#f5ede0;font-family:system-ui,sans-serif;display:grid;place-items:center;min-height:100vh;margin:0"><div style="max-width:460px;padding:28px;border-radius:16px;border:1px solid rgba(255,95,118,.4);background:#12101a;text-align:center"><h1 style="color:#ff7b8e;margin-top:0">403 · IP ĐÃ BỊ CHẶN VĨNH VIỄN</h1><p style="color:#c8c0b4;line-height:1.6">Địa chỉ IP này đã bị tường lửa cổng quản trị DNK Radio khóa vĩnh viễn do nhập sai thông tin xác thực quá giới hạn an toàn.</p></div></body></html>`,
-          );
+          res
+            .status(403)
+            .setHeader('Content-Type', 'text/html; charset=utf-8')
+            .setHeader('X-Frame-Options', 'DENY')
+            .setHeader('X-Content-Type-Options', 'nosniff')
+            .setHeader('Cache-Control', 'no-store')
+            .setHeader('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'")
+            .send(
+              `<!doctype html><html lang="vi"><head><meta charset="utf-8"><meta name="robots" content="noindex,nofollow"><title>403 — Truy cập bị từ chối</title></head><body style="background:#08070d;color:#f5ede0;font-family:system-ui,sans-serif;display:grid;place-items:center;min-height:100vh;margin:0"><div style="max-width:460px;padding:28px;border-radius:16px;border:1px solid rgba(255,95,118,.4);background:#12101a;text-align:center"><h1 style="color:#ff7b8e;margin-top:0">403 · IP ĐÃ BỊ CHẶN VĨNH VIỄN</h1><p style="color:#c8c0b4;line-height:1.6">Địa chỉ IP này đã bị tường lửa cổng quản trị DNK Radio khóa vĩnh viễn do nhập sai thông tin xác thực quá giới hạn an toàn.</p></div></body></html>`,
+            );
           return;
         }
         res.status(403).json({
@@ -215,12 +239,24 @@ export function createAdminIpBanMiddleware(db: RouteDeps['db'], htmlMode = false
 export function createAdminPortalRouter(deps: RouteDeps): Router {
   const router = Router();
   const ipBanGuard = createAdminIpBanMiddleware(deps.db, false);
+  const portalLoginLimit = createScopedRateLimit(deps.config, {
+    rpm: 20,
+    keyMode: 'ip',
+    scope: 'admin_portal_login',
+  });
+  const portalWriteLimit = createScopedRateLimit(deps.config, {
+    rpm: 60,
+    keyMode: 'ip',
+    scope: 'admin_portal_write',
+    writesOnly: true,
+  });
 
   // Enforce permanent IP ban FIRST on every /admin-portal/* API endpoint.
-  router.use('/admin-portal', ipBanGuard);
+  router.use('/admin-portal', ipBanGuard, portalWriteLimit);
 
   router.post(
     '/admin-portal/auth/login',
+    portalLoginLimit,
     h(async (req, res) => {
       const ip = normalizeIp(clientIp(req));
       const rawBody = bodyOf(req);
@@ -435,6 +471,24 @@ export function createAdminPortalRouter(deps: RouteDeps): Router {
     }),
   );
 
+  // ---- 1B. v8.1: Admin 15s Server-Wide Live Broadcasts ----
+  router.get(
+    '/admin-portal/broadcasts/global',
+    requirePortalMfa,
+    h(async (_req, res) => {
+      res.json(await listPortalGlobalBroadcasts(deps.db));
+    }),
+  );
+
+  router.post(
+    '/admin-portal/broadcasts/global',
+    requirePortalMfa,
+    h(async (req, res) => {
+      const body = parse(portalGlobalBroadcastSchema, bodyOf(req));
+      res.json(await portalPublishGlobalBroadcast(deps.db, staffOf(req), body, clientIp(req)));
+    }),
+  );
+
   // ---- 2. Live Hours Attendance & Launch PR Host Payroll ----
   router.get(
     '/admin-portal/live-hours',
@@ -511,6 +565,15 @@ export function createAdminPortalRouter(deps: RouteDeps): Router {
     h(async (req, res) => {
       const body = parse(grantDiamondsSchema, bodyOf(req));
       res.json(await portalGrantDiamonds(deps.db, staffOf(req), param(req, 'id'), body, clientIp(req)));
+    }),
+  );
+
+  router.post(
+    '/admin-portal/members/:id/vip',
+    requirePortalMfa,
+    h(async (req, res) => {
+      const body = parse(setVipTierSchema, bodyOf(req));
+      res.json(await portalSetMemberVipTier(deps.db, staffOf(req), param(req, 'id'), body, clientIp(req)));
     }),
   );
 
@@ -647,12 +710,13 @@ export function createAdminPortalRouter(deps: RouteDeps): Router {
         payout_vnd: number;
         bank_code: string;
         bank_account_masked: string;
+        account_holder_name: string | null;
         status: string;
         review_reason: string | null;
         created_at: number;
       }>(
         `SELECT c.id, c.user_id, u.username, u.kyc_status, c.stars_debited, c.payout_vnd,
-                c.bank_code, c.bank_account_masked, c.status, c.review_reason, c.created_at
+                c.bank_code, c.bank_account_masked, c.account_holder_name, c.status, c.review_reason, c.created_at
            FROM cashout_requests c
            LEFT JOIN users u ON u.id = c.user_id
           ORDER BY c.created_at DESC
@@ -668,6 +732,7 @@ export function createAdminPortalRouter(deps: RouteDeps): Router {
           payoutVnd: Number(r.payout_vnd),
           bankCode: r.bank_code,
           bankAccountMasked: decryptPii(r.bank_account_masked, 'pii:bank', r.user_id, deps.config) ?? r.bank_account_masked,
+          accountHolderName: decryptPii(r.account_holder_name, 'pii:bank', r.user_id, deps.config) ?? r.account_holder_name,
           status: r.status,
           reviewReason: r.review_reason,
           createdAt: Number(r.created_at),
@@ -687,22 +752,33 @@ export function createAdminPortalRouter(deps: RouteDeps): Router {
 
       await deps.db.tx(
         async (tx) => {
+          const coLockSql =
+            tx.driver === 'postgres'
+              ? 'SELECT id, user_id, stars_debited, status FROM cashout_requests WHERE id = ? FOR UPDATE'
+              : 'SELECT id, user_id, stars_debited, status FROM cashout_requests WHERE id = ?';
           const co = await tx.one<{ id: string; user_id: string; stars_debited: number; status: string }>(
-            'SELECT id, user_id, stars_debited, status FROM cashout_requests WHERE id = ?',
+            coLockSql,
             [coId],
           );
           if (!co) throw notFound('Không tìm thấy lệnh rút Sao');
           if (co.status !== 'pending') throw badRequest('Lệnh rút này đã được xử lý');
 
-          await tx.run(
+          const upd = await tx.run(
             `UPDATE cashout_requests
                 SET status = ?, reviewed_by_admin_id = ?, review_reason = ?, reviewed_at = ?
-              WHERE id = ?`,
+              WHERE id = ? AND status = 'pending'`,
             [body.decision, admin.sub, body.reason.trim(), now, coId],
           );
+          if (upd.changes !== 1) {
+            throw badRequest('Lệnh rút này đã được xử lý');
+          }
 
           if (body.decision === 'rejected') {
-            const uRow = await tx.one<{ stars: number }>('SELECT stars FROM users WHERE id = ?', [co.user_id]);
+            const userLockSql =
+              tx.driver === 'postgres'
+                ? 'SELECT stars FROM users WHERE id = ? FOR UPDATE'
+                : 'SELECT stars FROM users WHERE id = ?';
+            const uRow = await tx.one<{ stars: number }>(userLockSql, [co.user_id]);
             const nextStars = Number(uRow?.stars ?? 0) + Number(co.stars_debited);
             const txnId = uuid();
             await tx.run('UPDATE users SET stars = ?, updated_at = ? WHERE id = ?', [nextStars, now, co.user_id]);
@@ -740,7 +816,7 @@ export function createAdminPortalRouter(deps: RouteDeps): Router {
     '/admin-portal/finance-watchdog',
     requirePortalMfa,
     h(async (_req, res) => {
-      res.json(await getPortalFinanceWatchdog(deps.db));
+      res.json(await getPortalFinanceWatchdog(deps.db, deps.config));
     }),
   );
 
@@ -774,7 +850,7 @@ export function createAdminPortalRouter(deps: RouteDeps): Router {
       const sent = await sendTelegramMessage(
         [
           `✅ <b>DNK RADIO — KẾT NỐI TELEGRAM THÀNH CÔNG</b>`,
-          `• Kích hoạt bởi: <code>${admin.username}</code>`,
+          `• Kích hoạt bởi: <code>${escapeTelegramHtml(admin.username)}</code>`,
           `• Tổng Kim Cương lưu thông hiện tại: <b>${totalDiamonds.toLocaleString('vi-VN')} 💎</b> (~${(totalDiamonds * 1000).toLocaleString('vi-VN')} VNĐ)`,
           `• Thời gian: ${new Date().toLocaleString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh' })}`,
         ].join('\n'),

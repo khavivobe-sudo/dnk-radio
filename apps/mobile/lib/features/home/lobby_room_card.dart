@@ -10,6 +10,8 @@ import '../../core/theme/app_colors.dart';
 import '../../core/widgets/common.dart';
 import '../common/motion.dart';
 import '../live/live_pro_api.dart';
+import '../vip/vip_badge.dart';
+import 'lobby_backdrop_art.dart';
 
 bool _reduceMotion(BuildContext context) =>
     MediaQuery.maybeDisableAnimationsOf(context) ?? false;
@@ -17,6 +19,7 @@ bool _reduceMotion(BuildContext context) =>
 String? _resolveAvatarUrl(BuildContext context, String? raw) {
   final trimmed = (raw ?? '').trim();
   if (trimmed.isEmpty) return null;
+  if (trimmed.startsWith('asset://')) return trimmed;
   try {
     return context.api.absoluteUrl(trimmed);
   } catch (_) {
@@ -24,11 +27,27 @@ String? _resolveAvatarUrl(BuildContext context, String? raw) {
   }
 }
 
-/// Clean, compact lobby live-room card featuring a prominent circular DJ Host
-/// Avatar (`DnkAvatar`) framed by an animated golden/crimson live ring and
-/// subtle equalizer dot, plus luxury rank badges (`TOP 1` with glowing mini
-/// bouquet + floating heart emblem, `TOP 2` silver-rose, `TOP 3` bronze-gold,
-/// and `#4+` pills). Built to remain 100% overflow-free down to 360 dp phones.
+String _compactNumber(int n) {
+  if (n >= 1000000) return '${(n / 1000000).toStringAsFixed(1)}M';
+  if (n >= 1000) return '${(n / 1000).toStringAsFixed(1)}K';
+  return '$n';
+}
+
+/// Flagship twilight-gold & velvet-glass live-room card for the DNK Radio Lobby.
+///
+/// * Full-bleed rich backdrop inside every card: prominently displays the DJ's
+///   real `room.coverUrl` (or `room.dj?.coverUrl`) when set, or a curated
+///   topic-specific ambient radio-night painterly illustration when unset,
+///   blended with a smooth editorial directional scrim for effortless contrast.
+/// * Prestige rank treatments: radiant champagne-gold `TOP 1` (with shimmering
+///   custom-painted bouquet + ruby heart emblem), pearl-rose `TOP 2`, burnished
+///   bronze-gold `TOP 3`, and sleek obsidian-gold `#4+` pills.
+/// * Prominent circular DJ host avatar (`DnkAvatar`) inside a rotating live
+///   ring + animated equalizer badge, VIP badge, live listener pill, speaker
+///   mini-avatars + mic seat dots, hearts & gifts totals, and an elevated pill
+///   CTA (`Vào nghe`).
+/// * Zero `MaskFilter.blur`, zero `BackdropFilter`, wrapped in `RepaintBoundary`,
+///   and 100% overflow-free across 360 dp, 390 dp, and 430 dp viewports.
 class LobbyRoomCard extends StatelessWidget {
   const LobbyRoomCard({
     super.key,
@@ -58,6 +77,9 @@ class LobbyRoomCard extends StatelessWidget {
         }
         final rankLabel =
             rank != null && rank! > 0 ? 'Hạng $rank. ' : '';
+        final viewportHeight = MediaQuery.sizeOf(context).height;
+        final useUltraCompact = !featured && viewportHeight < 280;
+
         return Semantics(
           button: true,
           excludeSemantics: true,
@@ -67,63 +89,15 @@ class LobbyRoomCard extends StatelessWidget {
             onTap: onTap,
             scale: 0.985,
             child: RepaintBoundary(
-              child: featured ? _featured(context) : _compact(context),
+              child: featured
+                  ? _featuredCard(context)
+                  : (useUltraCompact
+                      ? _ultraCompactCard(context)
+                      : _flagshipCard(context)),
             ),
           ),
         );
       },
-    );
-  }
-
-  BoxDecoration get _frame {
-    final borderColor = switch (rank) {
-      1 => DnkColors.goldBright.withValues(alpha: 0.68),
-      2 => const Color(0xFFE6CADB).withValues(alpha: 0.44),
-      3 => const Color(0xFFDF9F68).withValues(alpha: 0.44),
-      _ => DnkColors.gold.withValues(alpha: featured ? 0.42 : 0.22),
-    };
-
-    return BoxDecoration(
-      borderRadius: BorderRadius.circular(18),
-      gradient: _isTop1
-          ? const LinearGradient(
-              begin: Alignment.topLeft,
-              end: Alignment.bottomRight,
-              colors: [
-                Color(0xFF281D2E),
-                Color(0xFF1C1423),
-                Color(0xFF241A18),
-              ],
-            )
-          : LinearGradient(
-              begin: Alignment.topLeft,
-              end: Alignment.bottomRight,
-              colors: [
-                DnkColors.surface2.withValues(alpha: 0.88),
-                DnkColors.surface.withValues(alpha: 0.92),
-              ],
-            ),
-      border: Border.all(
-        color: borderColor,
-        width: _isTop1 ? 1.25 : 0.95,
-      ),
-      boxShadow: _isTop1
-          ? [
-              BoxShadow(
-                color: DnkColors.gold.withValues(alpha: 0.20),
-                blurRadius: 16,
-                offset: const Offset(0, 4),
-              ),
-            ]
-          : featured
-              ? [
-                  BoxShadow(
-                    color: DnkColors.gold.withValues(alpha: 0.14),
-                    blurRadius: 16,
-                    offset: const Offset(0, 5),
-                  ),
-                ]
-              : null,
     );
   }
 
@@ -132,6 +106,8 @@ class LobbyRoomCard extends StatelessWidget {
     FontWeight w = FontWeight.w500,
     Color c = DnkColors.textPrimary,
     double? h,
+    double? ls,
+    List<Shadow>? shadows,
   }) =>
       TextStyle(
         fontFamily: 'BeVietnamPro',
@@ -139,203 +115,585 @@ class LobbyRoomCard extends StatelessWidget {
         fontWeight: w,
         color: c,
         height: h,
+        letterSpacing: ls,
+        shadows: shadows,
       );
 
-  Widget _featured(BuildContext context) {
-    final topic = (room.topic ?? '').trim();
+  /// Metallic gradient outer rim + ambient elevation shadow calibrated by rank.
+  Widget _luxuryShell({
+    required Widget child,
+    double radius = 22,
+  }) {
+    final visual = LobbyTopicVisuals.of(room.topic);
+    final double rimWidth = switch (rank) {
+      1 => 1.45,
+      2 => 1.15,
+      3 => 1.10,
+      _ => featured ? 1.2 : 0.95,
+    };
+
+    final LinearGradient rimGradient = switch (rank) {
+      1 => const LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [
+            Color(0xFFFFF7D2),
+            Color(0xFFE9BA56),
+            Color(0xFFFF7A9D),
+            Color(0xFFC8832C),
+            Color(0xFFFFF0B8),
+          ],
+          stops: [0.0, 0.28, 0.56, 0.80, 1.0],
+        ),
+      2 => const LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [
+            Color(0xFFFFEFF8),
+            Color(0xFFDAB6D1),
+            Color(0xFF93739D),
+            Color(0xFFF3D9EA),
+          ],
+        ),
+      3 => const LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [
+            Color(0xFFFFE5C2),
+            Color(0xFFDC9859),
+            Color(0xFF985826),
+            Color(0xFFF1C089),
+          ],
+        ),
+      _ => LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [
+            visual.chipAccent.withValues(alpha: 0.44),
+            DnkColors.gold.withValues(alpha: 0.22),
+            visual.glowSecondary.withValues(alpha: 0.28),
+          ],
+        ),
+    };
+
+    final List<BoxShadow> shadows = switch (rank) {
+      1 => [
+          BoxShadow(
+            color: DnkColors.gold.withValues(alpha: 0.24),
+            blurRadius: 18,
+            offset: const Offset(0, 5),
+          ),
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.42),
+            blurRadius: 12,
+            offset: const Offset(0, 4),
+          ),
+        ],
+      2 => [
+          BoxShadow(
+            color: const Color(0xFFE5B8D8).withValues(alpha: 0.14),
+            blurRadius: 14,
+            offset: const Offset(0, 4),
+          ),
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.36),
+            blurRadius: 10,
+            offset: const Offset(0, 3),
+          ),
+        ],
+      3 => [
+          BoxShadow(
+            color: const Color(0xFFDE9B5C).withValues(alpha: 0.14),
+            blurRadius: 14,
+            offset: const Offset(0, 4),
+          ),
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.36),
+            blurRadius: 10,
+            offset: const Offset(0, 3),
+          ),
+        ],
+      _ => [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.34),
+            blurRadius: 10,
+            offset: const Offset(0, 4),
+          ),
+        ],
+    };
+
     return Container(
-      decoration: _frame,
-      padding: const EdgeInsets.fromLTRB(12, 12, 12, 12),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.center,
-            children: [
-              _DjLiveAvatar(
-                user: room.dj,
-                size: 62,
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(radius),
+        gradient: rimGradient,
+        boxShadow: shadows,
+      ),
+      padding: EdgeInsets.all(rimWidth),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(radius - rimWidth),
+        child: Stack(
+          children: [
+            Positioned.fill(
+              child: LobbyRoomBackdrop(
+                room: room,
                 isTop1: _isTop1,
               ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        if (rank != null && rank! > 0) ...[
-                          _RankBadge(rank: rank!),
-                          const SizedBox(width: 6),
-                        ],
-                        const Spacer(),
-                        _listeners(),
-                      ],
-                    ),
-                    const SizedBox(height: 5),
-                    Text(
-                      room.title,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: _t(15.5, w: FontWeight.w800, h: 1.18),
-                    ),
-                    const SizedBox(height: 4),
-                    Row(
-                      children: [
-                        Flexible(
-                          child: Text(
-                            room.dj?.displayName ?? 'DJ',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: _t(12, w: FontWeight.w600, c: DnkColors.textSecondary),
-                          ),
-                        ),
-                        if (topic.isNotEmpty) ...[
-                          const SizedBox(width: 6),
-                          Flexible(child: _topicChip(topic)),
-                        ],
-                      ],
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 10),
-          Row(
-            children: [
-              Flexible(
-                child: FittedBox(
-                  fit: BoxFit.scaleDown,
-                  alignment: Alignment.centerLeft,
-                  child: _seatsBlock(context),
-                ),
-              ),
-              const Spacer(),
-              _counters(),
-            ],
-          ),
-          const SizedBox(height: 10),
-          _enterButton(fullWidth: true),
-        ],
+            ),
+            child,
+          ],
+        ),
       ),
     );
   }
 
-  Widget _compact(BuildContext context) {
+  /// Primary flagship vertical Lobby room card (~144 dp height).
+  Widget _flagshipCard(BuildContext context) {
     final topic = (room.topic ?? '').trim();
-    return Container(
-      decoration: _frame,
-      padding: const EdgeInsets.fromLTRB(10, 7.5, 10, 7.5),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.center,
-        children: [
-          // Prominent circular DJ Host Avatar with animated live ring + equalizer dot
-          _DjLiveAvatar(
-            user: room.dj,
-            size: 50,
-            isTop1: _isTop1,
-          ),
-          const SizedBox(width: 10),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
+    final vipTier = room.dj?.vipTier ?? 0;
+
+    return _luxuryShell(
+      radius: 22,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            // Row 1: Rank prestige badge + Topic pill (left) · Live listener count pill (right)
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
               children: [
-                // Row 1: Room title + corner Rank Badge (or listener pill if unranked)
-                Row(
-                  crossAxisAlignment: CrossAxisAlignment.center,
-                  children: [
-                    Expanded(
-                      child: Text(
+                if (rank != null && rank! > 0) ...[
+                  _RankBadge(rank: rank!),
+                  const SizedBox(width: 6),
+                ],
+                Expanded(
+                  child: Align(
+                    alignment: Alignment.centerLeft,
+                    child: topic.isNotEmpty
+                        ? _topicChip(topic)
+                        : const SizedBox.shrink(),
+                  ),
+                ),
+                const SizedBox(width: 6),
+                _listeners(showPulse: true),
+              ],
+            ),
+            const SizedBox(height: 9),
+
+            // Row 2: Prominent Circular DJ Live Avatar + Editorial Room Title & DJ Identity
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: [
+                _DjLiveAvatar(
+                  user: room.dj,
+                  size: 50,
+                  isTop1: _isTop1,
+                ),
+                const SizedBox(width: 11),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
                         room.title,
-                        maxLines: 1,
+                        maxLines: 2,
                         overflow: TextOverflow.ellipsis,
                         style: _t(
-                          13.2,
+                          14.6,
+                          w: FontWeight.w800,
+                          h: 1.18,
+                          ls: -0.15,
+                          c: _isTop1
+                              ? const Color(0xFFFFF8E6)
+                              : DnkColors.textPrimary,
+                          shadows: const [
+                            Shadow(
+                              color: Color(0xAA06030C),
+                              blurRadius: 6,
+                              offset: Offset(0, 1),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 4.5),
+                      Row(
+                        crossAxisAlignment: CrossAxisAlignment.center,
+                        children: [
+                          Icon(
+                            Icons.mic_rounded,
+                            size: 12,
+                            color: _isTop1
+                                ? DnkColors.goldBright
+                                : DnkColors.gold,
+                          ),
+                          const SizedBox(width: 3.5),
+                          Flexible(
+                            child: Text(
+                              room.dj?.displayName ?? 'DJ',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: _t(
+                                11.6,
+                                w: FontWeight.w600,
+                                c: const Color(0xFFE7DBEE),
+                              ),
+                            ),
+                          ),
+                          if (vipTier > 0) ...[
+                            const SizedBox(width: 5.5),
+                            VipBadge(level: vipTier, compact: true),
+                          ],
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 9),
+
+            // Hairline velvet-gold divider
+            Container(
+              height: 0.7,
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  colors: [
+                    Colors.transparent,
+                    (_isTop1 ? DnkColors.goldBright : DnkColors.gold)
+                        .withValues(alpha: _isTop1 ? 0.36 : 0.22),
+                    Colors.transparent,
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(height: 7.5),
+
+            // Row 3: Live Speaker Seats + Hearts & Gifts (left) · Elevated Pill CTA (right)
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: [
+                Expanded(
+                  child: Row(
+                    children: [
+                      Flexible(
+                        flex: 3,
+                        child: FittedBox(
+                          fit: BoxFit.scaleDown,
+                          alignment: Alignment.centerLeft,
+                          child: _seatsBlock(context),
+                        ),
+                      ),
+                      if (room.likeTotal > 0 || room.giftDiamondTotal > 0) ...[
+                        const SizedBox(width: 8),
+                        Flexible(
+                          flex: 3,
+                          child: FittedBox(
+                            fit: BoxFit.scaleDown,
+                            alignment: Alignment.centerLeft,
+                            child: _counters(),
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 8),
+                _enterButton(),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// Expanded spotlight variant when `featured: true`.
+  Widget _featuredCard(BuildContext context) {
+    final topic = (room.topic ?? '').trim();
+    final vipTier = room.dj?.vipTier ?? 0;
+
+    return _luxuryShell(
+      radius: 24,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                if (rank != null && rank! > 0) ...[
+                  _RankBadge(rank: rank!),
+                  const SizedBox(width: 6),
+                ],
+                Expanded(
+                  child: Align(
+                    alignment: Alignment.centerLeft,
+                    child: topic.isNotEmpty
+                        ? _topicChip(topic)
+                        : const SizedBox.shrink(),
+                  ),
+                ),
+                const SizedBox(width: 6),
+                _listeners(showPulse: true),
+              ],
+            ),
+            const SizedBox(height: 11),
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: [
+                _DjLiveAvatar(
+                  user: room.dj,
+                  size: 60,
+                  isTop1: _isTop1,
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        room.title,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: _t(
+                          16,
                           w: FontWeight.w800,
                           h: 1.18,
                           c: _isTop1
-                              ? const Color(0xFFFFF6DE)
+                              ? const Color(0xFFFFF8E6)
                               : DnkColors.textPrimary,
+                          shadows: const [
+                            Shadow(
+                              color: Color(0xAA06030C),
+                              blurRadius: 6,
+                              offset: Offset(0, 1),
+                            ),
+                          ],
                         ),
                       ),
-                    ),
-                    const SizedBox(width: 6),
-                    if (rank != null && rank! > 0)
-                      _RankBadge(rank: rank!)
-                    else
-                      _listeners(),
-                  ],
-                ),
-                const SizedBox(height: 3.5),
-
-                // Row 2: Host DJ name + Topic chip + Listeners count
-                Row(
-                  crossAxisAlignment: CrossAxisAlignment.center,
-                  children: [
-                    Icon(
-                      Icons.mic_rounded,
-                      size: 11.5,
-                      color: _isTop1 ? DnkColors.goldBright : DnkColors.gold,
-                    ),
-                    const SizedBox(width: 3),
-                    Flexible(
-                      flex: 3,
-                      child: Text(
-                        room.dj?.displayName ?? 'DJ',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: _t(11.2, w: FontWeight.w600, c: DnkColors.textSecondary),
-                      ),
-                    ),
-                    if (topic.isNotEmpty) ...[
-                      const SizedBox(width: 5),
-                      Flexible(
-                        flex: 3,
-                        child: _topicChip(topic),
-                      ),
-                    ],
-                    if (rank != null && rank! > 0) ...[
-                      const SizedBox(width: 5),
-                      _listeners(),
-                    ],
-                  ],
-                ),
-                const SizedBox(height: 4.5),
-
-                // Row 3: Seated guests + Heart/Gift counters + Vào phòng CTA
-                Row(
-                  crossAxisAlignment: CrossAxisAlignment.center,
-                  children: [
-                    Expanded(
-                      child: Row(
+                      const SizedBox(height: 5),
+                      Row(
                         children: [
+                          Icon(
+                            Icons.mic_rounded,
+                            size: 12.5,
+                            color: DnkColors.goldBright,
+                          ),
+                          const SizedBox(width: 4),
                           Flexible(
-                            child: FittedBox(
-                              fit: BoxFit.scaleDown,
-                              alignment: Alignment.centerLeft,
-                              child: _seatsBlock(context),
+                            child: Text(
+                              room.dj?.displayName ?? 'DJ',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: _t(
+                                12.2,
+                                w: FontWeight.w600,
+                                c: const Color(0xFFE7DBEE),
+                              ),
                             ),
                           ),
-                          if (room.likeTotal > 0 || room.giftDiamondTotal > 0) ...[
+                          if (vipTier > 0) ...[
                             const SizedBox(width: 6),
+                            VipBadge(level: vipTier, compact: true),
+                          ],
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 10),
+            Row(
+              children: [
+                Flexible(
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    alignment: Alignment.centerLeft,
+                    child: _seatsBlock(context),
+                  ),
+                ),
+                const Spacer(),
+                _counters(),
+              ],
+            ),
+            const SizedBox(height: 10),
+            _enterButton(fullWidth: true),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// Ultra-compact adaptive luxury layout (~88 dp tall) used automatically only
+  /// inside height-constrained preview boxes (`viewportHeight < 280`).
+  Widget _ultraCompactCard(BuildContext context) {
+    final topic = (room.topic ?? '').trim();
+    final vipTier = room.dj?.vipTier ?? 0;
+
+    return _luxuryShell(
+      radius: 19,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(10, 7, 10, 7),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.center,
+          children: [
+            _DjLiveAvatar(
+              user: room.dj,
+              size: 48,
+              isTop1: _isTop1,
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.center,
+                    children: [
+                      Expanded(
+                        child: Text(
+                          room.title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: _t(
+                            13.2,
+                            w: FontWeight.w800,
+                            h: 1.15,
+                            c: _isTop1
+                                ? const Color(0xFFFFF8E6)
+                                : DnkColors.textPrimary,
+                            shadows: const [
+                              Shadow(
+                                color: Color(0x9906030C),
+                                blurRadius: 4,
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      if (rank != null && rank! > 0)
+                        _RankBadge(rank: rank!)
+                      else
+                        _listeners(),
+                    ],
+                  ),
+                  const SizedBox(height: 3.5),
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.center,
+                    children: [
+                      Icon(
+                        Icons.mic_rounded,
+                        size: 11.5,
+                        color: _isTop1 ? DnkColors.goldBright : DnkColors.gold,
+                      ),
+                      const SizedBox(width: 3),
+                      Flexible(
+                        flex: 3,
+                        child: Text(
+                          room.dj?.displayName ?? 'DJ',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: _t(11.2, w: FontWeight.w600, c: const Color(0xFFE4D8EC)),
+                        ),
+                      ),
+                      if (vipTier > 0) ...[
+                        const SizedBox(width: 4),
+                        VipBadge(level: vipTier, compact: true),
+                      ],
+                      if (topic.isNotEmpty) ...[
+                        const SizedBox(width: 5),
+                        Flexible(
+                          flex: 3,
+                          child: _topicChip(topic, compact: true),
+                        ),
+                      ],
+                      if (rank != null && rank! > 0) ...[
+                        const SizedBox(width: 5),
+                        _listeners(),
+                      ],
+                    ],
+                  ),
+                  const SizedBox(height: 4.5),
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.center,
+                    children: [
+                      Expanded(
+                        child: Row(
+                          children: [
                             Flexible(
                               child: FittedBox(
                                 fit: BoxFit.scaleDown,
                                 alignment: Alignment.centerLeft,
-                                child: _counters(),
+                                child: _seatsBlock(context),
                               ),
                             ),
+                            if (room.likeTotal > 0 || room.giftDiamondTotal > 0) ...[
+                              const SizedBox(width: 6),
+                              Flexible(
+                                child: FittedBox(
+                                  fit: BoxFit.scaleDown,
+                                  alignment: Alignment.centerLeft,
+                                  child: _counters(),
+                                ),
+                              ),
+                            ],
                           ],
-                        ],
+                        ),
                       ),
-                    ),
-                    const SizedBox(width: 6),
-                    _enterButton(),
-                  ],
-                ),
-              ],
+                      const SizedBox(width: 6),
+                      _enterButton(compact: true),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _topicChip(String topic, {bool compact = false}) {
+    final visual = LobbyTopicVisuals.of(topic);
+    return Container(
+      padding: EdgeInsets.symmetric(
+        horizontal: compact ? 6.5 : 8,
+        vertical: compact ? 1.8 : 2.8,
+      ),
+      decoration: BoxDecoration(
+        color: const Color(0xFF0E0818).withValues(alpha: 0.72),
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(
+          color: visual.chipAccent.withValues(alpha: 0.42),
+          width: 0.7,
+        ),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(
+            visual.icon,
+            size: compact ? 9.5 : 10.5,
+            color: visual.chipAccent,
+          ),
+          const SizedBox(width: 3.5),
+          Flexible(
+            child: Text(
+              LiveCategories.labelOf(topic),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: _t(
+                compact ? 9.2 : 9.8,
+                w: FontWeight.w700,
+                c: visual.chipAccent,
+                h: 1.05,
+              ),
             ),
           ),
         ],
@@ -343,37 +701,30 @@ class LobbyRoomCard extends StatelessWidget {
     );
   }
 
-  Widget _topicChip(String topic) => Container(
-        padding: const EdgeInsets.symmetric(horizontal: 6.5, vertical: 1.5),
-        decoration: BoxDecoration(
-          color: DnkColors.gold.withValues(alpha: 0.14),
-          borderRadius: BorderRadius.circular(8),
-          border: Border.all(
-            color: DnkColors.gold.withValues(alpha: 0.34),
-            width: 0.6,
-          ),
+  Widget _listeners({bool showPulse = false}) => Container(
+        padding: EdgeInsets.symmetric(
+          horizontal: showPulse ? 8 : 6.5,
+          vertical: showPulse ? 3 : 2,
         ),
-        child: Text(
-          LiveCategories.labelOf(topic),
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: _t(9.5, w: FontWeight.w700, c: DnkColors.goldBright),
-        ),
-      );
-
-  Widget _listeners() => Container(
-        padding: const EdgeInsets.symmetric(horizontal: 6.5, vertical: 2),
         decoration: BoxDecoration(
-          color: Colors.black.withValues(alpha: 0.36),
-          borderRadius: BorderRadius.circular(10),
+          color: const Color(0xFF0C0716).withValues(alpha: 0.78),
+          borderRadius: BorderRadius.circular(999),
           border: Border.all(
-            color: DnkColors.gold.withValues(alpha: 0.22),
-            width: 0.6,
+            color: (_isTop1 ? DnkColors.goldBright : DnkColors.gold)
+                .withValues(alpha: _isTop1 ? 0.46 : 0.28),
+            width: 0.75,
           ),
         ),
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
+            if (showPulse) ...[
+              PulsingLiveDot(
+                size: 4.5,
+                color: _isTop1 ? DnkColors.goldBright : DnkColors.live,
+              ),
+              const SizedBox(width: 4.5),
+            ],
             const Icon(
               Icons.headphones_rounded,
               size: 11,
@@ -381,14 +732,19 @@ class LobbyRoomCard extends StatelessWidget {
             ),
             const SizedBox(width: 3),
             Text(
-              '${room.listenerCount}',
-              style: _t(10.5, w: FontWeight.w800, c: DnkColors.goldBright),
+              _compactNumber(room.listenerCount),
+              style: _t(
+                10.4,
+                w: FontWeight.w800,
+                c: const Color(0xFFFFF3D6),
+                h: 1.05,
+              ),
             ),
           ],
         ),
       );
 
-  /// Seated avatars (up to 3) and one dot per mic seat: filled = occupied.
+  /// Seated avatars (up to 3) and one luminous dot per mic seat.
   Widget _seatsBlock(BuildContext context) {
     final seats = room.seats.where((s) => !s.isLocked).toList(growable: false);
     if (seats.isEmpty) return const SizedBox.shrink();
@@ -408,17 +764,15 @@ class LobbyRoomCard extends StatelessWidget {
                 for (var i = 0; i < seated.length; i++)
                   Positioned(
                     left: i * 13.0,
-                    child: DnkAvatar(
-                      imageUrl: _resolveAvatarUrl(context, seated[i].user?.avatarUrl),
+                    child: _SafeSeatAvatar(
+                      rawUrl: seated[i].user?.avatarUrl,
                       initials: seated[i].user?.initials ?? '?',
-                      size: 18,
-                      borderColor: DnkColors.surface2,
                     ),
                   ),
               ],
             ),
           ),
-        const SizedBox(width: 4),
+        if (seated.isNotEmpty) const SizedBox(width: 5),
         Row(
           mainAxisSize: MainAxisSize.min,
           children: [
@@ -429,12 +783,14 @@ class LobbyRoomCard extends StatelessWidget {
                 margin: const EdgeInsets.only(right: 2.5),
                 decoration: BoxDecoration(
                   shape: BoxShape.circle,
-                  color: s.isOccupied ? DnkColors.gold : Colors.transparent,
+                  color: s.isOccupied
+                      ? (_isTop1 ? DnkColors.goldBright : DnkColors.gold)
+                      : const Color(0xFF0E0818).withValues(alpha: 0.55),
                   border: Border.all(
                     color: s.isOccupied
-                        ? DnkColors.gold
-                        : DnkColors.textTertiary.withValues(alpha: 0.55),
-                    width: 0.9,
+                        ? DnkColors.goldGlow
+                        : const Color(0xFFD5C4E0).withValues(alpha: 0.42),
+                    width: 0.85,
                   ),
                 ),
               ),
@@ -448,77 +804,143 @@ class LobbyRoomCard extends StatelessWidget {
         mainAxisSize: MainAxisSize.min,
         children: [
           if (room.likeTotal > 0) ...[
-            const Icon(Icons.favorite_rounded, size: 11, color: DnkColors.heart),
-            const SizedBox(width: 2.5),
-            Text(_k(room.likeTotal), style: _t(10.5, c: DnkColors.textSecondary)),
+            const Icon(Icons.favorite_rounded, size: 11.5, color: DnkColors.heart),
+            const SizedBox(width: 3),
+            Text(
+              _compactNumber(room.likeTotal),
+              style: _t(10.6, w: FontWeight.w700, c: const Color(0xFFE7DBEE)),
+            ),
           ],
           if (room.giftDiamondTotal > 0) ...[
-            const SizedBox(width: 7),
+            if (room.likeTotal > 0) const SizedBox(width: 8),
             const Icon(
               Icons.card_giftcard_rounded,
-              size: 11,
+              size: 11.5,
               color: DnkColors.goldBright,
             ),
-            const SizedBox(width: 2.5),
+            const SizedBox(width: 3),
             Text(
-              _k(room.giftDiamondTotal),
-              style: _t(10.5, c: DnkColors.textSecondary),
+              _compactNumber(room.giftDiamondTotal),
+              style: _t(10.6, w: FontWeight.w700, c: const Color(0xFFFFE5B0)),
             ),
           ],
         ],
       );
 
-  String _k(int n) => n >= 1000 ? '${(n / 1000).toStringAsFixed(1)}K' : '$n';
+  /// Elevated luxury pill CTA:
+  /// * TOP 1 (or featured): gleaming metallic champagne-gold jewel button.
+  /// * TOP 2+: sculpted velvet-obsidian pill with champagne-gold rim & luminous
+  ///   gold play glyph for crisp hierarchy without repetitive yellow blocks.
+  Widget _enterButton({bool fullWidth = false, bool compact = false}) {
+    final bool goldFill = _isTop1 || fullWidth;
+    return Container(
+      alignment: Alignment.center,
+      padding: EdgeInsets.symmetric(
+        horizontal: fullWidth ? 0 : (compact ? 10 : 12),
+        vertical: fullWidth ? 8.5 : (compact ? 4.5 : 5.5),
+      ),
+      decoration: BoxDecoration(
+        gradient: goldFill
+            ? const LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: [
+                  Color(0xFFFFF3C6),
+                  Color(0xFFE8B755),
+                  Color(0xFFC27E2E),
+                ],
+              )
+            : LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: [
+                  const Color(0xFF2B1D39).withValues(alpha: 0.92),
+                  const Color(0xFF170F24).withValues(alpha: 0.94),
+                ],
+              ),
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(
+          color: goldFill
+              ? const Color(0xFFFFF8DF).withValues(alpha: 0.85)
+              : DnkColors.goldBright.withValues(alpha: 0.56),
+          width: goldFill ? 0.9 : 0.95,
+        ),
+        boxShadow: [
+          BoxShadow(
+            color: DnkColors.gold.withValues(alpha: goldFill ? 0.36 : 0.16),
+            blurRadius: goldFill ? 12 : 8,
+            offset: const Offset(0, 2),
+          ),
+        ],
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(
+            Icons.play_arrow_rounded,
+            size: compact ? 13.5 : 14.5,
+            color: goldFill ? DnkColors.textOnGold : DnkColors.goldBright,
+          ),
+          const SizedBox(width: 2.5),
+          Text(
+            'Vào nghe',
+            style: _t(
+              compact ? 10.6 : 11.2,
+              w: FontWeight.w800,
+              c: goldFill ? DnkColors.textOnGold : const Color(0xFFFFF2D4),
+              h: 1.05,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
 
-  Widget _enterButton({bool fullWidth = false}) => Container(
-        alignment: Alignment.center,
-        padding: EdgeInsets.symmetric(
-          horizontal: fullWidth ? 0 : 10,
-          vertical: fullWidth ? 8 : 4.5,
-        ),
-        decoration: BoxDecoration(
-          gradient: _isTop1
-              ? const LinearGradient(
-                  begin: Alignment.topLeft,
-                  end: Alignment.bottomRight,
-                  colors: [
-                    Color(0xFFFFEAB0),
-                    Color(0xFFE7B655),
-                    Color(0xFFC48231),
-                  ],
-                )
-              : DnkColors.goldGradient,
-          borderRadius: BorderRadius.circular(18),
-          boxShadow: [
-            BoxShadow(
-              color: DnkColors.gold.withValues(alpha: _isTop1 ? 0.38 : 0.25),
-              blurRadius: 8,
+class _SafeSeatAvatar extends StatelessWidget {
+  const _SafeSeatAvatar({required this.rawUrl, required this.initials});
+
+  final String? rawUrl;
+  final String initials;
+
+  @override
+  Widget build(BuildContext context) {
+    final resolved = _resolveAvatarUrl(context, rawUrl);
+    final isAsset = resolved != null && resolved.startsWith('asset://');
+    final avatar = DnkAvatar(
+      imageUrl: isAsset ? null : resolved,
+      initials: initials,
+      size: 19,
+      borderColor: const Color(0xFF150E22),
+    );
+    if (!isAsset) return avatar;
+    return SizedBox(
+      width: 19,
+      height: 19,
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          avatar,
+          Padding(
+            padding: const EdgeInsets.all(1),
+            child: ClipOval(
+              child: Image.asset(
+                resolved.substring('asset://'.length),
+                fit: BoxFit.cover,
+              ),
             ),
-          ],
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const Icon(
-              Icons.play_arrow_rounded,
-              size: 14,
-              color: DnkColors.textOnGold,
-            ),
-            const SizedBox(width: 2),
-            Text(
-              'Vào phòng',
-              style: _t(11, w: FontWeight.w800, c: DnkColors.textOnGold),
-            ),
-          ],
-        ),
-      );
+          ),
+        ],
+      ),
+    );
+  }
 }
 
 // =============================================================================
-// Prominent Circular DJ Host Avatar + Animated Golden/Crimson Live Ring
+// Prominent Circular DJ Host Avatar + Rotating Luminous Live Ring
 // =============================================================================
 
-class _DjLiveAvatar extends StatefulWidget {
+class _DjLiveAvatar extends StatelessWidget {
   const _DjLiveAvatar({
     required this.user,
     required this.size,
@@ -530,38 +952,11 @@ class _DjLiveAvatar extends StatefulWidget {
   final bool isTop1;
 
   @override
-  State<_DjLiveAvatar> createState() => _DjLiveAvatarState();
-}
-
-class _DjLiveAvatarState extends State<_DjLiveAvatar>
-    with SingleTickerProviderStateMixin {
-  late final AnimationController _ring = AnimationController(
-    vsync: this,
-    duration: const Duration(milliseconds: 2800),
-  );
-
-  @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    if (_reduceMotion(context)) {
-      _ring.stop();
-      _ring.value = 0.25;
-    } else if (!_ring.isAnimating) {
-      _ring.repeat();
-    }
-  }
-
-  @override
-  void dispose() {
-    _ring.dispose();
-    super.dispose();
-  }
-
-  @override
   Widget build(BuildContext context) {
-    final outerSize = widget.size + 8;
-    final avatarUrl = _resolveAvatarUrl(context, widget.user?.avatarUrl);
-    final initials = widget.user?.initials ?? 'DJ';
+    final outerSize = size + 8;
+    final avatarUrl = _resolveAvatarUrl(context, user?.avatarUrl);
+    final isAsset = avatarUrl != null && avatarUrl.startsWith('asset://');
+    final initials = user?.initials ?? 'DJ';
     final animate = !_reduceMotion(context);
 
     return SizedBox(
@@ -571,47 +966,74 @@ class _DjLiveAvatarState extends State<_DjLiveAvatar>
         alignment: Alignment.topCenter,
         clipBehavior: Clip.none,
         children: [
-          // Animated golden/crimson live ring framing DnkAvatar
           SizedBox(
             width: outerSize,
             height: outerSize,
-            child: CustomPaint(
-              painter: _LiveAvatarRingPainter(
-                clock: _ring,
-                isTop1: widget.isTop1,
-              ),
-              child: Center(
-                child: DnkAvatar(
-                  imageUrl: avatarUrl,
-                  initials: initials,
-                  size: widget.size,
-                  ring: widget.isTop1,
-                  borderColor: widget.isTop1
-                      ? DnkColors.goldBright.withValues(alpha: 0.72)
-                      : DnkColors.ink,
+            child: Stack(
+              alignment: Alignment.center,
+              children: [
+                Positioned.fill(
+                  child: RepaintBoundary(
+                    child: animate
+                        ? AnimatedBuilder(
+                            animation: LobbyAmbientClock.instance,
+                            builder: (_, _) => CustomPaint(
+                              painter: _LiveAvatarRingPainter(
+                                phase: LobbyAmbientClock.instance.value,
+                                isTop1: isTop1,
+                              ),
+                            ),
+                          )
+                        : CustomPaint(
+                            painter: _LiveAvatarRingPainter(
+                              phase: 0.25,
+                              isTop1: isTop1,
+                            ),
+                          ),
+                  ),
                 ),
-              ),
+                DnkAvatar(
+                  imageUrl: isAsset ? null : avatarUrl,
+                  initials: initials,
+                  size: size,
+                  ring: isTop1,
+                  borderColor: isTop1
+                      ? DnkColors.goldBright.withValues(alpha: 0.78)
+                      : const Color(0xFF140D1F),
+                ),
+                if (isAsset)
+                  SizedBox(
+                    width: size - 2,
+                    height: size - 2,
+                    child: ClipOval(
+                      child: Image.asset(
+                        avatarUrl.substring('asset://'.length),
+                        fit: BoxFit.cover,
+                      ),
+                    ),
+                  ),
+              ],
             ),
           ),
 
-          // Subtle live equalizer dot pill nestled cleanly on lower rim
+          // Sleek live equalizer capsule nestled cleanly on lower rim
           Positioned(
             bottom: 0,
             child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 5.5, vertical: 2),
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
               decoration: BoxDecoration(
-                color: const Color(0xFF140D1C),
+                color: const Color(0xFF120A1D),
                 borderRadius: BorderRadius.circular(10),
                 border: Border.all(
-                  color: widget.isTop1
-                      ? DnkColors.goldBright.withValues(alpha: 0.85)
-                      : DnkColors.live.withValues(alpha: 0.85),
-                  width: 1.0,
+                  color: isTop1
+                      ? DnkColors.goldBright.withValues(alpha: 0.90)
+                      : DnkColors.live.withValues(alpha: 0.88),
+                  width: 0.95,
                 ),
                 boxShadow: [
                   BoxShadow(
-                    color: (widget.isTop1 ? DnkColors.gold : DnkColors.live)
-                        .withValues(alpha: 0.40),
+                    color: (isTop1 ? DnkColors.gold : DnkColors.live)
+                        .withValues(alpha: 0.42),
                     blurRadius: 6,
                   ),
                 ],
@@ -621,7 +1043,7 @@ class _DjLiveAvatarState extends State<_DjLiveAvatar>
                 children: [
                   PulsingLiveDot(
                     size: 4.5,
-                    color: widget.isTop1 ? DnkColors.goldBright : DnkColors.live,
+                    color: isTop1 ? DnkColors.goldBright : DnkColors.live,
                   ),
                   const SizedBox(width: 3),
                   WaveEqualizer(
@@ -629,7 +1051,9 @@ class _DjLiveAvatarState extends State<_DjLiveAvatar>
                     barCount: 3,
                     barWidth: 1.7,
                     gap: 1.3,
-                    color: widget.isTop1 ? DnkColors.goldBright : const Color(0xFFFF6B8B),
+                    color: isTop1
+                        ? DnkColors.goldBright
+                        : const Color(0xFFFF6D8E),
                     animate: animate,
                   ),
                 ],
@@ -643,36 +1067,35 @@ class _DjLiveAvatarState extends State<_DjLiveAvatar>
 }
 
 class _LiveAvatarRingPainter extends CustomPainter {
-  _LiveAvatarRingPainter({
-    required this.clock,
+  const _LiveAvatarRingPainter({
+    required this.phase,
     required this.isTop1,
-  }) : super(repaint: clock);
+  });
 
-  final Animation<double> clock;
+  final double phase;
   final bool isTop1;
 
   @override
   void paint(Canvas canvas, Size size) {
     final c = Offset(size.width * 0.5, size.height * 0.5);
     final r = size.shortestSide * 0.5 - 1.4;
-    final t = clock.value;
-    final breath = 0.5 + 0.5 * math.sin(t * math.pi * 2.0);
+    final breath = 0.5 + 0.5 * math.sin(phase * math.pi * 2.0);
 
-    // Subtle soft ambient glow ring (radial gradient, zero MaskFilter blur)
+    // Soft ambient radial halo (ZERO MaskFilter.blur)
     canvas.drawCircle(
       c,
-      r + 3.2,
+      r + 3.4,
       Paint()
         ..shader = ui.Gradient.radial(
           c,
-          r + 3.4,
+          r + 3.6,
           [
             Colors.transparent,
             (isTop1 ? DnkColors.goldBright : DnkColors.live)
-                .withValues(alpha: 0.14 + 0.12 * breath),
+                .withValues(alpha: 0.16 + 0.12 * breath),
             Colors.transparent,
           ],
-          const [0.70, 0.88, 1.0],
+          const [0.68, 0.88, 1.0],
         ),
     );
 
@@ -683,14 +1106,14 @@ class _LiveAvatarRingPainter extends CustomPainter {
       ..shader = SweepGradient(
         startAngle: 0,
         endAngle: math.pi * 2.0,
-        transform: GradientRotation(t * math.pi * 2.0),
+        transform: GradientRotation(phase * math.pi * 2.0),
         colors: isTop1
             ? const [
-                Color(0xFFFFF4C8),
+                Color(0xFFFFF5CC),
                 Color(0xFFE9B954),
                 Color(0xFFFF5E86),
                 Color(0xFFD49638),
-                Color(0xFFFFF4C8),
+                Color(0xFFFFF5CC),
               ]
             : const [
                 Color(0xFFFF3B5C),
@@ -704,7 +1127,7 @@ class _LiveAvatarRingPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant _LiveAvatarRingPainter old) =>
-      old.isTop1 != isTop1;
+      old.phase != phase || old.isTop1 != isTop1;
 }
 
 // =============================================================================
@@ -724,77 +1147,113 @@ class _RankBadge extends StatelessWidget {
     if (rank == 2) {
       return Container(
         key: const ValueKey<String>('lobby-rank-badge-2'),
-        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2.5),
+        padding: const EdgeInsets.symmetric(horizontal: 7.5, vertical: 2.6),
         decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(10),
+          borderRadius: BorderRadius.circular(999),
           gradient: const LinearGradient(
             begin: Alignment.topLeft,
             end: Alignment.bottomRight,
             colors: [
-              Color(0xFFF9EAF2),
-              Color(0xFFDDC1D4),
-              Color(0xFFB596AE),
+              Color(0xFFFFF2F9),
+              Color(0xFFE0C2D8),
+              Color(0xFFB391AC),
             ],
           ),
           border: Border.all(
-            color: const Color(0xFFFFF4FA).withValues(alpha: 0.72),
-            width: 0.7,
+            color: const Color(0xFFFFF6FC).withValues(alpha: 0.85),
+            width: 0.8,
           ),
+          boxShadow: [
+            BoxShadow(
+              color: const Color(0xFFE5BEDB).withValues(alpha: 0.30),
+              blurRadius: 8,
+            ),
+          ],
         ),
-        child: const Text(
-          'TOP 2',
-          style: TextStyle(
-            fontFamily: 'BeVietnamPro',
-            fontSize: 9,
-            fontWeight: FontWeight.w900,
-            letterSpacing: 0.35,
-            color: Color(0xFF281426),
-          ),
+        child: const Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              Icons.auto_awesome_rounded,
+              size: 10,
+              color: Color(0xFF441F3E),
+            ),
+            SizedBox(width: 3),
+            Text(
+              'TOP 2',
+              style: TextStyle(
+                fontFamily: 'BeVietnamPro',
+                fontSize: 9.2,
+                fontWeight: FontWeight.w900,
+                letterSpacing: 0.35,
+                color: Color(0xFF2A1428),
+                height: 1.05,
+              ),
+            ),
+          ],
         ),
       );
     }
     if (rank == 3) {
       return Container(
         key: const ValueKey<String>('lobby-rank-badge-3'),
-        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2.5),
+        padding: const EdgeInsets.symmetric(horizontal: 7.5, vertical: 2.6),
         decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(10),
+          borderRadius: BorderRadius.circular(999),
           gradient: const LinearGradient(
             begin: Alignment.topLeft,
             end: Alignment.bottomRight,
             colors: [
-              Color(0xFFF6D2A7),
-              Color(0xFFD69558),
-              Color(0xFFAA6934),
+              Color(0xFFFBE0BA),
+              Color(0xFFDC9B5D),
+              Color(0xFFA96531),
             ],
           ),
           border: Border.all(
-            color: const Color(0xFFFFE7C6).withValues(alpha: 0.65),
-            width: 0.7,
+            color: const Color(0xFFFFECD2).withValues(alpha: 0.78),
+            width: 0.8,
           ),
+          boxShadow: [
+            BoxShadow(
+              color: const Color(0xFFDF9E61).withValues(alpha: 0.30),
+              blurRadius: 8,
+            ),
+          ],
         ),
-        child: const Text(
-          'TOP 3',
-          style: TextStyle(
-            fontFamily: 'BeVietnamPro',
-            fontSize: 9,
-            fontWeight: FontWeight.w900,
-            letterSpacing: 0.35,
-            color: Color(0xFF2B1506),
-          ),
+        child: const Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              Icons.local_fire_department_rounded,
+              size: 10,
+              color: Color(0xFF4A2208),
+            ),
+            SizedBox(width: 2.5),
+            Text(
+              'TOP 3',
+              style: TextStyle(
+                fontFamily: 'BeVietnamPro',
+                fontSize: 9.2,
+                fontWeight: FontWeight.w900,
+                letterSpacing: 0.35,
+                color: Color(0xFF2B1506),
+                height: 1.05,
+              ),
+            ),
+          ],
         ),
       );
     }
 
     return Container(
       key: ValueKey<String>('lobby-rank-badge-$rank'),
-      padding: const EdgeInsets.symmetric(horizontal: 6.5, vertical: 2),
+      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2.4),
       decoration: BoxDecoration(
-        color: DnkColors.surface3.withValues(alpha: 0.9),
-        borderRadius: BorderRadius.circular(9),
+        color: const Color(0xFF0E0819).withValues(alpha: 0.78),
+        borderRadius: BorderRadius.circular(999),
         border: Border.all(
-          color: DnkColors.gold.withValues(alpha: 0.35),
-          width: 0.7,
+          color: DnkColors.gold.withValues(alpha: 0.42),
+          width: 0.75,
         ),
       ),
       child: Text(
@@ -804,6 +1263,7 @@ class _RankBadge extends StatelessWidget {
           fontSize: 9.5,
           fontWeight: FontWeight.w800,
           color: DnkColors.goldBright,
+          height: 1.05,
         ),
       ),
     );
@@ -812,99 +1272,77 @@ class _RankBadge extends StatelessWidget {
 
 /// Top 1 luxury champagne-gold shimmer badge featuring a bespoke custom-painted
 /// mini glowing bouquet + floating ruby heart emblem.
-class _TopOneBouquetBadge extends StatefulWidget {
+class _TopOneBouquetBadge extends StatelessWidget {
   const _TopOneBouquetBadge();
 
-  @override
-  State<_TopOneBouquetBadge> createState() => _TopOneBouquetBadgeState();
-}
-
-class _TopOneBouquetBadgeState extends State<_TopOneBouquetBadge>
-    with SingleTickerProviderStateMixin {
-  late final AnimationController _shimmer = AnimationController(
-    vsync: this,
-    duration: const Duration(milliseconds: 2600),
-  );
-
-  @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    if (_reduceMotion(context)) {
-      _shimmer.stop();
-      _shimmer.value = 0.45;
-    } else if (!_shimmer.isAnimating) {
-      _shimmer.repeat();
-    }
-  }
-
-  @override
-  void dispose() {
-    _shimmer.dispose();
-    super.dispose();
+  Widget _buildPill(double phase) {
+    final sweep = -0.6 + phase * 2.2;
+    return Container(
+      key: const ValueKey<String>('lobby-rank-badge-1'),
+      padding: const EdgeInsets.fromLTRB(6, 2.6, 8, 2.6),
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(999),
+        gradient: LinearGradient(
+          begin: Alignment(sweep - 0.8, -1),
+          end: Alignment(sweep + 0.8, 1),
+          colors: const [
+            Color(0xFFD79B3C),
+            Color(0xFFFFF6CE),
+            Color(0xFFF3CA6C),
+            Color(0xFFC8872E),
+          ],
+          stops: const [0.0, 0.42, 0.62, 1.0],
+        ),
+        border: Border.all(
+          color: const Color(0xFFFFF9DF),
+          width: 0.95,
+        ),
+        boxShadow: [
+          BoxShadow(
+            color: DnkColors.goldBright.withValues(alpha: 0.46),
+            blurRadius: 10,
+          ),
+        ],
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          SizedBox(
+            width: 17,
+            height: 15,
+            child: CustomPaint(
+              painter: _BouquetHeartEmblemPainter(phase: phase),
+            ),
+          ),
+          const SizedBox(width: 3),
+          const Text(
+            'TOP 1',
+            style: TextStyle(
+              fontFamily: 'BeVietnamPro',
+              fontSize: 9.2,
+              fontWeight: FontWeight.w900,
+              letterSpacing: 0.4,
+              color: Color(0xFF2B1603),
+              height: 1.05,
+            ),
+          ),
+        ],
+      ),
+    );
   }
 
   @override
   Widget build(BuildContext context) {
+    final reduce = _reduceMotion(context);
     return Semantics(
       label: 'TOP 1 Hoa và Tim nổi bật',
-      child: AnimatedBuilder(
-        animation: _shimmer,
-        builder: (context, child) {
-          final t = _shimmer.value;
-          final sweep = -0.6 + t * 2.2;
-          return Container(
-            key: const ValueKey<String>('lobby-rank-badge-1'),
-            padding: const EdgeInsets.fromLTRB(5.5, 2.5, 7, 2.5),
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(11),
-              gradient: LinearGradient(
-                begin: Alignment(sweep - 0.8, -1),
-                end: Alignment(sweep + 0.8, 1),
-                colors: const [
-                  Color(0xFFD79B3C),
-                  Color(0xFFFFF4C4),
-                  Color(0xFFF3CA6C),
-                  Color(0xFFC8872E),
-                ],
-                stops: const [0.0, 0.42, 0.62, 1.0],
+      child: RepaintBoundary(
+        child: reduce
+            ? _buildPill(0.42)
+            : AnimatedBuilder(
+                animation: LobbyAmbientClock.instance,
+                builder: (_, _) => _buildPill(LobbyAmbientClock.instance.value),
               ),
-              border: Border.all(
-                color: const Color(0xFFFFF7D8),
-                width: 0.9,
-              ),
-              boxShadow: [
-                BoxShadow(
-                  color: DnkColors.goldBright.withValues(alpha: 0.42),
-                  blurRadius: 8,
-                ),
-              ],
-            ),
-            child: child,
-          );
-        },
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            SizedBox(
-              width: 17,
-              height: 15,
-              child: CustomPaint(
-                painter: _BouquetHeartEmblemPainter(clock: _shimmer),
-              ),
-            ),
-            const SizedBox(width: 3),
-            const Text(
-              'TOP 1',
-              style: TextStyle(
-                fontFamily: 'BeVietnamPro',
-                fontSize: 9.2,
-                fontWeight: FontWeight.w900,
-                letterSpacing: 0.4,
-                color: Color(0xFF2B1603),
-              ),
-            ),
-          ],
-        ),
       ),
     );
   }
@@ -913,14 +1351,13 @@ class _TopOneBouquetBadgeState extends State<_TopOneBouquetBadge>
 /// Custom-painted miniature glowing floral bouquet wrapped in cream-gold silk
 /// with a tiny floating crimson-rose heart and starlight glint.
 class _BouquetHeartEmblemPainter extends CustomPainter {
-  _BouquetHeartEmblemPainter({required this.clock}) : super(repaint: clock);
+  const _BouquetHeartEmblemPainter({required this.phase});
 
-  final Animation<double> clock;
+  final double phase;
 
   @override
   void paint(Canvas canvas, Size size) {
-    final t = clock.value;
-    final floatY = math.sin(t * math.pi * 2.0) * 0.9;
+    final floatY = math.sin(phase * math.pi * 2.0) * 0.9;
 
     // 1. Soft luminous golden glow behind the bouquet
     canvas.drawCircle(
@@ -986,7 +1423,6 @@ class _BouquetHeartEmblemPainter extends CustomPainter {
     canvas.drawCircle(const Offset(8.5, 5.5), 1.9, Paint()..color = const Color(0xFFFF9A72));
     canvas.drawCircle(const Offset(6.5, 4.2), 2.1, Paint()..color = const Color(0xFFFF3E64));
     canvas.drawCircle(const Offset(6.5, 6.4), 1.7, Paint()..color = const Color(0xFFFFF0C8));
-    // Highlight dots on blossoms
     canvas.drawCircle(const Offset(6.1, 3.8), 0.6, Paint()..color = const Color(0xFFFFDDE6));
     canvas.drawCircle(const Offset(4.2, 5.0), 0.5, Paint()..color = const Color(0xFFFFE5EC));
 
@@ -1021,5 +1457,6 @@ class _BouquetHeartEmblemPainter extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(covariant _BouquetHeartEmblemPainter old) => false;
+  bool shouldRepaint(covariant _BouquetHeartEmblemPainter old) =>
+      old.phase != phase;
 }

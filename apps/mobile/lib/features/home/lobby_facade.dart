@@ -11,7 +11,10 @@ import '../../core/theme/app_theme.dart';
 import '../common/dnk_ui.dart';
 import '../common/motion.dart';
 import '../live/live_pro_api.dart';
+import 'lobby_backdrop_art.dart';
 
+export 'lobby_backdrop_art.dart';
+export 'lobby_featured_strip.dart';
 export 'lobby_room_card.dart';
 
 /// Facade widgets of the lobby (Home): hero carousel, live-now rail, category
@@ -159,12 +162,17 @@ class LobbyArchScenePainter extends CustomPainter {
           ],
         ).createShader(rect),
     );
-    canvas.drawPath(
-      arch,
-      Paint()
-        ..color = DnkColors.gold.withValues(alpha: 0.18)
-        ..maskFilter = const MaskFilter.blur(BlurStyle.outer, 16),
-    );
+    // Zero-blur layered warm outer arch halo (replaces per-frame MaskFilter.blur)
+    final glowOuter = Paint()
+      ..blendMode = BlendMode.plus
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 14
+      ..color = DnkColors.gold.withValues(alpha: 0.055);
+    canvas.drawPath(arch, glowOuter);
+    glowOuter
+      ..strokeWidth = 6
+      ..color = DnkColors.gold.withValues(alpha: 0.11);
+    canvas.drawPath(arch, glowOuter);
     // frame + mullions
     final frame = Paint()
       ..style = PaintingStyle.stroke
@@ -183,7 +191,21 @@ class LobbyArchScenePainter extends CustomPainter {
 
     if (moon) {
       final c = Offset(rect.right + r * 0.55, rect.top + r * 0.5);
-      canvas.drawCircle(c, r * 0.34, Paint()..color = DnkColors.moon.withValues(alpha: 0.16)..maskFilter = const MaskFilter.blur(BlurStyle.normal, 10));
+      final haloR = r * 0.56;
+      canvas.drawCircle(
+        c,
+        haloR,
+        Paint()
+          ..blendMode = BlendMode.plus
+          ..shader = RadialGradient(
+            colors: [
+              DnkColors.moon.withValues(alpha: 0.22),
+              DnkColors.moon.withValues(alpha: 0.06),
+              Colors.transparent,
+            ],
+            stops: const [0.0, 0.52, 1.0],
+          ).createShader(Rect.fromCircle(center: c, radius: haloR)),
+      );
       canvas.drawCircle(c, r * 0.17, Paint()..color = DnkColors.moon.withValues(alpha: 0.92));
       canvas.drawCircle(c.translate(r * 0.07, -r * 0.03), r * 0.15, Paint()..color = const Color(0xFF14101C));
     }
@@ -208,15 +230,21 @@ class LobbyArchScenePainter extends CustomPainter {
       }
     }
 
+    final flyHaloPaint = Paint()..blendMode = BlendMode.plus;
+    final flyCorePaint = Paint();
     for (final f in flies) {
       final a = t * 6.28 * f.speed + f.phase;
       final dx = math.sin(a) * 9;
       final dy = math.cos(a * 0.8) * 7 - (t * 14 * f.speed) % 14;
       final pos = Offset(f.x * size.width + dx, ((f.y * size.height + dy) % size.height + size.height) % size.height);
       final tw = 0.35 + 0.65 * (0.5 + 0.5 * math.sin(a * 2.2));
-      canvas.drawCircle(
-          pos, f.r * 3.2, Paint()..color = DnkColors.goldGlow.withValues(alpha: 0.12 * tw)..maskFilter = const MaskFilter.blur(BlurStyle.normal, 4));
-      canvas.drawCircle(pos, f.r * 0.8, Paint()..color = DnkColors.goldGlow.withValues(alpha: 0.85 * tw));
+      // Layered zero-blur firefly bloom (zero MaskFilter.blur in per-frame loop!)
+      flyHaloPaint.color = DnkColors.goldGlow.withValues(alpha: 0.07 * tw);
+      canvas.drawCircle(pos, f.r * 3.8, flyHaloPaint);
+      flyHaloPaint.color = DnkColors.goldGlow.withValues(alpha: 0.16 * tw);
+      canvas.drawCircle(pos, f.r * 2.1, flyHaloPaint);
+      flyCorePaint.color = DnkColors.goldGlow.withValues(alpha: 0.88 * tw);
+      canvas.drawCircle(pos, f.r * 0.8, flyCorePaint);
     }
   }
 
@@ -1357,7 +1385,7 @@ class LobbyDjRail extends StatelessWidget {
 }
 
 // ======================================================================
-// Sticky filter bar (category pills + sort)
+// Sticky velvet-glass filter & sort bar (header + category pills + segmented sort)
 // ======================================================================
 class LobbyFilterBarDelegate extends SliverPersistentHeaderDelegate {
   LobbyFilterBarDelegate({
@@ -1386,88 +1414,250 @@ class LobbyFilterBarDelegate extends SliverPersistentHeaderDelegate {
   final ValueChanged<String?> onTopic;
   final ValueChanged<String> onSort;
 
-  static const double extent = 124;
+  static const double extent = 128;
 
   @override
   double get minExtent => extent;
   @override
   double get maxExtent => extent;
 
+  IconData _sortIcon(String code) => switch (code) {
+        'popular' => Icons.local_fire_department_rounded,
+        'new' => Icons.auto_awesome_rounded,
+        'listeners' => Icons.headphones_rounded,
+        _ => Icons.tune_rounded,
+      };
+
   @override
   Widget build(BuildContext context, double shrinkOffset, bool overlapsContent) {
     return ClipRect(
       child: Container(
         decoration: BoxDecoration(
-          color: DnkColors.ink.withValues(alpha: overlapsContent ? 0.96 : 0.55),
+          gradient: LinearGradient(
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
+            colors: overlapsContent
+                ? [
+                    const Color(0xFF0B0712).withValues(alpha: 0.96),
+                    const Color(0xFF100B1B).withValues(alpha: 0.94),
+                  ]
+                : [
+                    const Color(0xFF0A0610).withValues(alpha: 0.56),
+                    const Color(0xFF0E0918).withValues(alpha: 0.34),
+                  ],
+          ),
           border: Border(
-            bottom: BorderSide(color: DnkColors.gold.withValues(alpha: overlapsContent ? 0.28 : 0)),
+            bottom: BorderSide(
+              color: DnkColors.gold.withValues(alpha: overlapsContent ? 0.32 : 0.10),
+              width: 0.8,
+            ),
           ),
         ),
+        padding: const EdgeInsets.only(top: 6, bottom: 7),
         child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
+            // Row 1: Editorial section header + live pill counter + glass refresh button
             SizedBox(
-              height: 28,
+              height: 30,
               child: Padding(
-                padding: const EdgeInsets.only(left: 16, right: 6),
-                child: Row(children: [
-                  const Text('Phòng Live đang mở',
-                      style: TextStyle(
-                          fontFamily: 'BeVietnamPro',
-                          fontSize: 15,
-                          fontWeight: FontWeight.w700,
-                          color: DnkColors.textPrimary)),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                        liveCount == 0 ? 'chưa có phòng' : '$liveCount phòng${onlineCount > 0 ? ' · $onlineCount online' : ''}',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(fontFamily: 'BeVietnamPro', fontSize: 11, color: DnkColors.textTertiary)),
-                  ),
-                  if (onRefresh != null)
-                    IconButton(
-                      onPressed: onRefresh,
-                      tooltip: 'Làm mới',
-                      visualDensity: VisualDensity.compact,
-                      icon: const Icon(Icons.refresh_rounded, size: 17, color: DnkColors.textTertiary),
+                padding: const EdgeInsets.only(left: 16, right: 14),
+                child: Row(
+                  children: [
+                    Container(
+                      width: 22,
+                      height: 22,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        gradient: const LinearGradient(
+                          begin: Alignment.topLeft,
+                          end: Alignment.bottomRight,
+                          colors: [Color(0xFF3E291A), Color(0xFF1E1328)],
+                        ),
+                        border: Border.all(
+                          color: DnkColors.goldBright.withValues(alpha: 0.52),
+                          width: 0.85,
+                        ),
+                      ),
+                      child: const Icon(
+                        Icons.podcasts_rounded,
+                        size: 12.5,
+                        color: DnkColors.goldBright,
+                      ),
                     ),
-                ]),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: LayoutBuilder(
+                        builder: (context, c) {
+                          final maxTitleW = math.max(90.0, c.maxWidth - 92.0);
+                          return Row(
+                            children: [
+                              ConstrainedBox(
+                                constraints: BoxConstraints(maxWidth: maxTitleW),
+                                child: const Text(
+                                  'Phòng Live đang mở',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontFamily: 'BeVietnamPro',
+                                    fontSize: 14.5,
+                                    fontWeight: FontWeight.w800,
+                                    letterSpacing: -0.2,
+                                    color: Color(0xFFFFF7E8),
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Align(
+                                  alignment: Alignment.centerRight,
+                                  child: Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 8,
+                                      vertical: 3,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: const Color(0xFF181126).withValues(alpha: 0.88),
+                                      borderRadius: BorderRadius.circular(999),
+                                      border: Border.all(
+                                        color: DnkColors.gold.withValues(alpha: 0.30),
+                                        width: 0.75,
+                                      ),
+                                    ),
+                                    child: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        if (liveCount > 0) ...[
+                                          Container(
+                                            width: 5,
+                                            height: 5,
+                                            decoration: const BoxDecoration(
+                                              shape: BoxShape.circle,
+                                              color: DnkColors.success,
+                                            ),
+                                          ),
+                                          const SizedBox(width: 4.5),
+                                        ],
+                                        Flexible(
+                                          child: Text(
+                                            liveCount == 0
+                                                ? 'chưa có phòng'
+                                                : '$liveCount phòng${onlineCount > 0 ? ' · ${_compact(onlineCount)}' : ''}',
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: const TextStyle(
+                                              fontFamily: 'BeVietnamPro',
+                                              fontSize: 10.2,
+                                              fontWeight: FontWeight.w700,
+                                              color: DnkColors.goldBright,
+                                              height: 1.05,
+                                            ),
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          );
+                        },
+                      ),
+                    ),
+                    if (onRefresh != null) ...[
+                      const SizedBox(width: 6),
+                      PressableScale(
+                        onTap: onRefresh,
+                        child: Semantics(
+                          button: true,
+                          label: 'Làm mới',
+                          child: Container(
+                            width: 28,
+                            height: 28,
+                            decoration: BoxDecoration(
+                              shape: BoxShape.circle,
+                              color: const Color(0xFF1A1328).withValues(alpha: 0.86),
+                              border: Border.all(
+                                color: DnkColors.gold.withValues(alpha: 0.28),
+                                width: 0.8,
+                              ),
+                            ),
+                            child: const Icon(
+                              Icons.refresh_rounded,
+                              size: 15,
+                              color: DnkColors.goldBright,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
               ),
             ),
+
+            // Row 2: Luxury category chips with curated micro-icons
             SizedBox(
               height: 34,
               child: ListView.separated(
                 scrollDirection: Axis.horizontal,
-                padding: const EdgeInsets.symmetric(horizontal: 16),
+                padding: const EdgeInsets.symmetric(horizontal: 14),
                 itemCount: LiveCategories.all.length + 1,
-                separatorBuilder: (_, _) => const SizedBox(width: 8),
+                separatorBuilder: (_, _) => const SizedBox(width: 7),
                 itemBuilder: (context, index) {
                   if (index == 0) {
-                    return FilterPill(label: 'Tất cả', selected: selectedTopic == null, onTap: () => onTopic(null));
+                    return _LobbyTopicChip(
+                      key: const ValueKey<String>('lobby-topic-pill-all'),
+                      label: 'Tất cả',
+                      icon: Icons.auto_awesome_rounded,
+                      accentColor: DnkColors.goldBright,
+                      selected: selectedTopic == null,
+                      onTap: () => onTopic(null),
+                    );
                   }
                   final cat = LiveCategories.all[index - 1];
-                  return FilterPill(
+                  final visual = LobbyTopicVisuals.of(cat.code);
+                  return _LobbyTopicChip(
+                    key: ValueKey<String>('lobby-topic-pill-${cat.code}'),
                     label: cat.label,
+                    icon: visual.icon,
+                    accentColor: visual.chipAccent,
                     selected: selectedTopic == cat.code,
                     onTap: () => onTopic(cat.code),
                   );
                 },
               ),
             ),
-            const SizedBox(height: 4),
-            SizedBox(
-              height: 28,
-              child: ListView(
-                scrollDirection: Axis.horizontal,
-                padding: const EdgeInsets.symmetric(horizontal: 16),
-                children: [
-                  for (final o in sortOptions)
-                    Padding(
-                      padding: const EdgeInsets.only(right: 6),
-                      child: LobbySortPill(label: o.label, selected: selectedSort == o.code, onTap: () => onSort(o.code)),
-                    ),
-                ],
+
+            // Row 3: Sculpted velvet-glass segmented sort capsule (zero overflow 360dp-430dp)
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 14),
+              child: Container(
+                height: 34,
+                padding: const EdgeInsets.all(3),
+                decoration: BoxDecoration(
+                  color: const Color(0xFF120C1E).withValues(alpha: 0.90),
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(
+                    color: DnkColors.gold.withValues(alpha: 0.20),
+                    width: 0.85,
+                  ),
+                ),
+                child: Row(
+                  children: [
+                    for (var i = 0; i < sortOptions.length; i++) ...[
+                      if (i > 0) const SizedBox(width: 3),
+                      Expanded(
+                        child: LobbySortPill(
+                          label: sortOptions[i].label,
+                          icon: _sortIcon(sortOptions[i].code),
+                          selected: selectedSort == sortOptions[i].code,
+                          onTap: () => onSort(sortOptions[i].code),
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
               ),
             ),
           ],
@@ -1484,11 +1674,22 @@ class LobbyFilterBarDelegate extends SliverPersistentHeaderDelegate {
       old.onlineCount != onlineCount;
 }
 
-class LobbySortPill extends StatelessWidget {
-  const LobbySortPill({super.key, required this.label, required this.selected, required this.onTap});
+class _LobbyTopicChip extends StatelessWidget {
+  const _LobbyTopicChip({
+    super.key,
+    required this.label,
+    required this.icon,
+    required this.accentColor,
+    required this.selected,
+    required this.onTap,
+  });
+
   final String label;
+  final IconData icon;
+  final Color accentColor;
   final bool selected;
   final VoidCallback onTap;
+
   @override
   Widget build(BuildContext context) {
     return Semantics(
@@ -1498,20 +1699,154 @@ class LobbySortPill extends StatelessWidget {
       label: label,
       child: PressableScale(
         onTap: onTap,
+        scale: 0.96,
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 180),
+          curve: Curves.easeOutCubic,
           alignment: Alignment.center,
-          padding: const EdgeInsets.symmetric(horizontal: 12),
+          padding: const EdgeInsets.symmetric(horizontal: 11.5),
           decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(15),
-            color: selected ? DnkColors.gold.withValues(alpha: 0.16) : DnkColors.surface2.withValues(alpha: 0.6),
-            border: Border.all(color: selected ? DnkColors.gold : DnkColors.borderSoft),
+            borderRadius: BorderRadius.circular(999),
+            gradient: selected
+                ? const LinearGradient(
+                    begin: Alignment.topLeft,
+                    end: Alignment.bottomRight,
+                    colors: [
+                      Color(0xFFFFF2C4),
+                      Color(0xFFE2AE4E),
+                      Color(0xFFB5732A),
+                    ],
+                  )
+                : LinearGradient(
+                    begin: Alignment.topLeft,
+                    end: Alignment.bottomRight,
+                    colors: [
+                      const Color(0xFF211732).withValues(alpha: 0.88),
+                      const Color(0xFF150E22).withValues(alpha: 0.90),
+                    ],
+                  ),
+            border: Border.all(
+              color: selected
+                  ? const Color(0xFFFFF7DE).withValues(alpha: 0.85)
+                  : accentColor.withValues(alpha: 0.26),
+              width: selected ? 0.95 : 0.8,
+            ),
+            boxShadow: selected
+                ? [
+                    BoxShadow(
+                      color: DnkColors.gold.withValues(alpha: 0.28),
+                      blurRadius: 10,
+                      offset: const Offset(0, 2),
+                    ),
+                  ]
+                : null,
           ),
-          child: Text(label,
-              style: _kBody.copyWith(
-                  fontSize: 11,
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                icon,
+                size: 12.5,
+                color: selected ? DnkColors.textOnGold : accentColor,
+              ),
+              const SizedBox(width: 5),
+              Text(
+                label,
+                maxLines: 1,
+                style: _kBody.copyWith(
+                  fontSize: 11.4,
                   fontWeight: selected ? FontWeight.w800 : FontWeight.w600,
-                  color: selected ? DnkColors.goldBright : DnkColors.textSecondary)),
+                  color: selected ? DnkColors.textOnGold : const Color(0xFFE5D9EE),
+                  height: 1.05,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class LobbySortPill extends StatelessWidget {
+  const LobbySortPill({
+    super.key,
+    required this.label,
+    required this.selected,
+    required this.onTap,
+    this.icon,
+  });
+
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+  final IconData? icon;
+
+  @override
+  Widget build(BuildContext context) {
+    return Semantics(
+      button: true,
+      selected: selected,
+      container: true,
+      label: label,
+      child: PressableScale(
+        onTap: onTap,
+        scale: 0.97,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 180),
+          curve: Curves.easeOutCubic,
+          alignment: Alignment.center,
+          padding: const EdgeInsets.symmetric(horizontal: 6),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(10.5),
+            gradient: selected
+                ? const LinearGradient(
+                    begin: Alignment.topLeft,
+                    end: Alignment.bottomRight,
+                    colors: [Color(0xFF392842), Color(0xFF281B31)],
+                  )
+                : null,
+            border: Border.all(
+              color: selected
+                  ? DnkColors.goldBright.withValues(alpha: 0.56)
+                  : Colors.transparent,
+              width: 0.85,
+            ),
+            boxShadow: selected
+                ? [
+                    BoxShadow(
+                      color: DnkColors.gold.withValues(alpha: 0.16),
+                      blurRadius: 8,
+                    ),
+                  ]
+                : null,
+          ),
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (icon != null) ...[
+                  Icon(
+                    icon,
+                    size: 12,
+                    color: selected ? DnkColors.goldBright : DnkColors.textTertiary,
+                  ),
+                  const SizedBox(width: 4),
+                ],
+                Text(
+                  label,
+                  maxLines: 1,
+                  style: _kBody.copyWith(
+                    fontSize: 11,
+                    fontWeight: selected ? FontWeight.w800 : FontWeight.w600,
+                    color: selected ? const Color(0xFFFFF2D4) : DnkColors.textSecondary,
+                    height: 1.05,
+                  ),
+                ),
+              ],
+            ),
+          ),
         ),
       ),
     );

@@ -313,6 +313,12 @@ class DmMessage {
     this.stickerId,
     this.stickerEmoji,
     this.sharedPost,
+    this.isEncrypted = false,
+    this.encryptionAlgo,
+    this.ciphertext,
+    this.nonce,
+    this.senderPublicKey,
+    this.keyVersion = 1,
   });
 
   final String id;
@@ -366,6 +372,14 @@ class DmMessage {
   /// Optional shared Community post preview (`POST /api/v1/posts/:id/share`).
   final DmSharedPost? sharedPost;
 
+  /// v8.1 client-side End-to-End Encryption (X25519 + ChaCha20-Poly1305 AEAD).
+  final bool isEncrypted;
+  final String? encryptionAlgo;
+  final String? ciphertext;
+  final String? nonce;
+  final String? senderPublicKey;
+  final int keyVersion;
+
   bool get isImage => type == 'image';
   bool get isVoice => type == 'voice';
   bool get isSticker => type == 'sticker';
@@ -398,6 +412,12 @@ class DmMessage {
     Object? stickerId = _unset,
     Object? stickerEmoji = _unset,
     Object? sharedPost = _unset,
+    bool? isEncrypted,
+    Object? encryptionAlgo = _unset,
+    Object? ciphertext = _unset,
+    Object? nonce = _unset,
+    Object? senderPublicKey = _unset,
+    int? keyVersion,
   }) {
     return DmMessage(
       id: id ?? this.id,
@@ -439,6 +459,18 @@ class DmMessage {
       sharedPost: identical(sharedPost, _unset)
           ? this.sharedPost
           : sharedPost as DmSharedPost?,
+      isEncrypted: isEncrypted ?? this.isEncrypted,
+      encryptionAlgo: identical(encryptionAlgo, _unset)
+          ? this.encryptionAlgo
+          : encryptionAlgo as String?,
+      ciphertext: identical(ciphertext, _unset)
+          ? this.ciphertext
+          : ciphertext as String?,
+      nonce: identical(nonce, _unset) ? this.nonce : nonce as String?,
+      senderPublicKey: identical(senderPublicKey, _unset)
+          ? this.senderPublicKey
+          : senderPublicKey as String?,
+      keyVersion: keyVersion ?? this.keyVersion,
     );
   }
 
@@ -489,6 +521,20 @@ class DmMessage {
                 ? null
                 : _text(sticker['emoji'])),
       sharedPost: deleted ? null : DmSharedPost.tryParse(json['sharedPost']),
+      isEncrypted: deleted ? false : _b(json['isEncrypted']),
+      encryptionAlgo: deleted || _text(json['encryptionAlgo']).isEmpty
+          ? null
+          : _text(json['encryptionAlgo']),
+      ciphertext: deleted || _text(json['ciphertext']).isEmpty
+          ? null
+          : _text(json['ciphertext']),
+      nonce: deleted || _text(json['nonce']).isEmpty
+          ? null
+          : _text(json['nonce']),
+      senderPublicKey: deleted || _text(json['senderPublicKey']).isEmpty
+          ? null
+          : _text(json['senderPublicKey']),
+      keyVersion: _i(json['keyVersion'], 1),
     );
   }
 
@@ -525,6 +571,7 @@ class DmConversation {
     this.groupAvatarUrl,
     this.memberCount = 0,
     this.myRole = 'member',
+    this.peerLastReadMessageId,
   });
 
   final String id;
@@ -551,6 +598,9 @@ class DmConversation {
   /// `owner` | `admin` | `member`.
   final String myRole;
 
+  /// Peer's last read message id in 1:1 chats for initial double-tick hydration.
+  final String? peerLastReadMessageId;
+
   bool get isGroup => kind == 'group';
 
   DmConversation copyWith({
@@ -558,6 +608,7 @@ class DmConversation {
     DmMessage? lastMessage,
     int? unreadCount,
     DateTime? lastActivityAt,
+    String? peerLastReadMessageId,
   }) {
     return DmConversation(
       id: id,
@@ -572,6 +623,8 @@ class DmConversation {
       groupAvatarUrl: groupAvatarUrl,
       memberCount: memberCount,
       myRole: myRole,
+      peerLastReadMessageId:
+          peerLastReadMessageId ?? this.peerLastReadMessageId,
     );
   }
 
@@ -621,6 +674,7 @@ class DmConversation {
     }
     final title = _text(json['title']);
     final avatarUrl = _text(json['avatarUrl']);
+    final peerLastRead = _text(json['peerLastReadMessageId']);
     return DmConversation(
       id: _s(json['id']),
       otherUser: other,
@@ -634,6 +688,7 @@ class DmConversation {
       groupAvatarUrl: avatarUrl.isEmpty ? null : avatarUrl,
       memberCount: _i(json['memberCount'], participants.length),
       myRole: _s(json['myRole'], 'member'),
+      peerLastReadMessageId: peerLastRead.isEmpty ? null : peerLastRead,
     );
   }
 }
@@ -652,6 +707,7 @@ String dmPreview(DmMessage? message) {
   }
   if (message.sharedPost != null) return 'Đã chia sẻ một bài viết';
   if (message.text.isNotEmpty) return message.text;
+  if (message.isEncrypted) return '🔒 Tin nhắn mã hóa đầu cuối';
   return 'Tin nhắn';
 }
 

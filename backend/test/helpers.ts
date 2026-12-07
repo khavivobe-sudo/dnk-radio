@@ -111,6 +111,7 @@ export async function startTestServer(options: StartTestServerOptions = {}): Pro
   process.env.GOOGLE_CLIENT_ID = '';
   process.env.ENABLE_DEV_LOGIN = 'true';
   process.env.RATE_LIMIT_RPM = '1000000';
+  process.env.RATE_LIMIT_WRITE_RPM = '100000';
   process.env.RATE_LIMIT_AUTH_RPM = '1000000';
   process.env.RATE_LIMIT_LOGIN_RPM = '1000000';
   process.env.LOG_LEVEL = 'silent';

@@ -1,0 +1,27 @@
+name: google_sign_in_web
+description: >-
+  Zero-network CSP-safe web stub for google_sign_in_web. Prevents automatic
+  injection of https://accounts.google.com/gsi/client on DNK Radio Web Studio
+  under strict script-src 'self' CSP while keeping native Android/iOS
+  google_sign_in implementations intact.
+version: 1.1.3+dnk.1
+publish_to: none
+
+environment:
+  sdk: ^3.9.0
+  flutter: ">=3.35.0"
+
+flutter:
+  plugin:
+    implements: google_sign_in
+    platforms:
+      web:
+        pluginClass: GoogleSignInPlugin
+        fileName: google_sign_in_web.dart
+
+dependencies:
+  flutter:
+    sdk: flutter
+  flutter_web_plugins:
+    sdk: flutter
+  google_sign_in_platform_interface: ^3.1.0

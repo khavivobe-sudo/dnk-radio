@@ -12,12 +12,14 @@
  */
 import { logger } from '../lib/logger.ts';
 
-function escHtml(input: unknown): string {
+export function escapeTelegramHtml(input: unknown): string {
   return String(input ?? '')
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;');
 }
+
+const escHtml = escapeTelegramHtml;
 
 function fmtNum(n: number): string {
   return Math.trunc(Number(n) || 0).toLocaleString('vi-VN');
@@ -26,9 +28,11 @@ function fmtNum(n: number): string {
 export function getTelegramConfig(): { configured: boolean; botToken: string; chatId: string } {
   const botToken = (process.env.TELEGRAM_BOT_TOKEN ?? '').trim();
   const chatId = (process.env.TELEGRAM_CHAT_ID ?? '').trim();
+  // Strict BotFather token validation prevents URL path/query injection into api.telegram.org.
+  const validToken = /^\d{5,15}:[A-Za-z0-9_-]{20,80}$/.test(botToken);
   return {
-    configured: botToken.length > 10 && chatId.length > 0,
-    botToken,
+    configured: validToken && chatId.length > 0,
+    botToken: validToken ? botToken : '',
     chatId,
   };
 }

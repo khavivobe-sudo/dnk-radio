@@ -67,6 +67,10 @@ export function createWriteRateLimit(config: Config) {
   const limit = config.rateLimitWriteRpm;
   const limiter = new RateLimiter(limit, 60_000);
   return (req: Request, res: Response, next: NextFunction): void => {
+    if (req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS') {
+      next();
+      return;
+    }
     const result = limiter.check(writeBucketKey(req, config.jwtAccessSecret));
     res.setHeader('X-RateLimit-Limit', String(limit));
     res.setHeader('X-RateLimit-Remaining', String(result.remaining));
@@ -105,9 +109,12 @@ export function createCommunityFeedRateLimit(config: Config) {
 }
 
 export function createAuthRateLimit(config: Config) {
-  const limiter = new RateLimiter(config.rateLimitAuthRpm, 60_000);
+  const limit = config.rateLimitAuthRpm;
+  const limiter = new RateLimiter(limit, 60_000);
   return (req: Request, res: Response, next: NextFunction): void => {
     const result = limiter.check(clientIp(req));
+    res.setHeader('X-RateLimit-Limit', String(limit));
+    res.setHeader('X-RateLimit-Remaining', String(result.remaining));
     if (!result.allowed) {
       res.setHeader('Retry-After', String(result.retryAfterSec));
       next(rateLimited(result.retryAfterSec));
@@ -124,9 +131,12 @@ export function createAuthRateLimit(config: Config) {
  * more headroom while still being abuse-limited.
  */
 export function createLoginRateLimit(config: Config) {
-  const limiter = new RateLimiter(config.rateLimitLoginRpm, 60_000);
+  const limit = config.rateLimitLoginRpm;
+  const limiter = new RateLimiter(limit, 60_000);
   return (req: Request, res: Response, next: NextFunction): void => {
     const result = limiter.check(clientIp(req));
+    res.setHeader('X-RateLimit-Limit', String(limit));
+    res.setHeader('X-RateLimit-Remaining', String(result.remaining));
     if (!result.allowed) {
       res.setHeader('Retry-After', String(result.retryAfterSec));
       next(rateLimited(result.retryAfterSec));
@@ -138,9 +148,12 @@ export function createLoginRateLimit(config: Config) {
 
 /** Rate limit for OTP email requests (`POST /auth/2fa/request`). */
 export function createOtpRateLimit(config: Config) {
-  const limiter = new RateLimiter(config.otpRateLimitRpm, 60_000);
+  const limit = config.otpRateLimitRpm;
+  const limiter = new RateLimiter(limit, 60_000);
   return (req: Request, res: Response, next: NextFunction): void => {
     const result = limiter.check(clientIp(req));
+    res.setHeader('X-RateLimit-Limit', String(limit));
+    res.setHeader('X-RateLimit-Remaining', String(result.remaining));
     if (!result.allowed) {
       res.setHeader('Retry-After', String(result.retryAfterSec));
       next(rateLimited(result.retryAfterSec));
@@ -161,6 +174,48 @@ export function createOtpVerifyRateLimit(config: Config) {
   const limiter = new RateLimiter(limit, 60_000);
   return (req: Request, res: Response, next: NextFunction): void => {
     const result = limiter.check(clientIp(req));
+    res.setHeader('X-RateLimit-Limit', String(limit));
+    res.setHeader('X-RateLimit-Remaining', String(result.remaining));
+    if (!result.allowed) {
+      res.setHeader('Retry-After', String(result.retryAfterSec));
+      next(rateLimited(result.retryAfterSec));
+      return;
+    }
+    next();
+  };
+}
+
+/**
+ * Reusable scoped rate limiter for sensitive endpoints (financial cashouts,
+ * IAP, KYC, account export/delete, search, uploads, E2EE key updates, reports,
+ * SFU, and Admin Portal endpoints). Always returns HTTP 429 with Retry-After.
+ */
+export function createScopedRateLimit(
+  config: Config,
+  opts: {
+    rpm: number;
+    windowMs?: number;
+    keyMode?: 'user_or_ip' | 'ip';
+    scope: string;
+    /** Skip GET/HEAD/OPTIONS when true (for mutating router prefixes). */
+    writesOnly?: boolean;
+  },
+) {
+  const windowMs = opts.windowMs ?? 60_000;
+  // Respect global test override (`RATE_LIMIT_RPM >= 1_000_000`) ONLY when explicitly
+  // disabled via high write ceiling AND not a dedicated security limit? Keep explicit
+  // limits always active so pen-tests & production enforce exact bounds!
+  const limit = Math.max(1, Math.trunc(opts.rpm));
+  const limiter = new RateLimiter(limit, windowMs);
+  return (req: Request, res: Response, next: NextFunction): void => {
+    if (opts.writesOnly && (req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS')) {
+      next();
+      return;
+    }
+    const baseKey = opts.keyMode === 'ip' ? `ip:${clientIp(req)}` : writeBucketKey(req, config.jwtAccessSecret);
+    const result = limiter.check(`${opts.scope}:${baseKey}`);
+    res.setHeader('X-RateLimit-Limit', String(limit));
+    res.setHeader('X-RateLimit-Remaining', String(result.remaining));
     if (!result.allowed) {
       res.setHeader('Retry-After', String(result.retryAfterSec));
       next(rateLimited(result.retryAfterSec));

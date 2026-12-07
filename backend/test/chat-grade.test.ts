@@ -11,10 +11,20 @@
  * Everything runs against the real HTTP server and real Socket.IO clients on a
  * throw-away SQLite database — no mocks, no stubbed services.
  */
-import test from 'node:test';
+import test, { after, before } from 'node:test';
 import assert from 'node:assert/strict';
 import { io as socketClient, type Socket } from 'socket.io-client';
 import { expectError, expectOk, startTestServer, uniqueEmail, type TestServer } from './helpers.ts';
+
+let sharedServer: TestServer;
+
+before(async () => {
+  sharedServer = await startTestServer();
+});
+
+after(async () => {
+  await sharedServer.close();
+});
 
 interface Actor {
   token: string;
@@ -68,7 +78,7 @@ function waitEvent<T = any>(socket: Socket, event: string, timeoutMs = 6000): Pr
 }
 
 async function boot(): Promise<Ctx> {
-  const server = await startTestServer();
+  const server = sharedServer;
   const sa = await server.devLogin(uniqueEmail('grade.a'));
   const sb = await server.devLogin(uniqueEmail('grade.b'));
   const sc = await server.devLogin(uniqueEmail('grade.c'));
@@ -113,9 +123,8 @@ async function send(
 // stickers
 // ===========================================================================
 
-test('stickers: catalog is public, grouped by pack and stable', async (t) => {
+test('stickers: catalog is public, grouped by pack and stable', async () => {
   const ctx = await boot();
-  t.after(async () => ctx.server.close());
 
   const catalog = expectOk(await ctx.server.api<any>('GET', '/api/v1/stickers'), 'sticker catalog');
   assert.ok(Array.isArray(catalog.packs), 'packs must be an array');
@@ -141,9 +150,8 @@ test('stickers: catalog is public, grouped by pack and stable', async (t) => {
 test('stickers: a sticker message stores stickerId, not media, and fans out', async (t) => {
   const ctx = await boot();
   const socketB = await connect(ctx.server, ctx.b.token);
-  t.after(async () => {
+  t.after(() => {
     socketB.disconnect();
-    await ctx.server.close();
   });
   const incoming = waitEvent<any>(socketB, 'dm:new');
 
@@ -178,9 +186,8 @@ test('stickers: a sticker message stores stickerId, not media, and fans out', as
   assert.equal(reply.message.replyTo.stickerId, stickerId);
 });
 
-test('stickers: unknown / missing sticker ids are rejected', async (t) => {
+test('stickers: unknown / missing sticker ids are rejected', async () => {
   const ctx = await boot();
-  t.after(async () => ctx.server.close());
 
   expectError(
     await send(ctx.server, ctx.a.token, ctx.conversationId, { type: 'sticker', stickerId: 'khong_ton_tai' }),
@@ -203,9 +210,8 @@ test('stickers: unknown / missing sticker ids are rejected', async (t) => {
 test('generic /messages/:id/reaction works without knowing the conversation', async (t) => {
   const ctx = await boot();
   const socketB = await connect(ctx.server, ctx.b.token);
-  t.after(async () => {
+  t.after(() => {
     socketB.disconnect();
-    await ctx.server.close();
   });
 
   const message = expectOk(
@@ -255,9 +261,8 @@ test('generic /messages/:id/reaction works without knowing the conversation', as
   );
 });
 
-test('generic reaction still enforces membership and the emoji whitelist', async (t) => {
+test('generic reaction still enforces membership and the emoji whitelist', async () => {
   const ctx = await boot();
-  t.after(async () => ctx.server.close());
 
   const message = expectOk(
     await send(ctx.server, ctx.a.token, ctx.conversationId, { type: 'text', text: 'Riêng tư' }),
@@ -288,9 +293,8 @@ test('generic reaction still enforces membership and the emoji whitelist', async
 // search
 // ===========================================================================
 
-test('conversation search: scoped, paginated and membership-guarded', async (t) => {
+test('conversation search: scoped, paginated and membership-guarded', async () => {
   const ctx = await boot();
-  t.after(async () => ctx.server.close());
 
   for (const text of ['bản tình ca mùa thu', 'mùa thu Hà Nội', 'mùa hè Sài Gòn']) {
     expectOk(await send(ctx.server, ctx.a.token, ctx.conversationId, { type: 'text', text }), `send ${text}`);
@@ -359,9 +363,8 @@ test('conversation search: scoped, paginated and membership-guarded', async (t) 
   );
 });
 
-test('conversation search: LIKE wildcards are escaped, not interpreted', async (t) => {
+test('conversation search: LIKE wildcards are escaped, not interpreted', async () => {
   const ctx = await boot();
-  t.after(async () => ctx.server.close());
 
   expectOk(await send(ctx.server, ctx.a.token, ctx.conversationId, { type: 'text', text: 'trăm phần trăm' }), 'send 1');
   expectOk(await send(ctx.server, ctx.a.token, ctx.conversationId, { type: 'text', text: 'trăm phần ngàn' }), 'send 2');
@@ -390,9 +393,8 @@ test('conversation search: LIKE wildcards are escaped, not interpreted', async (
   assert.equal(underscore.total, 0, 'a _ term must not match a single character');
 });
 
-test('global message search spans every conversation the viewer belongs to', async (t) => {
+test('global message search spans every conversation the viewer belongs to', async () => {
   const ctx = await boot();
-  t.after(async () => ctx.server.close());
 
   expectOk(await send(ctx.server, ctx.a.token, ctx.conversationId, { type: 'text', text: 'gặp nhau cuối tuần' }), 'send 1');
   expectOk(
@@ -446,9 +448,8 @@ test('global message search spans every conversation the viewer belongs to', asy
   );
 });
 
-test('global search never returns recalled messages', async (t) => {
+test('global search never returns recalled messages', async () => {
   const ctx = await boot();
-  t.after(async () => ctx.server.close());
 
   const sent = expectOk(
     await send(ctx.server, ctx.a.token, ctx.conversationId, { type: 'text', text: 'tin sẽ thu hồi ngay' }),
@@ -484,9 +485,8 @@ test('global search never returns recalled messages', async (t) => {
 test('batch forward copies several messages into several conversations', async (t) => {
   const ctx = await boot();
   const socketB = await connect(ctx.server, ctx.b.token);
-  t.after(async () => {
+  t.after(() => {
     socketB.disconnect();
-    await ctx.server.close();
   });
 
   const first = expectOk(await send(ctx.server, ctx.a.token, ctx.conversationId, { type: 'text', text: 'Tin một' }), 'm1');
@@ -550,9 +550,8 @@ test('batch forward copies several messages into several conversations', async (
   assert.equal(inSecond.items.length, 2);
 });
 
-test('batch forward validates ids, caps and target membership', async (t) => {
+test('batch forward validates ids, caps and target membership', async () => {
   const ctx = await boot();
-  t.after(async () => ctx.server.close());
 
   const message = expectOk(
     await send(ctx.server, ctx.a.token, ctx.conversationId, { type: 'text', text: 'Nguồn' }),
@@ -625,9 +624,8 @@ test('batch forward validates ids, caps and target membership', async (t) => {
   );
 });
 
-test('batch forward partially succeeds and reports per-target errors', async (t) => {
+test('batch forward partially succeeds and reports per-target errors', async () => {
   const ctx = await boot();
-  t.after(async () => ctx.server.close());
 
   const message = expectOk(
     await send(ctx.server, ctx.a.token, ctx.conversationId, { type: 'text', text: 'Một nửa thành công' }),
@@ -660,10 +658,9 @@ test('message:typing and message:read aliases reach the peer', async (t) => {
   const ctx = await boot();
   const socketA = await connect(ctx.server, ctx.a.token);
   const socketB = await connect(ctx.server, ctx.b.token);
-  t.after(async () => {
+  t.after(() => {
     socketA.disconnect();
     socketB.disconnect();
-    await ctx.server.close();
   });
 
   // b listens for typing emitted by a.
@@ -698,9 +695,8 @@ test('message:typing and message:read aliases reach the peer', async (t) => {
 test('typing alias is never echoed back to the typing user', async (t) => {
   const ctx = await boot();
   const socketA = await connect(ctx.server, ctx.a.token);
-  t.after(async () => {
+  t.after(() => {
     socketA.disconnect();
-    await ctx.server.close();
   });
 
   let selfEcho = 0;

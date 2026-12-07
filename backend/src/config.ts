@@ -8,6 +8,7 @@
  * Returns a frozen typed object; throws a single aggregated Error listing every
  * invalid value when the environment is unusable.
  */
+import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 
@@ -285,17 +286,40 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     { min: 16 },
   );
   if (isProd) {
-    if (adminPasswordThuyDuy.startsWith('dev-only-')) {
-      e.problems.push('ADMIN_THUYDUY_PASSWORD must be explicitly set in production');
+    // Reject known historical dev/test default passwords (compared by SHA-256 digest so zero
+    // plaintext password literals live in source) so nobody can deploy them to production.
+    const sha256 = (v: string): string => createHash('sha256').update(v).digest('hex');
+    const KNOWN_INSECURE_PASSWORD_SHA256 = new Set([
+      '9a9c36583d4fd715758baee86cea670afae7561295afea1483b921eedcdbd650',
+      '74ac45d445f80b7d8acc420eb8ab57159379a46044528207ec33377a205dba88',
+      '31090f377481084d1040feb3e1c28bf1eac0c9c857ad3b6ada6defa7d54879b0',
+      '057ba03d6c44104863dc7361fe4578965d1887360f90a0895882e58a6248fc86',
+      'b9c950640e1b3740e98acb93e669c65766f6670dd1609ba91ff41052ba48c6f3',
+    ]);
+    const isBannedProdSecret = (v: string): boolean =>
+      v.startsWith('dev-only-') || KNOWN_INSECURE_PASSWORD_SHA256.has(sha256(v));
+    if (isBannedProdSecret(adminPasswordThuyDuy)) {
+      e.problems.push('ADMIN_THUYDUY_PASSWORD must be explicitly set to a strong unique secret in production');
     }
-    if (adminPasswordChuBoSua.startsWith('dev-only-')) {
-      e.problems.push('ADMIN_CHUBOSUA_PASSWORD must be explicitly set in production');
+    if (isBannedProdSecret(adminPasswordChuBoSua)) {
+      e.problems.push('ADMIN_CHUBOSUA_PASSWORD must be explicitly set to a strong unique secret in production');
     }
     if (adminPortalJwtSecret.startsWith('dev-only-')) {
       e.problems.push('JWT_ADMIN_PORTAL_SECRET must be explicitly set in production');
     }
     if (adminPortalTotpSecret === 'JBSWY3DPEHPK3PXP') {
       e.problems.push('ADMIN_PORTAL_TOTP_SECRET must not use the default dev RFC secret in production');
+    }
+    const vfxEnabledRaw = (env.VFX_TEST_ACCOUNT_ENABLED ?? '').trim().toLowerCase();
+    if (vfxEnabledRaw === 'true' || vfxEnabledRaw === '1') {
+      const vfxPw = (env.VFX_TEST_ACCOUNT_PASSWORD ?? '').trim();
+      if (vfxPw.length < 10 || isBannedProdSecret(vfxPw)) {
+        e.problems.push('VFX_TEST_ACCOUNT_PASSWORD must be explicitly set (>= 10 chars, non-default) when VFX_TEST_ACCOUNT_ENABLED=true in production');
+      }
+    }
+    const webhookSecret = (env.PAYMENT_WEBHOOK_SECRET ?? '').trim();
+    if (webhookSecret && (webhookSecret.length < 16 || /^dnk-test-|^dev-only-|^changeme$/i.test(webhookSecret))) {
+      e.problems.push('PAYMENT_WEBHOOK_SECRET must be at least 16 random characters (non-test) in production');
     }
   }
 
@@ -411,8 +435,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       }
       const r2PublicBaseUrl = e.str('R2_PUBLIC_BASE_URL', '').replace(/\/+$/, '');
       const dataEncryptionKey = e.str('DATA_ENCRYPTION_KEY', '').trim();
-      if (dataEncryptionKey && dataEncryptionKey.length < 32) {
-        e.problems.push('DATA_ENCRYPTION_KEY must be at least 32 characters (64 hex chars recommended)');
+      if (dataEncryptionKey && (dataEncryptionKey.length < 32 || (isProd && dataEncryptionKey.startsWith('dev-only-')))) {
+        e.problems.push('DATA_ENCRYPTION_KEY must be at least 32 characters (64 hex chars recommended, non-dev)');
       }
       const serveAdminPortal = e.bool('SERVE_ADMIN_PORTAL', true);
       const maxDbMediaBlobBytes = e.int('MAX_DB_MEDIA_BLOB_MB', 4, 0, 20) * 1024 * 1024;

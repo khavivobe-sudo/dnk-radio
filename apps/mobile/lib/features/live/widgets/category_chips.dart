@@ -124,9 +124,9 @@ class RoomCategoryLabel extends StatelessWidget {
     return Container(
       padding: EdgeInsets.symmetric(horizontal: compact ? 7 : 9, vertical: compact ? 2.5 : 3.5),
       decoration: BoxDecoration(
-        color: DnkColors.gold.withValues(alpha: 0.10),
+        color: DnkColors.ink.withValues(alpha: 0.60),
         borderRadius: BorderRadius.circular(DnkRadius.pill),
-        border: Border.all(color: DnkColors.gold.withValues(alpha: 0.30)),
+        border: Border.all(color: DnkColors.gold.withValues(alpha: 0.42)),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,

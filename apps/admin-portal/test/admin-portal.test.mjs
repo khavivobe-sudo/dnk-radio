@@ -6,13 +6,20 @@ import { fileURLToPath } from 'node:url';
 
 import { buildHashChainedAuditEntry } from '../../edge-backend/src/middleware/zeroTrustAdmin.ts';
 import {
+  ADMIN_MAX_24H_DIAMOND_GRANT_TOTAL,
+  ADMIN_MAX_SINGLE_DIAMOND_GRANT,
+  buildKycReviewPayload,
   buildLiveHoursCsv,
+  combineAuditVerificationVerdicts,
   computeRowEconomics,
+  describeAuditChainFailureReason,
   formatDurationHms,
   formatDurationHoursMin,
+  formatKycStatusMeta,
   IAP_UNIT_ECONOMICS_TABLE,
   sanitizeSafeUrl,
   SIGNATURE_3D_GIFTS,
+  validateDiamondGrantAmount,
   verifyAuditHashChain,
 } from '../src/portal-app.js';
 
@@ -38,6 +45,7 @@ test('Admin Portal: zero innerHTML/outerHTML/unsafe sinks and strict CSP complia
   // Automated anti-XSS & in-memory token regression checks
   assert.doesNotMatch(jsSource, /\b(innerHTML|outerHTML|insertAdjacentHTML)\b/);
   assert.doesNotMatch(jsSource, /\bdocument\.write\s*\(/);
+  assert.doesNotMatch(jsSource, /\beval\s*\(|\bnew\s+Function\s*\(/);
   assert.doesNotMatch(jsSource, /\b(localStorage|sessionStorage)\b/);
   assert.doesNotMatch(jsSource, /\b(window\.)?(alert|prompt|confirm)\s*\(/);
   assert.doesNotMatch(jsSource, /\.setAttribute\(\s*['"]style['"]/);
@@ -49,15 +57,20 @@ test('Admin Portal: zero innerHTML/outerHTML/unsafe sinks and strict CSP complia
   assert.doesNotMatch(htmlSource, /\son[a-z]+\s*=/i);
   assert.doesNotMatch(htmlSource, /\sstyle\s*=/i);
 
-  // Required UI elements: IP-ban warning + all 8 operational tab panes + every JS getElementById target
+  // Required UI elements: IP-ban warning, Railway default API base, all 9 tab panes, new security endpoints, and DOM IDs
   assert.match(htmlSource, /5 lần trong 5 phút/);
   assert.match(htmlSource, /CHẶN VĨNH VIỄN/);
+  assert.match(htmlSource, /https:\/\/dnk-api-production\.up\.railway\.app/);
+  assert.match(jsSource, /\/api\/v1\/admin-portal\/members\/\$\{encodeURIComponent\([^)]+\)\}\/kyc\/review/);
+  assert.match(jsSource, /\/api\/v1\/admin-portal\/audit-logs\/verify/);
+  assert.match(jsSource, /\/api\/v1\/admin-portal\/auth\/logout/);
   for (const tabId of [
     'tab-overview',
     'tab-live-hours',
     'tab-members',
     'tab-inbox',
     'tab-cashouts',
+    'tab-finance',
     'tab-firewall',
     'tab-economics',
     'tab-audit',
@@ -210,4 +223,93 @@ test('Admin Portal: buildLiveHoursCsv emits UTF-8 BOM, Vietnamese payroll data, 
   // RFC 4180 escaping & leading tab neutralization
   assert.ok(lines[2].includes('"Host ""Bình"", Đêm"'));
   assert.ok(lines[2].includes("'\t=HYPERLINK(\"\"http://evil\"\")"));
+});
+
+test('Admin Portal: Financial Circuit Breaker limits (500,000 single / 2,000,000 per 24h) are enforced', () => {
+  assert.equal(ADMIN_MAX_SINGLE_DIAMOND_GRANT, 500_000);
+  assert.equal(ADMIN_MAX_24H_DIAMOND_GRANT_TOTAL, 2_000_000);
+
+  assert.deepEqual(validateDiamondGrantAmount(500_000), { ok: true, amount: 500_000 });
+  assert.deepEqual(validateDiamondGrantAmount(-1_000_000), { ok: true, amount: -1_000_000 });
+  assert.deepEqual(validateDiamondGrantAmount(100), { ok: true, amount: 100 });
+
+  const overCap = validateDiamondGrantAmount(500_001);
+  assert.equal(overCap.ok, false);
+  assert.match(overCap.error, /500\.000/);
+  assert.match(overCap.error, /2\.000\.000/);
+
+  assert.equal(validateDiamondGrantAmount(0).ok, false);
+  assert.equal(validateDiamondGrantAmount(12.5).ok, false);
+  assert.equal(validateDiamondGrantAmount(-1_000_001).ok, false);
+});
+
+test('Admin Portal: Staff KYC 18+ review payload builder maps approve/reject cleanly to backend schema', () => {
+  assert.deepEqual(buildKycReviewPayload('approve', '  CCCD chính chủ đủ 18 tuổi  '), {
+    ok: true,
+    payload: { decision: 'verified', reason: 'CCCD chính chủ đủ 18 tuổi' },
+  });
+  assert.deepEqual(buildKycReviewPayload('verified', 'Hồ sơ hợp lệ'), {
+    ok: true,
+    payload: { decision: 'verified', reason: 'Hồ sơ hợp lệ' },
+  });
+  assert.deepEqual(buildKycReviewPayload('reject', 'Ảnh CCCD bị mờ'), {
+    ok: true,
+    payload: { decision: 'rejected', reason: 'Ảnh CCCD bị mờ' },
+  });
+  assert.deepEqual(buildKycReviewPayload('rejected', 'Chưa đủ 18 tuổi'), {
+    ok: true,
+    payload: { decision: 'rejected', reason: 'Chưa đủ 18 tuổi' },
+  });
+
+  assert.equal(buildKycReviewPayload('approve', 'ok').ok, false);
+  assert.equal(buildKycReviewPayload('approve', 'x'.repeat(501)).ok, false);
+  assert.equal(buildKycReviewPayload('pending', 'Lý do hợp lệ').ok, false);
+
+  assert.equal(formatKycStatusMeta('pending').variant, 'amber');
+  assert.equal(formatKycStatusMeta('verified').variant, 'emerald');
+  assert.equal(formatKycStatusMeta('rejected').variant, 'crimson');
+  assert.equal(formatKycStatusMeta('unverified').variant, 'muted');
+});
+
+test('Admin Portal: dual-layer server + client SHA-256 audit verification combines verdicts accurately', () => {
+  const bothOk = combineAuditVerificationVerdicts(
+    { ok: true, checkedCount: 412, brokenAtId: null, reason: null },
+    { valid: true, checked: 300, brokenAtId: null },
+  );
+  assert.equal(bothOk.state, 'ok');
+  assert.equal(bothOk.bannerClass, 'verdict-banner verdict-ok');
+  assert.equal(bothOk.server.state, 'ok');
+  assert.equal(bothOk.client.state, 'ok');
+  assert.match(bothOk.summaryText, /412/);
+  assert.match(bothOk.summaryText, /300/);
+
+  const serverBroken = combineAuditVerificationVerdicts(
+    { ok: false, checkedCount: 412, brokenAtId: 'audit_99', reason: 'entry_hash_mismatch' },
+    { valid: true, checked: 300, brokenAtId: null },
+  );
+  assert.equal(serverBroken.state, 'fail');
+  assert.equal(serverBroken.bannerClass, 'verdict-banner verdict-fail');
+  assert.equal(serverBroken.server.state, 'fail');
+  assert.match(serverBroken.server.detailText, /audit_99/);
+  assert.match(serverBroken.server.detailText, /SHA-256/);
+
+  const clientBroken = combineAuditVerificationVerdicts(
+    { ok: true, checkedCount: 10, brokenAtId: null, reason: null },
+    { valid: false, checked: 10, brokenAtId: 'audit_7' },
+  );
+  assert.equal(clientBroken.state, 'fail');
+  assert.equal(clientBroken.client.state, 'fail');
+  assert.match(clientBroken.summaryText, /audit_7/);
+
+  const serverWarn = combineAuditVerificationVerdicts(
+    { ok: false, checkedCount: 0, brokenAtId: null, reason: null, error: 'HTTP 503' },
+    { valid: true, checked: 25, brokenAtId: null },
+  );
+  assert.equal(serverWarn.state, 'warn');
+  assert.equal(serverWarn.bannerClass, 'verdict-banner verdict-warn');
+  assert.equal(serverWarn.server.state, 'warn');
+  assert.equal(serverWarn.client.state, 'ok');
+
+  assert.match(describeAuditChainFailureReason('prev_hash_mismatch'), /prev_hash/);
+  assert.match(describeAuditChainFailureReason('corrupt_metadata_json'), /metadata_json/);
 });

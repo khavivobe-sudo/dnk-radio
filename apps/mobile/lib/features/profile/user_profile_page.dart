@@ -24,6 +24,7 @@ import '../social/decree147_gate.dart';
 import '../social/ig_api.dart';
 import '../social/post_detail_page.dart';
 import '../social/v6_social_retention_widgets.dart';
+import '../vip/vip_badge.dart';
 import 'edit_profile_page.dart';
 
 /// Another user's profile: follow, report/block, and admin moderation actions.
@@ -651,6 +652,10 @@ class _UserProfilePageState extends State<UserProfilePage>
                   ),
                 ),
               ),
+              if (user.vipTier > 0) ...[
+                const SizedBox(width: 8),
+                VipBadge(level: user.vipTier, compact: true),
+              ],
               if (user.isAdmin) ...[
                 const SizedBox(width: 8),
                 RoleBadge(role: user.role),

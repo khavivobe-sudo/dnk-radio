@@ -1,8 +1,10 @@
 import 'dart:async';
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
+import 'package:permission_handler/permission_handler.dart';
 
 import '../../core/api/api_exception.dart';
 import '../../core/app_services.dart';
@@ -39,7 +41,7 @@ class _PendingPostImage {
   String? uploadedUrl;
 }
 
-/// Composer: text, mood, visibility, poll, voice clip, and up to 10 local
+/// Composer: text, mood, visibility, poll, voice clip, and up to 4 local
 /// images uploaded only on Submit (preventing orphaned uploads).
 class CreatePostPage extends StatefulWidget {
   const CreatePostPage({super.key});
@@ -49,7 +51,7 @@ class CreatePostPage extends StatefulWidget {
 }
 
 class _CreatePostPageState extends State<CreatePostPage> {
-  static const int _maxImages = 10;
+  static const int _maxImages = 4;
 
   static const List<String> _moods = [
     'neutral',
@@ -74,6 +76,8 @@ class _CreatePostPageState extends State<CreatePostPage> {
   // v6.4 — Radio Voice-Note attachment on Community posts
   late final VoiceRecorder _recorder = createVoiceRecorder();
   bool _recordingVoice = false;
+  bool _voiceStarting = false;
+  bool _voiceStopping = false;
   bool _uploadingVoice = false;
   int _voiceSeconds = 0;
   Timer? _voiceTimer;
@@ -130,65 +134,133 @@ class _CreatePostPageState extends State<CreatePostPage> {
     _content.selection = TextSelection.collapsed(offset: _content.text.length);
   }
 
+  Future<void> _cancelVoiceRecord() async {
+    if (!_recordingVoice || _voiceStopping) return;
+    _voiceStopping = true;
+    _voiceTimer?.cancel();
+    _voiceTimer = null;
+    if (mounted) {
+      setState(() {
+        _recordingVoice = false;
+        _voiceSeconds = 0;
+      });
+    }
+    try {
+      await _recorder.cancel();
+    } catch (_) {
+      // ignore recorder teardown failure
+    } finally {
+      _voiceStopping = false;
+    }
+  }
+
   Future<void> _toggleVoiceRecord() async {
-    if (_uploadingVoice) return;
+    if (_uploadingVoice || _voiceStarting || _voiceStopping) return;
     Haptics.impact();
     if (!_recordingVoice) {
-      try {
-        await _recorder.start();
-      } catch (_) {
+      if (!isVoiceRecordingSupported) {
         if (mounted) {
-          showSnack(context, 'Không mở được micro để ghi âm.', isError: true);
+          showSnack(
+            context,
+            'Trình duyệt chưa hỗ trợ ghi âm trực tiếp — hãy dùng ứng dụng Android/iOS.',
+            isError: true,
+          );
         }
         return;
       }
-      if (!mounted) return;
-      setState(() {
-        _recordingVoice = true;
-        _voiceSeconds = 0;
-      });
-      _voiceTimer?.cancel();
-      _voiceTimer = Timer.periodic(const Duration(seconds: 1), (t) {
+      _voiceStarting = true;
+      try {
+        if (!kIsWeb && !hasVoiceRecorderOverride) {
+          final status = await Permission.microphone.request();
+          if (!status.isGranted) {
+            if (mounted) {
+              showSnack(
+                context,
+                'Cần cấp quyền Micro để ghi âm Radio Clip.',
+                isError: true,
+              );
+            }
+            return;
+          }
+        }
+        await _recorder.start();
         if (!mounted) {
-          t.cancel();
+          unawaited(_recorder.cancel());
           return;
         }
-        setState(() => _voiceSeconds++);
-        if (_voiceSeconds >= 60) {
-          unawaited(_toggleVoiceRecord());
+        setState(() {
+          _recordingVoice = true;
+          _voiceSeconds = 0;
+        });
+        _voiceTimer?.cancel();
+        _voiceTimer = Timer.periodic(const Duration(seconds: 1), (t) {
+          if (!mounted || !_recordingVoice) {
+            t.cancel();
+            return;
+          }
+          setState(() => _voiceSeconds++);
+          if (_voiceSeconds >= 60) {
+            t.cancel();
+            unawaited(_toggleVoiceRecord());
+          }
+        });
+      } catch (e) {
+        unawaited(_recorder.cancel());
+        if (mounted) {
+          final unsupported = e is UnsupportedError || kIsWeb;
+          showSnack(
+            context,
+            unsupported
+                ? 'Thiết bị này chưa hỗ trợ ghi âm trực tiếp.'
+                : 'Không mở được micro để ghi âm.',
+            isError: true,
+          );
         }
-      });
+      } finally {
+        _voiceStarting = false;
+      }
       return;
     }
 
+    _voiceStopping = true;
     _voiceTimer?.cancel();
+    _voiceTimer = null;
+    final recordedSec = _voiceSeconds;
     setState(() {
       _recordingVoice = false;
       _uploadingVoice = true;
     });
-    final clip = await _recorder.stop();
-    if (!mounted) return;
-    if (clip == null) {
-      setState(() => _uploadingVoice = false);
-      showSnack(context, 'Đoạn ghi âm quá ngắn.', isError: true);
-      return;
-    }
     try {
+      final clip = await _recorder.stop();
+      if (!mounted) return;
+      if (clip == null || clip.bytes.isEmpty) {
+        showSnack(context, 'Đoạn ghi âm quá ngắn.', isError: true);
+        return;
+      }
       final url = await DmApi(context.api).uploadMedia(
         bytes: clip.bytes,
         mimeType: clip.mimeType,
       );
       if (!mounted) return;
+      final durationMs = clip.durationMs > 0
+          ? clip.durationMs
+          : (recordedSec.clamp(1, 60)) * 1000;
       setState(() {
         _voiceUrl = url;
-        _voiceDurationMs = (_voiceSeconds.clamp(1, 60)) * 1000;
-        _uploadingVoice = false;
+        _voiceDurationMs = durationMs;
       });
-      showSnack(context, 'Đã đính kèm Radio Clip giọng nói (${_voiceSeconds}s)!');
+      showSnack(
+        context,
+        'Đã đính kèm Radio Clip giọng nói (${(durationMs / 1000).round().clamp(1, 60)}s)!',
+      );
     } catch (e) {
       if (!mounted) return;
-      setState(() => _uploadingVoice = false);
       showSnack(context, 'Không tải được đoạn ghi âm: $e', isError: true);
+    } finally {
+      _voiceStopping = false;
+      if (mounted && _uploadingVoice) {
+        setState(() => _uploadingVoice = false);
+      }
     }
   }
 
@@ -609,7 +681,7 @@ class _CreatePostPageState extends State<CreatePostPage> {
                   Row(
                     children: [
                       Expanded(
-                        child: SecondaryButton(
+                        child: _CreatorToolButton(
                           label: _recordingVoice
                               ? 'Dừng ghi (${_voiceSeconds}s)'
                               : _uploadingVoice
@@ -626,9 +698,25 @@ class _CreatePostPageState extends State<CreatePostPage> {
                               : _toggleVoiceRecord,
                         ),
                       ),
+                      if (_recordingVoice) ...[
+                        const SizedBox(width: 6),
+                        SizedBox(
+                          width: 40,
+                          height: 44,
+                          child: IconButton(
+                            padding: EdgeInsets.zero,
+                            tooltip: 'Huỷ ghi âm',
+                            onPressed: _cancelVoiceRecord,
+                            icon: const Icon(
+                              Icons.delete_outline_rounded,
+                              color: DnkColors.textTertiary,
+                            ),
+                          ),
+                        ),
+                      ],
                       const SizedBox(width: 8),
                       Expanded(
-                        child: SecondaryButton(
+                        child: _CreatorToolButton(
                           label: _showPollBuilder
                               ? 'Ẩn bình chọn'
                               : 'Tạo Bình chọn',
@@ -1038,6 +1126,71 @@ class _CreatePostPageState extends State<CreatePostPage> {
               ],
             ),
           ],
+        ),
+      ),
+    );
+  }
+}
+
+class _CreatorToolButton extends StatelessWidget {
+  const _CreatorToolButton({
+    required this.label,
+    required this.icon,
+    required this.onPressed,
+    this.danger = false,
+  });
+
+  final String label;
+  final IconData icon;
+  final VoidCallback? onPressed;
+  final bool danger;
+
+  @override
+  Widget build(BuildContext context) {
+    final disabled = onPressed == null;
+    final fg = danger ? DnkColors.danger : DnkColors.goldBright;
+    return Material(
+      color: danger
+          ? DnkColors.danger.withValues(alpha: 0.14)
+          : DnkColors.surface2,
+      borderRadius: BorderRadius.circular(14),
+      child: InkWell(
+        onTap: onPressed,
+        borderRadius: BorderRadius.circular(14),
+        child: Opacity(
+          opacity: disabled ? 0.55 : 1.0,
+          child: Container(
+            height: 44,
+            padding: const EdgeInsets.symmetric(horizontal: 10),
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(
+                color: danger
+                    ? DnkColors.danger.withValues(alpha: 0.55)
+                    : DnkColors.borderSoft,
+              ),
+            ),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Icon(icon, size: 17, color: fg),
+                const SizedBox(width: 6),
+                Flexible(
+                  child: Text(
+                    label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontFamily: 'BeVietnamPro',
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700,
+                      color: danger ? DnkColors.danger : DnkColors.textPrimary,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
         ),
       ),
     );

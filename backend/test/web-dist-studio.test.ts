@@ -1,0 +1,236 @@
+/**
+ * End-to-end verification of the compiled DNK Radio Web Broadcast Studio (`web-dist/`)
+ * served through the hardened Express server (`createRuntime`).
+ */
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import vm from 'node:vm';
+import { after, before, test } from 'node:test';
+import { startTestServer, type TestServer } from './helpers.ts';
+
+const WEB_DIST_DIR = path.resolve(process.cwd(), '..', 'web-dist');
+
+let server: TestServer;
+
+before(async () => {
+  server = await startTestServer({
+    env: {
+      SERVE_WEB: 'true',
+      SERVE_WEB_DIR: WEB_DIST_DIR,
+      SERVE_ADMIN_PORTAL: 'false',
+    },
+  });
+});
+
+after(async () => {
+  await server.close();
+});
+
+test('Web Studio index.html serves with no-cache, strict CSP, zero inline scripts, and frozen bridges', async () => {
+  const res = await fetch(`${server.baseUrl}/`);
+  assert.equal(res.status, 200);
+  assert.equal(res.headers.get('cache-control'), 'no-cache');
+  assert.equal(res.headers.get('x-frame-options'), 'DENY');
+  assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
+  assert.equal(res.headers.get('cross-origin-opener-policy'), 'same-origin');
+  assert.match(res.headers.get('content-security-policy') || '', /frame-ancestors 'none'/);
+
+  const html = await res.text();
+  assert.match(html, /src="boot-config\.js"/);
+  assert.match(html, /src="web-platform\.js"/);
+  assert.match(html, /src="splash-hide\.js"/);
+  // Strict CSP compliance: every <script> tag in index.html must carry src= and empty body
+  const scripts = [...html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)];
+  assert.ok(scripts.length >= 4, 'Expected external bootstrap scripts');
+  for (const m of scripts) {
+    assert.match(m[1], /\bsrc=/i, `Inline script without src found: ${m[0]}`);
+    assert.equal(m[2].trim(), '', `Inline script body found: ${m[0]}`);
+  }
+});
+
+test('web-platform.js, boot-config.js, and splash-hide.js serve with no-cache and immutable Object.freeze guards', async () => {
+  for (const file of ['boot-config.js', 'web-platform.js', 'splash-hide.js']) {
+    const res = await fetch(`${server.baseUrl}/${file}`);
+    assert.equal(res.status, 200, `Expected 200 for /${file}`);
+    assert.equal(res.headers.get('cache-control'), 'no-cache', `Expected no-cache for /${file}`);
+    assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
+    const body = await res.text();
+    if (file === 'boot-config.js') {
+      assert.match(body, /Object\.freeze\(\{ canvasKitBaseUrl: 'canvaskit\/' \}\)/);
+    }
+    if (file === 'web-platform.js') {
+      assert.match(body, /Object\.freeze\(/);
+      assert.match(body, /__dnkWebBridge/);
+      assert.match(body, /mediaSession/);
+    }
+  }
+});
+
+test('PWA manifest.json is valid JSON with standalone desktop/mobile support and deep-link ?room= returns SPA shell', async () => {
+  const manifestRes = await fetch(`${server.baseUrl}/manifest.json`);
+  assert.equal(manifestRes.status, 200);
+  const manifest = (await manifestRes.json()) as Record<string, unknown>;
+  assert.equal(manifest.orientation, 'any');
+  assert.ok(Array.isArray(manifest.shortcuts) && manifest.shortcuts.length >= 2);
+
+  const deepLinkRes = await fetch(`${server.baseUrl}/?room=e5d66bc9-985d-492b`);
+  assert.equal(deepLinkRes.status, 200);
+  const html = await deepLinkRes.text();
+  assert.match(html, /DNK RADIO/);
+});
+
+test('Static firewall continues blocking dotfiles, source maps, and detached admin-portal on web-dist', async () => {
+  for (const bad of ['/.last_build_id', '/main.dart.js.map', '/backup.zip', '/admin-portal/']) {
+    const res = await fetch(`${server.baseUrl}${bad}`);
+    assert.equal(res.status, 404, `Expected 404 for ${bad}`);
+  }
+});
+
+test('web-platform.js openTrustedExternal rejects path traversal, javascript:, and untrusted origins while allowing official links', async () => {
+  const res = await fetch(`${server.baseUrl}/web-platform.js`);
+  assert.equal(res.status, 200);
+  const src = await res.text();
+
+  const opened: string[] = [];
+  const win: Record<string, unknown> = {
+    location: { search: '?room=valid_room_8899', href: 'https://dnk-api-production.up.railway.app/?room=valid_room_8899', origin: 'https://dnk-api-production.up.railway.app' },
+    history: { replaceState() {} },
+    addEventListener() {},
+    dispatchEvent() {},
+    open(u: string) { opened.push(u); return null; },
+  };
+  const ctx = vm.createContext({
+    window: win,
+    document: { addEventListener() {}, querySelector() { return null; }, fullscreenElement: null, documentElement: {} },
+    navigator: {},
+    URL,
+    URLSearchParams,
+    CustomEvent: class {
+      type: string;
+      init?: unknown;
+      constructor(type: string, init?: unknown) {
+        this.type = type;
+        this.init = init;
+      }
+    },
+    Promise,
+  });
+  vm.runInContext(src, ctx);
+
+  const bridge = win.__dnkWebBridge as {
+    openTrustedExternal(u: string): boolean;
+    consumeInitialRoomId(): string;
+  };
+  assert.ok(bridge && Object.isFrozen(bridge));
+  assert.equal(bridge.consumeInitialRoomId(), 'valid_room_8899');
+  assert.equal(bridge.openTrustedExternal('https://dunukha.store/'), true);
+  assert.equal(bridge.openTrustedExternal('https://github.com/khavivobe-sudo/dnk-radio/releases/tag/v8.1.0'), true);
+  assert.equal(bridge.openTrustedExternal('https://github.com/khavivobe-sudo/dnk-radio/../../attacker/evil'), false);
+  assert.equal(bridge.openTrustedExternal('https://dunukha.store/..%2f@evil.com'), false);
+  assert.equal(bridge.openTrustedExternal('http://dunukha.store/'), false);
+  assert.equal(bridge.openTrustedExternal('https://evil.com/phish'), false);
+  assert.equal(bridge.openTrustedExternal('javascript:alert(1)'), false);
+  assert.equal(opened.length, 2);
+});
+
+test('Compiled web-dist uses clean single-column layout (zero sidebars/toolbar), zero room enter/exit/footstep SFX, and zero admin leaks', async () => {
+  const indexHtml = fs.readFileSync(path.join(WEB_DIST_DIR, 'index.html'), 'utf8');
+  const mainJs = fs.readFileSync(path.join(WEB_DIST_DIR, 'main.dart.js'), 'utf8');
+  const webPlatformJs = fs.readFileSync(path.join(WEB_DIST_DIR, 'web-platform.js'), 'utf8');
+  const combined = `${indexHtml}\n${webPlatformJs}\n${mainJs}`;
+
+  // 1. Legacy 3-column desktop sidebars & studio toolbar must be 100% gone
+  for (const removedUi of [
+    'RADAR PHÒNG TRỰC TUYẾN',
+    'NHỊP SÂN KHẤU VỪA QUA',
+    'ĐIỀU HƯỚNG & KHÁM PHÁ',
+    '5 THỜI KHẮC ÁNH SÁNG',
+    '8 BẢNG MÀU NHẤN STUDIO',
+    'ÂM THANH & HIỆU ỨNG',
+    'BÀN ĐIỀU KHIỂN PHÒNG LIVE',
+    'Phím tắt Web Broadcast Studio',
+  ]) {
+    assert.equal(
+      combined.includes(removedUi),
+      false,
+      `Legacy sidebar/studio string still present in web-dist: ${removedUi}`,
+    );
+  }
+
+  // 2. Clean centered desktop stage key & v8.1.0 release label compiled into bundle
+  assert.equal(
+    indexHtml.includes('v8.1.0'),
+    true,
+    'Expected v8.1.0 release label in web-dist/index.html',
+  );
+  assert.equal(
+    mainJs.includes('web-clean-stage-frame'),
+    true,
+    'Expected clean single-column desktop frame marker in web-dist/main.dart.js',
+  );
+  // Anti-RE: zero source-map files shipped inside web-dist/
+  const walkMaps = (dir: string): string[] => {
+    const out: string[] = [];
+    for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, ent.name);
+      if (ent.isDirectory()) out.push(...walkMaps(full));
+      else if (ent.name.endsWith('.map')) out.push(full);
+    }
+    return out;
+  };
+  assert.deepEqual(walkMaps(WEB_DIST_DIR), [], 'Source map (.map) files must not ship in web-dist/');
+
+  // 3. Zero room enter/exit/footstep/door audio assets or JS triggers in web-dist
+  for (const forbiddenSfx of [
+    'footstep',
+    'playRoomEnter',
+    'playRoomLeave',
+    'playRoomExit',
+    'room_enter.wav',
+    'room_exit.wav',
+  ]) {
+    assert.equal(
+      combined.toLowerCase().includes(forbiddenSfx.toLowerCase()),
+      false,
+      `Unexpected room enter/exit/footstep SFX reference in web-dist: ${forbiddenSfx}`,
+    );
+  }
+  const webHtmlAndJs = `${indexHtml}\n${webPlatformJs}`.toLowerCase();
+  for (const forbiddenWebSfx of ['ui_paper', 'door_open', 'audiocontext', 'footstep']) {
+    assert.equal(
+      webHtmlAndJs.includes(forbiddenWebSfx),
+      false,
+      `Unexpected web audio SFX reference in web-dist HTML/JS: ${forbiddenWebSfx}`,
+    );
+  }
+  const assetsAudioDir = path.join(WEB_DIST_DIR, 'assets', 'assets', 'audio');
+  if (fs.existsSync(assetsAudioDir)) {
+    const audioFiles = fs.readdirSync(assetsAudioDir).map((f) => f.toLowerCase());
+    for (const f of audioFiles) {
+      assert.equal(
+        /(footstep|step|door|ui_paper|room_enter|room_exit|enter_room|leave_room)/.test(f),
+        false,
+        `Unexpected enter/exit/footstep/door audio asset shipped in web-dist: ${f}`,
+      );
+    }
+  }
+  for (const manifestFile of ['AssetManifest.json', 'AssetManifest.bin.json']) {
+    const manifestPath = path.join(WEB_DIST_DIR, 'assets', manifestFile);
+    if (fs.existsSync(manifestPath)) {
+      const manifestRaw = fs.readFileSync(manifestPath, 'utf8').toLowerCase();
+      assert.equal(manifestRaw.includes('ui_paper'), false, `ui_paper still in ${manifestFile}`);
+      assert.equal(manifestRaw.includes('door_open'), false, `door_open still in ${manifestFile}`);
+      assert.equal(manifestRaw.includes('footstep'), false, `footstep still in ${manifestFile}`);
+    }
+  }
+
+  // 4. Hard 5-Layer Admin Isolation: ZERO forbidden admin identifiers or service secrets in web-dist
+  for (const forbiddenAdmin of ['thuyduy', 'chubosua', 'QA_AUTO_LOGIN', 'SUPABASE_SERVICE_ROLE_KEY', 'ADMIN_PORTAL_JWT_SECRET']) {
+    assert.equal(
+      combined.toLowerCase().includes(forbiddenAdmin.toLowerCase()),
+      false,
+      `Forbidden admin identifier/secret leaked into web-dist: ${forbiddenAdmin}`,
+    );
+  }
+});

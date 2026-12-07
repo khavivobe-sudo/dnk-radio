@@ -3,6 +3,8 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
+import 'web_platform_bridge.dart';
+
 /// Android deep links into a live room: `dnkradio://live/<roomId>`.
 ///
 /// The manifest already declares the VIEW filter for this scheme, but nothing on
@@ -44,13 +46,57 @@ class AppLinks {
 
   bool _started = false;
 
+  static final RegExp _safeRoomIdRe = RegExp(r'^[a-zA-Z0-9_-]{4,64}$');
+
+  /// Extracts a strictly validated room id from a web URL such as
+  /// `https://host/?room=<id>`, `https://host/rooms/<id>`, or `https://host/#/rooms/<id>`.
+  @visibleForTesting
+  static String? roomIdFromWebUri(Uri uri) {
+    final qRoom = (uri.queryParameters['room'] ?? '').trim();
+    if (_safeRoomIdRe.hasMatch(qRoom)) return qRoom;
+
+    String? fromSegments(List<String> segments) {
+      if (segments.length >= 2 && (segments[0] == 'rooms' || segments[0] == 'live')) {
+        final candidate = segments[1].trim();
+        if (candidate != 'room' && candidate != 'create' && _safeRoomIdRe.hasMatch(candidate)) {
+          return candidate;
+        }
+      }
+      return null;
+    }
+
+    final fromPath = fromSegments(uri.pathSegments);
+    if (fromPath != null) return fromPath;
+
+    final frag = uri.fragment.trim();
+    if (frag.isNotEmpty) {
+      final fragUri = Uri.tryParse(frag.startsWith('/') ? frag : '/$frag');
+      if (fragUri != null) {
+        final fq = (fragUri.queryParameters['room'] ?? '').trim();
+        if (_safeRoomIdRe.hasMatch(fq)) return fq;
+        final fromFragPath = fromSegments(fragUri.pathSegments);
+        if (fromFragPath != null) return fromFragPath;
+      }
+    }
+    return null;
+  }
+
   /// Reads the intent the app was launched with and starts listening.
   ///
   /// Safe to call more than once and from any screen: a second call is a no-op.
   Future<void> start() async {
     if (_started) return;
     _started = true;
-    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return;
+    if (kIsWeb) {
+      final initialWebRoom =
+          WebPlatformBridge.consumeInitialRoomId() ?? roomIdFromWebUri(Uri.base);
+      if (initialWebRoom != null && _safeRoomIdRe.hasMatch(initialWebRoom)) {
+        pendingRoom.value = initialWebRoom;
+        _links.add(initialWebRoom);
+      }
+      return;
+    }
+    if (defaultTargetPlatform != TargetPlatform.android) return;
     _hook();
     try {
       final initial = await channel.invokeMethod<String>('getInitialLink');

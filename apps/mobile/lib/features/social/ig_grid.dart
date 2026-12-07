@@ -112,11 +112,12 @@ class _IgPostGridState extends State<IgPostGrid> {
     try {
       final page = await widget.fetch(_cursor);
       if (!mounted) return;
+      final seen = <String>{for (final p in _posts) p.id};
       setState(() {
         _posts = [
           ..._posts,
           for (final p in page.items)
-            if (!p.isLocked) p,
+            if (!p.isLocked && seen.add(p.id)) p,
         ];
         _cursor = page.nextCursor;
         _loadingMore = false;

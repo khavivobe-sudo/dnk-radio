@@ -77,8 +77,10 @@ export default {
       // Authenticated WebSocket Hibernation upgrade straight to the room's dedicated Durable Object
       if (url.pathname.startsWith('/edge/v1/rooms/ws/')) {
         const claims = await authenticateMobileBearer(request, env);
+        const rl = await limiter.checkRateLimit(`ws_upgrade:${claims.sub}`, 30, 60_000);
+        if (!rl.allowed) return jsonError('RATE_LIMITED', 429);
         const roomId = decodeURIComponent(url.pathname.slice('/edge/v1/rooms/ws/'.length));
-        if (!roomId) return jsonError('MISSING_ROOM_ID', 400);
+        if (!roomId || !/^[a-zA-Z0-9_-]{1,80}$/.test(roomId)) return jsonError('INVALID_ROOM_ID', 400);
         const forwardHeaders = new Headers(request.headers);
         forwardHeaders.set('x-dnk-verified-user-id', claims.sub);
         const authedReq = new Request(request.url, {
@@ -114,6 +116,9 @@ export default {
           guestSeatCount?: number;
           audioMode?: AudioBroadcastMode;
         };
+        if (!body?.roomId || !/^[a-zA-Z0-9_-]{1,80}$/.test(body.roomId)) {
+          return jsonError('INVALID_ROOM_ID', 400);
+        }
         const mod = moderateVietnameseText(`${body.title} ${body.category}`);
         if (mod.verdict === 'block') {
           return jsonError(mod.decree147Clause ?? 'MODERATION_BLOCKED', 422);
@@ -161,7 +166,7 @@ export default {
         return Response.json({ iceServers });
       }
 
-      // 4. Decree 147 Protected: Presigned R2 Direct Upload URL
+      // 4. Decree 147 Protected: Presigned R2 Direct Upload URL (mobile purposes ONLY; admin gift_vap_asset forbidden)
       if (url.pathname === '/edge/v1/r2/presign' && request.method === 'POST') {
         const body = (await request.json()) as {
           purpose: R2UploadPurpose;
@@ -169,10 +174,16 @@ export default {
           byteLength: number;
           ext?: string;
         };
+        const allowedMobilePurposes = new Set<R2UploadPurpose>([
+          'room_image_comment',
+          'moment_24h',
+          'community_image',
+          'voice_post',
+        ]);
         const gateScope =
-          body.purpose === 'moment_24h'
+          body?.purpose === 'moment_24h'
             ? 'moment_24h'
-            : body.purpose === 'room_image_comment'
+            : body?.purpose === 'room_image_comment'
               ? 'chat_or_image_comment'
               : 'community_post';
         const user = await enforceDecree147Gate(request, env.JWT_MOBILE_SECRET, limiter, {
@@ -180,6 +191,9 @@ export default {
           rateLimitMax: 15,
           rateLimitWindowMs: 60_000,
         });
+        if (!body?.purpose || !allowedMobilePurposes.has(body.purpose)) {
+          return jsonError('FORBIDDEN_UPLOAD_PURPOSE', 403);
+        }
 
         const presigned = await createR2PresignedPutUrl(env, {
           userId: user.sub,
@@ -246,12 +260,17 @@ export default {
       // 7. Zero-Trust Admin Endpoint (Mandatory CF Access RS256 JWKS + MFA + Audit Chain + DO RPC)
       if (url.pathname === '/edge/v1/admin/rooms/force-stop' && request.method === 'POST') {
         const admin = await enforceZeroTrustAdmin(request, env);
+        const rl = await limiter.checkRateLimit(`admin_force_stop:${admin.sub}`, 30, 60_000);
+        if (!rl.allowed) return jsonError('RATE_LIMITED', 429);
         const body = (await request.json()) as {
           roomId: string;
           reason: string;
           clause: string;
           prevAuditHash: string;
         };
+        if (!body?.roomId || !/^[a-zA-Z0-9_-]{1,80}$/.test(body.roomId)) {
+          return jsonError('INVALID_ROOM_ID', 400);
+        }
         const audit = await buildHashChainedAuditEntry({
           prevHash: body.prevAuditHash || 'GENESIS_AUDIT_HASH',
           adminId: admin.sub,

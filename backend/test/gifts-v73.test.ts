@@ -1,12 +1,17 @@
-/** v7.3 five-gift contract: catalog, POST /gifts/send, combo, gift:received, 70% reward, migration. */
+/** v7.3 five-gift contract + v8.0.0 tiered room fee: catalog, POST /gifts/send, combo, gift:received, ledger balance, migration. */
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { io as ioClient, type Socket } from 'socket.io-client';
 
 import { startTestServer, expectOk, uniqueEmail } from './helpers.ts';
-import { GIFT_CATALOG, HOST_REVENUE_SHARE_RATIO } from '../src/config/giftCatalog.ts';
+import { GIFT_CATALOG } from '../src/config/giftCatalog.ts';
 import { runMigrations } from '../src/db/migrations.ts';
-import { resetGiftCombos, resetGiftNotificationWindow } from '../src/services/gifts.ts';
+import {
+  GIFT_FREE_ROOM_THRESHOLD,
+  GIFT_PLATFORM_FEE_RATE,
+  resetGiftCombos,
+  resetGiftNotificationWindow,
+} from '../src/services/gifts.ts';
 import { resetGiftPipelineStores } from '../src/services/giftPipeline/stores.ts';
 import { resetGiftRateLimits } from '../src/services/giftPipeline/rateLimit.ts';
 
@@ -120,14 +125,24 @@ test('server-side combo counts quantity per key and resets after the TTL', async
   assert.equal(c.comboCount, 1, 'combo restarts after COMBO_WINDOW_MS');
 });
 
-test('receiver gets 70% of the price and the ledger stays balanced', async () => {
+test('receiver gets v8.0.0 tiered payout (0% fee under 60, 10% above) and ledger stays balanced', async () => {
   const f = await fixture('reward');
   const djBefore = await f.walletOf(f.dj);
-  const res = expectOk(await send(f, { giftId: 'gift_fireworks', quantity: 1, clientRequestId: 'r1' }), 'send');
-  assert.equal(res.event.paidDiamonds, 100);
-  const djAfter = await f.walletOf(f.dj);
-  assert.equal(djAfter - djBefore, Math.floor(100 * HOST_REVENUE_SHARE_RATIO));
-  assert.equal(djAfter - djBefore, 70);
+  // First 100 💎 gift in a fresh room: first 60 💎 at 0% fee + remaining 40 💎 at 10% fee (4 💎) => 96 💎.
+  const res1 = expectOk(await send(f, { giftId: 'gift_fireworks', quantity: 1, clientRequestId: 'r1' }), 'send 1');
+  assert.equal(res1.event.paidDiamonds, 100);
+  const expectedFirst = 100 - Math.ceil((100 - GIFT_FREE_ROOM_THRESHOLD) * GIFT_PLATFORM_FEE_RATE);
+  const djAfter1 = await f.walletOf(f.dj);
+  assert.equal(djAfter1 - djBefore, expectedFirst);
+  assert.equal(djAfter1 - djBefore, 96);
+
+  // Second 100 💎 gift once room total >= 60 💎: full 10% platform fee (10 💎) => 90 💎.
+  const res2 = expectOk(await send(f, { giftId: 'gift_fireworks', quantity: 1, clientRequestId: 'r2' }), 'send 2');
+  assert.equal(res2.event.paidDiamonds, 100);
+  const djAfter2 = await f.walletOf(f.dj);
+  assert.equal(djAfter2 - djAfter1, 100 - Math.ceil(100 * GIFT_PLATFORM_FEE_RATE));
+  assert.equal(djAfter2 - djAfter1, 90);
+
   const audit = expectOk(await server.api<any>('GET', '/api/v1/admin/ledger/audit', { token: f.admin.accessToken }), 'audit');
   assert.equal(audit.ok, true);
 });

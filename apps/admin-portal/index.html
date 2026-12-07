@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta name="robots" content="noindex, nofollow, noarchive" />
   <title>DNK Radio — Founder Zero-Trust Operations Console</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%2311101a'/%3E%3Crect x='2' y='2' width='60' height='60' rx='14' fill='none' stroke='%23e6b85c' stroke-width='3'/%3E%3Ctext x='32' y='40' text-anchor='middle' font-family='system-ui,sans-serif' font-weight='800' font-size='21' fill='%23f6d893'%3EDNK%3C/text%3E%3C/svg%3E" />
   <link rel="stylesheet" href="./styles.css" />
 </head>
 <body>
@@ -37,7 +38,7 @@
       <form id="admin-login-form" class="form-grid" novalidate>
         <label class="field">
           <span class="field-label">Máy chủ API quản trị</span>
-          <input id="api-base-input" type="url" placeholder="https://api.dnkradio.app" required />
+          <input id="api-base-input" type="url" placeholder="https://dnk-api-production.up.railway.app" required />
         </label>
         <label class="field">
           <span class="field-label">Tài khoản Staff Admin</span>
@@ -60,6 +61,7 @@
         <span class="chip chip-muted">aud: dnk-admin-portal</span>
         <span class="chip chip-muted">Token chỉ lưu trên RAM</span>
         <span class="chip chip-muted">SHA-256 Audit Chain</span>
+        <span class="chip chip-muted">v8.1.0</span>
       </div>
     </div>
   </div>
@@ -74,7 +76,7 @@
         <div>
           <div class="brand-title-row">
             <h1>DNK Radio</h1>
-            <span class="chip chip-gold">Founder Console</span>
+            <span class="chip chip-gold">Founder Console · v8.1.0</span>
           </div>
           <p class="subtitle">Zero-Trust Operations · Live Attendance &amp; Compliance</p>
         </div>
@@ -151,6 +153,63 @@
           </div>
 
           <div class="kpi-grid" id="kpi-grid"></div>
+
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <div class="title-with-pill">
+                  <h3>📢 Phát Thông Báo Toàn Phòng Live (15s · Hoa Rơi &amp; Bụi Tiên)</h3>
+                  <span class="chip chip-gold">Admin Global Chat</span>
+                </div>
+                <p class="hint">Xuất hiện nổi bật 15 giây trên TẤT CẢ các phòng Radio đang phát sóng theo phong cách TikTok Universe, kèm ghi nhận chuỗi kiểm toán SHA-256.</p>
+              </div>
+              <button type="button" id="refresh-broadcasts-btn" class="btn btn-ghost btn-sm">Lịch sử phát</button>
+            </div>
+            <form id="global-broadcast-form" class="form-grid" novalidate>
+              <label class="field">
+                <span class="field-label">Nội dung thông báo toàn hệ thống (<span id="gb-char-count">0</span>/280 ký tự)</span>
+                <textarea id="gb-message" rows="2" maxlength="280" placeholder="Ví dụ: Chào mừng cả nhà đến với Đêm Nhạc DNK Radio! Sắp có sự kiện tặng quà VIP độc quyền..." required></textarea>
+              </label>
+              <div class="toolbar">
+                <div class="toolbar-inputs">
+                  <label class="inline-field">
+                    <span>Phong cách khung</span>
+                    <select id="gb-style">
+                      <option value="imperial_gold">Hoàng Kim Đế Vương (Cánh hoa vàng + Bụi tiên)</option>
+                      <option value="celestial_sakura">Anh Đào Tiên Cảnh (Cánh hoa anh đào + Bụi sao)</option>
+                      <option value="royal_crimson">Hồng Ngọc Khẩn Cấp (Viền đỏ vàng nổi bật)</option>
+                    </select>
+                  </label>
+                  <label class="inline-field">
+                    <span>Thời lượng hiển thị</span>
+                    <select id="gb-duration">
+                      <option value="15000" selected>15 giây (Mặc định)</option>
+                      <option value="10000">10 giây</option>
+                      <option value="20000">20 giây</option>
+                      <option value="30000">30 giây</option>
+                    </select>
+                  </label>
+                </div>
+                <div class="toolbar-actions">
+                  <button type="submit" id="gb-submit-btn" class="btn btn-gold btn-sm">Phát Toàn Phòng Live Ngay</button>
+                </div>
+              </div>
+            </form>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Thời gian</th>
+                    <th>Loại</th>
+                    <th>Người phát / Phòng</th>
+                    <th>Nội dung thông báo</th>
+                    <th>Thời lượng</th>
+                  </tr>
+                </thead>
+                <tbody id="global-broadcast-history-tbody"></tbody>
+              </table>
+            </div>
+          </div>
 
           <div class="card">
             <div class="card-head">
@@ -776,13 +835,13 @@
         </section>
 
         <!-- =============================================================== -->
-        <!-- TAB 8: IMMUTABLE SHA-256 AUDIT LOGS & DECREE 147 REPORT         -->
+        <!-- TAB 9: IMMUTABLE SHA-256 AUDIT LOGS & DECREE 147 REPORT         -->
         <!-- =============================================================== -->
         <section class="tab-pane" id="tab-audit" hidden>
           <div class="pane-head">
             <div>
               <h2>Nhật Ký Kiểm Toán Bất Biến (SHA-256) &amp; Báo Cáo Nghị Định 147</h2>
-              <p class="hint">Bảo vệ bằng trigger DB <code>BEFORE UPDATE / DELETE</code> · Kiểm định toàn vẹn chuỗi băm trực tiếp bằng Web Crypto API.</p>
+              <p class="hint">Bảo vệ bằng trigger DB <code>BEFORE UPDATE / DELETE</code> · Xác minh kép cả toàn bảng CSDL (Server-side SHA-256) lẫn trình duyệt (Web Crypto API).</p>
             </div>
           </div>
 
@@ -793,12 +852,29 @@
                 <button type="button" id="audit-reload-btn" class="btn btn-ghost btn-sm">Tải lại</button>
               </div>
               <div class="toolbar-actions">
-                <button type="button" id="verify-chain-btn" class="btn btn-gold btn-sm">Kiểm định Chuỗi Băm SHA-256</button>
+                <button type="button" id="verify-chain-btn" class="btn btn-gold btn-sm">Kiểm định Kép SHA-256 (Server + Client)</button>
                 <button type="button" id="export-nd147-btn" class="btn btn-emerald btn-sm">Xuất Báo cáo Nghị định 147</button>
               </div>
             </div>
 
-            <div id="chain-verdict" class="verdict-banner">Chưa chạy kiểm định chuỗi băm SHA-256 — bấm nút bên trên để xác minh toàn bộ bản ghi.</div>
+            <div id="chain-verdict" class="verdict-banner">Chưa chạy kiểm định chuỗi băm SHA-256 — bấm nút bên trên để xác minh toàn bảng máy chủ và chuỗi Web Crypto tại trình duyệt.</div>
+
+            <div class="audit-verify-grid" id="audit-verify-grid">
+              <div class="audit-verify-card" id="server-chain-verdict-card">
+                <div class="audit-verify-card-head">
+                  <span class="audit-verify-title">Kiểm định Máy chủ (Toàn bảng CSDL)</span>
+                  <span class="badge badge-muted" id="server-chain-badge">Chưa chạy</span>
+                </div>
+                <p class="audit-verify-detail" id="server-chain-detail">Endpoint: GET /api/v1/admin-portal/audit-logs/verify · Quét toàn bộ admin_audit_logs từ GENESIS_AUDIT_HASH.</p>
+              </div>
+              <div class="audit-verify-card" id="client-chain-verdict-card">
+                <div class="audit-verify-card-head">
+                  <span class="audit-verify-title">Kiểm định Trình duyệt (Web Crypto API)</span>
+                  <span class="badge badge-muted" id="client-chain-badge">Chưa chạy</span>
+                </div>
+                <p class="audit-verify-detail" id="client-chain-detail">Tính lại SHA-256 cục bộ bằng crypto.subtle.digest trên toàn bộ bản ghi đang hiển thị.</p>
+              </div>
+            </div>
 
             <div class="nd147-panel" id="nd147-summary-card" hidden>
               <div class="nd147-header">

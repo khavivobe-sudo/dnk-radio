@@ -1,7 +1,9 @@
 /** Wallet routes (MB Bank VietQR, sieuthicode.vn auto-reconcile, 30% buyback cashout). */
 import { Router } from 'express';
 import { z } from 'zod';
-import { currentUser } from '../lib/http.ts';
+import { clientIp, currentUser } from '../lib/http.ts';
+import { ApiError, rateLimited } from '../lib/errors.ts';
+import { RateLimiter } from '../lib/rateLimit.ts';
 import { parse } from '../lib/validate.ts';
 import {
   checkMbBankOrder,
@@ -17,6 +19,7 @@ import {
   topup,
 } from '../services/wallet.ts';
 import { requireAuth } from '../middleware/auth.ts';
+import { createScopedRateLimit } from '../middleware/rateLimit.ts';
 import { bodyOf, h, param, queryOf, type RouteDeps } from './helpers.ts';
 
 const topupSchema = z.object({
@@ -43,6 +46,13 @@ const diamondCashoutSchema = z.object({
 export function createWalletRouter(deps: RouteDeps): Router {
   const router = Router();
   const auth = requireAuth(deps.db);
+  const mbOrderLimit = createScopedRateLimit(deps.config, { rpm: 20, scope: 'wallet_mb_order' });
+  const orderCheckLimit = createScopedRateLimit(deps.config, { rpm: 20, scope: 'wallet_order_check' });
+  const cashoutLimit = createScopedRateLimit(deps.config, { rpm: 15, scope: 'wallet_diamond_cashout' });
+  // Protect the unauthenticated webhook endpoint from secret brute-force while keeping
+  // legitimate payment bursts uninterrupted.
+  const webhookBurstLimiter = new RateLimiter(120, 60_000);
+  const webhookInvalidSecretLimiter = new RateLimiter(10, 5 * 60_000);
 
   router.get(
     '/wallet',
@@ -71,6 +81,7 @@ export function createWalletRouter(deps: RouteDeps): Router {
   router.post(
     '/wallet/mb-order',
     auth,
+    mbOrderLimit,
     h(async (req, res) => {
       const body = parse(mbOrderSchema, bodyOf(req));
       res.json(await createMbBankOrder(deps.db, currentUser(req), body));
@@ -80,6 +91,7 @@ export function createWalletRouter(deps: RouteDeps): Router {
   router.post(
     '/wallet/orders/:id/check',
     auth,
+    orderCheckLimit,
     h(async (req, res) => {
       res.json(await checkMbBankOrder(deps.db, currentUser(req).id, param(req, 'id')));
     }),
@@ -88,22 +100,40 @@ export function createWalletRouter(deps: RouteDeps): Router {
   router.post(
     '/wallet/webhook/sieuthicode',
     h(async (req, res) => {
+      const ip = clientIp(req);
+      const burst = webhookBurstLimiter.check(ip);
+      if (!burst.allowed) {
+        res.setHeader('Retry-After', String(burst.retryAfterSec));
+        throw rateLimited(burst.retryAfterSec);
+      }
       const q = queryOf(req);
       const provided =
         String(req.headers['signature'] ?? '') ||
         String(req.headers['x-webhook-secret'] ?? '') ||
         String(req.headers['x-sieuthicode-secret'] ?? '') ||
         (typeof q.secret === 'string' ? q.secret : '');
-      res.json(await handleSieuthiCodeWebhook(deps.db, provided, req.body));
+      try {
+        res.json(await handleSieuthiCodeWebhook(deps.db, provided, req.body));
+      } catch (err) {
+        if (err instanceof ApiError && err.code === 'INVALID_WEBHOOK_SECRET') {
+          const failRl = webhookInvalidSecretLimiter.check(ip);
+          if (!failRl.allowed) {
+            res.setHeader('Retry-After', String(failRl.retryAfterSec));
+            throw rateLimited(failRl.retryAfterSec);
+          }
+        }
+        throw err;
+      }
     }),
   );
 
   router.post(
     '/wallet/diamond-cashout',
     auth,
+    cashoutLimit,
     h(async (req, res) => {
       const body = parse(diamondCashoutSchema, bodyOf(req));
-      res.json(await requestDiamondCashout(deps.db, currentUser(req), body));
+      res.json(await requestDiamondCashout(deps.db, currentUser(req), body, deps.config));
     }),
   );
 
@@ -111,7 +141,7 @@ export function createWalletRouter(deps: RouteDeps): Router {
     '/wallet/diamond-cashouts',
     auth,
     h(async (req, res) => {
-      res.json(await listMyDiamondCashouts(deps.db, currentUser(req).id));
+      res.json(await listMyDiamondCashouts(deps.db, currentUser(req).id, deps.config));
     }),
   );
 

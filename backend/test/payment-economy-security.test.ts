@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 import { generateNodeTotp } from '../src/services/v6SuperApp.ts';
 import { runLedgerAudit } from '../src/services/ledger.ts';
-import { getSieuthiCodeConfig, parseSieuthiCodePayload } from '../src/services/sieuthicodeMb.ts';
+import { getSieuthiCodeConfig, parseSieuthiCodePayload, reconcileBankTransactions } from '../src/services/sieuthicodeMb.ts';
 import { expectOk, startTestServer, uniqueEmail, type Session, type TestServer } from './helpers.ts';
 
 const WEBHOOK_SECRET = 'dnk-test-webhook-secret-v800';
@@ -576,4 +576,190 @@ test('8. VFX-only gift test account (`testqua`): full VIP gift animation with ZE
   await server.runtime.db.run('UPDATE users SET diamonds = 0 WHERE id = ?', [poorUser.user.id]);
   const auditAfterVfx = await runLedgerAudit(server.runtime.db);
   assert.equal(auditAfterVfx.ok, true, `Ledger must stay 100% balanced after VFX test gift: ${JSON.stringify(auditAfterVfx)}`);
+});
+
+test('9. VFX-only account (`testqua`) blocked from MB orders, demo topup, IAP, admin grants & bank reconciliation', async () => {
+  const loginRes = expectOk(
+    await server.api<any>('POST', '/api/v1/auth/login', {
+      body: { identifier: 'testqua', password: 'TestQua-Secret-2026!', deviceId: 'dev-testqua-guard' },
+    }),
+    'testqua login',
+  );
+  const testToken = loginRes.accessToken;
+  const testUserId = loginRes.user.id;
+
+  // 1. MB Bank order creation -> 403
+  const mbRes = await server.api('POST', '/api/v1/wallet/mb-order', {
+    token: testToken,
+    body: { amountVnd: 100_000, idempotencyKey: 'testqua-mb-block' },
+  });
+  assert.equal(mbRes.status, 403);
+
+  // 2. Demo topup -> 403
+  const topupRes = await server.api('POST', '/api/v1/wallet/topup', {
+    token: testToken,
+    body: { packageId: 'starter_50', method: 'demo', idempotencyKey: 'testqua-demo-block' },
+  });
+  assert.equal(topupRes.status, 403);
+
+  // 3. IAP verify -> 403
+  const iapRes = await server.api('POST', '/api/v1/v6/wallet/iap/verify', {
+    token: testToken,
+    body: {
+      store: 'apple_app_store',
+      productId: 'app.dnkradio.diamonds.700',
+      transactionId: 'testqua-iap-tx-1',
+      idempotencyKey: 'testqua-iap-block',
+      attestationToken: 'valid_device_attestation_token_123456',
+    },
+  });
+  assert.equal(iapRes.status, 403);
+
+  // 4. Admin Portal manual diamond grant -> 403
+  const grantRes = await server.api('POST', `/api/v1/admin-portal/members/${testUserId}/diamonds`, {
+    token: adminToken,
+    body: { amount: 500, reason: 'Attempt to grant real diamonds to VFX account' },
+  });
+  assert.equal(grantRes.status, 403);
+
+  // 5. Even if a stale pending order row existed in DB, reconcileBankTransactions MUST refuse to credit testqua!
+  await server.runtime.db.run(
+    `INSERT INTO wallet_orders (
+       id, user_id, package_id, diamonds, amount_vnd, method, status,
+       idempotency_key, payment_url, transfer_code, expires_at, created_at
+     ) VALUES ('ord-testqua-forced', ?, 'custom_50', 50, 50000, 'mb_bank', 'pending', 'testqua-forced-key', '', 'DNKTESTQA99', ?, ?)`,
+    [testUserId, Date.now() + 60_000, Date.now()],
+  );
+  const summary = await reconcileBankTransactions(server.runtime.db, [
+    {
+      bankTxnId: 'FT-TESTQUA-BLOCK-01',
+      amountVnd: 50_000,
+      description: 'CHUYEN KHOAN DNKTESTQA99',
+      isCredit: true,
+      bankBalanceVnd: 9_999_000,
+      raw: { refNo: 'FT-TESTQUA-BLOCK-01' },
+    },
+  ]);
+  assert.equal(summary.credited, 0);
+  const bankRow = await server.runtime.db.one<{ status: string; credited_diamonds: number }>(
+    'SELECT status, credited_diamonds FROM bank_transactions WHERE bank_txn_id = ?',
+    ['FT-TESTQUA-BLOCK-01'],
+  );
+  assert.equal(bankRow?.status, 'vfx_test_blocked');
+  assert.equal(Number(bankRow?.credited_diamonds ?? -1), 0);
+
+  const testquaRow = await server.runtime.db.one<{ diamonds: number }>('SELECT diamonds FROM users WHERE id = ?', [testUserId]);
+  assert.equal(Number(testquaRow?.diamonds ?? -1), 0, 'testqua DB diamonds MUST remain strictly 0');
+});
+
+test('10. Comma-formatted MB balance, single-object webhook, webhook secret rate-limit & concurrent cashout double-reject safety', async () => {
+  // 1. Comma-formatted VND balance & single-object webhook payload parsing
+  const singleParsed = parseSieuthiCodePayload({
+    data: {
+      refNo: 'FT-SINGLE-COMMA-01',
+      description: 'CK DNKSINGLE1',
+      creditAmount: '250,000',
+      debitAmount: '0',
+      availableBalance: '31,246,205',
+    },
+  });
+  assert.equal(singleParsed.bankBalanceVnd, 31_246_205);
+  assert.equal(singleParsed.transactions.length, 1);
+  assert.equal(singleParsed.transactions[0].amountVnd, 250_000);
+  assert.equal(singleParsed.transactions[0].bankBalanceVnd, 31_246_205);
+
+  // 2. Concurrent double-reject race on Diamond Buyback cashout MUST refund strictly ONCE!
+  const raceUser = await server.devLogin(uniqueEmail('v8.race.cashout'), { displayName: 'Race Cashout User' });
+  await server.runtime.db.run('UPDATE users SET diamonds = 0 WHERE id = ?', [raceUser.user.id]);
+  await server.runtime.db.run('DELETE FROM ledger_entries WHERE user_id = ?', [raceUser.user.id]);
+  expectOk(
+    await server.api('POST', `/api/v1/admin-portal/members/${raceUser.user.id}/diamonds`, {
+      token: adminToken,
+      body: { amount: 500, reason: 'Seed for concurrent cashout reject race test' },
+    }),
+    'seed race user',
+  );
+  const coRes = expectOk(
+    await server.api<any>('POST', '/api/v1/wallet/diamond-cashout', {
+      token: raceUser.accessToken,
+      body: {
+        diamonds: 200,
+        bankName: 'MB Bank',
+        bankAccountNumber: '098765432109',
+        accountHolderName: 'RACE USER',
+        idempotencyKey: 'race-double-reject-co-1',
+      },
+    }),
+    'create cashout',
+  );
+  const coId = coRes.request.id;
+
+  // Verify bank PII is encrypted at rest in DB (`enc:v1:...`), not plaintext!
+  const rawCoRow = await server.runtime.db.one<{ bank_account_number: string; account_holder_name: string }>(
+    'SELECT bank_account_number, account_holder_name FROM diamond_cashout_requests WHERE id = ?',
+    [coId],
+  );
+  assert.ok(rawCoRow?.bank_account_number.startsWith('enc:v1:'), 'bank_account_number MUST be encrypted at rest');
+  assert.ok(rawCoRow?.account_holder_name.startsWith('enc:v1:'), 'account_holder_name MUST be encrypted at rest');
+  assert.equal(coRes.request.bankAccountNumber, '098765432109', 'API response decrypts cleanly');
+
+  const [r1, r2] = await Promise.all([
+    server.api('POST', `/api/v1/admin-portal/diamond-cashouts/${coId}/review`, {
+      token: adminToken,
+      body: { decision: 'rejected', reason: 'Concurrent reject #1' },
+    }),
+    server.api('POST', `/api/v1/admin-portal/diamond-cashouts/${coId}/review`, {
+      token: adminToken,
+      body: { decision: 'rejected', reason: 'Concurrent reject #2' },
+    }),
+  ]);
+  const okCount = [r1, r2].filter((r) => r.status === 200).length;
+  const errCount = [r1, r2].filter((r) => r.status === 400).length;
+  assert.equal(okCount, 1, 'Exactly one reject must succeed');
+  assert.equal(errCount, 1, 'Second concurrent reject must fail with 400');
+
+  const afterWallet = expectOk(await server.api<any>('GET', '/api/v1/wallet', { token: raceUser.accessToken }), 'wallet after race');
+  assert.equal(afterWallet.diamonds, 500, 'Must refund exactly 200 diamonds once (300 + 200 = 500, NOT 700)');
+
+  // 3. Cross-user diamond cashout idempotencyKey collision MUST return 409 CONFLICT (not 500)
+  const otherUser = await server.devLogin(uniqueEmail('v8.other.idem'), { displayName: 'Other Idem User' });
+  await server.runtime.db.run('UPDATE users SET diamonds = 0 WHERE id = ?', [otherUser.user.id]);
+  await server.runtime.db.run('DELETE FROM ledger_entries WHERE user_id = ?', [otherUser.user.id]);
+  expectOk(
+    await server.api('POST', `/api/v1/admin-portal/members/${otherUser.user.id}/diamonds`, {
+      token: adminToken,
+      body: { amount: 200, reason: 'Seed for idempotency collision test' },
+    }),
+    'seed other user',
+  );
+  const collideRes = await server.api('POST', '/api/v1/wallet/diamond-cashout', {
+    token: otherUser.accessToken,
+    body: {
+      diamonds: 100,
+      bankName: 'MB Bank',
+      bankAccountNumber: '112233445566',
+      accountHolderName: 'OTHER USER',
+      idempotencyKey: 'race-double-reject-co-1',
+    },
+  });
+  assert.equal(collideRes.status, 409, 'Cross-user idempotency collision must return 409 Conflict');
+
+  // 4. Webhook secret brute-force rate limit triggers 429 from same attacker IP
+  const attackerIp = '203.0.113.211';
+  let hit429 = false;
+  for (let i = 0; i < 12; i += 1) {
+    const resp = await server.api('POST', '/api/v1/wallet/webhook/sieuthicode', {
+      headers: { 'x-forwarded-for': attackerIp, signature: `wrong-secret-${i}` },
+      body: { TranList: [] },
+    });
+    if (resp.status === 429) {
+      hit429 = true;
+      break;
+    }
+    assert.equal(resp.status, 403);
+  }
+  assert.equal(hit429, true, 'Repeated invalid webhook secrets must trigger 429 rate limiting');
+
+  const finalAudit = await runLedgerAudit(server.runtime.db);
+  assert.equal(finalAudit.ok, true, `Ledger must remain 100% balanced: ${JSON.stringify(finalAudit)}`);
 });
