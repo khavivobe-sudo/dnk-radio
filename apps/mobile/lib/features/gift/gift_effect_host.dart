@@ -7,6 +7,7 @@
 library;
 
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
@@ -58,6 +59,7 @@ class _GiftEffectHostState extends State<GiftEffectHost> with SingleTickerProvid
   late final AnimationController _vfx = AnimationController(vsync: this);
   GiftVfxItem? _playing;
   Widget? _cachedVfxWidget;
+  int _playSeq = 0;
   Timer? _watchdog;
   StreamSubscription<GiftEvent>? _sub;
   final List<_Flight> _flights = <_Flight>[];
@@ -115,34 +117,43 @@ class _GiftEffectHostState extends State<GiftEffectHost> with SingleTickerProvid
     }
     if (identical(item, _playing)) return;
     _watchdog?.cancel();
-    // Build the VFX widget ONCE per queue item so parent rebuilds (drawer
-    // close, room:update, flight ticks) NEVER destroy the VfxScene's cached
-    // ui.Picture layers or re-rasterize on the UI thread.
+    // Always reset the controller cleanly before re-forwarding so consecutive
+    // queued gifts (even back-to-back identical giftIds) ALWAYS start from 0.0
+    // and emit a fresh AnimationStatus.completed without stalling the queue.
+    _vfx.stop();
+    _vfx.reset();
+    final safeDurationMs = math.max(400, item.durationMs);
+    final seq = ++_playSeq;
+    // Build the VFX widget ONCE per queue item with a unique monotonic play
+    // sequence key so parent rebuilds (drawer close, room:update, flights)
+    // never destroy cached scenes, while back-to-back identical gifts always
+    // mount cleanly with fresh state.
     final builtVfx = KeyedSubtree(
-      key: ValueKey('vfx-${item.eventId}-${item.giftId}'),
+      key: ValueKey('vfx-$seq-${item.eventId}-${item.giftId}'),
       child: buildGiftVfx(
         giftId: item.giftId,
         progress: _vfx,
-        durationMs: item.durationMs,
+        durationMs: safeDurationMs,
       ),
     );
     setState(() {
       _playing = item;
       _cachedVfxWidget = builtVfx;
     });
-    _vfx.duration = Duration(milliseconds: item.durationMs);
+    _vfx.duration = Duration(milliseconds: safeDurationMs);
     GiftDensityGovernor.instance.attach();
     _beatIdx = 0;
     _lastBeatSec = -1;
     _revealed = false;
     // Safety watchdog guarantees the queue can never stay wedged even if a
     // platform lifecycle transition drops an AnimationStatus.completed frame.
-    _watchdog = Timer(Duration(milliseconds: item.durationMs + 2500), () {
+    _watchdog = Timer(Duration(milliseconds: safeDurationMs + 2500), () {
       if (!mounted || !identical(_playing, item)) return;
       _finishPlayingItem(item);
     });
-    // Non-blocking WebRTC-safe SFX trigger.
-    unawaited(_audio(item.giftId, item.durationMs));
+    // Non-blocking WebRTC-safe SFX trigger (restart=true ensures back-to-back
+    // identical VFX gifts always replay audio cleanly from 0:00).
+    unawaited(_audio(item.giftId, safeDurationMs, restart: true));
     _vfx.forward(from: 0);
     widget.onEffectStart?.call(item);
   }
@@ -151,18 +162,24 @@ class _GiftEffectHostState extends State<GiftEffectHost> with SingleTickerProvid
     if (!mounted || !identical(_playing, item)) return;
     _watchdog?.cancel();
     _watchdog = null;
-    widget.onEffectEnd?.call(item);
     // Defer advancing the queue by one microtask so we never re-enter
     // `_vfx.forward(from: 0)` synchronously inside `AnimationController`'s
-    // own `completed` status notification.
+    // own `completed` status notification, and only fire `onEffectEnd` once
+    // the queue actually drains (prevents backdrop TickerMode thrash between
+    // consecutive gifts).
     scheduleMicrotask(() {
       if (!mounted || !identical(_playing, item)) return;
-      widget.coordinator.queue.completeCurrent();
-      if (mounted && widget.coordinator.queue.current.value == null && _playing != null) {
-        setState(() {
-          _playing = null;
-          _cachedVfxWidget = null;
-        });
+      if (!identical(widget.coordinator.queue.current.value, item)) return;
+      widget.coordinator.queue.completeCurrent(expectedEventId: item.eventId);
+      if (!mounted) return;
+      if (widget.coordinator.queue.current.value == null) {
+        widget.onEffectEnd?.call(item);
+        if (_playing != null) {
+          setState(() {
+            _playing = null;
+            _cachedVfxWidget = null;
+          });
+        }
       }
     });
   }
@@ -197,11 +214,16 @@ class _GiftEffectHostState extends State<GiftEffectHost> with SingleTickerProvid
     _finishPlayingItem(item);
   }
 
-  Future<void> _audio(String giftId, int durationMs) async {
+  Future<void> _audio(String giftId, int durationMs, {bool restart = false}) async {
     final a = widget.audio;
     final cfg = giftById(giftId);
     if (a == null || cfg == null || widget.muted) return;
-    await a.play(giftId, durationMs: durationMs, audioVolume: cfg.audioVolume);
+    await a.play(
+      giftId,
+      durationMs: durationMs,
+      audioVolume: cfg.audioVolume,
+      restart: restart,
+    );
   }
 
   void _onAccepted(GiftEvent e) {
@@ -284,10 +306,12 @@ class _GiftEffectHostState extends State<GiftEffectHost> with SingleTickerProvid
                               from: _flightGeometry[f.id]!.$1,
                               to: _flightGeometry[f.id]!.$2,
                               onDone: () {
-                                if (!mounted) return;
-                                _flights.removeWhere((x) => x.id == f.id);
-                                _flightGeometry.remove(f.id);
-                                _flightsVersion.value = _flightsVersion.value + 1;
+                                scheduleMicrotask(() {
+                                  if (!mounted) return;
+                                  _flights.removeWhere((x) => x.id == f.id);
+                                  _flightGeometry.remove(f.id);
+                                  _flightsVersion.value = _flightsVersion.value + 1;
+                                });
                               },
                             ),
                       ],

@@ -165,21 +165,20 @@ Future<void> _runPreloadGiftIcons() async {
   const ids = [
     'gift_flower',
     'gift_bicycle',
+    'gift_forever_together',
     'gift_fireworks',
     'gift_countryside_couple',
     'gift_campfire_meteor_vip',
   ];
-  if (kIsWeb) {
-    // Stagger icon & plate decoding with event-loop yields on Flutter Web so
-    // entering a room or opening the Gift Drawer never bursts WebGL readbacks.
-    for (final id in ids) {
-      await GiftIconCache.load(id);
-      await Future<void>.delayed(const Duration(milliseconds: 36));
-    }
-    await PlateCache.preloadAll();
-    return;
+  // Stagger icon & plate decoding with yields on BOTH Web and mobile so
+  // entering a room or opening the 3x2 Gift Drawer never bursts concurrent
+  // isolates or GPU texture uploads on mid-range Android/iOS phones.
+  final gap = kIsWeb ? const Duration(milliseconds: 36) : Duration.zero;
+  for (final id in ids) {
+    await GiftIconCache.load(id);
+    await Future<void>.delayed(gap);
   }
-  await Future.wait([...ids.map((e) => GiftIconCache.load(e)), PlateCache.preloadAll()]);
+  await PlateCache.preloadAll();
 }
 
 class AutoAlphaIcon extends StatefulWidget {

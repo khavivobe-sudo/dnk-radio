@@ -15,6 +15,7 @@ import {
 } from '../lib/errors.ts';
 import { uuid } from '../lib/ids.ts';
 import { isGhostUser } from '../lib/roles.ts';
+import { isSafeMediaUrlString } from '../lib/ssrf.ts';
 import {
   flag,
   findRoom,
@@ -781,6 +782,9 @@ export async function createRoom(db: Db, user: UserRow, input: CreateRoomInput, 
   if (title.length < 1 || title.length > 80) throw badRequest('Tiêu đề phòng phải từ 1-80 ký tự');
   const topic = (input.topic ?? '').trim().slice(0, 60);
   const coverUrl = input.coverUrl ? String(input.coverUrl).trim().slice(0, 500) || null : null;
+  if (coverUrl && !isSafeMediaUrlString(coverUrl, { ownOrigin: cfg?.publicBaseUrl })) {
+    throw badRequest('Đường dẫn ảnh bìa phòng không hợp lệ');
+  }
   let maxListeners = Number.isFinite(input.maxListeners) ? Math.floor(input.maxListeners as number) : 100;
   maxListeners = Math.min(10_000, Math.max(2, maxListeners));
   const tags = (input.tags ?? [])

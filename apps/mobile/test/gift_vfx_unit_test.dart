@@ -12,6 +12,7 @@ import 'package:dnk_radio/features/gift/vfx/vfx_common.dart';
 
 const _dur = {
   'gift_bicycle': 5000,
+  'gift_forever_together': 7800,
   'gift_fireworks': 7000,
   'gift_countryside_couple': 8000,
   'gift_campfire_meteor_vip': 12000,

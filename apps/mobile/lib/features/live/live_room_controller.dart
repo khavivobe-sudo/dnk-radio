@@ -1109,6 +1109,7 @@ class LiveRoomController extends ChangeNotifier implements LiveAudioSession, Hea
     _musicUnduckTimer?.cancel();
     _musicUnduckTimer = null;
     _musicGiftDepth = 0;
+    _flushWalletPersist();
     for (final timer in _pendingVoiceTimers.values) {
       timer.cancel();
     }
@@ -2823,10 +2824,33 @@ class LiveRoomController extends ChangeNotifier implements LiveAudioSession, Hea
     _syncMesh();
   }
 
-  // ------------------------------------------------------------------ gifts (v7.3)
-  /// The 5 gifts (server catalog overlaid on the local authoritative config).
+  // ------------------------------------------------------------------ gifts (v8.2)
+  /// The 6 official gifts (server catalog overlaid on the local authoritative config).
   /// Listens ONLY to `gift:received`; legacy gift events are ignored.
   final GiftCoordinator giftCoordinator = GiftCoordinator();
+
+  Timer? _walletPersistTimer;
+  int? _pendingWalletBalance;
+
+  void _scheduleWalletPersist(int balance) {
+    _pendingWalletBalance = balance;
+    _walletPersistTimer?.cancel();
+    _walletPersistTimer = Timer(const Duration(milliseconds: 900), _flushWalletPersist);
+  }
+
+  void _flushWalletPersist() {
+    _walletPersistTimer?.cancel();
+    _walletPersistTimer = null;
+    final nextBalance = _pendingWalletBalance;
+    _pendingWalletBalance = null;
+    if (nextBalance == null) return;
+    final current = auth.user;
+    if (current != null &&
+        !current.isUnlimitedDiamonds &&
+        current.diamonds != nextBalance) {
+      unawaited(auth.applyUser(current.copyWith(diamonds: nextBalance)));
+    }
+  }
 
   late final GiftAudioEngine giftAudio =
       _providedGiftAudio ?? GiftAudioEngine(voiceActive: _anyoneSpeaking);
@@ -2847,9 +2871,10 @@ class LiveRoomController extends ChangeNotifier implements LiveAudioSession, Hea
   }
 
   Future<void> _loadGifts() async {
+    List<GiftDef> resolved;
     try {
       final base = await api.giftCatalog();
-      gifts = <GiftDef>[
+      resolved = <GiftDef>[
         for (final cfg in kGiftCatalog)
           () {
             final m = base.where((g) => g.code == cfg.code);
@@ -2858,9 +2883,18 @@ class LiveRoomController extends ChangeNotifier implements LiveAudioSession, Hea
       ];
     } catch (e) {
       debugPrint('LiveRoomController: gift catalog load failed: $e');
-      gifts = kGiftCatalog;
+      resolved = kGiftCatalog;
     }
-    if (!_disposed) notifyListeners();
+    final changed = resolved.length != gifts.length ||
+        List<int>.generate(resolved.length, (i) => i).any(
+          (i) =>
+              resolved[i].code != gifts[i].code ||
+              resolved[i].name != gifts[i].name ||
+              resolved[i].diamonds != gifts[i].diamonds ||
+              resolved[i].durationMs != gifts[i].durationMs,
+        );
+    gifts = resolved;
+    if (changed && !_disposed) notifyListeners();
   }
 
   /// Re-fetches the gift catalog.
@@ -2902,7 +2936,9 @@ class LiveRoomController extends ChangeNotifier implements LiveAudioSession, Hea
 
   /// Sends one gift (optimistic wallet + rollback in [GiftSender]).
   Future<GiftSendOutcome> sendGiftTo(GiftDef gift, String receiverId, {int quantity = 1}) {
-    giftSender.syncIfIdle(auth.user?.diamonds, auth.user?.isUnlimitedDiamonds);
+    if (_pendingWalletBalance == null) {
+      giftSender.syncIfIdle(auth.user?.diamonds, auth.user?.isUnlimitedDiamonds);
+    }
     return giftSender.send(gift: gift, receiverId: receiverId, quantity: quantity);
   }
 
@@ -2925,8 +2961,10 @@ class LiveRoomController extends ChangeNotifier implements LiveAudioSession, Hea
 
   void _applyGiftResponse(GiftSendRequest r, GiftSendResponse res) {
     final user = auth.user;
-    if (user != null && !res.unlimited) {
-      unawaited(auth.applyUser(user.copyWith(diamonds: res.balance)));
+    if (user != null && !res.unlimited && user.diamonds != res.balance) {
+      // Debounce AuthState + SharedPreferences disk persistence so rapid gift
+      // taps never stall Frame 0 of the VFX with disk I/O or global rebuilds.
+      _scheduleWalletPersist(res.balance);
     }
     // Local echo: same eventId as the socket broadcast => shown exactly once.
     // On real 2-device networks Socket `gift:received` often beats the HTTP

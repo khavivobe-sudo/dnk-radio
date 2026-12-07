@@ -1,4 +1,4 @@
-/** Gift catalogue + basic gifting flow (v7.3: the five gifts). */
+/** Gift catalogue + basic gifting flow (v8.2: the six gifts). */
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
@@ -17,11 +17,11 @@ async function catalog(path = '/api/v1/gifts/catalog'): Promise<Array<Record<str
   return expectOk(res, 'catalog').items;
 }
 
-test('catalogue lists exactly the five gifts, in price order', async () => {
+test('catalogue lists exactly the six gifts, in price order', async () => {
   const items = await catalog();
-  assert.equal(items.length, 5);
+  assert.equal(items.length, 6);
   assert.deepEqual(items.map((g) => g.code), CODES);
-  assert.deepEqual(items.map((g) => g.diamonds), [1, 10, 100, 200, 1000]);
+  assert.deepEqual(items.map((g) => g.diamonds), [1, 10, 10, 100, 200, 1000]);
   assert.deepEqual((await catalog('/api/v1/gifts')).map((g) => g.code), CODES);
 });
 

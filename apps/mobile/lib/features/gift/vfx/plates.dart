@@ -41,9 +41,9 @@ class PlateCache {
     }
   }
 
-  /// Decodes at reduced size (width 280 on Web / 540 on native) and stores.
+  /// Decodes at reduced size (width 280 on Web / 420 on mobile) and stores.
   static Future<void> putBytes(String name, Uint8List bytes) async {
-    final targetW = kIsWeb ? 280 : 540;
+    final targetW = kIsWeb ? 280 : 420;
     ui.Codec? codec;
     ui.Image? raw;
     try {

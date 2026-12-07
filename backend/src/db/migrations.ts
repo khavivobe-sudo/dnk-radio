@@ -1503,18 +1503,49 @@ async function applyPostColumnIndexes(db: Db): Promise<string[]> {
 
 /** Idempotent: safe to call on every boot. */
 /**
- * v7.3: only the five catalog gifts stay enabled; every other row is disabled
- * (never deleted: gift_events / gift_transactions reference them) and the five
- * are upgraded in place when they already exist. Idempotent; SQLite + Postgres.
+ * v8.2: only the 6 official catalog gifts stay enabled; every other row is disabled
+ * (never deleted: gift_events / gift_transactions reference them) and all 6 catalog
+ * gifts are idempotently upserted in place on both SQLite and existing PostgreSQL DBs.
  */
 export async function retireLegacyGifts(db: Db): Promise<void> {
+  const now = Date.now();
   const ids = GIFT_IDS as string[];
   const marks = ids.map(() => '?').join(', ');
   await db.run(`UPDATE gifts SET enabled = 0 WHERE code NOT IN (${marks})`, ids);
   for (const g of GIFT_CATALOG) {
     await db.run(
-      'UPDATE gifts SET name = ?, diamonds = ?, enabled = 1, duration_ms = ?, rarity = ?, sort_order = ?, render_type = ?, priority = ?, audio_volume = ? WHERE code = ?',
-      [g.name, g.price, g.durationMs, g.rarity, g.sortOrder, g.renderType, g.priority, g.audioVolume, g.id],
+      `INSERT INTO gifts (code, name, description, diamonds, emoji, effect, sound_url, rarity, enabled, duration_ms, sort_order, created_at, render_type, priority, audio_volume)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT (code) DO UPDATE SET
+         name = excluded.name,
+         description = excluded.description,
+         diamonds = excluded.diamonds,
+         emoji = excluded.emoji,
+         effect = excluded.effect,
+         sound_url = excluded.sound_url,
+         rarity = excluded.rarity,
+         enabled = 1,
+         duration_ms = excluded.duration_ms,
+         sort_order = excluded.sort_order,
+         render_type = excluded.render_type,
+         priority = excluded.priority,
+         audio_volume = excluded.audio_volume`,
+      [
+        g.id,
+        g.name,
+        g.description,
+        g.price,
+        g.emoji,
+        g.renderType.toLowerCase(),
+        g.audioAsset,
+        g.rarity,
+        g.durationMs,
+        g.sortOrder,
+        now,
+        g.renderType,
+        g.priority,
+        g.audioVolume,
+      ],
     );
   }
 }

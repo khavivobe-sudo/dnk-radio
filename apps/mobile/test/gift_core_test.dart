@@ -1,3 +1,7 @@
+import 'dart:io';
+import 'dart:math' as math;
+import 'dart:typed_data';
+
 import 'package:dnk_radio/core/api/api_exception.dart';
 import 'package:dnk_radio/core/models/models.dart';
 import 'package:dnk_radio/features/gift/gift_audio_engine.dart';
@@ -34,22 +38,32 @@ GiftEvent _ev(
 
 void main() {
   group('gift_config', () {
-    test('exactly the 5 gifts with contract numbers', () {
-      expect(kGiftCatalog.length, 5);
+    test('exactly the 6 official gifts with contract numbers', () {
+      expect(kGiftCatalog.length, 6);
       expect(kGiftCatalog.map((g) => g.code), [
         'gift_flower',
         'gift_bicycle',
+        'gift_forever_together',
         'gift_fireworks',
         'gift_countryside_couple',
         'gift_campfire_meteor_vip',
       ]);
-      expect(kGiftCatalog.map((g) => g.price), [1, 10, 100, 200, 1000]);
-      expect(kGiftCatalog.map((g) => g.durationMs), [3000, 5000, 7000, 8000, 12000]);
-      expect(kGiftCatalog.map((g) => g.priority), [1, 2, 3, 4, 10]);
-      expect(kGiftCatalog.map((g) => g.audioVolume), [0.30, 0.40, 0.50, 0.55, 0.65]);
+      expect(kGiftCatalog.map((g) => g.name), [
+        'Bông Hoa',
+        'Xe Đạp',
+        'Mãi Mãi Bên Nhau',
+        'Pháo Bông',
+        'Bình Yên Đồng Quê',
+        'Vũ Điệu Sao Băng (VIP)',
+      ]);
+      expect(kGiftCatalog.map((g) => g.price), [1, 10, 10, 100, 200, 1000]);
+      expect(kGiftCatalog.map((g) => g.durationMs), [3000, 5000, 7800, 7000, 8000, 12000]);
+      expect(kGiftCatalog.map((g) => g.priority), [1, 2, 3, 4, 5, 10]);
+      expect(kGiftCatalog.map((g) => g.audioVolume), [0.30, 0.40, 0.50, 0.50, 0.55, 0.65]);
       expect(kGiftCatalog.map((g) => g.renderType), [
         'COMBO_TOAST',
         'MINI_ANIMATION',
+        'FULLSCREEN_ALPHA_VFX',
         'FULLSCREEN_ALPHA_VFX',
         'FULLSCREEN_ALPHA_VFX',
         'ULTIMATE_VIP_VFX',
@@ -174,6 +188,20 @@ void main() {
       expect(started, ['a', 'vip', 'b', 'c']);
     });
 
+    test('completeCurrent with stale expectedEventId never skips the next queued gift', () {
+      final q = PriorityVFXQueueManager();
+      q.enqueue(item('first', 2));
+      q.enqueue(item('second', 2));
+      expect(q.current.value?.eventId, 'first');
+      q.completeCurrent(expectedEventId: 'first');
+      expect(q.current.value?.eventId, 'second');
+      // Late watchdog / duplicate completion for 'first' must be ignored!
+      q.completeCurrent(expectedEventId: 'first');
+      expect(q.current.value?.eventId, 'second');
+      q.completeCurrent(expectedEventId: 'second');
+      expect(q.current.value, isNull);
+    });
+
     test('de-dupes by eventId', () {
       final q = PriorityVFXQueueManager();
       expect(q.enqueue(item('x', 1)), isTrue);
@@ -208,13 +236,15 @@ void main() {
       expect(c.slots.value.single.count, 2);
     });
 
-    test('only the 5 gifts: big ones go to the queue, flower does not; VIP raises ribbon', () {
+    test('only the 6 gifts: big ones go to the queue, flower does not; VIP raises ribbon', () {
       final c = GiftCoordinator();
       addTearDown(c.dispose);
       c.ingest(_ev('f', kGiftFlower));
       expect(c.queue.isIdle, isTrue);
       c.ingest(_ev('b', kGiftBicycle, sender: 'x'));
       expect(c.queue.current.value!.giftId, kGiftBicycle);
+      c.ingest(_ev('ft', kGiftForeverTogether, sender: 'x'));
+      expect(c.queue.waiting.first.giftId, kGiftForeverTogether);
       c.ingest(GiftEvent(
         eventId: 'v',
         roomId: 'room',
@@ -236,6 +266,62 @@ void main() {
         startsAtMs: 0,
       );
       expect(c.ingest(legacy), isFalse);
+    });
+
+    test('consecutive same-gift sends across combo-window resets NEVER silently drop VFX', () {
+      var nowMs = 1000;
+      final c = GiftCoordinator(now: () => nowMs);
+      addTearDown(c.dispose);
+      final played = <String>[];
+      c.queue.current.addListener(() {
+        final cur = c.queue.current.value;
+        if (cur != null) played.add('${cur.eventId}:${cur.giftId}');
+      });
+
+      const comboKey = 'room:s1:r1:gift_forever_together';
+      // Wave 1: 2 consecutive identical sends (comboCount 1, 2)
+      expect(c.ingest(_ev('srv-1', kGiftForeverTogether, comboKey: comboKey, comboCount: 1)), isTrue);
+      // Duplicate socket + Lane-0 echo of srv-1 must still be deduped!
+      expect(c.ingest(_ev('srv-1', kGiftForeverTogether, comboKey: comboKey, comboCount: 1)), isFalse);
+      expect(c.ingest(_ev('local-1', kGiftForeverTogether, comboKey: comboKey, comboCount: 1)), isFalse);
+      nowMs += 400;
+      expect(c.ingest(_ev('srv-2', kGiftForeverTogether, comboKey: comboKey, comboCount: 2)), isTrue);
+
+      // Wave 2: > 3.5 s later, backend resets comboCount back to 1!
+      // Previously `_seenCombo` permanently blocked Wave 2 & Wave 3 forever!
+      nowMs += 4200;
+      expect(c.ingest(_ev('srv-3', kGiftForeverTogether, comboKey: comboKey, comboCount: 1)), isTrue);
+      nowMs += 300;
+      expect(c.ingest(_ev('srv-4', kGiftForeverTogether, comboKey: comboKey, comboCount: 2)), isTrue);
+
+      // Wave 3: another reset + rapid mixed consecutive gifts (bicycle, fireworks, countryside, VIP)
+      nowMs += 4200;
+      expect(c.ingest(_ev('srv-5', kGiftForeverTogether, comboKey: comboKey, comboCount: 1)), isTrue);
+      expect(c.ingest(_ev('srv-6', kGiftBicycle, comboKey: 'room:s1:r1:gift_bicycle', comboCount: 1)), isTrue);
+      nowMs += 4200;
+      expect(c.ingest(_ev('srv-7', kGiftBicycle, comboKey: 'room:s1:r1:gift_bicycle', comboCount: 1)), isTrue);
+      expect(c.ingest(_ev('srv-8', kGiftFireworks, comboKey: 'room:s1:r1:gift_fireworks', comboCount: 1)), isTrue);
+      expect(c.ingest(_ev('srv-9', kGiftCountryside, comboKey: 'room:s1:r1:gift_countryside_couple', comboCount: 1)), isTrue);
+      expect(c.ingest(_ev('srv-10', kGiftMeteorVip, comboKey: 'room:s1:r1:gift_campfire_meteor_vip', comboCount: 1)), isTrue);
+
+      // Drain every single queued VFX item cleanly.
+      var safety = 0;
+      while (c.queue.current.value != null && safety++ < 20) {
+        c.queue.completeCurrent(expectedEventId: c.queue.current.value!.eventId);
+      }
+
+      expect(played.length, 10, reason: 'Every single consecutive gift must play its VFX (0 dropped!)');
+      expect(c.queue.isIdle, isTrue);
+    });
+
+    test('anonymous events without eventId still generate unique VFX items', () {
+      final c = GiftCoordinator();
+      addTearDown(c.dispose);
+      expect(c.ingest(_ev('', kGiftBicycle)), isTrue);
+      expect(c.ingest(_ev('', kGiftBicycle)), isTrue);
+      expect(c.queue.current.value, isNotNull);
+      expect(c.queue.waiting.length, 1);
+      expect(c.queue.current.value!.eventId, isNot(c.queue.waiting.first.eventId));
     });
   });
 
@@ -321,7 +407,126 @@ void main() {
       await e.stopAll();
       await e.dispose();
     });
+
+    test('mobile mode uses <= 2 pooled players, zero periodic setVolume spam, and restarts consecutive identical gifts', () async {
+      final created = <_RecordingPlayer>[];
+      final e = GiftAudioEngine(
+        singleSharedPlayer: false,
+        playerFactory: () {
+          final p = _RecordingPlayer();
+          created.add(p);
+          return p;
+        },
+        voiceActive: () => false,
+      );
+
+      // Deferred preload warms ONLY the lightweight toast slot (1 player, not 6!)
+      await e.preload();
+      expect(e.allocatedPlayerCount, 1);
+
+      // Play all 6 gifts + back-to-back identical `gift_forever_together` (restart: true).
+      for (final g in kGiftCatalog) {
+        await e.play(g.code, durationMs: 400, audioVolume: g.audioVolume, restart: g.renderType != kRenderComboToast);
+      }
+      await e.play(kGiftForeverTogether, durationMs: 400, audioVolume: 0.50, restart: true);
+      await e.play(kGiftForeverTogether, durationMs: 400, audioVolume: 0.50, restart: true);
+
+      // Mobile pool caps strictly at 2 native players (toast + sequential vfx).
+      expect(e.allocatedPlayerCount, 2);
+      expect(created.length, 2);
+
+      // Wait 260ms: baked WAV fades mean ZERO periodic Timer setVolume() spam!
+      final volCallsBefore = created.fold<int>(0, (sum, p) => sum + p.volumes.length);
+      await Future<void>.delayed(const Duration(milliseconds: 260));
+      final volCallsAfter = created.fold<int>(0, (sum, p) => sum + p.volumes.length);
+      expect(volCallsAfter, volCallsBefore, reason: 'Zero periodic MethodChannel setVolume ticks during playback');
+
+      // VFX slot played 5 unique VFX gifts + 2 consecutive identical restarts = 7 starts!
+      final vfxPlayer = created[1];
+      expect(vfxPlayer.starts, 7);
+
+      await e.dispose();
+      expect(e.activeRampCount, 0);
+    });
+
+    test('all 6 studio gift WAV assets exist, decode as 32kHz stereo 16-bit PCM, have lush RMS and clean < -0.5 dBFS headroom', () {
+      for (final gift in kGiftCatalog) {
+        final file = File('assets/${GiftAudioEngine.assetPathFor(gift.code)}');
+        expect(file.existsSync(), isTrue, reason: 'Missing audio asset for ${gift.code}');
+        final bytes = file.readAsBytesSync();
+        expect(bytes.length, greaterThan(44));
+        // Verify RIFF / WAVE header
+        expect(String.fromCharCodes(bytes.sublist(0, 4)), 'RIFF');
+        expect(String.fromCharCodes(bytes.sublist(8, 12)), 'WAVE');
+        final bd = ByteData.sublistView(bytes);
+        final channels = bd.getUint16(22, Endian.little);
+        final sampleRate = bd.getUint32(24, Endian.little);
+        final bitsPerSample = bd.getUint16(34, Endian.little);
+        expect(channels, 2, reason: '${gift.code} must be stereo');
+        expect(sampleRate, 32000, reason: '${gift.code} sample rate');
+        expect(bitsPerSample, 16, reason: '${gift.code} 16-bit PCM');
+
+        // Scan PCM samples for peak & RMS & zero-click edges
+        var dataOffset = 12;
+        var dataLen = 0;
+        while (dataOffset + 8 <= bytes.length) {
+          final id = String.fromCharCodes(bytes.sublist(dataOffset, dataOffset + 4));
+          final len = bd.getUint32(dataOffset + 4, Endian.little);
+          if (id == 'data') {
+            dataOffset += 8;
+            dataLen = len;
+            break;
+          }
+          dataOffset += 8 + len;
+        }
+        expect(dataLen, greaterThan(0), reason: '${gift.code} missing data chunk');
+        final sampleCount = dataLen ~/ 2;
+        var maxAbs = 0;
+        var sumSq = 0.0;
+        for (var i = 0; i < sampleCount; i++) {
+          final s = bd.getInt16(dataOffset + i * 2, Endian.little);
+          final a = s.abs();
+          if (a > maxAbs) maxAbs = a;
+          final norm = s / 32767.0;
+          sumSq += norm * norm;
+        }
+        final peakDb = 20.0 * math.log(math.max(maxAbs / 32767.0, 1e-9)) / math.ln10;
+        final rmsDb = 20.0 * math.log(math.max(math.sqrt(sumSq / sampleCount), 1e-9)) / math.ln10;
+        expect(peakDb, lessThan(-0.5), reason: '${gift.code} peak must stay < -0.5 dBFS (got $peakDb)');
+        expect(peakDb, greaterThan(-4.0), reason: '${gift.code} peak too quiet (got $peakDb)');
+        expect(rmsDb, greaterThan(-24.0), reason: '${gift.code} RMS too quiet (got $rmsDb)');
+
+        // Baked fade-in & fade-out edges must start & end smoothly at ~0 (zero clicks)
+        final firstSample = bd.getInt16(dataOffset, Endian.little).abs();
+        final lastSample = bd.getInt16(dataOffset + (sampleCount - 1) * 2, Endian.little).abs();
+        expect(firstSample, lessThan(32), reason: '${gift.code} fade-in click');
+        expect(lastSample, lessThan(32), reason: '${gift.code} fade-out click');
+      }
+    });
   });
+}
+
+class _RecordingPlayer implements GiftPlayer {
+  final List<String> preloaded = <String>[];
+  final List<double> volumes = <double>[];
+  int starts = 0;
+  int stops = 0;
+  int disposes = 0;
+
+  @override
+  Future<void> dispose() async => disposes++;
+
+  @override
+  Future<void> preload(String assetPath) async => preloaded.add(assetPath);
+
+  @override
+  Future<void> setVolume(double v) async => volumes.add(v);
+
+  @override
+  Future<void> start() async => starts++;
+
+  @override
+  Future<void> stop() async => stops++;
 }
 
 class _ThrowingPlayer implements GiftPlayer {

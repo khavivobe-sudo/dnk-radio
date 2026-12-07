@@ -1,5 +1,5 @@
 /**
- * DNK Radio v7.3 — the ONLY five gifts (contract: gift-contract.md).
+ * DNK Radio v8.2 — the 6 official gifts (contract: gift-contract.md).
  * Price is in "xu" == diamonds (1 diamond == 1 xu); DB columns keep their names.
  * Numbers here must match apps/mobile/lib/features/gift/gift_config.dart.
  */
@@ -32,10 +32,11 @@ const entry = (
 
 export const GIFT_CATALOG: readonly GiftCatalogEntry[] = Object.freeze([
   entry({ id: 'gift_flower', name: 'Bông Hoa', price: 1, renderType: 'COMBO_TOAST', durationMs: 3000, priority: 1, audioVolume: 0.3, rarity: 'common', emoji: '🌸', sortOrder: 1, description: 'Bông hoa nhỏ xinh, thả combo liên hoàn.' }),
-  entry({ id: 'gift_bicycle', name: 'Xe Đạp', price: 10, renderType: 'MINI_ANIMATION', durationMs: 5000, priority: 2, audioVolume: 0.4, rarity: 'rare', emoji: '🚲', sortOrder: 2, description: 'Chiếc xe đạp dạo quanh màn hình.' }),
-  entry({ id: 'gift_fireworks', name: 'Pháo Bông', price: 100, renderType: 'FULLSCREEN_ALPHA_VFX', durationMs: 7000, priority: 3, audioVolume: 0.5, rarity: 'epic', emoji: '🎆', sortOrder: 3, description: 'Pháo bông rực rỡ toàn màn hình.' }),
-  entry({ id: 'gift_countryside_couple', name: 'Bình Yên Đồng Quê', price: 200, renderType: 'FULLSCREEN_ALPHA_VFX', durationMs: 8000, priority: 4, audioVolume: 0.55, rarity: 'epic', emoji: '🌾', sortOrder: 4, description: 'Cặp đôi bình yên giữa đồng quê.' }),
-  entry({ id: 'gift_campfire_meteor_vip', name: 'Vũ Điệu Sao Băng (VIP)', price: 1000, renderType: 'ULTIMATE_VIP_VFX', durationMs: 12000, priority: 10, audioVolume: 0.65, rarity: 'legendary', emoji: '🌠', sortOrder: 5, description: 'Lửa trại và mưa sao băng — món quà VIP tối thượng.' }),
+  entry({ id: 'gift_bicycle', name: 'Xe Đạp', price: 10, renderType: 'MINI_ANIMATION', durationMs: 5000, priority: 2, audioVolume: 0.4, rarity: 'rare', emoji: '🚲', sortOrder: 2, description: 'Chiếc xe đạp dạo quanh phố hoàng hôn đầy hoa.' }),
+  entry({ id: 'gift_forever_together', name: 'Mãi Mãi Bên Nhau', price: 10, renderType: 'FULLSCREEN_ALPHA_VFX', durationMs: 7800, priority: 3, audioVolume: 0.5, rarity: 'rare', emoji: '💞', sortOrder: 3, description: 'Đồi gió lộng hoàng hôn — khoảnh khắc tựa vai nhau giữa ngàn hoa bay.' }),
+  entry({ id: 'gift_fireworks', name: 'Pháo Bông', price: 100, renderType: 'FULLSCREEN_ALPHA_VFX', durationMs: 7000, priority: 4, audioVolume: 0.5, rarity: 'epic', emoji: '🎆', sortOrder: 4, description: 'Pháo bông rực rỡ toàn màn hình.' }),
+  entry({ id: 'gift_countryside_couple', name: 'Bình Yên Đồng Quê', price: 200, renderType: 'FULLSCREEN_ALPHA_VFX', durationMs: 8000, priority: 5, audioVolume: 0.55, rarity: 'epic', emoji: '🌾', sortOrder: 5, description: 'Cặp đôi bình yên giữa đồng quê.' }),
+  entry({ id: 'gift_campfire_meteor_vip', name: 'Vũ Điệu Sao Băng (VIP)', price: 1000, renderType: 'ULTIMATE_VIP_VFX', durationMs: 12000, priority: 10, audioVolume: 0.65, rarity: 'legendary', emoji: '🌠', sortOrder: 6, description: 'Lửa trại và mưa sao băng — món quà VIP tối thượng.' }),
 ]);
 
 export const GIFT_IDS: readonly string[] = Object.freeze(GIFT_CATALOG.map((g) => g.id));

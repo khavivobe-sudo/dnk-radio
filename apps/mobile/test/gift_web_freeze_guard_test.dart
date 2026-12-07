@@ -85,9 +85,10 @@ void main() {
     });
   });
 
-  test('All 4 VFX scenes & VfxPainter survive Size.zero, tiny, infinite, and NaN without hanging', () {
+  test('All 5 VFX scenes & VfxPainter survive Size.zero, tiny, infinite, and NaN without hanging', () {
     const giftIds = <String, int>{
       'gift_bicycle': 5000,
+      'gift_forever_together': 7800,
       'gift_fireworks': 7000,
       'gift_countryside_couple': 8000,
       'gift_campfire_meteor_vip': 12000,

@@ -1,4 +1,4 @@
-/** v7.3 five-gift contract + v8.0.0 tiered room fee: catalog, POST /gifts/send, combo, gift:received, ledger balance, migration. */
+/** v8.2 six-gift contract + v8.0.0 tiered room fee: catalog, POST /gifts/send, combo, gift:received, ledger balance, migration. */
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { io as ioClient, type Socket } from 'socket.io-client';
@@ -60,10 +60,10 @@ const send = (f: { sender: { accessToken: string }; dj: { user: { id: string } }
     body: { roomId: f.roomId, receiverId: f.dj.user.id, giftId: 'gift_flower', quantity: 1, ...body },
   });
 
-test('catalog is exactly the five contract gifts (GET /gifts and /config)', async () => {
+test('catalog is exactly the six contract gifts (GET /gifts and /config)', async () => {
   const ids = GIFT_CATALOG.map((g) => g.id);
   const gifts = expectOk(await server.api<{ items: any[] }>('GET', '/api/v1/gifts'), 'gifts').items;
-  assert.equal(gifts.length, 5);
+  assert.equal(gifts.length, 6);
   assert.deepEqual(gifts.map((g) => g.id), ids);
   const cfg = expectOk(await server.api<any>('GET', '/api/v1/config'), 'config');
   assert.deepEqual(cfg.gifts.map((g: any) => g.code), ids);
@@ -204,8 +204,10 @@ test('old gifts are disabled by the migration on an existing database', async ()
      ON CONFLICT (code) DO UPDATE SET enabled = 1`,
     [now],
   );
-  // an existing-row of one of the five with stale values gets upgraded in place
+  // an existing-row of one of the six with stale values gets upgraded in place,
+  // and a missing new catalog gift (e.g. v8.2 gift_forever_together on an older prod DB) is upserted cleanly.
   await db.run("UPDATE gifts SET diamonds = 7, render_type = 'COMBO_TOAST' WHERE code = 'gift_fireworks'");
+  await db.run("DELETE FROM gifts WHERE code = 'gift_forever_together'");
   await runMigrations(db);
   const legacy = await db.one<{ enabled: number }>("SELECT enabled FROM gifts WHERE code = 'legacy_rose'");
   assert.ok(legacy, 'row is kept (history references it)');
@@ -216,6 +218,16 @@ test('old gifts are disabled by the migration on an existing database', async ()
   assert.equal(Number(fw?.diamonds), 100);
   assert.equal(fw?.render_type, 'FULLSCREEN_ALPHA_VFX');
   assert.equal(Number(fw?.enabled), 1);
+  const forever = await db.one<{ name: string; diamonds: number; render_type: string; duration_ms: number; sort_order: number; enabled: number }>(
+    "SELECT name, diamonds, render_type, duration_ms, sort_order, enabled FROM gifts WHERE code = 'gift_forever_together'",
+  );
+  assert.ok(forever, 'gift_forever_together must be upserted idempotently by runMigrations');
+  assert.equal(forever.name, 'Mãi Mãi Bên Nhau');
+  assert.equal(Number(forever.diamonds), 10);
+  assert.equal(forever.render_type, 'FULLSCREEN_ALPHA_VFX');
+  assert.equal(Number(forever.duration_ms), 7800);
+  assert.equal(Number(forever.sort_order), 3);
+  assert.equal(Number(forever.enabled), 1);
   const gifts = expectOk(await server.api<{ items: any[] }>('GET', '/api/v1/gifts'), 'gifts').items;
-  assert.equal(gifts.length, 5);
+  assert.equal(gifts.length, 6);
 });

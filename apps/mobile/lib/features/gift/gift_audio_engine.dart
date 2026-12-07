@@ -1,5 +1,14 @@
-/// GiftAudioEngine — preloaded `audioplayers` players with timer-driven
-/// fade-in (500 ms) / fade-out (800 ms) volume envelopes and voice ducking.
+/// GiftAudioEngine — ultra-low-overhead, WebRTC-safe gift SFX player.
+///
+/// Performance architecture (v8.2):
+/// - All 6 gift WAV assets ship with silky 250 ms fade-in + 500 ms fade-out
+///   baked directly into the PCM waveform, eliminating periodic `Timer`
+///   MethodChannel `setVolume()` spam during 60 FPS gift VFX playback on phones.
+/// - Mobile uses a lean 2-slot reusable player pool (`toast` for `gift_flower`
+///   combos + `vfx` for sequential fullscreen/mini gifts) instead of 6 concurrent
+///   native `MediaPlayer` decoders competing with WebRTC.
+/// - Flutter Web (`singleSharedPlayer: true`) caps usage at <= 1 `web.AudioContext`
+///   and skips eager room-boot downloads.
 library;
 
 import 'dart:async';
@@ -13,16 +22,14 @@ import 'gift_config.dart';
 /// Extra duck factor applied while somebody in the room is speaking.
 const double kGiftVoiceDuckFactor = 0.6;
 
-/// Interval of the volume ramp (8 Hz — smooth 500/800 ms fades with zero
-/// platform-channel congestion on Android WebRTC sessions).
+/// Legacy envelope step constant retained for pure-policy compatibility.
 const int kGiftRampStepMs = 120;
 
 /// Per-call platform timeout for fast control ops (seek/volume/stop) so a
 /// stalled native MediaPlayer can never hang the Flutter UI thread.
 const Duration _kAudioOpTimeout = Duration(milliseconds: 1200);
 
-/// Load timeout for `setSource` (WAV gift SFX are 0.3–1.54 MB and fetched over
-/// HTTP on Flutter Web, so 1.2 s triggers false `TimeoutException`s).
+/// Load timeout for `setSource` (WAV gift SFX are fetched over HTTP on Web).
 Duration get _kAudioLoadTimeout =>
     kIsWeb ? const Duration(seconds: 6) : const Duration(milliseconds: 2200);
 
@@ -83,6 +90,7 @@ class _AudioplayersGiftPlayer implements GiftPlayer {
   String? _loadedAsset;
   bool _contextApplied = false;
   bool _played = false;
+  bool _stopped = false;
   bool _disposed = false;
   Future<void> _serial = Future<void>.value();
 
@@ -131,43 +139,47 @@ class _AudioplayersGiftPlayer implements GiftPlayer {
   @override
   Future<void> preload(String assetPath) => _enqueue(
         () async {
-          if (_loadedAsset == assetPath) return;
+          if (_loadedAsset == assetPath && !_stopped) return;
           final p = await _ensurePlayer();
           await p.setSource(AssetSource(assetPath));
-          await p.setVolume(0);
           _loadedAsset = assetPath;
           _played = false;
+          _stopped = false;
         },
         timeout: _kAudioLoadTimeout,
       );
 
   @override
   Future<void> start() => _enqueue(() async {
-        if (_loadedAsset == null) return;
+        final asset = _loadedAsset;
+        if (asset == null) return;
         final p = await _ensurePlayer();
-        if (_played) {
-          // `ReleaseMode.stop` already rewinds on stop; pause/seek defensively
-          // inside the serialized queue so rapid sends never collide.
-          await p.seek(Duration.zero);
+        if (_played || _stopped) {
+          try {
+            await p.seek(Duration.zero);
+          } catch (_) {
+            // Android MediaPlayer after stop() may require re-preparing source.
+            await p.setSource(AssetSource(asset));
+          }
         }
         _played = true;
+        _stopped = false;
         await p.resume();
       });
 
   @override
-  Future<void> setVolume(double v) async {
-    final p = _p;
-    if (_disposed || p == null) return;
-    try {
-      await p.setVolume(v).timeout(_kAudioOpTimeout);
-    } catch (_) {}
-  }
+  Future<void> setVolume(double v) => _enqueue(() async {
+        final p = _p;
+        if (p == null) return;
+        await p.setVolume(v.clamp(0.0, 1.0));
+      });
 
   @override
   Future<void> stop() => _enqueue(() async {
         final p = _p;
         if (p != null) {
           await p.stop();
+          _stopped = true;
         }
       });
 
@@ -188,6 +200,17 @@ class _AudioplayersGiftPlayer implements GiftPlayer {
   }
 }
 
+class _AudioSlot {
+  _AudioSlot(this.player);
+
+  final GiftPlayer player;
+  String? loadedGiftId;
+  String? activeGiftId;
+  Timer? stopTimer;
+  int generation = 0;
+  bool starting = false;
+}
+
 class GiftAudioEngine {
   GiftAudioEngine({
     GiftPlayer Function()? playerFactory,
@@ -201,175 +224,198 @@ class GiftAudioEngine {
   /// On Flutter Web (`audioplayers_web`), every `AudioPlayer` allocates its own
   /// browser `web.AudioContext` (Chrome caps active contexts per tab and WebRTC
   /// already owns one). Using a single shared player + lazy loading on Web keeps
-  /// browser `AudioContext` usage at <= 1 and avoids eager 4.4 MB WAV downloads
-  /// on room entry.
+  /// browser `AudioContext` usage at <= 1 and avoids eager WAV downloads on join.
   final bool _singleSharedPlayer;
 
   /// True while a guest/host is speaking in the room.
   final bool Function()? voiceActive;
 
-  final Map<String, GiftPlayer> _players = <String, GiftPlayer>{};
-  GiftPlayer? _sharedPlayer;
-  String? _sharedLoadedGiftId;
-  final Set<String> _loaded = <String>{};
-  final Set<String> _starting = <String>{};
-  final Map<String, Timer> _ramps = <String, Timer>{};
+  static const String _kSlotShared = 'shared';
+  static const String _kSlotToast = 'toast';
+  static const String _kSlotVfx = 'vfx';
+
+  final Map<String, _AudioSlot> _slots = <String, _AudioSlot>{};
   final Map<String, DateTime> _lastStartAt = <String, DateTime>{};
   bool _disposed = false;
   bool muted = false;
 
   static String assetPathFor(String giftId) => 'gifts/audio/$giftId.wav';
 
+  String _slotKeyFor(String giftId) {
+    if (_singleSharedPlayer) return _kSlotShared;
+    final cfg = giftById(giftId);
+    if (cfg == null || cfg.renderType == kRenderComboToast) return _kSlotToast;
+    return _kSlotVfx;
+  }
+
+  /// Active playback timers (at most 1 per slot; zero periodic ramp timers).
   @visibleForTesting
-  int get activeRampCount => _ramps.length;
+  int get activeRampCount =>
+      _slots.values.where((s) => s.stopTimer != null).length;
 
   @visibleForTesting
-  int get allocatedPlayerCount =>
-      _singleSharedPlayer ? (_sharedPlayer == null ? 0 : 1) : _players.length;
+  int get allocatedPlayerCount => _slots.length;
 
-  /// Sequentially primes gift SFX players with short yields so room boot and
-  /// WebRTC voice setup are never contended by 5 simultaneous native decoders.
-  /// On Flutter Web (`_singleSharedPlayer`), skips eager preload so we never
-  /// spawn 5 suspended `web.AudioContext`s or fetch 4.4 MB of WAVs on join.
+  /// Lazily warms ONLY the lightweight toast slot (`gift_flower`) on native
+  /// mobile so we never spin up 6 native decoders or contend with WebRTC boot.
+  /// On Flutter Web (`_singleSharedPlayer`), skips eager preload completely.
   /// Never throws.
   Future<void> preload() async {
     if (_disposed || _singleSharedPlayer) return;
-    for (final id in kGiftIds) {
-      if (_disposed) return;
-      if (_loaded.contains(id)) continue;
-      try {
-        final p = _players[id] ?? (_players[id] = _factory());
-        await p.preload(assetPathFor(id)).timeout(_kAudioLoadTimeout);
-        _loaded.add(id);
-      } catch (e) {
-        debugPrint('GiftAudioEngine: preload $id failed: $e');
+    try {
+      final slot = _slots[_kSlotToast] ??= _AudioSlot(_factory());
+      if (slot.loadedGiftId != kGiftFlower) {
+        await slot.player
+            .preload(assetPathFor(kGiftFlower))
+            .timeout(_kAudioLoadTimeout);
+        slot.loadedGiftId = kGiftFlower;
       }
-      // Yield between native decoder opens to keep the main isolate responsive.
-      await Future<void>.delayed(Duration.zero);
+    } catch (e) {
+      debugPrint('GiftAudioEngine: preload $kGiftFlower failed: $e');
     }
   }
 
-  bool isPlaying(String giftId) =>
-      _ramps.containsKey(giftId) || _starting.contains(giftId);
+  bool isPlaying(String giftId) {
+    final slot = _slots[_slotKeyFor(giftId)];
+    if (slot == null) return false;
+    return slot.activeGiftId == giftId &&
+        (slot.stopTimer != null || slot.starting);
+  }
 
-  /// Plays [giftId] for [durationMs] with fade in/out. Never throws and never
-  /// blocks the UI thread even if native/browser audio stalls.
-  Future<void> play(String giftId, {required int durationMs, required double audioVolume}) async {
+  /// Plays [giftId] for [durationMs] at a single voice-duck-aware volume level
+  /// (silky fade-in/out are baked into all 6 WAV assets -> zero periodic
+  /// MethodChannel `setVolume()` spam during 60 FPS VFX playback).
+  ///
+  /// Pass [restart] = `true` for queued sequential VFX gifts so back-to-back
+  /// identical gifts ALWAYS restart cleanly from `0:00`.
+  Future<void> play(
+    String giftId, {
+    required int durationMs,
+    required double audioVolume,
+    bool restart = false,
+  }) async {
     if (_disposed || muted) return;
-    if (_ramps.containsKey(giftId) || _starting.contains(giftId)) return; // already playing (combos)
-    final now = DateTime.now();
-    final prev = _lastStartAt[giftId];
-    if (prev != null && now.difference(prev) < const Duration(milliseconds: 220)) {
-      return; // rapid-fire cooldown protects native/Web MediaPlayer state machine
-    }
-    _lastStartAt[giftId] = now;
-    _starting.add(giftId);
-    try {
-      final GiftPlayer p;
-      if (_singleSharedPlayer) {
-        // Cancel any previous gift's ramp before switching the shared Web player.
-        for (final prevId in _ramps.keys.toList()) {
-          _ramps.remove(prevId)?.cancel();
-        }
-        p = _sharedPlayer ??= _factory();
-        if (_sharedLoadedGiftId != giftId) {
-          await p.preload(assetPathFor(giftId)).timeout(_kAudioLoadTimeout);
-          _sharedLoadedGiftId = giftId;
-          if (_disposed || muted) return;
-        }
-      } else {
-        p = _players[giftId] ?? (_players[giftId] = _factory());
-        if (!_loaded.contains(giftId)) {
-          await p.preload(assetPathFor(giftId)).timeout(_kAudioLoadTimeout);
-          _loaded.add(giftId);
-          if (_disposed || muted) return;
-        }
-      }
-      final sw = Stopwatch()..start();
-      await p.start().timeout(_kAudioOpTimeout);
-      if (_disposed || muted) {
-        unawaited(p.stop().timeout(_kAudioOpTimeout).catchError((Object _) {}));
+    final slotKey = _slotKeyFor(giftId);
+    final existing = _slots[slotKey];
+
+    // Rapid-tap combo guard (only for non-restarting repeats of the SAME gift,
+    // e.g. Bông Hoa multi-taps). Sequential VFX items pass `restart: true` so
+    // consecutive identical gifts always play cleanly from 0:00.
+    if (!restart && existing != null && existing.activeGiftId == giftId) {
+      if (existing.stopTimer != null || existing.starting) return;
+      final prev = _lastStartAt[giftId];
+      if (prev != null &&
+          DateTime.now().difference(prev) < const Duration(milliseconds: 220)) {
         return;
       }
-      var rampBusy = false;
-      var lastSentVol = -1.0;
-      _ramps[giftId] = Timer.periodic(
-        const Duration(milliseconds: kGiftRampStepMs),
-        (t) {
-          if (_disposed || muted) {
-            unawaited(_end(giftId));
-            return;
-          }
-          final el = sw.elapsedMilliseconds;
-          if (el >= durationMs) {
-            unawaited(_end(giftId));
-            return;
-          }
-          if (rampBusy) return; // never pile up overlapping platform-channel calls
-          final peak = giftVolumePolicy(
-            audioVolume: audioVolume,
-            voiceActive: voiceActive?.call() ?? false,
-          );
-          final nextVol = peak * giftEnvelope(el, durationMs);
-          if ((nextVol - lastSentVol).abs() < 0.02) return;
-          lastSentVol = nextVol;
-          rampBusy = true;
-          unawaited(
-            p.setVolume(nextVol).timeout(_kAudioOpTimeout).catchError((Object _) {}).whenComplete(() {
-              rampBusy = false;
-            }),
-          );
+    }
+
+    final slot = existing ?? (_slots[slotKey] = _AudioSlot(_factory()));
+    final gen = ++slot.generation;
+    slot.stopTimer?.cancel();
+    slot.stopTimer = null;
+    slot.starting = true;
+    slot.activeGiftId = giftId;
+    _lastStartAt[giftId] = DateTime.now();
+
+    try {
+      final needsSwitch = slot.loadedGiftId != giftId;
+      if (needsSwitch) {
+        if (slot.loadedGiftId != null) {
+          await slot.player.stop().timeout(_kAudioOpTimeout);
+          if (_disposed || muted || slot.generation != gen) return;
+        }
+        await slot.player
+            .preload(assetPathFor(giftId))
+            .timeout(_kAudioLoadTimeout);
+        if (_disposed || muted || slot.generation != gen) return;
+        slot.loadedGiftId = giftId;
+      } else if (restart) {
+        await slot.player.stop().timeout(_kAudioOpTimeout);
+        if (_disposed || muted || slot.generation != gen) return;
+      }
+
+      final peak = giftVolumePolicy(
+        audioVolume: audioVolume,
+        voiceActive: voiceActive?.call() ?? false,
+      );
+      await slot.player.setVolume(peak).timeout(_kAudioOpTimeout);
+      if (_disposed || muted || slot.generation != gen) return;
+
+      await slot.player.start().timeout(_kAudioOpTimeout);
+      if (_disposed || muted || slot.generation != gen) {
+        unawaited(
+          slot.player.stop().timeout(_kAudioOpTimeout).catchError((Object _) {}),
+        );
+        return;
+      }
+
+      // Single lightweight one-shot completion timer (ZERO periodic volume ticks).
+      slot.stopTimer = Timer(
+        Duration(milliseconds: math.max(120, durationMs) + 140),
+        () {
+          if (_disposed || slot.generation != gen) return;
+          unawaited(_endSlot(slotKey, expectedGen: gen));
         },
       );
     } catch (e) {
       debugPrint('GiftAudioEngine: play $giftId failed: $e');
-      _ramps.remove(giftId)?.cancel();
+      if (slot.generation == gen) {
+        slot.stopTimer?.cancel();
+        slot.stopTimer = null;
+        slot.activeGiftId = null;
+      }
     } finally {
-      _starting.remove(giftId);
+      if (slot.generation == gen) {
+        slot.starting = false;
+      }
     }
   }
 
-  Future<void> _end(String giftId) async {
-    _ramps.remove(giftId)?.cancel();
+  Future<void> _endSlot(String slotKey, {int? expectedGen}) async {
+    final slot = _slots[slotKey];
+    if (slot == null) return;
+    if (expectedGen != null && slot.generation != expectedGen) return;
+    slot.stopTimer?.cancel();
+    slot.stopTimer = null;
+    slot.activeGiftId = null;
     try {
-      final p = _singleSharedPlayer ? _sharedPlayer : _players[giftId];
-      if (p == null) return;
-      await p.stop().timeout(_kAudioOpTimeout);
-      await p.setVolume(0).timeout(_kAudioOpTimeout); // keep primed-silent
+      await slot.player.stop().timeout(_kAudioOpTimeout);
     } catch (_) {}
   }
 
   /// Stops one gift (queue skip).
-  Future<void> stop(String giftId) => _end(giftId);
+  Future<void> stop(String giftId) async {
+    final slotKey = _slotKeyFor(giftId);
+    final slot = _slots[slotKey];
+    if (slot == null || slot.activeGiftId != giftId) return;
+    final gen = ++slot.generation;
+    await _endSlot(slotKey, expectedGen: gen);
+  }
 
   Future<void> stopAll() async {
-    for (final id in _ramps.keys.toList()) {
-      await _end(id);
+    for (final entry in _slots.entries.toList()) {
+      final gen = ++entry.value.generation;
+      await _endSlot(entry.key, expectedGen: gen);
     }
   }
 
   Future<void> dispose() async {
     _disposed = true;
-    for (final t in _ramps.values) {
-      t.cancel();
-    }
-    _ramps.clear();
-    _starting.clear();
-    _loaded.clear();
+    final slots = _slots.values.toList();
+    _slots.clear();
     _lastStartAt.clear();
-    final players = <GiftPlayer>[
-      ..._players.values,
-      ?_sharedPlayer,
-    ];
-    _players.clear();
-    _sharedPlayer = null;
-    _sharedLoadedGiftId = null;
-    for (final p in players) {
+    for (final s in slots) {
+      s.generation++;
+      s.stopTimer?.cancel();
+      s.stopTimer = null;
+      s.starting = false;
+      s.activeGiftId = null;
       try {
-        await p.stop().timeout(_kAudioOpTimeout);
+        await s.player.stop().timeout(_kAudioOpTimeout);
       } catch (_) {}
       try {
-        await p.dispose().timeout(_kAudioOpTimeout);
+        await s.player.dispose().timeout(_kAudioOpTimeout);
       } catch (_) {}
     }
   }

@@ -93,7 +93,7 @@ const DEFAULT_BOOT_STATE: BootState = {
   seedCompleted: true,
   ready: true,
   dataDir: null,
-  version: '8.1.0',
+  version: '8.2.0',
 };
 
 const DEFAULT_JSON_LIMIT_MB = 2;

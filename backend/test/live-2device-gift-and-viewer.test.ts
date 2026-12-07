@@ -7,15 +7,18 @@
  *     with zero `room:join` vs `room:resync`/`rtc:announce` race and zero spurious `error`
  *     events on stale WebRTC `rtc:ice`/`rtc:bye` teardown signals.
  *  2. Unlimited-coin superadmin (`chubosua`, `ghost_mode=1`, `∞ xu`) & VFX-only `testqua`
- *     (0-coin, VIP 10, visible listener) sending all 5 gifts (`gift_flower`, `gift_bicycle`,
- *     `gift_fireworks`, `gift_countryside_couple`, `gift_campfire_meteor_vip`):
+ *     (0-coin, VIP 10, visible listener) sending all 6 gifts (`gift_flower`, `gift_bicycle`,
+ *     `gift_forever_together`, `gift_fireworks`, `gift_countryside_couple`,
+ *     `gift_campfire_meteor_vip`):
  *       - finite JSON (`balance: -1`, `unlimited: true`, zero NaN/Infinity)
  *       - exact 1 `gift:received` broadcast per send on both DJ & listener sockets
  *       - VIP global broadcast (`app:global_vip_gift`) restricted to VIP/legendary/>=500 gifts
  *       - double-entry ledger invariant (`SUM = 0`, zero drift)
- *  3. Normal funded listener concurrent 2-device gift stress (10 concurrent sends + all 5 tiers):
+ *  3. Normal funded listener concurrent 2-device gift stress (10 concurrent sends + all 6 tiers):
  *       - zero SQLite `SQLITE_BUSY` / deadlock (uses `BEGIN IMMEDIATE`)
  *       - exact atomic wallet debit, tiered 0%/10% fee, and `SUM = 0` ledger reconciliation.
+ *  4. Rapid consecutive 8-gift burst within 250ms (incl. repeated `gift_forever_together` &
+ *     `gift_bicycle`) + lobby `coverUrl`/`dj.avatarUrl`/`dj.coverUrl` contract & SSRF guard.
  */
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
@@ -168,7 +171,7 @@ test('1. 2-device viewer count, room:join/resync race protection, reconnect & si
   assert.equal(lConn2.errors.length, 0);
 });
 
-test('2. Unlimited-coin superadmin (∞ xu) & 0-coin VFX testqua send all 5 gifts cleanly across 2 devices', async () => {
+test('2. Unlimited-coin superadmin (∞ xu) & 0-coin VFX testqua send all 6 gifts cleanly across 2 devices', async () => {
   const thuyduy = await server.adminLogin('thuyduy', 'Dnk@ThuyDuy2026');
   const chubosua = await server.adminLogin('chubosua', 'Dnk@ChuBoSua2026');
   const testquaRes = expectOk<{ user: Record<string, any>; accessToken: string }>(
@@ -214,17 +217,18 @@ test('2. Unlimited-coin superadmin (∞ xu) & 0-coin VFX testqua send all 5 gift
   chuSock.socket.on('wallet:update', (p) => chuWalletUpdates.push(p));
   peerBSock.socket.on('app:global_vip_gift', (p) => globalVipBroadcasts.push(p));
 
-  const allFive = [
+  const allSix = [
     'gift_flower',
     'gift_bicycle',
+    'gift_forever_together',
     'gift_fireworks',
     'gift_countryside_couple',
     'gift_campfire_meteor_vip',
   ];
 
-  // Send ALL 5 gifts as unlimited-coin chubosua (using both v7.3 /gifts/send and /rooms/:id/gifts)
-  for (let i = 0; i < allFive.length; i += 1) {
-    const giftId = allFive[i];
+  // Send ALL 6 gifts as unlimited-coin chubosua (using both v7.3 /gifts/send and /rooms/:id/gifts)
+  for (let i = 0; i < allSix.length; i += 1) {
+    const giftId = allSix[i];
     const reqId = `r4-unlim-${i}-${Date.now()}`;
     const res = expectOk<any>(
       i % 2 === 0
@@ -246,10 +250,10 @@ test('2. Unlimited-coin superadmin (∞ xu) & 0-coin VFX testqua send all 5 gift
   }
 
   await new Promise((r) => setTimeout(r, 400));
-  assert.equal(djGifts.length, 5, 'DJ must receive all 5 gift:received events exactly once');
-  assert.equal(chuGifts.length, 5, 'Web listener must receive all 5 gift:received events exactly once');
+  assert.equal(djGifts.length, 6, 'DJ must receive all 6 gift:received events exactly once');
+  assert.equal(chuGifts.length, 6, 'Web listener must receive all 6 gift:received events exactly once');
   assert.equal(chuWalletUpdates.length, 0, 'Unlimited sender must not receive negative wallet:update');
-  // ONLY gift_campfire_meteor_vip (1000 💎) should trigger cross-room VIP broadcast — NOT 100/200 epic gifts!
+  // ONLY gift_campfire_meteor_vip (1000 💎) should trigger cross-room VIP broadcast — NOT 10/100/200 gifts!
   assert.equal(globalVipBroadcasts.length, 1, 'Only VIP/legendary gift triggers cross-room app:global_vip_gift');
   assert.equal(globalVipBroadcasts[0].giftCode, 'gift_campfire_meteor_vip');
   assert.equal(globalVipBroadcasts[0].roomTitle, 'hello');
@@ -349,8 +353,8 @@ test('3. Normal funded listener concurrent 2-device gift burst: zero lock errors
     assert.equal(r.status, 200, `Concurrent burst gift must succeed (got ${r.status}: ${r.text})`);
   }
 
-  // Send the other 4 gifts sequentially (bicycle 10, fireworks 100, countryside 200, vip 1000)
-  for (const giftId of ['gift_bicycle', 'gift_fireworks', 'gift_countryside_couple', 'gift_campfire_meteor_vip']) {
+  // Send the other 5 gifts sequentially (bicycle 10, forever_together 10, fireworks 100, countryside 200, vip 1000)
+  for (const giftId of ['gift_bicycle', 'gift_forever_together', 'gift_fireworks', 'gift_countryside_couple', 'gift_campfire_meteor_vip']) {
     const r = await server.api<any>('POST', '/api/v1/gifts/send', {
       token: fan.accessToken,
       body: {
@@ -365,12 +369,12 @@ test('3. Normal funded listener concurrent 2-device gift burst: zero lock errors
   }
 
   await new Promise((r) => setTimeout(r, 400));
-  assert.equal(djReceived.size, 14, 'DJ must receive all 14 distinct gift events');
-  assert.equal(fanReceived.size, 14, 'Listener must receive all 14 distinct gift events');
+  assert.equal(djReceived.size, 15, 'DJ must receive all 15 distinct gift events');
+  assert.equal(fanReceived.size, 15, 'Listener must receive all 15 distinct gift events');
 
-  // Verify exact wallet balance: 5000 - (10*1 + 10 + 100 + 200 + 1000) = 5000 - 1320 = 3680
+  // Verify exact wallet balance: 5000 - (10*1 + 10 + 10 + 100 + 200 + 1000) = 5000 - 1330 = 3670
   const fanRow = await server.runtime.db.one<{ diamonds: number }>('SELECT diamonds FROM users WHERE id = ?', [fan.user.id]);
-  assert.equal(Number(fanRow?.diamonds), 3680);
+  assert.equal(Number(fanRow?.diamonds), 3670);
 
   // Verify double-entry ledger invariant SUM = 0 and zero user wallet drift
   const audit = expectOk<{ ok: boolean; unbalancedTransactions: unknown[]; driftedUsers: unknown[] }>(
@@ -381,5 +385,135 @@ test('3. Normal funded listener concurrent 2-device gift burst: zero lock errors
   assert.equal(audit.unbalancedTransactions.length, 0);
   assert.equal(audit.driftedUsers.length, 0);
   assert.equal(djSock.errors.length, 0);
+  assert.equal(fanSock.errors.length, 0);
+});
+
+test('4. Rapid consecutive 8-gift burst (zero Lane-0 drop) + lobby coverUrl/dj.avatarUrl/dj.coverUrl contract', async () => {
+  const admin = await server.adminLogin('thuyduy', 'Dnk@ThuyDuy2026');
+  const dj = await server.devLogin(uniqueEmail('r6.lobby.dj'), { displayName: 'DJ Hoàng Hôn' });
+  const fan = await server.devLogin(uniqueEmail('r6.lobby.fan'), { displayName: 'Fan Mãi Mãi' });
+
+  // Give DJ an avatarUrl and profile coverUrl so lobby cards can fall back cleanly.
+  const djAvatarUrl = '/uploads/dj-sunset.webp';
+  const djCoverUrl = '/uploads/dj-profile-bg.webp';
+  const roomCoverUrl = '/uploads/room-hill-sunset.webp';
+  expectOk(
+    await server.api('PATCH', '/api/v1/users/me', {
+      token: dj.accessToken,
+      body: { avatarUrl: djAvatarUrl, coverUrl: djCoverUrl },
+    }),
+    'update dj avatar & cover',
+  );
+
+  // SSRF / XSS URLs on room coverUrl must be rejected with 400.
+  const badXss = await server.api('POST', '/api/v1/rooms', {
+    token: dj.accessToken,
+    body: { title: 'Bad XSS Cover', coverUrl: 'javascript:alert(1)' },
+  });
+  assert.equal(badXss.status, 400, 'javascript: room coverUrl must be blocked');
+  const badSsrf = await server.api('POST', '/api/v1/rooms', {
+    token: dj.accessToken,
+    body: { title: 'Bad SSRF Cover', coverUrl: 'http://169.254.169.254/latest/meta-data/' },
+  });
+  assert.equal(badSsrf.status, 400, 'cloud metadata SSRF room coverUrl must be blocked');
+
+  const room = expectOk<any>(
+    await server.api('POST', '/api/v1/rooms', {
+      token: dj.accessToken,
+      body: { title: 'Đồi Gió Lộng Hoàng Hôn', coverUrl: roomCoverUrl },
+    }),
+    'create room with coverUrl',
+  );
+  assert.equal(room.coverUrl, roomCoverUrl);
+  assert.equal(room.dj.avatarUrl, djAvatarUrl);
+  assert.equal(room.dj.coverUrl, djCoverUrl);
+
+  // Verify GET /api/v1/rooms (Lobby list) and GET /api/v1/rooms/:id expose all 3 image fields.
+  const listRes = expectOk<{ items: any[] }>(await server.api('GET', '/api/v1/rooms'), 'list rooms');
+  const listed = listRes.items.find((r) => r.id === room.id);
+  assert.ok(listed, 'newly created room must appear in GET /api/v1/rooms');
+  assert.equal(listed.coverUrl, roomCoverUrl);
+  assert.equal(listed.dj.avatarUrl, djAvatarUrl);
+  assert.equal(listed.dj.coverUrl, djCoverUrl);
+
+  const detailRes = expectOk<any>(
+    await server.api('GET', `/api/v1/rooms/${room.id}`, { token: fan.accessToken }),
+    'room detail',
+  );
+  assert.equal(detailRes.coverUrl, roomCoverUrl);
+  assert.equal(detailRes.dj.avatarUrl, djAvatarUrl);
+  assert.equal(detailRes.dj.coverUrl, djCoverUrl);
+
+  // Fund fan & join room to verify 8 rapid consecutive gifts within <250ms (zero Lane-0 drop).
+  expectOk(
+    await server.api('POST', `/api/v1/admin/users/${fan.user.id}/diamonds`, {
+      token: admin.accessToken,
+      body: { amount: 2000, note: 'Round 6 rapid consecutive gift test' },
+    }),
+    'fund r6 fan',
+  );
+  expectOk(await server.api('POST', `/api/v1/rooms/${room.id}/join`, { token: fan.accessToken, body: {} }), 'fan join');
+
+  const fanSock = await connectSocket(fan.accessToken);
+  const joinSnap = waitEvent(fanSock.socket, 'room:snapshot', (p) => p?.room?.id === room.id);
+  fanSock.socket.emit('room:join', { roomId: room.id });
+  await joinSnap;
+
+  const directIds: string[] = [];
+  const batchLane0Ids: string[] = [];
+  fanSock.socket.on('gift:received', (p) => {
+    if (p?.roomId === room.id && p?.eventId) directIds.push(p.eventId);
+  });
+  fanSock.socket.on('room:batch', (b) => {
+    if (b?.roomId !== room.id || !Array.isArray(b?.priority)) return;
+    for (const item of b.priority) {
+      if (item?.kind === 'gift:received' && item?.payload?.eventId) {
+        batchLane0Ids.push(item.payload.eventId);
+      }
+    }
+  });
+
+  const sequence = [
+    'gift_forever_together',
+    'gift_forever_together',
+    'gift_forever_together',
+    'gift_bicycle',
+    'gift_bicycle',
+    'gift_bicycle',
+    'gift_flower',
+    'gift_fireworks',
+  ];
+
+  // Fire all 8 back-to-back inside the same 250ms micro-batch window.
+  const sentIds: string[] = [];
+  const results = await Promise.all(
+    sequence.map((giftId, idx) =>
+      server.api<any>('POST', '/api/v1/gifts/send', {
+        token: fan.accessToken,
+        body: {
+          roomId: room.id,
+          receiverId: dj.user.id,
+          giftId,
+          quantity: 1,
+          clientRequestId: `r6-rapid-${idx}-${Date.now()}`,
+        },
+      }),
+    ),
+  );
+  for (let i = 0; i < results.length; i += 1) {
+    const r = results[i]!;
+    assert.equal(r.status, 200, `Rapid gift #${i} (${sequence[i]}) must succeed (got ${r.status}: ${r.text})`);
+    sentIds.push(r.body.event.eventId);
+  }
+  assert.equal(new Set(sentIds).size, 8, 'every consecutive gift send must allocate a unique eventId');
+
+  // Wait > 250ms micro-batch flush interval + margin.
+  await new Promise((r) => setTimeout(r, 450));
+  assert.equal(new Set(directIds).size, 8, 'all 8 consecutive gifts must arrive on direct gift:received');
+  assert.equal(new Set(batchLane0Ids).size, 8, 'all 8 consecutive gifts must flush in Lane-0 room:batch priority with zero drop');
+  for (const id of sentIds) {
+    assert.ok(directIds.includes(id), `direct gift:received missing ${id}`);
+    assert.ok(batchLane0Ids.includes(id), `Lane-0 room:batch missing ${id}`);
+  }
   assert.equal(fanSock.errors.length, 0);
 });

@@ -2,7 +2,7 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
-import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/foundation.dart' show kIsWeb, kProfileMode, kReleaseMode;
 import 'package:flutter/widgets.dart';
 
 const double kVfxFadeInMs = 500;
@@ -412,20 +412,21 @@ class VfxPainter extends CustomPainter {
     final t = rawT.clamp(0.0, 1.0);
     final env = vfxEnvelope(t, durationMs);
     if (env <= 0.001) return;
-    // On Flutter Web CanvasKit, allocating a fullscreen offscreen WebGL FBO
-    // (`saveLayer` + `BlendMode.dstOut` vignette) on every single frame doubles
-    // fill-rate cost and triggers shader-link stalls. When at full envelope
-    // opacity (>= 0.985), paint directly onto the main framebuffer (scenes
-    // already self-feather or pre-bake edge vignette on Web); use `saveLayer`
-    // only during the brief 500 ms fade-in / 800 ms fade-out.
-    if (kIsWeb && env >= 0.985) {
+    // On Flutter Web CanvasKit AND release/profile mobile builds (where a
+    // fullscreen 3x DPR offscreen FBO costs ~10 MB/frame = ~624 MB/s GPU
+    // bandwidth!), bypass `saveLayer` whenever the temporal envelope is at
+    // full opacity (>= 0.985). Every scenic backdrop pre-bakes its own soft
+    // elliptical edge feathering ONCE into its cached `ui.Image`, so only the
+    // brief 500 ms fade-in and 800 ms fade-out need `saveLayer`.
+    final bypassSteadySaveLayer = kIsWeb || kReleaseMode || kProfileMode;
+    if (bypassSteadySaveLayer && env >= 0.985) {
       scene.paint(canvas, size, t);
       return;
     }
     final rect = Offset.zero & size;
     canvas.saveLayer(rect, _layer..color = withA(const Color(0xFFFFFFFF), env));
     scene.paint(canvas, size, t);
-    if (!kIsWeb) {
+    if (!bypassSteadySaveLayer) {
       // vignette: erase towards edges
       canvas.save();
       canvas.translate(size.width / 2, size.height / 2);

@@ -69,8 +69,13 @@ class PriorityVFXQueueManager extends ChangeNotifier {
   }
 
   /// Called by the host when the current effect finished (or on skip).
-  void completeCurrent() {
+  /// When [expectedEventId] is provided, stale completions from an already-ended
+  /// item are safely ignored so the next queued gift is never skipped.
+  void completeCurrent({String? expectedEventId}) {
     if (_disposed) return;
+    if (expectedEventId != null && _current?.eventId != expectedEventId) {
+      return;
+    }
     _current = null;
     _startNext();
     if (_current == null) current.value = null;

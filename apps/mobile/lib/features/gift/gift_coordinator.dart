@@ -59,10 +59,19 @@ class GiftCoordinator {
   /// Every event that passed the de-dupe (drives flights + audio in the host).
   Stream<GiftEvent> get accepted => _accepted.stream;
 
+  /// Echo-reconciliation TTL for `comboKey#comboCount`.
+  ///
+  /// REST + socket echoes of the exact same tap arrive within milliseconds
+  /// (bounded safely at 2.5 s for slow 3G), whereas a fresh backend combo
+  /// window reset (`COMBO_WINDOW_MS = 3500 ms`) cannot legitimately reuse
+  /// `comboCount = 1` until >= 3.5 s later (even with network jitter).
+  static const int _kComboEchoDedupMs = 2500;
+
   final List<String> _seenIds = <String>[];
-  final List<String> _seenCombo = <String>[];
+  final Map<String, int> _recentComboPositions = <String, int>{};
   final Map<String, ({int atMs, bool isLocal})> _recentFingerprints =
       <String, ({int atMs, bool isLocal})>{};
+  int _vfxSeq = 0;
   Timer? _pruneTimer;
   bool _disposed = false;
 
@@ -78,19 +87,37 @@ class GiftCoordinator {
 
   /// Returns false when the event is a duplicate (socket + local REST echo +
   /// Lane-0 batch frame).
+  ///
+  /// Critical invariant for consecutive gifts:
+  /// Backend combo windows reset `comboCount` back to `1` after 3.5 s, so
+  /// `comboKey#comboCount` is NOT globally unique across a live session!
+  /// Deduping `comboKey#comboCount` with a bounded [_kComboEchoDedupMs] TTL
+  /// cleanly collapses REST/socket echoes of the same tap while guaranteeing
+  /// consecutive gifts sent across combo resets NEVER silently drop VFX.
   bool ingest(GiftEvent raw) {
     if (_disposed) return false;
     final gift = resolveGift(raw.gift);
-    if (giftById(gift.code) == null) return false; // only the 5 gifts exist
+    if (giftById(gift.code) == null) return false; // only the 6 official gifts
     if (raw.eventId.isNotEmpty && !_firstSeen(_seenIds, raw.eventId)) return false;
+
+    final nowMs = _now();
+    final isLocal = raw.eventId.isEmpty || raw.eventId.startsWith('local-');
+
     if (raw.comboKey != null && raw.comboCount != null) {
       final ck = '${raw.comboKey}#${raw.comboCount}';
-      if (!_firstSeen(_seenCombo, ck)) return false;
+      final prevAt = _recentComboPositions[ck];
+      if (prevAt != null && nowMs - prevAt < _kComboEchoDedupMs) {
+        return false;
+      }
+      _recentComboPositions[ck] = nowMs;
+      if (_recentComboPositions.length > 96) {
+        _recentComboPositions.removeWhere(
+          (_, at) => nowMs - at >= _kComboEchoDedupMs,
+        );
+      }
     } else {
       // Fallback dedup ONLY when a synthetic `local-...` echo collides with a
       // real server event lacking comboKey/comboCount within a 2 s window.
-      final nowMs = _now();
-      final isLocal = raw.eventId.startsWith('local-');
       final fp = '${raw.roomId}|${raw.sender.id}|${raw.receiver.id}|${gift.code}|${raw.count}';
       final prev = _recentFingerprints[fp];
       if (prev != null &&
@@ -126,7 +153,9 @@ class GiftCoordinator {
 
     if (gift.renderType != kRenderComboToast) {
       queue.enqueue(GiftVfxItem(
-        eventId: e.eventId.isEmpty ? '${e.comboKey}#${e.comboCount}#${e.sender.id}' : e.eventId,
+        eventId: e.eventId.isEmpty
+            ? 'vfx-${++_vfxSeq}-${gift.code}'
+            : e.eventId,
         giftId: gift.code,
         priority: gift.priority,
         durationMs: gift.durationMs,

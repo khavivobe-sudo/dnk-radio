@@ -111,7 +111,7 @@ class _LiveRoomViewState extends State<_LiveRoomView> {
   bool _inviteSheetOpen = false;
   bool _seatSheetOpen = false;
   final ValueNotifier<bool> _effectActive = ValueNotifier<bool>(false);
-  bool _giftDrawerOpen = false;
+  final ValueNotifier<bool> _giftDrawerOpen = ValueNotifier<bool>(false);
   bool _coverContainMode = false;
   bool _themeOverridden = false;
   Timer? _audioPreloadTimer;
@@ -222,10 +222,10 @@ class _LiveRoomViewState extends State<_LiveRoomView> {
         _audioPreloadTimer = Timer(const Duration(seconds: 2), () {
           if (!mounted || controller.isClosed || controller.isEnded) return;
           unawaited(controller.giftAudio.preload());
+          if (GiftIconCache.peek(kGiftFlower) == null) {
+            unawaited(preloadGiftIcons(context));
+          }
         });
-        if (GiftIconCache.peek(kGiftFlower) == null) {
-          unawaited(preloadGiftIcons(context));
-        }
       }
       // 15-minute "sắp lên sóng" reminder for scheduled rooms.
       _scheduleReminderSub?.cancel();
@@ -311,6 +311,7 @@ class _LiveRoomViewState extends State<_LiveRoomView> {
     _audioPreloadTimer?.cancel();
     _audioPreloadTimer = null;
     _effectActive.dispose();
+    _giftDrawerOpen.dispose();
     _recordTimer?.cancel();
     if (_recording) unawaited(_voiceRecorder?.cancel() ?? Future<void>.value());
     _chatController.dispose();
@@ -919,7 +920,7 @@ class _LiveRoomViewState extends State<_LiveRoomView> {
     if (widget.controllerOverride == null && GiftIconCache.peek(kGiftFlower) == null) {
       unawaited(preloadGiftIcons(context));
     }
-    if (mounted) setState(() => _giftDrawerOpen = true);
+    if (mounted && !_giftDrawerOpen.value) _giftDrawerOpen.value = true;
   }
 
   Future<void> _toggleMic() async {
@@ -956,21 +957,25 @@ class _LiveRoomViewState extends State<_LiveRoomView> {
   @override
   Widget build(BuildContext context) {
     final controller = _controller;
-    return PopScope(
-      canPop: !_giftDrawerOpen,
-      // Collapsing (back gesture, the chevron, or a PiP restore that pops) must
-      // flip the shared state *before* the shell rebuilds, so the mini-player
-      // bar slides up in the same frame the room disappears.
-      onPopInvokedWithResult: (didPop, _) {
-        if (!didPop) {
-          if (_giftDrawerOpen && mounted) {
-            setState(() => _giftDrawerOpen = false);
+    return ValueListenableBuilder<bool>(
+      valueListenable: _giftDrawerOpen,
+      builder: (context, drawerOpen, child) => PopScope(
+        canPop: !drawerOpen,
+        // Collapsing (back gesture, the chevron, or a PiP restore that pops) must
+        // flip the shared state *before* the shell rebuilds, so the mini-player
+        // bar slides up in the same frame the room disappears.
+        onPopInvokedWithResult: (didPop, _) {
+          if (!didPop) {
+            if (_giftDrawerOpen.value) {
+              _giftDrawerOpen.value = false;
+            }
+            return;
           }
-          return;
-        }
-        final c = _controller;
-        if (c != null && !c.isEnded && !c.isClosed) c.setRouteOpen(false);
-      },
+          final c = _controller;
+          if (c != null && !c.isEnded && !c.isClosed) c.setRouteOpen(false);
+        },
+        child: child!,
+      ),
       child: Scaffold(
         backgroundColor: DnkColors.ink,
         resizeToAvoidBottomInset: true,
@@ -1089,7 +1094,7 @@ class _LiveRoomViewState extends State<_LiveRoomView> {
   }
 
   Widget _buildRoom(BuildContext context, LiveRoomController controller) {
-    final settings = context.watch<AppSettings>();
+    final soundEnabled = context.select<AppSettings, bool>((s) => s.soundEnabled);
     final hasCover = widget.coverImageOverride != null || controller.coverUrl.trim().isNotEmpty;
 
     return Stack(
@@ -1099,12 +1104,16 @@ class _LiveRoomViewState extends State<_LiveRoomView> {
           coordinator: controller.giftCoordinator,
           audio: controller.giftAudio,
           localUserId: controller.myId,
-          muted: !settings.soundEnabled,
+          muted: !soundEnabled,
           onEffectStart: (_) {
             if (mounted && !_effectActive.value) _effectActive.value = true;
           },
           onEffectEnd: (_) {
-            if (mounted && _effectActive.value) _effectActive.value = false;
+            if (mounted &&
+                _effectActive.value &&
+                controller.giftCoordinator.queue.waiting.isEmpty) {
+              _effectActive.value = false;
+            }
           },
           child: Stack(
             fit: StackFit.expand,
@@ -1131,45 +1140,49 @@ class _LiveRoomViewState extends State<_LiveRoomView> {
                 ),
                 child: _background(controller),
               ),
-              SafeArea(
-                bottom: false,
-                child: Column(
-                  children: [
-                    _topBar(controller),
-                    // v3.11 — honest reconnect state driven by a narrow
-                    // `ValueNotifier<LiveConnectionState>` so initial connect
-                    // and WebRTC/socket recovery ALWAYS dismiss the banner in
-                    // 0 ms without depending on full-page `notifyListeners()`.
-                    ValueListenableBuilder<LiveConnectionState>(
-                      valueListenable: controller.connectionStateNotifier,
-                      builder: (_, conn, _) => ConnectionBanner(
-                        connected: conn.bannerConnected,
-                        failed: conn.engineState == AudioEngineState.failed,
-                        retryCount: conn.retryCount,
-                        onRetry: () => unawaited(controller.retry()),
+              // Isolate the static room HUD/stage/chat into its own GPU layer
+              // so Skia reuses the cached texture during 60 FPS gift VFX frames.
+              RepaintBoundary(
+                child: SafeArea(
+                  bottom: false,
+                  child: Column(
+                    children: [
+                      _topBar(controller),
+                      // v3.11 — honest reconnect state driven by a narrow
+                      // `ValueNotifier<LiveConnectionState>` so initial connect
+                      // and WebRTC/socket recovery ALWAYS dismiss the banner in
+                      // 0 ms without depending on full-page `notifyListeners()`.
+                      ValueListenableBuilder<LiveConnectionState>(
+                        valueListenable: controller.connectionStateNotifier,
+                        builder: (_, conn, _) => ConnectionBanner(
+                          connected: conn.bannerConnected,
+                          failed: conn.engineState == AudioEngineState.failed,
+                          retryCount: conn.retryCount,
+                          onRetry: () => unawaited(controller.retry()),
+                        ),
                       ),
-                    ),
-                    Expanded(
-                      child: Align(
-                        // When the DJ uploaded a custom cover photo, tuck the
-                        // compact stage cleanly toward the lower edge so the
-                        // hero photo shines completely unobstructed!
-                        alignment: hasCover ? Alignment.bottomCenter : Alignment.center,
-                        child: Padding(
-                          padding: hasCover
-                              ? const EdgeInsets.only(bottom: 6)
-                              : EdgeInsets.zero,
-                          // Scale down instead of overflowing on short devices.
-                          child: FittedBox(
-                            fit: BoxFit.scaleDown,
-                            child: _stage(controller, compactForCover: hasCover),
+                      Expanded(
+                        child: Align(
+                          // When the DJ uploaded a custom cover photo, tuck the
+                          // compact stage cleanly toward the lower edge so the
+                          // hero photo shines completely unobstructed!
+                          alignment: hasCover ? Alignment.bottomCenter : Alignment.center,
+                          child: Padding(
+                            padding: hasCover
+                                ? const EdgeInsets.only(bottom: 6)
+                                : EdgeInsets.zero,
+                            // Scale down instead of overflowing on short devices.
+                            child: FittedBox(
+                              fit: BoxFit.scaleDown,
+                              child: _stage(controller, compactForCover: hasCover),
+                            ),
                           ),
                         ),
                       ),
-                    ),
-                    _chatArea(controller),
-                    _bottomBar(controller),
-                  ],
+                      _chatArea(controller),
+                      _bottomBar(controller),
+                    ],
+                  ),
                 ),
               ),
               Positioned(
@@ -1248,43 +1261,59 @@ class _LiveRoomViewState extends State<_LiveRoomView> {
                 ),
               ),
               // Inline LuxuryGiftDrawer sits UNDER GiftEffectHost's VFX overlay
-              // so rose petals, bicycle, fireworks, countryside & VIP meteor VFX
-              // always render 100% unobstructed ABOVE the drawer!
-              if (_giftDrawerOpen) ...[
-                Positioned.fill(
-                  child: GestureDetector(
-                    behavior: HitTestBehavior.opaque,
-                    onTap: () => setState(() => _giftDrawerOpen = false),
-                    child: ColoredBox(
-                      color: Colors.black.withValues(alpha: 0.24),
-                    ),
-                  ),
+              // so rose petals, bicycle, forever-together, fireworks, countryside
+              // & VIP meteor VFX always render 100% unobstructed ABOVE the drawer!
+              // Narrow ValueListenableBuilder ensures opening/closing the drawer
+              // NEVER triggers a full LiveRoomPage rebuild on Frame 0 of VFX.
+              Positioned.fill(
+                child: ValueListenableBuilder<bool>(
+                  valueListenable: _giftDrawerOpen,
+                  builder: (_, open, _) {
+                    if (!open) return const SizedBox.shrink();
+                    return Stack(
+                      fit: StackFit.expand,
+                      children: [
+                        Positioned.fill(
+                          child: GestureDetector(
+                            behavior: HitTestBehavior.opaque,
+                            onTap: () => _giftDrawerOpen.value = false,
+                            child: ColoredBox(
+                              color: Colors.black.withValues(alpha: 0.24),
+                            ),
+                          ),
+                        ),
+                        Align(
+                          alignment: Alignment.bottomCenter,
+                          child: LuxuryGiftDrawer(
+                            gifts: controller.gifts,
+                            targets: controller.giftTargets(),
+                            excludeUserId: controller.myId,
+                            balance: controller.giftSender.balance,
+                            unlimited: controller.giftSender.unlimited,
+                            onClose: () => _giftDrawerOpen.value = false,
+                            onSend: (gift, target) =>
+                                controller.sendGiftTo(gift, target.id),
+                            onTopUp: () {
+                              _giftDrawerOpen.value = false;
+                              if (mounted) {
+                                Navigator.of(context).pushNamed(Routes.topup);
+                              }
+                            },
+                          ),
+                        ),
+                      ],
+                    );
+                  },
                 ),
-                Align(
-                  alignment: Alignment.bottomCenter,
-                  child: LuxuryGiftDrawer(
-                    gifts: controller.gifts,
-                    targets: controller.giftTargets(),
-                    excludeUserId: controller.myId,
-                    balance: controller.giftSender.balance,
-                    unlimited: controller.giftSender.unlimited,
-                    onClose: () => setState(() => _giftDrawerOpen = false),
-                    onSend: (gift, target) => controller.sendGiftTo(gift, target.id),
-                    onTopUp: () {
-                      setState(() => _giftDrawerOpen = false);
-                      if (mounted) Navigator.of(context).pushNamed(Routes.topup);
-                    },
-                  ),
-                ),
-              ],
+              ),
             ],
           ),
         ),
-        // v7.3.1 — TikTok-style combo banner stack (max 2 slots), upper-left
-        // cleanly below VIPMeteorRibbon and above any open gift drawer.
+        // v8.2 — TikTok-style combo banner stack (max 2 slots), positioned cleanly
+        // below PetalFairyBanner / VIPMeteorRibbon even on compact 390px screens.
         Positioned(
           left: 12,
-          top: 108,
+          top: MediaQuery.viewPaddingOf(context).top + 132,
           child: IgnorePointer(
             child: TikTokComboBanner(coordinator: controller.giftCoordinator),
           ),

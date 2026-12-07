@@ -26,7 +26,7 @@ void main() {
 
   Widget host(Widget child) => MaterialApp(home: Scaffold(body: Stack(children: [child])));
 
-  testWidgets('drawer renders exactly 5 gifts with a fake API', (tester) async {
+  testWidgets('drawer renders exactly 6 gifts with a fake API', (tester) async {
     phone(tester);
     final balance = ValueNotifier<int>(500);
     final sender = GiftSender(
@@ -40,7 +40,7 @@ void main() {
           alignment: Alignment.bottomCenter,
           child: SingleChildScrollView(
             child: LuxuryGiftDrawer(
-              gifts: const [], // even an empty/legacy catalog shows the 5
+              gifts: const [], // even an empty/legacy catalog shows the 6
               targets: targets,
               balance: sender.balance,
               onSend: (g, t) => sender.send(gift: g, receiverId: t.id),
@@ -50,7 +50,8 @@ void main() {
       ),
     ));
     await tester.pump(const Duration(milliseconds: 100));
-    expect(find.byType(GiftTile), findsNWidgets(5));
+    expect(find.byType(GiftTile), findsNWidgets(6));
+    expect(find.text('Mãi Mãi Bên Nhau'), findsOneWidget);
     expect(find.text('VIP'), findsOneWidget);
     expect(find.text('Tặng Host'), findsOneWidget);
     expect(find.text('Vũ Điệu Sao Băng (VIP)'), findsOneWidget);

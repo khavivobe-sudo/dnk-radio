@@ -326,6 +326,7 @@ export interface RoomDjDto {
   username: string;
   displayName: string;
   avatarUrl: string | null;
+  coverUrl: string | null;
 }
 
 export interface SeatDto {
@@ -428,6 +429,7 @@ function mapDj(row: UserRow): RoomDjDto {
     username: row.username,
     displayName: row.display_name,
     avatarUrl: row.avatar_url ?? null,
+    coverUrl: row.cover_url ?? null,
   };
 }
 
@@ -497,7 +499,7 @@ export async function loadRoomDtos(
     const djRow = djRows.get(row.dj_id);
     const dj: RoomDjDto = djRow
       ? mapDj(djRow)
-      : { id: row.dj_id, username: 'unknown', displayName: 'Unknown', avatarUrl: null };
+      : { id: row.dj_id, username: 'unknown', displayName: 'Unknown', avatarUrl: null, coverUrl: null };
     const seatRows = seatsByRoom.get(row.id) ?? [];
     const byIndex = new Map<number, SeatRow>();
     let maxIdx = 2;

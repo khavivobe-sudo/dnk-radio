@@ -1,7 +1,7 @@
 {
     "id": "/",
     "scope": "/",
-    "version": "8.1.0",
+    "version": "8.2.0",
     "name": "DNK Radio — Ngôi nhà âm nhạc",
     "short_name": "DNK Radio",
     "start_url": ".",

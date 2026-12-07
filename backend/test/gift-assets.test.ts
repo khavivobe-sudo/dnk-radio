@@ -1,5 +1,5 @@
 /**
- * Gift catalogue contract (v7.3: five gifts, client-bundled assets).
+ * Gift catalogue contract (v8.2: six gifts, client-bundled assets).
  *
  * The old server-hosted MP4 clips under `gift-assets/` are retired: the catalogue
  * no longer advertises any render tier, and nothing here requires those files to
@@ -21,7 +21,7 @@ async function catalog(): Promise<Array<Record<string, any>>> {
   return expectOk(res, 'catalog').items;
 }
 
-test('catalogue lists exactly the five gifts in price order with no server video tiers', async () => {
+test('catalogue lists exactly the six gifts in sortOrder with no server video tiers', async () => {
   const items = await catalog();
   assert.deepEqual(items.map((g) => g.code), GIFT_CATALOG.map((g) => g.id));
   for (const gift of items) {
@@ -36,7 +36,7 @@ test('prices rise along sortOrder and durations/priorities follow the contract',
   const sorted = [...items].sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0));
   let previous = 0;
   for (const gift of sorted) {
-    assert.ok(gift.diamonds > previous, `${gift.code}: price must rise along sortOrder`);
+    assert.ok(gift.diamonds >= previous, `${gift.code}: price must stay non-decreasing along sortOrder`);
     previous = gift.diamonds;
     const spec = GIFT_CATALOG.find((g) => g.id === gift.code)!;
     assert.equal(gift.durationMs, spec.durationMs);
@@ -56,7 +56,7 @@ test('seed is idempotent: rerunning never duplicates gifts or tier rows', async 
   await runSeed(db, server.runtime.config);
   assert.equal(await count('SELECT COUNT(*) AS c FROM gift_asset_tiers'), 0);
   assert.equal(await count('SELECT COUNT(*) AS c FROM gifts WHERE enabled = 1'), enabledBefore);
-  assert.equal(enabledBefore, 5);
+  assert.equal(enabledBefore, 6);
 });
 
 test('/gift-assets does not need any files: unknown clip is a clean 404', async () => {

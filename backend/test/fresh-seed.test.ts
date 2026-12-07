@@ -104,15 +104,15 @@ test('fresh database stats are truthful (no fabricated activity)', async () => {
 
 test('gift catalog stays seeded (product config, not demo activity)', async () => {
   const catalog = expectOk(await server.api('GET', '/api/v1/gifts/catalog'), 'catalog');
-  // v7.3: exactly the five contract gifts, price ascending.
-  assert.equal(catalog.items.length, 5);
-  assert.deepEqual(catalog.items.map((gift: any) => gift.code), ['gift_flower', 'gift_bicycle', 'gift_fireworks', 'gift_countryside_couple', 'gift_campfire_meteor_vip']);
+  // v8.2: exactly the six contract gifts, price non-decreasing along sortOrder.
+  assert.equal(catalog.items.length, 6);
+  assert.deepEqual(catalog.items.map((gift: any) => gift.code), ['gift_flower', 'gift_bicycle', 'gift_forever_together', 'gift_fireworks', 'gift_countryside_couple', 'gift_campfire_meteor_vip']);
   for (const gift of catalog.items) {
     assert.ok(gift.diamonds > 0, `${gift.code}: price`);
     assert.equal(gift.id, gift.code);
     assert.equal(gift.price, gift.diamonds);
   }
-  assert.equal(catalog.items[4].renderType, 'ULTIMATE_VIP_VFX');
+  assert.equal(catalog.items[5].renderType, 'ULTIMATE_VIP_VFX');
 });
 
 test('real activity still works on an empty database', async () => {

@@ -1,16 +1,18 @@
 import 'dart:async';
 
-import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/foundation.dart' show kIsWeb, kProfileMode, kReleaseMode;
 import 'package:flutter/widgets.dart';
 
 import 'scenes_bicycle_fireworks.dart';
 import 'scenes_campfire.dart';
 import 'scenes_countryside.dart';
+import 'scenes_forever_together.dart';
 import 'vfx_common.dart';
 import 'vip_finale.dart';
 
 const Set<String> _vfxGifts = {
   'gift_bicycle',
+  'gift_forever_together',
   'gift_fireworks',
   'gift_countryside_couple',
   'gift_campfire_meteor_vip',
@@ -22,6 +24,8 @@ VfxScene? vfxSceneFor(String giftId) {
   switch (giftId) {
     case 'gift_bicycle':
       return BicycleScene();
+    case 'gift_forever_together':
+      return ForeverTogetherScene();
     case 'gift_fireworks':
       return FireworksScene();
     case 'gift_countryside_couple':
@@ -92,11 +96,14 @@ class _CachedGiftVfxState extends State<_CachedGiftVfx> {
     _warmupTimers.clear();
   }
 
-  /// On Flutter Web CanvasKit, stagger sprite + Act IV Trống Đồng + Outer Halo
-  /// texture baking across calm Act I slices so NO two `toImageSync` calls ever
-  /// collide on Frame 0 or the 8.4 s climax reveal.
+  /// On Flutter Web CanvasKit and release/profile mobile phones, stagger
+  /// sprite + Act IV Trống Đồng + Outer Halo texture baking across calm Act I
+  /// slices so NO two `toImageSync` calls ever collide on Frame 0 or 8.4 s.
   void _scheduleWebWarmup(String giftId) {
-    if (!kIsWeb || giftId != 'gift_campfire_meteor_vip') return;
+    if (!(kIsWeb || kReleaseMode || kProfileMode) ||
+        giftId != 'gift_campfire_meteor_vip') {
+      return;
+    }
     _warmupTimers.add(Timer(const Duration(milliseconds: 500), () {
       if (!mounted) return;
       VipFinale.ensureSprite();

@@ -1,4 +1,4 @@
-﻿/// DNK Radio v7.3 gift rebuild — the ONLY 5 gifts + shared tunables.
+﻿/// DNK Radio v8.2 gift catalog — the 6 official gifts + shared tunables.
 /// Mirrors `backend/src/config/giftCatalog.ts` (same numbers).
 library;
 
@@ -22,6 +22,7 @@ const String kRenderUltimate = 'ULTIMATE_VIP_VFX';
 
 const String kGiftFlower = 'gift_flower';
 const String kGiftBicycle = 'gift_bicycle';
+const String kGiftForeverTogether = 'gift_forever_together';
 const String kGiftFireworks = 'gift_fireworks';
 const String kGiftCountryside = 'gift_countryside_couple';
 const String kGiftMeteorVip = 'gift_campfire_meteor_vip';
@@ -32,6 +33,7 @@ const List<GiftDef> kGiftCatalog = <GiftDef>[
     name: 'Bông Hoa',
     diamonds: 1,
     emoji: '🌸',
+    rarity: 'common',
     renderType: kRenderComboToast,
     durationMs: 3000,
     priority: 1,
@@ -42,19 +44,32 @@ const List<GiftDef> kGiftCatalog = <GiftDef>[
     name: 'Xe Đạp',
     diamonds: 10,
     emoji: '🚲',
+    rarity: 'rare',
     renderType: kRenderMini,
     durationMs: 5000,
     priority: 2,
     audioVolume: 0.40,
   ),
   GiftDef(
+    code: kGiftForeverTogether,
+    name: 'Mãi Mãi Bên Nhau',
+    diamonds: 10,
+    emoji: '💞',
+    rarity: 'rare',
+    renderType: kRenderFullscreen,
+    durationMs: 7800,
+    priority: 3,
+    audioVolume: 0.50,
+  ),
+  GiftDef(
     code: kGiftFireworks,
     name: 'Pháo Bông',
     diamonds: 100,
     emoji: '🎆',
+    rarity: 'epic',
     renderType: kRenderFullscreen,
     durationMs: 7000,
-    priority: 3,
+    priority: 4,
     audioVolume: 0.50,
   ),
   GiftDef(
@@ -62,9 +77,10 @@ const List<GiftDef> kGiftCatalog = <GiftDef>[
     name: 'Bình Yên Đồng Quê',
     diamonds: 200,
     emoji: '🌾',
+    rarity: 'epic',
     renderType: kRenderFullscreen,
     durationMs: 8000,
-    priority: 4,
+    priority: 5,
     audioVolume: 0.55,
   ),
   GiftDef(
@@ -83,12 +99,13 @@ const List<GiftDef> kGiftCatalog = <GiftDef>[
 const List<String> kGiftIds = <String>[
   kGiftFlower,
   kGiftBicycle,
+  kGiftForeverTogether,
   kGiftFireworks,
   kGiftCountryside,
   kGiftMeteorVip,
 ];
 
-/// Config lookup; null for any id that is not one of the 5.
+/// Config lookup; null for any id that is not one of the 6 official gifts.
 GiftDef? giftById(String id) {
   for (final g in kGiftCatalog) {
     if (g.code == id) return g;

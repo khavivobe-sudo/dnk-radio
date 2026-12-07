@@ -160,7 +160,7 @@ void main() {
       socket.dispose();
     });
 
-    test('GiftAudioEngine singleSharedPlayer (Web mode) skips eager preload and caps at 1 player across all 5 gifts', () async {
+    test('GiftAudioEngine singleSharedPlayer (Web mode) skips eager preload and caps at 1 player across all 6 gifts', () async {
       final created = <_CountingGiftPlayer>[];
       final engine = GiftAudioEngine(
         singleSharedPlayer: true,
@@ -172,20 +172,20 @@ void main() {
         voiceActive: () => true,
       );
 
-      // Web preload must NOT allocate 5 AudioContexts or download 4.4 MB WAVs.
+      // Web preload must NOT allocate multiple AudioContexts or download WAVs.
       await engine.preload();
       expect(engine.allocatedPlayerCount, 0);
       expect(created, isEmpty);
 
-      // Sequentially play all 5 gifts (including Countryside & VIP Meteor).
+      // Sequentially play all 6 gifts (including Forever Together, Countryside & VIP Meteor).
       for (final gift in kGiftCatalog) {
-        await engine.play(gift.code, durationMs: 300, audioVolume: gift.audioVolume);
+        await engine.play(gift.code, durationMs: 300, audioVolume: gift.audioVolume, restart: true);
       }
 
       expect(engine.allocatedPlayerCount, 1);
       expect(created.length, 1);
-      expect(created.first.preloaded.length, 5);
-      expect(created.first.startCalls, 5);
+      expect(created.first.preloaded.length, kGiftCatalog.length);
+      expect(created.first.startCalls, kGiftCatalog.length);
 
       await engine.dispose();
       expect(engine.activeRampCount, 0);
@@ -685,7 +685,7 @@ void main() {
         });
         await tester.pump(const Duration(milliseconds: 100));
 
-        // Rapid 3x flower combo + all 4 cinematic gifts (Bicycle, Fireworks, Countryside, VIP Meteor)
+        // Rapid 3x flower combo + all 5 cinematic gifts (Bicycle, Forever Together, Fireworks, Countryside, VIP Meteor)
         for (var i = 0; i < 3; i++) {
           final res = await controller.sendGiftTo(kGiftCatalog[0], 'u-dj-all5');
           expect(res.ok, isTrue);
@@ -700,7 +700,7 @@ void main() {
           expect(tester.takeException(), isNull, reason: 'exception during ${gift.code}');
         }
 
-        expect(sentIds.length, 7);
+        expect(sentIds.length, 3 + kGiftCatalog.length - 1);
         expect(sentIds.toSet(), containsAll(kGiftIds));
         expect(giftAudio.allocatedPlayerCount, lessThanOrEqualTo(1));
 

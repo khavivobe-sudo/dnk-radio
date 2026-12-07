@@ -36,11 +36,11 @@ test('config exposes the live gift catalogue', async () => {
   assert.equal(body.minAppVersion, '1.0.0');
   assert.equal(body.features.webrtcMesh, true);
   assert.equal(body.features.livekit, false);
-  // v7.3: exactly the five contract gifts.
+  // v8.2: exactly the six contract gifts.
   assert.ok(Array.isArray(body.gifts), 'config must carry a gifts array');
-  assert.equal(body.gifts.length, 5, 'config must expose exactly five gifts');
-  assert.deepEqual(body.gifts.map((gift: any) => gift.code), ['gift_flower', 'gift_bicycle', 'gift_fireworks', 'gift_countryside_couple', 'gift_campfire_meteor_vip']);
-  assert.deepEqual(body.gifts.map((gift: any) => gift.price), [1, 10, 100, 200, 1000]);
+  assert.equal(body.gifts.length, 6, 'config must expose exactly six gifts');
+  assert.deepEqual(body.gifts.map((gift: any) => gift.code), ['gift_flower', 'gift_bicycle', 'gift_forever_together', 'gift_fireworks', 'gift_countryside_couple', 'gift_campfire_meteor_vip']);
+  assert.deepEqual(body.gifts.map((gift: any) => gift.price), [1, 10, 10, 100, 200, 1000]);
   assert.equal(typeof body.legalDisclaimer, 'string');
   assert.ok(body.legalDisclaimer.length > 20);
 });

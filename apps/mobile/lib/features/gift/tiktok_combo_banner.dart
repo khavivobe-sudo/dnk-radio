@@ -12,6 +12,7 @@ import 'gift_coordinator.dart';
 Color giftGlowColor(String giftId) => switch (giftId) {
       kGiftFlower => const Color(0xFFFF7EB6),
       kGiftBicycle => const Color(0xFF4FD8C4),
+      'gift_forever_together' => const Color(0xFFFFA8CC),
       kGiftFireworks => const Color(0xFFFFA24A),
       kGiftCountryside => const Color(0xFF8FD460),
       kGiftMeteorVip => const Color(0xFFFFD34E),

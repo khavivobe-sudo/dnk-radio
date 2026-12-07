@@ -125,7 +125,7 @@ test('web-platform.js openTrustedExternal rejects path traversal, javascript:, a
   assert.ok(bridge && Object.isFrozen(bridge));
   assert.equal(bridge.consumeInitialRoomId(), 'valid_room_8899');
   assert.equal(bridge.openTrustedExternal('https://dunukha.store/'), true);
-  assert.equal(bridge.openTrustedExternal('https://github.com/khavivobe-sudo/dnk-radio/releases/tag/v8.1.0'), true);
+  assert.equal(bridge.openTrustedExternal('https://github.com/khavivobe-sudo/dnk-radio/releases/tag/v8.2.0'), true);
   assert.equal(bridge.openTrustedExternal('https://github.com/khavivobe-sudo/dnk-radio/../../attacker/evil'), false);
   assert.equal(bridge.openTrustedExternal('https://dunukha.store/..%2f@evil.com'), false);
   assert.equal(bridge.openTrustedExternal('http://dunukha.store/'), false);
@@ -158,11 +158,11 @@ test('Compiled web-dist uses clean single-column layout (zero sidebars/toolbar),
     );
   }
 
-  // 2. Clean centered desktop stage key & v8.1.0 release label compiled into bundle
+  // 2. Clean centered desktop stage key & v8.2.0 release label compiled into bundle
   assert.equal(
-    indexHtml.includes('v8.1.0'),
+    indexHtml.includes('v8.2.0'),
     true,
-    'Expected v8.1.0 release label in web-dist/index.html',
+    'Expected v8.2.0 release label in web-dist/index.html',
   );
   assert.equal(
     mainJs.includes('web-clean-stage-frame'),

@@ -90,8 +90,8 @@ class HighlandVillageBackdropCache {
 
   static (int, int) _targetDims(Size size) {
     final aspect = size.height / math.max(1.0, size.width);
-    final maxW = kIsWeb ? 240 : 540;
-    final maxH = kIsWeb ? 420 : 1080;
+    final maxW = kIsWeb ? 240 : 420;
+    final maxH = kIsWeb ? 420 : 840;
     final rw = size.width.round().clamp(64, maxW);
     final rh = (rw * aspect).round().clamp(64, maxH);
     return (rw, rh);
@@ -133,26 +133,24 @@ class HighlandVillageBackdropCache {
       final bakeSize = Size(rw.toDouble(), rh.toDouble());
       final canvas = Canvas(rec, Offset.zero & bakeSize);
       _paintStaticVillage(canvas, HighlandLayout(bakeSize));
-      if (kIsWeb) {
-        // Pre-bake the soft elliptical vignette ONCE into the static texture so
-        // per-frame Web painting needs zero `saveLayer` + `BlendMode.dstOut`.
-        canvas.save();
-        canvas.translate(bakeSize.width / 2, bakeSize.height / 2);
-        canvas.scale(bakeSize.width / 2, bakeSize.height / 2);
-        canvas.drawRect(
-          const Rect.fromLTRB(-1.2, -1.2, 1.2, 1.2),
-          Paint()
-            ..blendMode = BlendMode.dstOut
-            ..shader = ui.Gradient.radial(Offset.zero, 0.98, const [
-              Color(0x00000000),
-              Color(0x00000000),
-              Color(0x59000000),
-              Color(0xBF000000),
-              Color(0xFF000000),
-            ], const [0, 0.65, 0.8, 0.92, 1]),
-        );
-        canvas.restore();
-      }
+      // Pre-bake the soft elliptical vignette ONCE into the static texture so
+      // per-frame Web AND release mobile painting need zero `saveLayer` + `dstOut`.
+      canvas.save();
+      canvas.translate(bakeSize.width / 2, bakeSize.height / 2);
+      canvas.scale(bakeSize.width / 2, bakeSize.height / 2);
+      canvas.drawRect(
+        const Rect.fromLTRB(-1.2, -1.2, 1.2, 1.2),
+        Paint()
+          ..blendMode = BlendMode.dstOut
+          ..shader = ui.Gradient.radial(Offset.zero, 0.98, const [
+            Color(0x00000000),
+            Color(0x00000000),
+            Color(0x59000000),
+            Color(0xBF000000),
+            Color(0xFF000000),
+          ], const [0, 0.65, 0.8, 0.92, 1]),
+      );
+      canvas.restore();
       final pic = rec.endRecording();
       final img = pic.toImageSync(rw, rh);
       pic.dispose();

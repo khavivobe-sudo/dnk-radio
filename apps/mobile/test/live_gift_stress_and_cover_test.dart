@@ -541,12 +541,13 @@ void main() {
 
         controllerNotifications = 0;
 
-        // Fire 5 rapid consecutive gifts (normal + cinematic + VIP) across the
-        // live controller while socket echoes, Lane-0 batch frames, room:update,
-        // and cross-room VIP banners all land concurrently!
+        // Fire 6 rapid consecutive gifts (all 6 official gifts including Mãi Mãi Bên Nhau
+        // + VIP) across the live controller while socket echoes, Lane-0 batch frames,
+        // room:update, and cross-room VIP banners all land concurrently!
         final sendOrder = <String>[
           kGiftFlower,
           kGiftBicycle,
+          kGiftForeverTogether,
           kGiftFireworks,
           kGiftCountryside,
           kGiftMeteorVip,
@@ -567,17 +568,22 @@ void main() {
         }
         expect(tester.takeException(), isNull);
 
-        // Strict deduplication: 5 sends -> strictly 5 accepted (HTTP echo +
+        // Strict deduplication: 6 sends -> strictly 6 accepted (HTTP echo +
         // socket gift:received + Lane-0 room:batch all collapsed to 1 each!).
-        expect(acceptedIds, ['srv-evt-1', 'srv-evt-2', 'srv-evt-3', 'srv-evt-4', 'srv-evt-5']);
+        expect(acceptedIds, ['srv-evt-1', 'srv-evt-2', 'srv-evt-3', 'srv-evt-4', 'srv-evt-5', 'srv-evt-6']);
 
         // Gift-only room:update must NOT trigger full-page controller rebuild storms.
         expect(controllerNotifications, 0);
         expect(h.controller.giftDiamondTotalNotifier.value, roomDiamonds);
 
-        // VIP gift jumped to the front of the waiting queue behind bicycle!
+        // VIP gift jumped to the front of the waiting queue behind bicycle, and
+        // all 4 other cinematic gifts (including Mãi Mãi Bên Nhau) are queued!
         expect(h.controller.giftCoordinator.queue.current.value?.giftId, kGiftBicycle);
         expect(h.controller.giftCoordinator.queue.waiting.first.giftId, kGiftMeteorVip);
+        expect(
+          h.controller.giftCoordinator.queue.waiting.map((e) => e.giftId),
+          contains(kGiftForeverTogether),
+        );
 
         // Interactive UI MUST remain 100% responsive (ZERO blocked taps!) while
         // VFX + flights + TikTokComboBanner + PetalFairyBanner are all on screen:
@@ -586,13 +592,18 @@ void main() {
         await tester.pump(const Duration(milliseconds: 60));
         expect(h.controller.heartPulses.value, greaterThanOrEqualTo(heartBefore));
 
-        // Open and close the LuxuryGiftDrawer while VFX is actively running.
+        // Open and close the LuxuryGiftDrawer while VFX is actively running —
+        // verify 3x2 symmetric 6-gift grid renders with zero overflow & zero
+        // full-page controller rebuilds!
         await tester.tap(find.byIcon(Icons.card_giftcard_rounded));
         await tester.pump(const Duration(milliseconds: 120));
         expect(find.byType(LuxuryGiftDrawer), findsOneWidget);
+        expect(find.byType(GiftTile), findsNWidgets(6));
+        expect(find.text('Mãi Mãi Bên Nhau'), findsOneWidget);
         await tester.tap(find.byKey(const ValueKey('gift-close-btn')));
         await tester.pump(const Duration(milliseconds: 120));
         expect(find.byType(LuxuryGiftDrawer), findsNothing);
+        expect(controllerNotifications, 0);
         expect(tester.takeException(), isNull);
 
         // Cleanly unmount room page & dispose controller so every timer is

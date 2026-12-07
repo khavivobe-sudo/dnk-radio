@@ -1,4 +1,4 @@
-/// LuxuryGiftDrawer — frosted dark glass bottom sheet with the 5 gifts.
+/// LuxuryGiftDrawer — frosted dark glass bottom sheet with the 6 official gifts (3×2 grid).
 library;
 
 import 'dart:async';
@@ -158,7 +158,11 @@ class _LuxuryGiftDrawerState extends State<LuxuryGiftDrawer> with SingleTickerPr
     if (gift.renderType != kRenderComboToast && widget.onClose != null && !_closing) {
       _closing = true;
       if (_spin.isAnimating) _spin.stop();
-      widget.onClose?.call();
+      // Defer sheet close by 1 post-frame callback so drawer unmount never
+      // competes with Frame 0 of the fullscreen VFX scene on mid-range phones.
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) widget.onClose?.call();
+      });
     }
   }
 
@@ -549,22 +553,20 @@ class GiftTile extends StatelessWidget {
 class _VipBorderPainter extends CustomPainter {
   _VipBorderPainter(this.clock) : super(repaint: clock);
   final Animation<double> clock;
+  final Paint _stroke = Paint()
+    ..style = PaintingStyle.stroke
+    ..strokeWidth = 3;
 
   @override
   void paint(Canvas canvas, Size size) {
     final t = clock.value;
     final rect = (Offset.zero & size).deflate(1.5);
     final rr = RRect.fromRectAndRadius(rect, const Radius.circular(17));
-    canvas.drawRRect(
-      rr,
-      Paint()
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 3
-        ..shader = SweepGradient(
-          colors: const [Color(0xFFFFD34E), Color(0xFFFFF4C2), Color(0xFFB07A10), Color(0xFFFFD34E)],
-          transform: GradientRotation(t * 2 * math.pi),
-        ).createShader(rect),
-    );
+    _stroke.shader = SweepGradient(
+      colors: const [Color(0xFFFFD34E), Color(0xFFFFF4C2), Color(0xFFB07A10), Color(0xFFFFD34E)],
+      transform: GradientRotation(t * 2 * math.pi),
+    ).createShader(rect);
+    canvas.drawRRect(rr, _stroke);
   }
 
   @override
@@ -574,6 +576,8 @@ class _VipBorderPainter extends CustomPainter {
 class _OrbitStarsPainter extends CustomPainter {
   _OrbitStarsPainter(this.clock) : super(repaint: clock);
   final Animation<double> clock;
+  final Paint _core = Paint()..color = const Color(0xFFFFF4C2);
+  final Paint _halo = Paint()..color = const Color(0x55FFD34E);
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -581,14 +585,12 @@ class _OrbitStarsPainter extends CustomPainter {
     final c = size.center(Offset.zero);
     final rx = size.width / 2 - 2;
     final ry = size.height / 2 - 2;
-    final p = Paint()..color = const Color(0xFFFFF4C2);
-    final halo = Paint()..color = const Color(0x55FFD34E);
     for (var i = 0; i < 3; i++) {
       final a = (t + i / 3) * 2 * math.pi;
       final o = Offset(c.dx + rx * math.cos(a), c.dy + ry * math.sin(a));
       final r = 2.2 + math.sin(a * 2) * 0.8;
-      canvas.drawCircle(o, r * 2.4, halo);
-      canvas.drawCircle(o, r, p);
+      canvas.drawCircle(o, r * 2.4, _halo);
+      canvas.drawCircle(o, r, _core);
     }
   }
 

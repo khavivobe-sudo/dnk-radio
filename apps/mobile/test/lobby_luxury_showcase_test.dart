@@ -157,24 +157,29 @@ List<Room> _showcaseRooms({bool longTextStress = false}) {
   const g1 = User(id: 'g1', username: 'khanhvy', displayName: 'Khánh Vy');
   const g2 = User(id: 'g2', username: 'tuananh', displayName: 'Tuấn Anh');
   const g3 = User(id: 'g3', username: 'linhchi', displayName: 'Linh Chi');
+  final now = DateTime.now();
 
   return [
     Room(
       id: 'room-bolero-top1',
       title: longTextStress
           ? 'Đêm Bolero Trữ Tình Sâu Lắng Cho Những Người Con Xa Quê Hương Đêm Khuya'
-          : 'Đêm Bolero cho người xa quê · Hát theo yêu cầu',
+          : 'Đêm Bolero cho người xa quê',
       topic: 'bolero',
       coverUrl: 'asset://assets/scenes/reading_girl_cover.jpg',
       dj: User(
         id: 'dj-1',
         username: 'minh_anh_dj',
-        displayName: longTextStress ? 'Nguyễn Hoàng Minh Anh Official' : 'Minh Anh',
+        displayName:
+            longTextStress ? 'Nguyễn Hoàng Minh Anh Official' : 'Minh Anh',
+        avatarUrl: 'asset://assets/brand/chang_e_art.png',
         vipTier: 10,
       ),
+      maxListeners: 100,
       listenerCount: longTextStress ? 12840 : 348,
       likeTotal: longTextStress ? 98500 : 2460,
       giftDiamondTotal: longTextStress ? 45200 : 860,
+      startedAt: now.subtract(const Duration(minutes: 42)),
       seats: const [
         Seat(index: 0, state: 'occupied', user: g1),
         Seat(index: 1, state: 'occupied', user: g2),
@@ -185,20 +190,24 @@ List<Room> _showcaseRooms({bool longTextStress = false}) {
       ],
     ),
     Room(
-      id: 'room-tamsu-top2',
+      id: 'room-couple-top2',
       title: longTextStress
           ? 'Tâm Sự Đêm Khuya Bên Biển Vắng — Kể Nhau Nghe Những Điều Chưa Từng Nói'
-          : 'Tâm sự đêm khuya bên biển vắng',
+          : 'Vài sự vô tri đêm khuya',
       topic: 'tam_su',
+      coverUrl: 'asset://assets/gifts/plates/couple_plate.png',
       dj: User(
         id: 'dj-2',
         username: 'hoang_long',
-        displayName: longTextStress ? 'Trần Hoàng Long Radio' : 'Hoàng Long',
+        displayName: longTextStress ? 'Trần Hoàng Long Radio' : 'Zanie · Hoàng Long',
+        avatarUrl: 'asset://assets/brand/chang_e_art_plain.png',
         vipTier: 7,
       ),
-      listenerCount: longTextStress ? 8650 : 215,
-      likeTotal: longTextStress ? 54100 : 1520,
-      giftDiamondTotal: longTextStress ? 19400 : 420,
+      maxListeners: 10,
+      listenerCount: 7,
+      likeTotal: longTextStress ? 54100 : 13,
+      giftDiamondTotal: longTextStress ? 19400 : 5,
+      startedAt: now.subtract(const Duration(minutes: 4)),
       seats: const [
         Seat(index: 0, state: 'occupied', user: g2),
         Seat(index: 1, state: 'occupied', user: g3),
@@ -210,18 +219,21 @@ List<Room> _showcaseRooms({bool longTextStress = false}) {
     ),
     Room(
       id: 'room-acoustic-top3',
-      title: 'Acoustic mộc mạc mưa đêm Sài Gòn',
+      title: 'Acoustic lửa trại đêm Sài Gòn',
       topic: 'acoustic',
       coverUrl: 'asset://assets/gifts/plates/campfire_plate.png',
       dj: const User(
         id: 'dj-3',
         username: 'thu_ha_guitar',
         displayName: 'Thu Hà',
+        avatarUrl: 'asset://assets/scenes/reading_girl_cover.jpg',
         vipTier: 5,
       ),
-      listenerCount: 164,
+      maxListeners: 20,
+      listenerCount: 14,
       likeTotal: 980,
       giftDiamondTotal: 290,
+      startedAt: now.subtract(const Duration(minutes: 28)),
       seats: const [
         Seat(index: 0, state: 'occupied', user: g1),
         Seat(index: 1, state: 'empty'),
@@ -231,20 +243,22 @@ List<Room> _showcaseRooms({bool longTextStress = false}) {
         Seat(index: 5, state: 'empty'),
       ],
     ),
-    const Room(
-      id: 'room-cophong-4',
-      title: 'Cổ phong trà đạo · Đàn tranh & sáo trúc',
-      topic: 'nhac_co_phong',
-      dj: User(
+    Room(
+      id: 'room-tamsu-default-4',
+      title: 'Tâm sự khuya dưới ánh trăng',
+      topic: 'tam_su',
+      dj: const User(
         id: 'dj-4',
         username: 'bao_ngoc',
         displayName: 'Bảo Ngọc',
         vipTier: 3,
       ),
-      listenerCount: 118,
+      maxListeners: 10,
+      listenerCount: 6,
       likeTotal: 640,
       giftDiamondTotal: 150,
-      seats: [
+      startedAt: now.subtract(const Duration(minutes: 6)),
+      seats: const [
         Seat(index: 0, state: 'occupied', user: g3),
         Seat(index: 1, state: 'occupied', user: g1),
         Seat(index: 2, state: 'empty'),
@@ -253,19 +267,21 @@ List<Room> _showcaseRooms({bool longTextStress = false}) {
         Seat(index: 5, state: 'empty'),
       ],
     ),
-    const Room(
-      id: 'room-chualanh-5',
+    Room(
+      id: 'room-chualanh-default-5',
       title: 'Chữa lành tâm hồn · Piano & tiếng mưa',
       topic: 'chua_lanh',
-      dj: User(
+      dj: const User(
         id: 'dj-5',
         username: 'an_nhien',
         displayName: 'An Nhiên',
       ),
+      maxListeners: 100,
       listenerCount: 84,
       likeTotal: 420,
       giftDiamondTotal: 95,
-      seats: [
+      startedAt: now.subtract(const Duration(minutes: 55)),
+      seats: const [
         Seat(index: 0, state: 'occupied', user: g2),
         Seat(index: 1, state: 'empty'),
         Seat(index: 2, state: 'empty'),
@@ -357,7 +373,9 @@ Future<void> _pumpSettleFrames(WidgetTester tester) async {
   for (var i = 0; i < 6; i++) {
     await tester.pump(const Duration(milliseconds: 60));
   }
-  await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 120)));
+  await tester.runAsync(
+    () => Future<void>.delayed(const Duration(milliseconds: 140)),
+  );
   for (var i = 0; i < 4; i++) {
     await tester.pump(const Duration(milliseconds: 50));
   }
@@ -373,7 +391,7 @@ void main() {
   setUp(() => LivePresence.instance.reset());
 
   testWidgets(
-    'Flagship Lobby renders luxury horizontal strip + DJ cover art + Top 1-3 cards with zero overflow at 390dp',
+    'Photo-first Lobby renders hero posters + DJ cover photos + circular DJ LIVE frame + Mới badge at 390dp',
     (tester) async {
       const size = Size(390, 844);
       tester.view.physicalSize = size;
@@ -404,26 +422,84 @@ void main() {
         findsOneWidget,
       );
       expect(find.text('TOP 1'), findsOneWidget);
-      expect(find.text('VIP 10'), findsWidgets);
+      expect(find.text('Mới'), findsWidgets);
+      expect(find.text('7/10'), findsOneWidget);
 
-      await _maybeExportPng(tester, captureKey, 'lobby_flagship_390x844.png');
+      await _maybeExportPng(
+        tester,
+        captureKey,
+        'r6_lobby_photo_first_390x844.png',
+      );
 
-      // Scroll down to showcase pinned velvet-glass filter bar + Top 1..4 cards
-      await tester.drag(find.byType(CustomScrollView), const Offset(0, -240));
+      // Scroll down to showcase photo-first cards + default decorative topic art cards
+      await tester.drag(find.byType(CustomScrollView), const Offset(0, -280));
       await _pumpSettleFrames(tester);
       expect(tester.takeException(), isNull);
-      await _maybeExportPng(tester, captureKey, 'lobby_scrolled_390x844.png');
+      await _maybeExportPng(
+        tester,
+        captureKey,
+        'r6_lobby_cards_mix_390x844.png',
+      );
 
       await tester.pumpWidget(const SizedBox());
     },
   );
 
   testWidgets(
-    'Flagship Lobby has zero RenderFlex overflow across 360dp, 390dp, and 430dp with long Vietnamese text',
+    'Single-room default-art Lobby renders full-width spotlight with zero blank void at 390dp',
+    (tester) async {
+      const size = Size(390, 844);
+      tester.view.physicalSize = size;
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      final singleRoom = Room(
+        id: 'room-single-default',
+        title: 'Tâm sự đêm khuya cùng Minh Khánh',
+        topic: 'tam_su',
+        dj: const User(
+          id: 'dj-single',
+          username: 'minh_khanh_dj',
+          displayName: 'Minh Khánh',
+        ),
+        maxListeners: 10,
+        listenerCount: 4,
+        likeTotal: 18,
+        giftDiamondTotal: 2,
+        startedAt: DateTime.now().subtract(const Duration(minutes: 3)),
+      );
+
+      final env = await _buildEnv([singleRoom]);
+      final captureKey = GlobalKey();
+      await tester.pumpWidget(
+        _buildLobbyShell(
+          key: captureKey,
+          services: env.services,
+          auth: env.auth,
+          size: size,
+        ),
+      );
+      await _pumpSettleFrames(tester);
+      expect(tester.takeException(), isNull);
+      expect(find.text('Nghe ngay'), findsOneWidget);
+      expect(find.text('Mới'), findsOneWidget);
+
+      await _maybeExportPng(
+        tester,
+        captureKey,
+        'r6_lobby_single_default_390x844.png',
+      );
+
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+
+  testWidgets(
+    'Photo-first Lobby has zero RenderFlex overflow across 360dp, 390dp, 430dp, and 560dp with long Vietnamese text',
     (tester) async {
       addTearDown(tester.view.reset);
 
-      for (final width in const [360.0, 390.0, 430.0]) {
+      for (final width in const [360.0, 390.0, 430.0, 560.0]) {
         LivePresence.instance.reset();
         final size = Size(width, 800);
         tester.view.physicalSize = size;
@@ -454,7 +530,7 @@ void main() {
           await _maybeExportPng(
             tester,
             captureKey,
-            'lobby_narrow_360dp_stress.png',
+            'r6_lobby_360dp_stress.png',
           );
         }
 
