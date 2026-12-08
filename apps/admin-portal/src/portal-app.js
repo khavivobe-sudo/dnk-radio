@@ -206,6 +206,30 @@ export function describeAuditChainFailureReason(reason) {
 }
 
 /**
+ * Formats platform breakdown for live connected/logged-in users (Web App vs Mobile App).
+ */
+export function formatOnlinePlatformSummary(data) {
+  const total = Math.max(0, Number(data?.onlineUsersTotal ?? 0) || 0);
+  const web = Math.max(0, Number(data?.onlineWebUsers ?? 0) || 0);
+  const mobile = Math.max(0, Number(data?.onlineMobileUsers ?? 0) || 0);
+  const android = Math.max(0, Number(data?.onlineAndroidUsers ?? 0) || 0);
+  const ios = Math.max(0, Number(data?.onlineIosUsers ?? 0) || 0);
+  const sockets = Math.max(0, Number(data?.activeSocketsTotal ?? 0) || 0);
+  return {
+    total,
+    web,
+    mobile,
+    android,
+    ios,
+    sockets,
+    totalPill: `${total.toLocaleString('vi-VN')} đang kết nối`,
+    webPill: `Web App: ${web.toLocaleString('vi-VN')}`,
+    mobilePill: `App: ${mobile.toLocaleString('vi-VN')}${android > 0 || ios > 0 ? ` (Android ${android} · iOS ${ios})` : ''}`,
+    kpiSub: `Web App: ${web.toLocaleString('vi-VN')} · App: ${mobile.toLocaleString('vi-VN')} · ${sockets.toLocaleString('vi-VN')} kết nối socket`,
+  };
+}
+
+/**
  * Combines Server-side full-table SHA-256 verification and Client-side Web Crypto verification into one dual verdict.
  */
 export function combineAuditVerificationVerdicts(serverResult, clientResult) {
@@ -1326,7 +1350,15 @@ if (typeof document !== 'undefined') {
         el('div', { className: 'kpi-sub', text: sub }),
       );
 
+    const onlineInfo = formatOnlinePlatformSummary(o);
+
     grid.replaceChildren(
+      makeKpi({
+        label: 'Đang đăng nhập & Kết nối',
+        value: `${fmtNum(onlineInfo.total)} online`,
+        sub: onlineInfo.kpiSub,
+        variant: onlineInfo.total > 0 ? 'emerald' : '',
+      }),
       makeKpi({
         label: 'Tổng thành viên',
         value: fmtNum(o.totalUsers),
@@ -1599,6 +1631,87 @@ if (typeof document !== 'undefined') {
         );
       }
     }
+  }
+
+  function renderOnlineConnections(data) {
+    const info = formatOnlinePlatformSummary(data);
+    const totalPill = document.getElementById('online-total-pill');
+    const webPill = document.getElementById('online-web-pill');
+    const mobilePill = document.getElementById('online-mobile-pill');
+    if (totalPill) totalPill.textContent = info.totalPill;
+    if (webPill) webPill.textContent = info.webPill;
+    if (mobilePill) mobilePill.textContent = info.mobilePill;
+
+    const tbody = document.getElementById('online-users-tbody');
+    if (!tbody) return;
+    const users = Array.isArray(data?.users) ? data.users : [];
+    if (users.length === 0) {
+      tbody.replaceChildren(makeEmptyRow(5, 'Hiện chưa có người dùng nào đang đăng nhập / kết nối.'));
+      return;
+    }
+
+    const platformBadge = (p) => {
+      if (p === 'web') return makeBadge('🌐 Web App', 'cyan');
+      if (p === 'android') return makeBadge('📱 Android App', 'emerald');
+      if (p === 'ios') return makeBadge('📱 iOS App', 'gold');
+      if (p === 'desktop') return makeBadge('💻 Desktop', 'muted');
+      return makeBadge('Ứng dụng', 'muted');
+    };
+
+    tbody.replaceChildren(
+      ...users.map((u) => {
+        const plats = Array.isArray(u.platforms) && u.platforms.length > 0 ? u.platforms : [u.primaryPlatform || 'unknown'];
+        return el(
+          'tr',
+          {},
+          el(
+            'td',
+            {},
+            el(
+              'div',
+              { className: 'cell-stack' },
+              el('button', {
+                type: 'button',
+                className: 'btn-link',
+                text: u.displayName || u.username || u.userId,
+                onClick: () => openMemberDrawer(u.userId),
+              }),
+              el(
+                'div',
+                { className: 'badge-row' },
+                el('span', { className: 'cell-secondary mono', text: `@${u.username || ''}` }),
+                Number(u.vipTier || 0) > 0 ? makeBadge(`VIP ${u.vipTier}`, 'gold') : null,
+              ),
+            ),
+          ),
+          el('td', {}, el('div', { className: 'badge-row' }, ...plats.map((p) => platformBadge(p)))),
+          el(
+            'td',
+            { className: 'mono' },
+            u.viaSocket
+              ? makeBadge(`${fmtNum(u.socketCount || 1)} socket online`, 'emerald')
+              : makeBadge('Phiên HTTP hoạt động', 'amber'),
+          ),
+          el('td', { className: 'mono cell-secondary', text: formatVnDateTime(u.lastActivityAt, true) }),
+          el(
+            'td',
+            {},
+            el('button', {
+              type: 'button',
+              className: 'btn btn-ghost btn-xs',
+              text: 'Xem hồ sơ',
+              onClick: () => openMemberDrawer(u.userId),
+            }),
+          ),
+        );
+      }),
+    );
+  }
+
+  async function loadOnlineConnections() {
+    const data = await apiFetch('/api/v1/admin-portal/online-connections');
+    syncServerClock(data.serverTimeMs);
+    renderOnlineConnections(data);
   }
 
   async function loadOverview() {
@@ -3995,7 +4108,7 @@ if (typeof document !== 'undefined') {
     if (!adminToken) return;
     try {
       if (tabName === 'overview') {
-        await Promise.all([loadOverview(), loadLiveMonitor(), loadGlobalBroadcasts()]);
+        await Promise.all([loadOverview(), loadOnlineConnections(), loadLiveMonitor(), loadGlobalBroadcasts()]);
       } else if (tabName === 'live-hours') {
         await loadLiveHours();
       } else if (tabName === 'members') {
@@ -4026,7 +4139,7 @@ if (typeof document !== 'undefined') {
     try {
       await loadOverview();
       if (activeTab === 'overview') {
-        await Promise.all([loadLiveMonitor(), loadGlobalBroadcasts()]);
+        await Promise.all([loadOnlineConnections(), loadLiveMonitor(), loadGlobalBroadcasts()]);
       } else {
         await loadTabData(activeTab);
       }
@@ -4182,7 +4295,7 @@ if (typeof document !== 'undefined') {
       applyLiveHoursPreset('today');
       startRealtimeTimers();
       resetIdleAutoLock();
-      await Promise.all([loadOverview(), loadLiveMonitor(), loadGlobalBroadcasts()]);
+      await Promise.all([loadOverview(), loadOnlineConnections(), loadLiveMonitor(), loadGlobalBroadcasts()]);
       showToast('Đăng nhập Zero-Trust thành công', `Xin chào ${currentAdmin.displayName || currentAdmin.username}`);
     } catch (err) {
       if (errBox) {
@@ -4215,8 +4328,13 @@ if (typeof document !== 'undefined') {
   });
 
   // Tab 1 buttons & Global 15s Broadcast Composer
+  document.getElementById('refresh-online-btn')?.addEventListener('click', () => {
+    void Promise.all([loadOverview(), loadOnlineConnections()]).then(() =>
+      showToast('Đã cập nhật số người đang kết nối Web App & App'),
+    );
+  });
   document.getElementById('refresh-live-monitor-btn')?.addEventListener('click', () => {
-    void Promise.all([loadOverview(), loadLiveMonitor(), loadGlobalBroadcasts()]).then(() => showToast('Đã cập nhật danh sách phòng Live'));
+    void Promise.all([loadOverview(), loadOnlineConnections(), loadLiveMonitor(), loadGlobalBroadcasts()]).then(() => showToast('Đã cập nhật danh sách phòng Live'));
   });
   document.getElementById('refresh-broadcasts-btn')?.addEventListener('click', () => {
     void loadGlobalBroadcasts().then(() => showToast('Đã tải lịch sử thông báo toàn phòng live'));

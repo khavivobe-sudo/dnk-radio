@@ -17,7 +17,14 @@ import { cancelSeatDisconnectGrace, presence, scheduleSeatDisconnectGrace } from
 import { registerAudioLevelHandler } from './audioLevel.ts';
 import { sanitiseRequestId, trackSocketConnection } from '../middleware/observability.ts';
 import { uuid } from '../lib/ids.ts';
-import { isUserOnline, markUserOffline, markUserOnline, presenceChannel } from './userPresence.ts';
+import {
+  detectClientPlatform,
+  isUserOnline,
+  markUserOffline,
+  markUserOnline,
+  presenceChannel,
+  touchSocketActivity,
+} from './userPresence.ts';
 import {
   ADMINS_CHANNEL,
   clearAllRoomBatchers,
@@ -29,6 +36,7 @@ import {
   enqueueRoomPriority,
   enqueueRoomReaction,
   roomChannel,
+  teamChannel,
   userChannel,
 } from './broadcast.ts';
 import {
@@ -227,9 +235,20 @@ export function registerRealtimeHandlers(io: Server, deps: { db: Db; config: Con
     const handshakeId = (socket.handshake.auth as { requestId?: unknown } | undefined)?.requestId;
     (socket.data as { requestId?: string }).requestId =
       sanitiseRequestId(handshakeId) ?? uuid();
+    const clientPlatform = detectClientPlatform({
+      explicitPlatform: (socket.handshake.auth as { clientPlatform?: unknown; platform?: unknown } | undefined)?.clientPlatform
+        ?? (socket.handshake.auth as { platform?: unknown } | undefined)?.platform,
+      headerPlatform: socket.handshake.headers['x-client-platform'],
+      userAgent: socket.handshake.headers['user-agent'],
+      origin: socket.handshake.headers.origin,
+    });
+    (socket.data as { clientPlatform?: string }).clientPlatform = clientPlatform;
     socket.join(userChannel(user.id));
     if (isAdmin(user)) socket.join(ADMINS_CHANNEL);
-    const firstConnection = markUserOnline(user.id, socket.id);
+    const firstConnection = markUserOnline(user.id, socket.id, {
+      platform: clientPlatform,
+      isGhost: isGhostUser(user),
+    });
     void db.run('UPDATE users SET last_seen_at = ? WHERE id = ?', [nowMs(), user.id]).catch(() => undefined);
     if (firstConnection && !isGhostUser(user)) {
       io.to(presenceChannel(user.id)).emit('user:presence', {
@@ -872,7 +891,44 @@ export function registerRealtimeHandlers(io: Server, deps: { db: Db; config: Con
     });
     socket.on('ping:app', (payload: any) => {
       if (!appPingLimiter.check(`u:${user.id}`).allowed) return;
+      touchSocketActivity(user.id, socket.id);
       socket.emit('pong:app', { t: payload?.t ?? null, serverTimeMs: nowMs() });
+    });
+
+    // --- Gia tộc (Family) realtime group chat room (strict DB membership check) ---
+    socket.on('team:join', (payload: any, ack?: (response: unknown) => void) => {
+      void (async () => {
+        try {
+          if (!roomJoinLimiter.check(`u:${user.id}`).allowed) {
+            if (typeof ack === 'function') ack({ error: { code: 'RATE_LIMITED', message: 'Thao tác quá nhanh' } });
+            return;
+          }
+          const teamId = asString(payload?.teamId);
+          if (!teamId || teamId.length > 64) {
+            if (typeof ack === 'function') ack({ error: { code: 'VALIDATION', message: 'Mã gia tộc không hợp lệ' } });
+            return;
+          }
+          const member = await db.one<{ role: string }>(
+            'SELECT role FROM team_members WHERE team_id = ? AND user_id = ?',
+            [teamId, user.id],
+          );
+          if (!member) {
+            if (typeof ack === 'function') ack({ error: { code: 'FORBIDDEN', message: 'Bạn không phải thành viên của gia tộc này' } });
+            return;
+          }
+          socket.join(teamChannel(teamId));
+          if (typeof ack === 'function') ack({ ok: true, teamId, role: member.role });
+        } catch (err) {
+          if (typeof ack === 'function') ack({ error: toErrorPayload(err) });
+        }
+      })();
+    });
+
+    socket.on('team:leave', (payload: any) => {
+      const teamId = asString(payload?.teamId);
+      if (teamId && teamId.length <= 64) {
+        void socket.leave(teamChannel(teamId));
+      }
     });
 
     socket.on('viewer:report', (payload: any) => {

@@ -1125,3 +1125,160 @@ class GoldProgressBar extends StatelessWidget {
     );
   }
 }
+
+/// Full-screen interactive zoom viewer for a user's profile avatar (supports pinch-to-zoom,
+/// smooth dismiss, and graceful fallback when no custom avatar photo has been set).
+Future<void> showAvatarViewer(
+  BuildContext context, {
+  required String? imageUrl,
+  required String displayName,
+  required String initials,
+}) {
+  Haptics.tap();
+  final resolved = (imageUrl ?? '').trim();
+  return showGeneralDialog<void>(
+    context: context,
+    barrierDismissible: true,
+    barrierLabel: 'Đóng ảnh đại diện',
+    barrierColor: Colors.black.withValues(alpha: 0.94),
+    transitionDuration: const Duration(milliseconds: 220),
+    pageBuilder: (ctx, _, _) {
+      return Scaffold(
+        backgroundColor: Colors.transparent,
+        body: SafeArea(
+          child: Stack(
+            children: [
+              Positioned.fill(
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: () => Navigator.of(ctx).pop(),
+                  child: const SizedBox.expand(),
+                ),
+              ),
+              Center(
+                child: resolved.isEmpty
+                    ? Container(
+                        width: 220,
+                        height: 220,
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          gradient: DnkColors.goldGradient,
+                          border: Border.all(color: DnkColors.goldBright, width: 2.5),
+                          boxShadow: [
+                            BoxShadow(
+                              color: DnkColors.gold.withValues(alpha: 0.35),
+                              blurRadius: 32,
+                            ),
+                          ],
+                        ),
+                        alignment: Alignment.center,
+                        child: Text(
+                          initials,
+                          style: const TextStyle(
+                            fontFamily: 'BeVietnamPro',
+                            fontSize: 64,
+                            fontWeight: FontWeight.w800,
+                            color: DnkColors.textOnGold,
+                          ),
+                        ),
+                      )
+                    : InteractiveViewer(
+                        minScale: 0.8,
+                        maxScale: 4.5,
+                        child: Padding(
+                          padding: const EdgeInsets.all(20),
+                          child: ClipRRect(
+                            borderRadius: BorderRadius.circular(24),
+                            child: CachedNetworkImage(
+                              imageUrl: resolved,
+                              fit: BoxFit.contain,
+                              filterQuality: FilterQuality.high,
+                              placeholder: (_, _) => const SizedBox(
+                                width: 48,
+                                height: 48,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2.2,
+                                  color: DnkColors.goldBright,
+                                ),
+                              ),
+                              errorWidget: (_, _, _) => Container(
+                                width: 200,
+                                height: 200,
+                                decoration: const BoxDecoration(
+                                  shape: BoxShape.circle,
+                                  color: DnkColors.surface2,
+                                ),
+                                alignment: Alignment.center,
+                                child: const Icon(
+                                  Icons.broken_image_outlined,
+                                  color: DnkColors.textTertiary,
+                                  size: 46,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+              ),
+              Positioned(
+                top: 8,
+                right: 10,
+                child: Material(
+                  color: Colors.black.withValues(alpha: 0.55),
+                  shape: const CircleBorder(),
+                  child: IconButton(
+                    key: const ValueKey<String>('avatar-viewer-close'),
+                    tooltip: 'Đóng',
+                    icon: const Icon(Icons.close_rounded, color: Colors.white),
+                    onPressed: () => Navigator.of(ctx).pop(),
+                  ),
+                ),
+              ),
+              Positioned(
+                left: 16,
+                right: 16,
+                bottom: 20,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      displayName,
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(
+                        fontFamily: 'BeVietnamPro',
+                        fontSize: 15,
+                        fontWeight: FontWeight.w700,
+                        color: Colors.white,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      resolved.isEmpty
+                          ? 'Người dùng chưa đặt ảnh đại diện'
+                          : 'Chụm 2 ngón để phóng to · Nhấn nền tối để đóng',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        fontFamily: 'BeVietnamPro',
+                        fontSize: 11.5,
+                        color: Colors.white.withValues(alpha: 0.65),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    },
+    transitionBuilder: (_, anim, _, child) => FadeTransition(
+      opacity: anim,
+      child: ScaleTransition(
+        scale: Tween<double>(begin: 0.92, end: 1.0).animate(
+          CurvedAnimation(parent: anim, curve: Curves.easeOutCubic),
+        ),
+        child: child,
+      ),
+    ),
+  );
+}

@@ -1203,54 +1203,67 @@ class _VipSupremeAuraPainter extends CustomPainter {
   final Animation<double>? clock;
   final bool isSupreme;
 
+  void _drawStar4(Canvas canvas, Offset pt, double r, Paint paint) {
+    final path = Path()
+      ..moveTo(pt.dx, pt.dy - r)
+      ..quadraticBezierTo(pt.dx, pt.dy, pt.dx + r, pt.dy)
+      ..quadraticBezierTo(pt.dx, pt.dy, pt.dx, pt.dy + r)
+      ..quadraticBezierTo(pt.dx, pt.dy, pt.dx - r, pt.dy)
+      ..quadraticBezierTo(pt.dx, pt.dy, pt.dx, pt.dy - r)
+      ..close();
+    canvas.drawPath(path, paint);
+  }
+
   @override
   void paint(Canvas canvas, Size size) {
     final t = clock?.value ?? 0.22;
     final c = Offset(size.width * 0.5, size.height * 0.5);
     final outerR = size.shortestSide * 0.5;
-    final ringR = outerR - (isSupreme ? 4.2 : 2.6);
+    final ringR = outerR - (isSupreme ? 4.4 : 2.6);
     final breath = 0.5 + 0.5 * math.sin(t * math.pi * 2.0);
 
-    // 1. Soft zero-blur radial ambient glow behind the ring
+    // 1. Deep multi-layer radial imperial halo glow (zero-blur, additive bloom)
     canvas.drawCircle(
       c,
-      outerR + 2.0,
+      outerR + (isSupreme ? 5.5 : 2.0),
       Paint()
         ..blendMode = BlendMode.plus
         ..shader = RadialGradient(
           colors: isSupreme
               ? [
                   const Color(0x00FFD868),
-                  const Color(0xFFFFCA46).withValues(alpha: 0.22 + 0.14 * breath),
-                  const Color(0xFFFF689C).withValues(alpha: 0.12 + 0.08 * breath),
+                  const Color(0xFFFFCA46).withValues(alpha: 0.30 + 0.16 * breath),
+                  const Color(0xFFFF5E99).withValues(alpha: 0.20 + 0.12 * breath),
+                  const Color(0xFF9F6CFF).withValues(alpha: 0.10 + 0.06 * breath),
                   Colors.transparent,
                 ]
               : [
                   Colors.transparent,
-                  DnkColors.goldBright.withValues(alpha: 0.18 + 0.08 * breath),
+                  DnkColors.goldBright.withValues(alpha: 0.20 + 0.08 * breath),
                   Colors.transparent,
                 ],
-          stops: isSupreme ? const [0.56, 0.78, 0.90, 1.0] : const [0.64, 0.85, 1.0],
-        ).createShader(Rect.fromCircle(center: c, radius: outerR + 2.0)),
+          stops: isSupreme ? const [0.48, 0.72, 0.84, 0.93, 1.0] : const [0.64, 0.85, 1.0],
+        ).createShader(Rect.fromCircle(center: c, radius: outerR + (isSupreme ? 5.5 : 2.0))),
     );
 
-    // 2. Rotating luminous multi-stop sweep halo ring
+    // 2. Sculpted rotating luminous metallic sweep ring
     canvas.drawCircle(
       c,
       ringR,
       Paint()
         ..style = PaintingStyle.stroke
-        ..strokeWidth = isSupreme ? 2.4 : 1.7
+        ..strokeWidth = isSupreme ? 3.2 : 1.8
         ..shader = SweepGradient(
           transform: GradientRotation(t * math.pi * 2.0),
           colors: isSupreme
               ? const [
-                  Color(0xFFFFF8D6),
-                  Color(0xFFFFC842),
-                  Color(0xFFFF6698),
-                  Color(0xFFFFF2B6),
-                  Color(0xFFD68D24),
-                  Color(0xFFFFF8D6),
+                  Color(0xFFFFFBE2),
+                  Color(0xFFFFC940),
+                  Color(0xFFFF4D8D),
+                  Color(0xFFFFF4C2),
+                  Color(0xFF8BE9FF),
+                  Color(0xFFD98B1E),
+                  Color(0xFFFFFBE2),
                 ]
               : const [
                   Color(0xFFFFF2C4),
@@ -1263,42 +1276,118 @@ class _VipSupremeAuraPainter extends CustomPainter {
 
     if (!isSupreme) return;
 
-    // 3. Delicate counter-rotating outer filigree hairline
+    // 3. Counter-rotating diamond filigree double outer arc
     canvas.drawCircle(
       c,
-      ringR + 3.0,
+      ringR + 3.4,
       Paint()
         ..style = PaintingStyle.stroke
-        ..strokeWidth = 0.8
+        ..strokeWidth = 1.15
         ..shader = SweepGradient(
           transform: GradientRotation(-t * math.pi * 2.0),
           colors: const [
             Color(0x00FFE89C),
-            Color(0xAAFFF5CE),
+            Color(0xDDFFF8DC),
+            Color(0x44FF88B4),
             Color(0x00FFE89C),
-            Color(0x88FF8EB4),
+            Color(0xCCFFE07A),
+            Color(0x999CF2FF),
             Color(0x00FFE89C),
           ],
-        ).createShader(Rect.fromCircle(center: c, radius: ringR + 3.0)),
+        ).createShader(Rect.fromCircle(center: c, radius: ringR + 3.4)),
     );
 
-    // 4. Four orbiting celestial 4-point starlets gliding smoothly around the rim
+    // 4. Symmetrical imperial filigree wings along the lower-left & lower-right flanks
+    final wingPaint = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.5
+      ..strokeCap = StrokeCap.round
+      ..shader = const LinearGradient(
+        begin: Alignment.topCenter,
+        end: Alignment.bottomCenter,
+        colors: [Color(0xFFFFF7D2), Color(0xFFFFBD38), Color(0xFFFF689C)],
+      ).createShader(Rect.fromCircle(center: c, radius: outerR));
+    for (final side in const [-1.0, 1.0]) {
+      final startAngle = side > 0 ? 0.18 : math.pi - 0.18;
+      final sweep = side > 0 ? 0.72 : -0.72;
+      final wingRect = Rect.fromCircle(center: c, radius: ringR + 5.2);
+      canvas.drawArc(wingRect, startAngle, sweep, false, wingPaint);
+      // Inner feather accent
+      final featherRect = Rect.fromCircle(center: c, radius: ringR + 7.4);
+      canvas.drawArc(
+        featherRect,
+        startAngle + (side > 0 ? 0.16 : -0.16),
+        sweep * 0.56,
+        false,
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.05
+          ..strokeCap = StrokeCap.round
+          ..color = const Color(0xCCFFE596),
+      );
+    }
+
+    // 5. Regal miniature Imperial Crown crest perched at 12 o'clock
+    final crownY = c.dy - ringR - 1.5;
+    final cw = (size.shortestSide * 0.14).clamp(7.5, 13.5);
+    final ch = cw * 0.68;
+    final crownPath = Path()
+      ..moveTo(c.dx - cw * 0.85, crownY + ch * 0.25)
+      ..lineTo(c.dx - cw, crownY - ch * 0.55)
+      ..lineTo(c.dx - cw * 0.42, crownY - ch * 0.10)
+      ..lineTo(c.dx, crownY - ch * 0.92)
+      ..lineTo(c.dx + cw * 0.42, crownY - ch * 0.10)
+      ..lineTo(c.dx + cw, crownY - ch * 0.55)
+      ..lineTo(c.dx + cw * 0.85, crownY + ch * 0.25)
+      ..close();
+    canvas.drawPath(
+      crownPath,
+      Paint()
+        ..shader = const LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [Color(0xFFFFFCE6), Color(0xFFFFCA3A), Color(0xFFD67C16)],
+        ).createShader(Rect.fromLTWH(c.dx - cw, crownY - ch, cw * 2, ch * 1.4)),
+    );
+    canvas.drawPath(
+      crownPath,
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 0.85
+        ..color = const Color(0xFFFFF8DC),
+    );
+    // Center ruby jewel on crown
+    canvas.drawCircle(
+      Offset(c.dx, crownY - ch * 0.16),
+      (cw * 0.15).clamp(1.3, 2.3),
+      Paint()..color = const Color(0xFFFF3E7A),
+    );
+
+    // 6. 8 drifting golden fairy-dust motes + 4 bright orbiting 4-point celestial starlets
     final starP = Paint()..blendMode = BlendMode.plus;
+    for (var i = 0; i < 8; i++) {
+      final a = -t * math.pi * 2.0 * (i.isEven ? 1.0 : 0.65) + i * (math.pi * 0.25);
+      final wobble = math.sin(t * math.pi * 4.0 + i * 1.3) * 2.6;
+      final pt = Offset(
+        c.dx + math.cos(a) * (ringR + 3.2 + wobble),
+        c.dy + math.sin(a) * (ringR + 3.2 + wobble),
+      );
+      final alpha = 0.35 + 0.60 * (0.5 + 0.5 * math.sin(t * math.pi * 6.0 + i * 2.1));
+      starP.color = (i % 3 == 0
+              ? const Color(0xFFFFF6C8)
+              : (i % 3 == 1 ? const Color(0xFFFF9EC4) : const Color(0xFF9DF2FF)))
+          .withValues(alpha: alpha);
+      canvas.drawCircle(pt, i.isEven ? 1.45 : 1.05, starP);
+    }
+
     for (var i = 0; i < 4; i++) {
       final a = t * math.pi * 2.0 + i * (math.pi * 0.5);
-      final pt = Offset(c.dx + math.cos(a) * (ringR + 1.2), c.dy + math.sin(a) * (ringR + 1.2));
-      final tw = 0.45 + 0.55 * (0.5 + 0.5 * math.sin(t * math.pi * 4.0 + i * 1.7));
-      final sr = (2.6 + 1.4 * tw);
-      starP.color = (i.isEven ? const Color(0xFFFFF6CE) : const Color(0xFFFFB2D0))
-          .withValues(alpha: 0.92 * tw);
-      final path = Path()
-        ..moveTo(pt.dx, pt.dy - sr)
-        ..quadraticBezierTo(pt.dx, pt.dy, pt.dx + sr, pt.dy)
-        ..quadraticBezierTo(pt.dx, pt.dy, pt.dx, pt.dy + sr)
-        ..quadraticBezierTo(pt.dx, pt.dy, pt.dx - sr, pt.dy)
-        ..quadraticBezierTo(pt.dx, pt.dy, pt.dx, pt.dy - sr)
-        ..close();
-      canvas.drawPath(path, starP);
+      final pt = Offset(c.dx + math.cos(a) * (ringR + 2.0), c.dy + math.sin(a) * (ringR + 2.0));
+      final tw = 0.48 + 0.52 * (0.5 + 0.5 * math.sin(t * math.pi * 4.0 + i * 1.7));
+      final sr = 3.2 + 1.8 * tw;
+      starP.color = (i.isEven ? const Color(0xFFFFFAE0) : const Color(0xFFFFA8CC))
+          .withValues(alpha: 0.96 * tw);
+      _drawStar4(canvas, pt, sr, starP);
     }
   }
 

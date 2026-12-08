@@ -69,7 +69,7 @@ export function createIo(httpServer: HttpServer, config: Config): Server {
     cors: {
       origin,
       methods: ['GET', 'POST'],
-      allowedHeaders: ['Authorization', 'Content-Type', 'Idempotency-Key', 'X-Request-Id'],
+      allowedHeaders: ['Authorization', 'Content-Type', 'Idempotency-Key', 'X-Request-Id', 'X-Client-Platform'],
       credentials: false,
     },
     pingInterval: 25_000,

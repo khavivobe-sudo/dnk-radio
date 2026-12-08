@@ -140,64 +140,49 @@ class _CommunityTabPageState extends State<CommunityTabPage> {
   // ------------------------------------------------------------------ header
   Widget _header(DayPalette palette) {
     return Container(
-      padding: const EdgeInsets.fromLTRB(16, 10, 12, 8),
+      padding: const EdgeInsets.fromLTRB(12, 7, 10, 7),
       decoration: BoxDecoration(
         gradient: LinearGradient(
           begin: Alignment.topCenter,
           end: Alignment.bottomCenter,
           colors: [
-            DnkColors.surface.withValues(alpha: 0.92),
+            DnkColors.surface.withValues(alpha: 0.94),
             DnkColors.ink,
           ],
         ),
         border: Border(
-          bottom: BorderSide(color: DnkColors.borderSoft.withValues(alpha: 0.45), width: 0.6),
+          bottom: BorderSide(color: DnkColors.borderSoft.withValues(alpha: 0.42), width: 0.6),
         ),
       ),
       child: Row(
         children: [
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                const Text(
-                  'Cộng đồng',
-                  style: TextStyle(
-                    color: DnkColors.textPrimary,
-                    fontSize: 23,
-                    fontWeight: FontWeight.w800,
-                    letterSpacing: -0.4,
-                    height: 1.1,
-                  ),
-                ),
-                const SizedBox(height: 2),
-                Text(
-                  'Khoảnh khắc · Góc tâm sự · Radio sống động',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 11,
-                    fontWeight: FontWeight.w500,
-                    color: DnkColors.gold.withValues(alpha: 0.85),
-                  ),
-                ),
-              ],
+          const Expanded(
+            child: Text(
+              'Cộng đồng',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                color: DnkColors.textPrimary,
+                fontSize: 19.5,
+                fontWeight: FontWeight.w800,
+                letterSpacing: -0.3,
+                height: 1.15,
+              ),
             ),
           ),
           GestureDetector(
             onTap: _openCreatePost,
             behavior: HitTestBehavior.opaque,
             child: Container(
-              height: 34,
-              padding: const EdgeInsets.symmetric(horizontal: 11),
+              height: 30,
+              padding: const EdgeInsets.symmetric(horizontal: 10),
               decoration: BoxDecoration(
                 gradient: DnkColors.goldGradient,
                 borderRadius: BorderRadius.circular(999),
                 boxShadow: [
                   BoxShadow(
-                    color: DnkColors.gold.withValues(alpha: 0.30),
-                    blurRadius: 10,
+                    color: DnkColors.gold.withValues(alpha: 0.25),
+                    blurRadius: 8,
                     offset: const Offset(0, 2),
                   ),
                 ],
@@ -205,13 +190,13 @@ class _CommunityTabPageState extends State<CommunityTabPage> {
               child: const Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Icon(Icons.add_rounded, size: 17, color: DnkColors.textOnGold),
-                  SizedBox(width: 3),
+                  Icon(Icons.add_rounded, size: 15, color: DnkColors.textOnGold),
+                  SizedBox(width: 2.5),
                   Text(
                     'Đăng bài',
                     style: TextStyle(
                       fontFamily: 'BeVietnamPro',
-                      fontSize: 12,
+                      fontSize: 11.5,
                       fontWeight: FontWeight.w800,
                       color: DnkColors.textOnGold,
                     ),
@@ -220,7 +205,7 @@ class _CommunityTabPageState extends State<CommunityTabPage> {
               ),
             ),
           ),
-          const SizedBox(width: 6),
+          const SizedBox(width: 4),
           _iconButton(
             palette,
             Icons.search_rounded,
@@ -261,14 +246,14 @@ class _CommunityTabPageState extends State<CommunityTabPage> {
             onTap: onTap,
             customBorder: const CircleBorder(),
             child: Container(
-              width: 34,
-              height: 34,
+              width: 30,
+              height: 30,
               alignment: Alignment.center,
               decoration: BoxDecoration(
                 shape: BoxShape.circle,
-                border: Border.all(color: DnkColors.borderSoft.withValues(alpha: 0.7)),
+                border: Border.all(color: DnkColors.borderSoft.withValues(alpha: 0.65)),
               ),
-              child: Icon(icon, color: DnkColors.textPrimary, size: 18),
+              child: Icon(icon, color: DnkColors.textPrimary, size: 16),
             ),
           ),
         ),
@@ -359,20 +344,55 @@ class _CommunityTabPageState extends State<CommunityTabPage> {
   Widget _segments() {
     final palette = DayPhaseScope.paletteOf(context);
     return Padding(
-      padding: const EdgeInsets.fromLTRB(0, 6, 0, 8),
+      padding: const EdgeInsets.fromLTRB(0, 4, 0, 5),
       child: SingleChildScrollView(
         scrollDirection: Axis.horizontal,
         physics: const BouncingScrollPhysics(),
-        padding: const EdgeInsets.symmetric(horizontal: 14),
+        padding: const EdgeInsets.symmetric(horizontal: 12),
         child: Row(
           children: [
             _segmentPill('Bảng tin', Icons.dynamic_feed_rounded, _Segment.feed, palette),
-            const SizedBox(width: 8),
+            const SizedBox(width: 6),
             _segmentPill('Đang theo dõi', Icons.favorite_rounded, _Segment.following, palette),
-            const SizedBox(width: 8),
+            const SizedBox(width: 6),
             _segmentPill('Khám phá', Icons.explore_rounded, _Segment.explore, palette),
-            const SizedBox(width: 8),
+            const SizedBox(width: 6),
             _segmentPill('Nhóm', Icons.groups_rounded, _Segment.groups, palette),
+            const SizedBox(width: 6),
+            GestureDetector(
+              onTap: () {
+                Haptics.tap();
+                AppNav.push(Routes.teams);
+              },
+              behavior: HitTestBehavior.opaque,
+              child: Container(
+                height: 31,
+                padding: const EdgeInsets.symmetric(horizontal: 11),
+                alignment: Alignment.center,
+                decoration: BoxDecoration(
+                  color: DnkColors.gold.withValues(alpha: 0.14),
+                  borderRadius: BorderRadius.circular(16),
+                  border: Border.all(color: DnkColors.gold.withValues(alpha: 0.45)),
+                ),
+                child: const Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(Icons.shield_rounded, size: 13.5, color: DnkColors.goldBright),
+                    SizedBox(width: 4.5),
+                    Text(
+                      'Gia tộc',
+                      maxLines: 1,
+                      style: TextStyle(
+                        fontFamily: 'BeVietnamPro',
+                        color: DnkColors.goldBright,
+                        fontSize: 11.8,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
           ],
         ),
       ),
@@ -385,25 +405,25 @@ class _CommunityTabPageState extends State<CommunityTabPage> {
       onTap: () => _select(value),
       behavior: HitTestBehavior.opaque,
       child: AnimatedContainer(
-        duration: const Duration(milliseconds: 200),
+        duration: const Duration(milliseconds: 180),
         curve: Curves.easeOutCubic,
-        height: 35,
-        padding: const EdgeInsets.symmetric(horizontal: 13),
+        height: 31,
+        padding: const EdgeInsets.symmetric(horizontal: 11),
         alignment: Alignment.center,
         decoration: BoxDecoration(
           gradient: selected ? DnkColors.goldGradient : null,
-          color: selected ? null : DnkColors.surface2.withValues(alpha: 0.78),
-          borderRadius: BorderRadius.circular(18),
+          color: selected ? null : DnkColors.surface2.withValues(alpha: 0.8),
+          borderRadius: BorderRadius.circular(16),
           border: Border.all(
             color: selected
                 ? DnkColors.goldBright.withValues(alpha: 0.85)
-                : DnkColors.borderSoft.withValues(alpha: 0.7),
+                : DnkColors.borderSoft.withValues(alpha: 0.65),
           ),
           boxShadow: selected
               ? [
                   BoxShadow(
-                    color: DnkColors.gold.withValues(alpha: 0.28),
-                    blurRadius: 10,
+                    color: DnkColors.gold.withValues(alpha: 0.24),
+                    blurRadius: 8,
                     offset: const Offset(0, 2),
                   ),
                 ]
@@ -414,17 +434,17 @@ class _CommunityTabPageState extends State<CommunityTabPage> {
           children: [
             Icon(
               icon,
-              size: 14.5,
+              size: 13.5,
               color: selected ? DnkColors.textOnGold : DnkColors.textSecondary,
             ),
-            const SizedBox(width: 5),
+            const SizedBox(width: 4.5),
             Text(
               label,
               maxLines: 1,
               style: TextStyle(
                 fontFamily: 'BeVietnamPro',
                 color: selected ? DnkColors.textOnGold : DnkColors.textSecondary,
-                fontSize: 12.4,
+                fontSize: 11.8,
                 fontWeight: selected ? FontWeight.w800 : FontWeight.w600,
               ),
             ),
@@ -775,30 +795,23 @@ class _QuickComposerCard extends StatelessWidget {
         : null;
 
     return Padding(
-      padding: const EdgeInsets.fromLTRB(12, 4, 12, 6),
+      padding: const EdgeInsets.fromLTRB(12, 2, 12, 4),
       child: Container(
-        padding: const EdgeInsets.fromLTRB(12, 11, 12, 10),
+        padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
         decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(18),
+          borderRadius: BorderRadius.circular(14),
           gradient: LinearGradient(
             begin: Alignment.topLeft,
             end: Alignment.bottomRight,
             colors: [
-              DnkColors.surface2.withValues(alpha: 0.92),
-              DnkColors.surface.withValues(alpha: 0.96),
+              DnkColors.surface2.withValues(alpha: 0.90),
+              DnkColors.surface.withValues(alpha: 0.95),
             ],
           ),
           border: Border.all(
-            color: DnkColors.gold.withValues(alpha: 0.24),
-            width: 1,
+            color: DnkColors.gold.withValues(alpha: 0.20),
+            width: 0.85,
           ),
-          boxShadow: [
-            BoxShadow(
-              color: Colors.black.withValues(alpha: 0.28),
-              blurRadius: 12,
-              offset: const Offset(0, 4),
-            ),
-          ],
         ),
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -813,18 +826,18 @@ class _QuickComposerCard extends StatelessWidget {
                     child: DnkAvatar(
                       imageUrl: avatarUrl,
                       initials: slice.initials,
-                      size: 36,
+                      size: 32,
                     ),
                   ),
-                  const SizedBox(width: 10),
+                  const SizedBox(width: 8),
                   Expanded(
                     child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 9),
+                      padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 7),
                       decoration: BoxDecoration(
-                        color: DnkColors.ink.withValues(alpha: 0.65),
+                        color: DnkColors.ink.withValues(alpha: 0.62),
                         borderRadius: BorderRadius.circular(999),
                         border: Border.all(
-                          color: DnkColors.borderSoft.withValues(alpha: 0.7),
+                          color: DnkColors.borderSoft.withValues(alpha: 0.65),
                         ),
                       ),
                       child: const Text(
@@ -833,7 +846,7 @@ class _QuickComposerCard extends StatelessWidget {
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
                           fontFamily: 'BeVietnamPro',
-                          fontSize: 12.5,
+                          fontSize: 12,
                           color: DnkColors.textTertiary,
                         ),
                       ),
@@ -842,7 +855,7 @@ class _QuickComposerCard extends StatelessWidget {
                 ],
               ),
             ),
-            const SizedBox(height: 9),
+            const SizedBox(height: 7),
             Row(
               children: [
                 _composerActionChip(
@@ -851,14 +864,14 @@ class _QuickComposerCard extends StatelessWidget {
                   color: const Color(0xFF56E2B8),
                   onTap: onCompose,
                 ),
-                const SizedBox(width: 7),
+                const SizedBox(width: 6),
                 _composerActionChip(
                   icon: Icons.mic_rounded,
                   label: 'Ghi âm',
                   color: const Color(0xFFFF86B4),
                   onTap: onCompose,
                 ),
-                const SizedBox(width: 7),
+                const SizedBox(width: 6),
                 _composerActionChip(
                   icon: Icons.auto_awesome_rounded,
                   label: 'Tâm sự',
@@ -884,17 +897,18 @@ class _QuickComposerCard extends StatelessWidget {
         onTap: onTap,
         behavior: HitTestBehavior.opaque,
         child: Container(
-          padding: const EdgeInsets.symmetric(vertical: 6.5, horizontal: 6),
+          height: 29,
+          padding: const EdgeInsets.symmetric(horizontal: 6),
           decoration: BoxDecoration(
-            color: color.withValues(alpha: 0.11),
-            borderRadius: BorderRadius.circular(11),
-            border: Border.all(color: color.withValues(alpha: 0.25)),
+            color: color.withValues(alpha: 0.10),
+            borderRadius: BorderRadius.circular(9),
+            border: Border.all(color: color.withValues(alpha: 0.24)),
           ),
           child: Row(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              Icon(icon, size: 15, color: color),
-              const SizedBox(width: 5),
+              Icon(icon, size: 13.5, color: color),
+              const SizedBox(width: 4),
               Flexible(
                 child: Text(
                   label,
@@ -902,7 +916,7 @@ class _QuickComposerCard extends StatelessWidget {
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
                     fontFamily: 'BeVietnamPro',
-                    fontSize: 11.2,
+                    fontSize: 10.8,
                     fontWeight: FontWeight.w700,
                     color: color,
                   ),

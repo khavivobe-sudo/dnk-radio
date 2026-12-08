@@ -61,7 +61,7 @@
         <span class="chip chip-muted">aud: dnk-admin-portal</span>
         <span class="chip chip-muted">Token chỉ lưu trên RAM</span>
         <span class="chip chip-muted">SHA-256 Audit Chain</span>
-        <span class="chip chip-muted">v8.3.0</span>
+        <span class="chip chip-muted">v8.4.0</span>
       </div>
     </div>
   </div>
@@ -76,7 +76,7 @@
         <div>
           <div class="brand-title-row">
             <h1>DNK Radio</h1>
-            <span class="chip chip-gold">Founder Console · v8.3.0</span>
+            <span class="chip chip-gold">Founder Console · v8.4.0</span>
           </div>
           <p class="subtitle">Zero-Trust Operations · Live Attendance &amp; Compliance</p>
         </div>
@@ -158,10 +158,39 @@
             <div class="card-head">
               <div>
                 <div class="title-with-pill">
+                  <h3>🟢 Người Dùng Đang Đăng Nhập &amp; Kết Nối (Web App / App)</h3>
+                  <span class="chip chip-emerald" id="online-total-pill">0 đang kết nối</span>
+                  <span class="chip chip-cyan" id="online-web-pill">Web App: 0</span>
+                  <span class="chip chip-gold" id="online-mobile-pill">App: 0</span>
+                </div>
+                <p class="hint">Đồng bộ trực tiếp theo phiên đăng nhập và kết nối WebSocket thời gian thực từ Web App và ứng dụng di động (Android / iOS).</p>
+              </div>
+              <button type="button" id="refresh-online-btn" class="btn btn-ghost btn-sm">Cập nhật kết nối</button>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Thành viên</th>
+                    <th>Nền tảng kết nối</th>
+                    <th>Kết nối realtime</th>
+                    <th>Hoạt động gần nhất</th>
+                    <th>Hành động</th>
+                  </tr>
+                </thead>
+                <tbody id="online-users-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <div class="title-with-pill">
                   <h3>📢 Phát Thông Báo Toàn Phòng Live (15s · Hoa Rơi &amp; Bụi Tiên)</h3>
                   <span class="chip chip-gold">Admin Global Chat</span>
                 </div>
-                <p class="hint">Xuất hiện nổi bật 15 giây trên TẤT CẢ các phòng Radio đang phát sóng theo phong cách TikTok Universe, kèm ghi nhận chuỗi kiểm toán SHA-256.</p>
+                <p class="hint">Xuất hiện nổi bật 15 giây trên TẤT CẢ các phòng Radio đang phát sóng toàn hệ thống, kèm ghi nhận chuỗi kiểm toán SHA-256.</p>
               </div>
               <button type="button" id="refresh-broadcasts-btn" class="btn btn-ghost btn-sm">Lịch sử phát</button>
             </div>

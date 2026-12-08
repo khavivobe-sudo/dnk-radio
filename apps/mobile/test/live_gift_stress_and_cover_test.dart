@@ -740,30 +740,30 @@ void main() {
         await tester.pump(const Duration(milliseconds: 100));
         await tester.pump(const Duration(milliseconds: 700));
 
-        // 1. DJ cover is rendered inside the exact 2:3 Ultra-HD portrait frame
-        //    (NEVER stretched full-bleed across the entire screen, ZERO blur!).
-        final frameFinder = find.byKey(const ValueKey('live-cover-2x3-frame'));
-        expect(frameFinder, findsOneWidget);
-        final frameSize = tester.getSize(frameFinder);
-        expect(frameSize.width / frameSize.height, closeTo(2 / 3, 0.015));
-        expect(frameSize.width, lessThan(390));
-        expect(frameSize.height, lessThan(844));
+        // 1. DJ cover is rendered full-bleed centered edge-to-edge (v8.4 Image 2 layout, ZERO blur!).
+        final fullBleedFinder = find.byKey(const ValueKey('live-cover-fullbleed'));
+        expect(fullBleedFinder, findsOneWidget);
+        final fullBleedRect = tester.getRect(fullBleedFinder);
+        expect(fullBleedRect.width, closeTo(390, 1.0));
+        expect(fullBleedRect.height, closeTo(844, 1.0));
+        expect(fullBleedRect.center.dx, closeTo(195, 1.0));
+        expect(fullBleedRect.center.dy, closeTo(422, 1.0));
         expect(find.byType(ImageFiltered), findsNothing);
         expect(find.byType(LiveCampfireBeachScene), findsNothing);
         expect(find.text('DJ Minh Anh'), findsWidgets);
         expect(find.text('Khách Mời Hoà'), findsOneWidget);
         expect(tester.takeException(), isNull);
 
-        // Export Round 7 exact 2:3 Ultra-HD Live Room proof PNG.
+        // Export Round 7 Ultra-HD Live Room proof PNG.
         await tester.runAsync(() => _captureBoundary(proofKey, 'r7_live_room_cover_2x3_ultrahd.png'));
 
-        // 2. Open in-room 'Chỉnh khung 2:3' sheet, adjust scale & Ultra-HD sharpness,
-        //    and verify the 2:3 ratio stays strictly locked!
+        // 2. Open in-room 'Chỉnh ảnh nền' sheet, adjust scale & Ultra-HD sharpness,
+        //    and verify 'Hiện toàn bộ ảnh' switches cleanly to centered contain mode!
         await tester.tap(find.byIcon(Icons.chevron_left_rounded));
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 320));
-        expect(find.text('Chỉnh khung 2:3'), findsOneWidget);
-        await tester.tap(find.text('Chỉnh khung 2:3'));
+        expect(find.text('Chỉnh ảnh nền'), findsOneWidget);
+        await tester.tap(find.text('Chỉnh ảnh nền'));
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 320));
         expect(find.byKey(const ValueKey('live-cover-scale-slider')), findsOneWidget);
@@ -772,8 +772,8 @@ void main() {
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 220));
         expect(find.byKey(const ValueKey('live-cover-framed')), findsOneWidget);
-        final framedSize = tester.getSize(find.byKey(const ValueKey('live-cover-framed')));
-        expect(framedSize.width / framedSize.height, closeTo(2 / 3, 0.015));
+        final framedRect = tester.getRect(find.byKey(const ValueKey('live-cover-framed')));
+        expect(framedRect.center.dx, closeTo(195, 1.0));
         expect(tester.takeException(), isNull);
 
         // Close bottom sheet before switching trees.

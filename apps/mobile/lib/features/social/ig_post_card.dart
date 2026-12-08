@@ -44,7 +44,7 @@ class IgPostCard extends StatefulWidget {
   const IgPostCard({
     super.key,
     required this.post,
-    this.aspectRatio = 1.0,
+    this.aspectRatio = 1.12,
     this.onOpen,
     this.onAuthorTap,
     this.onChanged,
@@ -211,6 +211,35 @@ class _IgPostCardState extends State<IgPostCard> with TickerProviderStateMixin {
     }
   }
 
+  void _openImageLightbox(int index) {
+    final urls = _post.imageUrls;
+    if (urls.isEmpty) return;
+    Haptics.tap();
+    final voiceNote = PostVoiceNote.parse(_post.content);
+    final cleanCaption = (voiceNote?.cleanText ?? _post.content).trim();
+    unawaited(
+      showPostImageLightbox(
+        context,
+        urls: urls,
+        initialIndex: index.clamp(0, urls.length - 1),
+        authorName: _post.author.displayName.isNotEmpty
+            ? _post.author.displayName
+            : _post.author.username,
+        caption: cleanCaption.isEmpty ? null : cleanCaption,
+      ),
+    );
+  }
+
+  void _openLikers() {
+    unawaited(
+      showReactionSheet(
+        context,
+        postId: _post.id,
+        total: _post.likeCount,
+      ),
+    );
+  }
+
   void _onDoubleTapMedia() {
     Haptics.heavy();
     _heartOverlayCtrl.forward(from: 0);
@@ -313,10 +342,10 @@ class _IgPostCardState extends State<IgPostCard> with TickerProviderStateMixin {
 
     return RepaintBoundary(
       child: Container(
-        margin: const EdgeInsets.fromLTRB(12, 6, 12, 8),
+        margin: const EdgeInsets.fromLTRB(12, 4, 12, 6),
         clipBehavior: Clip.antiAlias,
         decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(20),
+          borderRadius: BorderRadius.circular(16),
           gradient: LinearGradient(
             begin: Alignment.topLeft,
             end: Alignment.bottomRight,
@@ -328,14 +357,14 @@ class _IgPostCardState extends State<IgPostCard> with TickerProviderStateMixin {
           border: Border.all(
             color: author.vipTier >= 8
                 ? DnkColors.gold.withValues(alpha: 0.38)
-                : DnkColors.borderSoft.withValues(alpha: 0.68),
-            width: 0.9,
+                : DnkColors.borderSoft.withValues(alpha: 0.62),
+            width: 0.85,
           ),
           boxShadow: [
             BoxShadow(
-              color: Colors.black.withValues(alpha: 0.24),
-              blurRadius: 14,
-              offset: const Offset(0, 5),
+              color: Colors.black.withValues(alpha: 0.22),
+              blurRadius: 10,
+              offset: const Offset(0, 4),
             ),
           ],
         ),
@@ -344,7 +373,7 @@ class _IgPostCardState extends State<IgPostCard> with TickerProviderStateMixin {
           children: [
             // ---------------------------------------------------------- Header
             Padding(
-              padding: const EdgeInsets.fromLTRB(13, 11, 6, 10),
+              padding: const EdgeInsets.fromLTRB(12, 9, 6, 8),
               child: Row(
                 children: [
                   GestureDetector(
@@ -354,7 +383,7 @@ class _IgPostCardState extends State<IgPostCard> with TickerProviderStateMixin {
                       child: DnkAvatar(
                         imageUrl: context.api.absoluteUrl(author.avatarUrl),
                         initials: author.initials,
-                        size: 36,
+                        size: 34,
                         live: author.isLive,
                         borderColor: author.isLive
                             ? DnkColors.live
@@ -564,20 +593,47 @@ class _IgPostCardState extends State<IgPostCard> with TickerProviderStateMixin {
           // ---------------------------------------------------- Likes line
           if (_post.likeCount > 0)
             Padding(
-              padding: const EdgeInsets.fromLTRB(14, 2, 14, 4),
+              padding: const EdgeInsets.fromLTRB(12, 2, 12, 4),
               child: GestureDetector(
-                onTap: () => showReactionSheet(
-                  context,
-                  postId: _post.id,
-                  total: _post.likeCount,
-                ),
-                child: Text(
-                  '${formatCount(_post.likeCount)} lượt thích',
-                  style: const TextStyle(
-                    fontFamily: 'BeVietnamPro',
-                    fontSize: 13,
-                    fontWeight: FontWeight.w700,
-                    color: DnkColors.textPrimary,
+                key: ValueKey<String>('ig-likes-tap-${_post.id}'),
+                behavior: HitTestBehavior.opaque,
+                onTap: _openLikers,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 3),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Icon(
+                        Icons.favorite_rounded,
+                        size: 13.5,
+                        color: DnkColors.heart,
+                      ),
+                      const SizedBox(width: 5),
+                      Text(
+                        '${formatCount(_post.likeCount)} lượt thích',
+                        style: const TextStyle(
+                          fontFamily: 'BeVietnamPro',
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w700,
+                          color: DnkColors.textPrimary,
+                        ),
+                      ),
+                      const SizedBox(width: 4),
+                      const Text(
+                        '· Xem ai đã thích',
+                        style: TextStyle(
+                          fontFamily: 'BeVietnamPro',
+                          fontSize: 11,
+                          fontWeight: FontWeight.w600,
+                          color: DnkColors.goldBright,
+                        ),
+                      ),
+                      const Icon(
+                        Icons.chevron_right_rounded,
+                        size: 14,
+                        color: DnkColors.goldBright,
+                      ),
+                    ],
                   ),
                 ),
               ),
@@ -614,6 +670,9 @@ class _IgPostCardState extends State<IgPostCard> with TickerProviderStateMixin {
   Widget _buildMediaCarousel(BuildContext context) {
     final urls = _post.imageUrls;
     return GestureDetector(
+      key: ValueKey<String>('ig-media-tap-${_post.id}'),
+      behavior: HitTestBehavior.opaque,
+      onTap: () => _openImageLightbox(_page),
       onDoubleTap: _onDoubleTapMedia,
       child: AspectRatio(
         aspectRatio: widget.aspectRatio,
@@ -639,28 +698,58 @@ class _IgPostCardState extends State<IgPostCard> with TickerProviderStateMixin {
               ),
             if (urls.length > 1)
               Positioned(
-                top: 12,
-                right: 12,
+                top: 10,
+                right: 10,
                 child: Container(
                   padding: const EdgeInsets.symmetric(
-                    horizontal: 9,
-                    vertical: 4,
+                    horizontal: 8,
+                    vertical: 3.5,
                   ),
                   decoration: BoxDecoration(
                     color: Colors.black.withValues(alpha: 0.65),
-                    borderRadius: BorderRadius.circular(14),
+                    borderRadius: BorderRadius.circular(12),
                   ),
                   child: Text(
                     '${_page + 1}/${urls.length}',
                     style: const TextStyle(
                       fontFamily: 'BeVietnamPro',
-                      fontSize: 11,
+                      fontSize: 10.5,
                       fontWeight: FontWeight.w600,
                       color: Colors.white,
                     ),
                   ),
                 ),
               ),
+            Positioned(
+              right: 10,
+              bottom: 10,
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 4),
+                decoration: BoxDecoration(
+                  color: Colors.black.withValues(alpha: 0.56),
+                  borderRadius: BorderRadius.circular(999),
+                  border: Border.all(
+                    color: Colors.white.withValues(alpha: 0.18),
+                  ),
+                ),
+                child: const Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(Icons.open_in_full_rounded, size: 11.5, color: Colors.white),
+                    SizedBox(width: 3),
+                    Text(
+                      'Xem ảnh',
+                      style: TextStyle(
+                        fontFamily: 'BeVietnamPro',
+                        fontSize: 9.8,
+                        fontWeight: FontWeight.w600,
+                        color: Colors.white,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
             _buildHeartOverlay(),
           ],
         ),

@@ -587,9 +587,12 @@ function presenceUserIds(rooms: RoomRow[]): string[] {
 
 export interface ReactionAvatarDto {
   id: string;
+  username: string;
   displayName: string;
   avatarUrl: string | null;
+  vipTier: number;
   type: ReactionType;
+  createdAt?: number;
 }
 
 export interface ReactionStateDto {
@@ -599,8 +602,10 @@ export interface ReactionStateDto {
   total: number;
   /** Legacy `likeCount` kept in sync (one per reacting user). */
   likeCount: number;
-  /** The first few reactors, for the stacked avatar row. */
+  /** Reacting users (most recent first), enriched for both stacked avatars and the full "Who liked" sheet. */
   avatars: ReactionAvatarDto[];
+  /** Alias for `avatars` for explicit clarity on the likers list UI. */
+  users?: ReactionAvatarDto[];
 }
 
 async function loadPostRowForReaction(db: Db, postId: string, viewerId?: string | null): Promise<PostRow> {
@@ -614,10 +619,26 @@ async function loadPostRowForReaction(db: Db, postId: string, viewerId?: string 
 }
 
 async function reactionRowsFor(db: Db, postId: string): Promise<Array<{ user_id: string; type: string; created_at: number }>> {
-  return db.all<{ user_id: string; type: string; created_at: number }>(
-    'SELECT user_id, type, created_at FROM post_reactions WHERE post_id = ? ORDER BY created_at DESC',
-    [postId],
-  );
+  const [rxRows, legacyRows] = await Promise.all([
+    db.all<{ user_id: string; type: string; created_at: number }>(
+      'SELECT user_id, type, created_at FROM post_reactions WHERE post_id = ? ORDER BY created_at DESC',
+      [postId],
+    ),
+    db.all<{ user_id: string; created_at: number }>(
+      'SELECT user_id, created_at FROM post_likes WHERE post_id = ? ORDER BY created_at DESC',
+      [postId],
+    ),
+  ]);
+  if (legacyRows.length === 0) return rxRows;
+  const seen = new Set(rxRows.map((r) => r.user_id));
+  const merged = [...rxRows];
+  for (const row of legacyRows) {
+    if (seen.has(row.user_id)) continue;
+    seen.add(row.user_id);
+    merged.push({ user_id: row.user_id, type: 'like', created_at: Number(row.created_at ?? 0) });
+  }
+  merged.sort((a, b) => Number(b.created_at ?? 0) - Number(a.created_at ?? 0));
+  return merged;
 }
 
 function countsFromRows(rows: Array<{ type: string }>): ReactionCounts {
@@ -633,15 +654,33 @@ export async function postReactions(
   postId: string,
   query: Record<string, unknown>,
 ): Promise<ReactionStateDto> {
-  void query;
   await loadPostRowForReaction(db, postId, viewerId);
-  const rows = await reactionRowsFor(db, postId);
+  let rows = await reactionRowsFor(db, postId);
+
+  // Respect bi-directional block rules so blocked accounts never leak into liker lists.
+  if (viewerId && rows.length > 0) {
+    const blockedRows = await db.all<{ blocker_id: string; blocked_id: string }>(
+      'SELECT blocker_id, blocked_id FROM blocks WHERE blocker_id = ? OR blocked_id = ?',
+      [viewerId, viewerId],
+    );
+    if (blockedRows.length > 0) {
+      const blockedSet = new Set<string>();
+      for (const b of blockedRows) {
+        if (b.blocker_id === viewerId) blockedSet.add(b.blocked_id);
+        else blockedSet.add(b.blocker_id);
+      }
+      rows = rows.filter((r) => !blockedSet.has(r.user_id));
+    }
+  }
+
   const counts = countsFromRows(rows);
   const mineRow = viewerId ? rows.find((row) => row.user_id === viewerId) : undefined;
   const mine = mineRow && isReactionType(mineRow.type) ? mineRow.type : null;
 
-  // The stacked avatar row shows *who* reacted, most recent first.
-  const avatarRows = rows.slice(0, 5);
+  const rawLimit = Number(query?.limit ?? 50);
+  const limit = Number.isFinite(rawLimit) ? Math.max(1, Math.min(200, Math.trunc(rawLimit))) : 50;
+
+  const avatarRows = rows.slice(0, limit);
   const users = await loadUserPublics(db, avatarRows.map((row) => row.user_id));
   const avatars: ReactionAvatarDto[] = [];
   for (const row of avatarRows) {
@@ -649,14 +688,17 @@ export async function postReactions(
     if (!user) continue;
     avatars.push({
       id: user.id,
+      username: user.username,
       displayName: user.displayName,
       avatarUrl: user.avatarUrl,
+      vipTier: Number(user.vipTier ?? 0),
       type: isReactionType(row.type) ? row.type : 'like',
+      createdAt: Number(row.created_at ?? 0),
     });
   }
 
   const total = Object.values(counts).reduce((sum, n) => sum + n, 0);
-  return { counts, mine, total, likeCount: total, avatars };
+  return { counts, mine, total, likeCount: total, avatars, users: avatars };
 }
 
 /**

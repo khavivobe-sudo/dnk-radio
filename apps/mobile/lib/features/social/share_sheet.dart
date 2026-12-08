@@ -7,10 +7,13 @@ import '../../core/app_services.dart';
 import '../../core/models/models.dart';
 import '../../core/state/auth_state.dart';
 import '../../core/theme/app_colors.dart';
+import '../../core/utils/formatters.dart';
 import '../../core/widgets/common.dart';
 import '../chat/dm_api.dart';
 import '../chat/dm_models.dart';
 import '../common/motion.dart';
+import '../profile/user_profile_page.dart';
+import '../vip/vip_badge.dart';
 import 'community_api.dart';
 
 /// The share sheet every post surface opens.
@@ -582,26 +585,37 @@ class _ReactionSheetBody extends StatefulWidget {
 
 class _ReactionSheetBodyState extends State<_ReactionSheetBody> {
   List<ReactionAvatarRow> _rows = const [];
+  int _total = 0;
   bool _loading = true;
   Object? _error;
 
   @override
   void initState() {
     super.initState();
+    _total = widget.total;
     WidgetsBinding.instance.addPostFrameCallback((_) => _load());
   }
 
   Future<void> _load() async {
+    if (mounted) {
+      setState(() {
+        _loading = true;
+        _error = null;
+      });
+    }
     try {
-      final state = await CommunityApi(context.api).reactions(widget.postId);
+      final state = await CommunityApi(context.api).reactions(widget.postId, limit: 150);
       if (!mounted) return;
       setState(() {
+        _total = state.total > 0 ? state.total : widget.total;
         _rows = [
           for (final avatar in state.avatars)
             ReactionAvatarRow(
               id: avatar.id,
               displayName: avatar.displayName,
+              username: avatar.username,
               avatarUrl: avatar.avatarUrl,
+              vipTier: avatar.vipTier,
               glyph: avatar.type.glyph,
               label: avatar.type.label,
             ),
@@ -617,98 +631,213 @@ class _ReactionSheetBodyState extends State<_ReactionSheetBody> {
     }
   }
 
+  void _openUser(String userId) {
+    if (userId.isEmpty) return;
+    Haptics.tap();
+    final nav = Navigator.of(context);
+    nav.pop();
+    nav.push(
+      MaterialPageRoute<void>(
+        builder: (_) => UserProfilePage(userId: userId),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
+    final maxH = MediaQuery.sizeOf(context).height * 0.62;
     return SafeArea(
       top: false,
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(18, 14, 18, 18),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Row(
-              children: [
-                const Icon(
-                  Icons.favorite_rounded,
-                  size: 16,
-                  color: DnkColors.heart,
-                ),
-                const SizedBox(width: 8),
-                Text(
-                  '${widget.total} cảm xúc',
-                  style: const TextStyle(
-                    fontFamily: 'BeVietnamPro',
-                    fontSize: 14,
-                    fontWeight: FontWeight.w700,
-                    color: DnkColors.textPrimary,
+      child: ConstrainedBox(
+        constraints: BoxConstraints(maxHeight: maxH),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(18, 12, 18, 16),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Center(
+                child: Container(
+                  width: 36,
+                  height: 4,
+                  margin: const EdgeInsets.only(bottom: 12),
+                  decoration: BoxDecoration(
+                    color: DnkColors.border,
+                    borderRadius: BorderRadius.circular(2),
                   ),
                 ),
-              ],
-            ),
-            const SizedBox(height: 12),
-            if (_loading)
-              const Padding(
-                padding: EdgeInsets.symmetric(vertical: 18),
-                child: Center(
-                  child: SizedBox(
-                    width: 18,
-                    height: 18,
-                    child: CircularProgressIndicator(
-                      strokeWidth: 2,
-                      color: DnkColors.gold,
+              ),
+              Row(
+                children: [
+                  const Icon(
+                    Icons.favorite_rounded,
+                    size: 17,
+                    color: DnkColors.heart,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'Người đã thích (${formatCount(_total)})',
+                      style: const TextStyle(
+                        fontFamily: 'BeVietnamPro',
+                        fontSize: 14.5,
+                        fontWeight: FontWeight.w800,
+                        color: DnkColors.textPrimary,
+                      ),
                     ),
                   ),
-                ),
-              )
-            else if (_error != null || _rows.isEmpty)
-              const Padding(
-                padding: EdgeInsets.symmetric(vertical: 18),
-                child: Text(
-                  'Chưa ai để lại cảm xúc ở đây.',
-                  textAlign: TextAlign.center,
-                  style: TextStyle(fontSize: 12.5, color: DnkColors.textTertiary),
-                ),
-              )
-            else
-              for (final row in _rows)
+                  IconButton(
+                    visualDensity: VisualDensity.compact,
+                    icon: const Icon(Icons.close_rounded, size: 19, color: DnkColors.textTertiary),
+                    onPressed: () => Navigator.of(context).pop(),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              if (_loading)
+                const Padding(
+                  padding: EdgeInsets.symmetric(vertical: 28),
+                  child: Center(
+                    child: SizedBox(
+                      width: 20,
+                      height: 20,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: DnkColors.gold,
+                      ),
+                    ),
+                  ),
+                )
+              else if (_error != null)
                 Padding(
-                  padding: const EdgeInsets.only(bottom: 8),
-                  child: Row(
+                  padding: const EdgeInsets.symmetric(vertical: 20),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
                     children: [
-                      DnkAvatar(
-                        imageUrl: context.api.absoluteUrl(row.avatarUrl),
-                        initials: row.displayName.isEmpty
-                            ? '?'
-                            : row.displayName.characters.take(1).toString(),
-                        size: 34,
+                      const Text(
+                        'Không tải được danh sách người đã thích.',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(fontSize: 12.5, color: DnkColors.textSecondary),
                       ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: Text(
-                          row.displayName,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                            fontFamily: 'BeVietnamPro',
-                            fontSize: 12.5,
-                            fontWeight: FontWeight.w600,
-                            color: DnkColors.textPrimary,
-                          ),
-                        ),
-                      ),
-                      Text(
-                        '${row.glyph} ${row.label}',
-                        style: const TextStyle(
-                          fontFamily: 'BeVietnamPro',
-                          fontSize: 10.5,
-                          color: DnkColors.textTertiary,
-                        ),
+                      const SizedBox(height: 8),
+                      TextButton.icon(
+                        onPressed: _load,
+                        icon: const Icon(Icons.refresh_rounded, size: 16, color: DnkColors.goldBright),
+                        label: const Text('Thử lại', style: TextStyle(color: DnkColors.goldBright)),
                       ),
                     ],
                   ),
+                )
+              else if (_rows.isEmpty)
+                const Padding(
+                  padding: EdgeInsets.symmetric(vertical: 24),
+                  child: Text(
+                    'Chưa có ai thích bài viết này.',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(fontSize: 12.5, color: DnkColors.textTertiary),
+                  ),
+                )
+              else
+                Flexible(
+                  child: ListView.separated(
+                    shrinkWrap: true,
+                    itemCount: _rows.length,
+                    separatorBuilder: (_, _) => Divider(
+                      height: 1,
+                      color: DnkColors.borderSoft.withValues(alpha: 0.45),
+                    ),
+                    itemBuilder: (context, index) {
+                      final row = _rows[index];
+                      return InkWell(
+                        onTap: () => _openUser(row.id),
+                        borderRadius: BorderRadius.circular(12),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 9, horizontal: 4),
+                          child: Row(
+                            children: [
+                              VipAvatarRing(
+                                level: row.vipTier,
+                                child: DnkAvatar(
+                                  imageUrl: context.api.absoluteUrl(row.avatarUrl),
+                                  initials: row.displayName.isEmpty
+                                      ? '?'
+                                      : row.displayName.characters.take(1).toString(),
+                                  size: 36,
+                                ),
+                              ),
+                              const SizedBox(width: 11),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Row(
+                                      children: [
+                                        Flexible(
+                                          child: Text(
+                                            row.displayName,
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: const TextStyle(
+                                              fontFamily: 'BeVietnamPro',
+                                              fontSize: 13,
+                                              fontWeight: FontWeight.w700,
+                                              color: DnkColors.textPrimary,
+                                            ),
+                                          ),
+                                        ),
+                                        if (row.vipTier > 0) ...[
+                                          const SizedBox(width: 6),
+                                          VipBadge(level: row.vipTier, compact: true),
+                                        ],
+                                      ],
+                                    ),
+                                    if (row.username.isNotEmpty)
+                                      Text(
+                                        '@${row.username}',
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: const TextStyle(
+                                          fontFamily: 'BeVietnamPro',
+                                          fontSize: 11,
+                                          color: DnkColors.textTertiary,
+                                        ),
+                                      ),
+                                  ],
+                                ),
+                              ),
+                              Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3.5),
+                                decoration: BoxDecoration(
+                                  color: DnkColors.surface2,
+                                  borderRadius: BorderRadius.circular(999),
+                                  border: Border.all(color: DnkColors.borderSoft),
+                                ),
+                                child: Text(
+                                  '${row.glyph} ${row.label}',
+                                  style: const TextStyle(
+                                    fontFamily: 'BeVietnamPro',
+                                    fontSize: 10.5,
+                                    fontWeight: FontWeight.w600,
+                                    color: DnkColors.textSecondary,
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 4),
+                              const Icon(
+                                Icons.chevron_right_rounded,
+                                size: 16,
+                                color: DnkColors.textTertiary,
+                              ),
+                            ],
+                          ),
+                        ),
+                      );
+                    },
+                  ),
                 ),
-          ],
+            ],
+          ),
         ),
       ),
     );
@@ -719,14 +848,18 @@ class ReactionAvatarRow {
   const ReactionAvatarRow({
     required this.id,
     required this.displayName,
+    this.username = '',
     required this.avatarUrl,
+    this.vipTier = 0,
     required this.glyph,
     required this.label,
   });
 
   final String id;
   final String displayName;
+  final String username;
   final String? avatarUrl;
+  final int vipTier;
   final String glyph;
   final String label;
 }

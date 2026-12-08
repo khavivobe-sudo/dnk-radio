@@ -93,7 +93,7 @@ const DEFAULT_BOOT_STATE: BootState = {
   seedCompleted: true,
   ready: true,
   dataDir: null,
-  version: '8.3.0',
+  version: '8.4.0',
 };
 
 const DEFAULT_JSON_LIMIT_MB = 2;
@@ -152,6 +152,7 @@ export function createApp(deps: CreateAppDeps): Express {
     'x-request-id',
     'x-device-id',
     'x-app-version',
+    'x-client-platform',
     'x-admin-token',
     'cf-access-jwt-assertion',
     'x-device-attestation',
@@ -163,7 +164,7 @@ export function createApp(deps: CreateAppDeps): Express {
     'x-test-moderation-nsfw-score',
   ]);
   const DEFAULT_CORS_HEADERS =
-    'Authorization, Content-Type, Idempotency-Key, X-Request-Id, X-Device-Id, X-App-Version, X-Admin-Token, Cf-Access-Jwt-Assertion, X-Device-Attestation';
+    'Authorization, Content-Type, Idempotency-Key, X-Request-Id, X-Device-Id, X-App-Version, X-Client-Platform, X-Admin-Token, Cf-Access-Jwt-Assertion, X-Device-Attestation';
 
   app.use((req: Request, res: Response, next: NextFunction) => {
     const requestOrigin = typeof req.headers.origin === 'string' ? req.headers.origin.trim() : '';

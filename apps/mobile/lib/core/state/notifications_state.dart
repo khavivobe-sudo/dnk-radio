@@ -207,6 +207,94 @@ class NotificationsState extends ChangeNotifier with WidgetsBindingObserver {
     }
   }
 
+  /// Deletes a single notification optimistically and rolls back on failure.
+  Future<void> deleteOne(AppNotification notification) async {
+    if (_disposed) return;
+    final previous = _items;
+    _items = _items.where((item) => item.id != notification.id).toList();
+    _unread = _items.where((item) => !item.read).length;
+    notifyListeners();
+    try {
+      await api.deleteNotification(notification.id);
+    } catch (_) {
+      if (!_disposed) {
+        _items = previous;
+        _unread = _items.where((item) => !item.read).length;
+        notifyListeners();
+      }
+      rethrow;
+    }
+  }
+
+  /// Deletes a selected set of notifications flexibly.
+  Future<void> deleteSelected(Set<String> ids) async {
+    if (_disposed || ids.isEmpty) return;
+    final previous = _items;
+    _items = _items.where((item) => !ids.contains(item.id)).toList();
+    _unread = _items.where((item) => !item.read).length;
+    notifyListeners();
+    try {
+      await api.deleteNotifications(ids: ids.toList());
+      if (_unread == 0) {
+        RealtimeNotificationService.instance.clearUnreadNotifications();
+      }
+    } catch (_) {
+      if (!_disposed) {
+        _items = previous;
+        _unread = _items.where((item) => !item.read).length;
+        notifyListeners();
+      }
+      rethrow;
+    }
+  }
+
+  /// Deletes every already-read notification while preserving unread ones.
+  Future<void> deleteRead() async {
+    if (_disposed || _marking) return;
+    _marking = true;
+    final previous = _items;
+    _items = _items.where((item) => !item.read).toList();
+    _unread = _items.length;
+    notifyListeners();
+    try {
+      await api.deleteNotifications(readOnly: true);
+    } catch (_) {
+      if (!_disposed) {
+        _items = previous;
+        _unread = _items.where((item) => !item.read).length;
+      }
+      rethrow;
+    } finally {
+      _marking = false;
+      if (!_disposed) notifyListeners();
+    }
+  }
+
+  /// Clears every notification from the inbox.
+  Future<void> deleteAll() async {
+    if (_disposed || _marking) return;
+    _marking = true;
+    final previous = _items;
+    _items = const [];
+    _unread = 0;
+    _cursor = null;
+    _hasMore = false;
+    notifyListeners();
+    try {
+      await api.deleteNotifications(all: true);
+      RealtimeNotificationService.instance.clearUnreadNotifications();
+    } catch (_) {
+      if (!_disposed) {
+        _items = previous;
+        _unread = _items.where((item) => !item.read).length;
+      }
+      rethrow;
+    } finally {
+      _marking = false;
+      if (!_disposed) notifyListeners();
+    }
+  }
+
   AppNotification _asRead(AppNotification item) => AppNotification(
     id: item.id,
     type: item.type,

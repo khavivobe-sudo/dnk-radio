@@ -1,6 +1,6 @@
 import 'dart:async';
 
-import 'package:flutter/foundation.dart' show visibleForTesting;
+import 'package:flutter/foundation.dart' show TargetPlatform, defaultTargetPlatform, kIsWeb, visibleForTesting;
 import 'package:socket_io_client/socket_io_client.dart' as io;
 
 import '../config/server_config.dart';
@@ -77,6 +77,14 @@ class SocketClient {
     }
     _emitStatus(SocketStatus.connecting);
 
+    final clientPlatform = kIsWeb
+        ? 'web'
+        : switch (defaultTargetPlatform) {
+            TargetPlatform.android => 'android',
+            TargetPlatform.iOS => 'ios',
+            _ => 'desktop',
+          };
+
     final options = io.OptionBuilder()
         .setTransports(['websocket', 'polling'])
         .setPath(ServerConfig.socketPath)
@@ -86,7 +94,7 @@ class SocketClient {
         .setReconnectionAttempts(100000)
         .setReconnectionDelay(500)
         .setReconnectionDelayMax(5000)
-        .setAuth({'token': token})
+        .setAuth({'token': token, 'clientPlatform': clientPlatform})
         .build();
     // Jittered exponential backoff prevents thundering-herd reconnect storms in mega-rooms.
     options['randomizationFactor'] = 0.5;

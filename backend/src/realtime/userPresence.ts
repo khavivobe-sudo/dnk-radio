@@ -1,40 +1,147 @@
 /**
- * Per-user online presence for direct messages (v3).
+ * Per-user online presence for direct messages (v3) & Admin Portal live
+ * platform connection telemetry (v8.4 — Web App vs Mobile App).
  *
- * A user is "online" while at least one authenticated socket is connected. The
- * registry is intentionally in-memory: presence is soft state and must be cheap
- * on the hot path. `users.last_seen_at` remains the durable fallback.
+ * A user is "online" while at least one authenticated socket is connected OR
+ * (for Admin Portal active-login visibility) has an authenticated HTTP request
+ * within the last `HTTP_ACTIVE_WINDOW_MS` (120 s) without logging out.
  *
- * Watchers subscribe by joining `presence-watch:<userId>`; connect/disconnect
- * transitions are then pushed to that channel only, so the fan-out stays O(1)
- * instead of broadcasting every heartbeat to every client.
+ * All maps are strictly in-memory soft state and bounded to avoid leaks.
  */
-const connections = new Map<string, Set<string>>();
+export type ClientPlatform = 'web' | 'android' | 'ios' | 'desktop' | 'unknown';
+
+export interface SocketPresenceMeta {
+  platform: ClientPlatform;
+  connectedAt: number;
+  lastActivityAt: number;
+  isGhost: boolean;
+}
+
+interface HttpPresenceEntry {
+  platform: ClientPlatform;
+  lastActivityAt: number;
+  isGhost: boolean;
+}
+
+const HTTP_ACTIVE_WINDOW_MS = 120_000;
+const MAX_HTTP_ENTRIES = 50_000;
+
+const connections = new Map<string, Map<string, SocketPresenceMeta>>();
+const httpPresence = new Map<string, HttpPresenceEntry>();
 
 export function presenceChannel(userId: string): string {
   return `presence-watch:${userId}`;
 }
 
-/** Register a socket. Returns true when this is the user's first connection. */
-export function markUserOnline(userId: string, socketId: string): boolean {
-  let set = connections.get(userId);
-  if (!set) {
-    set = new Set();
-    connections.set(userId, set);
+export function normalizeClientPlatform(raw: unknown): ClientPlatform | null {
+  if (typeof raw !== 'string') return null;
+  const v = raw.trim().toLowerCase();
+  if (v === 'web' || v === 'browser' || v === 'webapp') return 'web';
+  if (v === 'android') return 'android';
+  if (v === 'ios' || v === 'iphone' || v === 'ipad') return 'ios';
+  if (v === 'desktop' || v === 'windows' || v === 'macos' || v === 'linux') return 'desktop';
+  return null;
+}
+
+export function detectClientPlatform(input: {
+  explicitPlatform?: unknown;
+  headerPlatform?: unknown;
+  userAgent?: unknown;
+  origin?: unknown;
+}): ClientPlatform {
+  const explicit = normalizeClientPlatform(input.explicitPlatform) ?? normalizeClientPlatform(input.headerPlatform);
+  if (explicit) return explicit;
+
+  const ua = typeof input.userAgent === 'string' ? input.userAgent.toLowerCase() : '';
+  const origin = typeof input.origin === 'string' ? input.origin.trim() : '';
+
+  // Flutter native clients (Dart/3.x) send no browser Origin header.
+  if (ua.includes('dart/') || ua.includes('okhttp') || ua.includes('cfnetwork')) {
+    if (ua.includes('iphone') || ua.includes('ipad') || ua.includes('darwin') || ua.includes('ios') || ua.includes('cfnetwork')) {
+      return 'ios';
+    }
+    return 'android';
   }
-  const first = set.size === 0;
-  set.add(socketId);
+  if (origin.startsWith('http://') || origin.startsWith('https://')) {
+    return 'web';
+  }
+  if (ua.includes('mozilla/') || ua.includes('chrome/') || ua.includes('safari/') || ua.includes('firefox/') || ua.includes('edg/')) {
+    return 'web';
+  }
+  if (ua.includes('android')) return 'android';
+  if (ua.includes('iphone') || ua.includes('ipad') || ua.includes('ios')) return 'ios';
+  return 'unknown';
+}
+
+/** Register a socket. Returns true when this is the user's first connection. */
+export function markUserOnline(
+  userId: string,
+  socketId: string,
+  opts: { platform?: ClientPlatform; isGhost?: boolean } = {},
+): boolean {
+  let map = connections.get(userId);
+  if (!map) {
+    map = new Map();
+    connections.set(userId, map);
+  }
+  const first = map.size === 0;
+  const now = Date.now();
+  map.set(socketId, {
+    platform: opts.platform ?? 'unknown',
+    connectedAt: now,
+    lastActivityAt: now,
+    isGhost: Boolean(opts.isGhost),
+  });
   return first;
+}
+
+/** Bump socket activity timestamp (e.g. on `app:ping` or chat). */
+export function touchSocketActivity(userId: string, socketId: string): void {
+  const meta = connections.get(userId)?.get(socketId);
+  if (meta) meta.lastActivityAt = Date.now();
 }
 
 /** Remove a socket. Returns true when the user has no connections left. */
 export function markUserOffline(userId: string, socketId: string): boolean {
-  const set = connections.get(userId);
-  if (!set) return false;
-  set.delete(socketId);
-  if (set.size > 0) return false;
+  const map = connections.get(userId);
+  if (!map) return false;
+  map.delete(socketId);
+  if (map.size > 0) return false;
   connections.delete(userId);
   return true;
+}
+
+/** Record an authenticated HTTP request so Web/App sessions stay visible even between socket reconnects. */
+export function touchHttpUserPresence(
+  userId: string,
+  opts: { platform?: ClientPlatform; isGhost?: boolean } = {},
+): void {
+  const now = Date.now();
+  if (httpPresence.size >= MAX_HTTP_ENTRIES && !httpPresence.has(userId)) {
+    pruneExpiredHttpPresence(now);
+  }
+  const prev = httpPresence.get(userId);
+  const nextPlatform =
+    opts.platform && opts.platform !== 'unknown'
+      ? opts.platform
+      : (prev?.platform ?? 'unknown');
+  httpPresence.set(userId, {
+    platform: nextPlatform,
+    lastActivityAt: now,
+    isGhost: Boolean(opts.isGhost),
+  });
+}
+
+/** Clear HTTP presence immediately on logout/ban/session revocation. */
+export function clearHttpUserPresence(userId: string): void {
+  httpPresence.delete(userId);
+}
+
+function pruneExpiredHttpPresence(now = Date.now()): void {
+  const cutoff = now - HTTP_ACTIVE_WINDOW_MS;
+  for (const [uid, entry] of httpPresence) {
+    if (entry.lastActivityAt < cutoff) httpPresence.delete(uid);
+  }
 }
 
 export function isUserOnline(userId: string): boolean {
@@ -43,6 +150,156 @@ export function isUserOnline(userId: string): boolean {
 
 export function onlineUserCount(): number {
   return connections.size;
+}
+
+export interface OnlineUserSnapshotItem {
+  userId: string;
+  platforms: ClientPlatform[];
+  primaryPlatform: ClientPlatform;
+  socketCount: number;
+  connectedAt: number;
+  lastActivityAt: number;
+  viaSocket: boolean;
+}
+
+export interface OnlinePlatformBreakdown {
+  onlineUsersTotal: number;
+  onlineWebUsers: number;
+  onlineMobileUsers: number;
+  onlineAndroidUsers: number;
+  onlineIosUsers: number;
+  onlineOtherUsers: number;
+  activeSocketsTotal: number;
+  activeSocketsWeb: number;
+  activeSocketsMobile: number;
+  users: OnlineUserSnapshotItem[];
+}
+
+/**
+ * Computes real-time connected/logged-in user counts split by Web App vs Mobile App.
+ * Deduplicates users who hold both WebSocket and recent HTTP activity.
+ */
+export function getOnlinePlatformBreakdown(now = Date.now()): OnlinePlatformBreakdown {
+  pruneExpiredHttpPresence(now);
+
+  let activeSocketsTotal = 0;
+  let activeSocketsWeb = 0;
+  let activeSocketsMobile = 0;
+
+  const merged = new Map<
+    string,
+    {
+      platforms: Set<ClientPlatform>;
+      socketCount: number;
+      connectedAt: number;
+      lastActivityAt: number;
+      viaSocket: boolean;
+    }
+  >();
+
+  for (const [userId, sockMap] of connections) {
+    let anyVisible = false;
+    for (const meta of sockMap.values()) {
+      if (meta.isGhost) continue;
+      anyVisible = true;
+      activeSocketsTotal += 1;
+      if (meta.platform === 'web') activeSocketsWeb += 1;
+      else if (meta.platform === 'android' || meta.platform === 'ios') activeSocketsMobile += 1;
+
+      let entry = merged.get(userId);
+      if (!entry) {
+        entry = {
+          platforms: new Set<ClientPlatform>(),
+          socketCount: 0,
+          connectedAt: meta.connectedAt,
+          lastActivityAt: meta.lastActivityAt,
+          viaSocket: true,
+        };
+        merged.set(userId, entry);
+      }
+      entry.platforms.add(meta.platform);
+      entry.socketCount += 1;
+      entry.connectedAt = Math.min(entry.connectedAt, meta.connectedAt);
+      entry.lastActivityAt = Math.max(entry.lastActivityAt, meta.lastActivityAt);
+    }
+    if (!anyVisible) continue;
+  }
+
+  for (const [userId, httpEntry] of httpPresence) {
+    if (httpEntry.isGhost) continue;
+    const existing = merged.get(userId);
+    if (existing) {
+      if (httpEntry.platform !== 'unknown') existing.platforms.add(httpEntry.platform);
+      existing.lastActivityAt = Math.max(existing.lastActivityAt, httpEntry.lastActivityAt);
+    } else {
+      merged.set(userId, {
+        platforms: new Set<ClientPlatform>([httpEntry.platform]),
+        socketCount: 0,
+        connectedAt: httpEntry.lastActivityAt,
+        lastActivityAt: httpEntry.lastActivityAt,
+        viaSocket: false,
+      });
+    }
+  }
+
+  let onlineWebUsers = 0;
+  let onlineAndroidUsers = 0;
+  let onlineIosUsers = 0;
+  let onlineMobileUsers = 0;
+  let onlineOtherUsers = 0;
+
+  const users: OnlineUserSnapshotItem[] = [];
+
+  for (const [userId, info] of merged) {
+    // Strip 'unknown' when a concrete platform is already known for this user.
+    if (info.platforms.size > 1 && info.platforms.has('unknown')) {
+      info.platforms.delete('unknown');
+    }
+    const platforms = Array.from(info.platforms);
+    const hasWeb = info.platforms.has('web');
+    const hasAndroid = info.platforms.has('android');
+    const hasIos = info.platforms.has('ios');
+    const hasMobile = hasAndroid || hasIos;
+
+    if (hasWeb) onlineWebUsers += 1;
+    if (hasAndroid) onlineAndroidUsers += 1;
+    if (hasIos) onlineIosUsers += 1;
+    if (hasMobile) onlineMobileUsers += 1;
+    if (!hasWeb && !hasMobile) onlineOtherUsers += 1;
+
+    const primaryPlatform: ClientPlatform = hasAndroid
+      ? 'android'
+      : hasIos
+        ? 'ios'
+        : hasWeb
+          ? 'web'
+          : (platforms[0] ?? 'unknown');
+
+    users.push({
+      userId,
+      platforms,
+      primaryPlatform,
+      socketCount: info.socketCount,
+      connectedAt: info.connectedAt,
+      lastActivityAt: info.lastActivityAt,
+      viaSocket: info.viaSocket,
+    });
+  }
+
+  users.sort((a, b) => b.lastActivityAt - a.lastActivityAt);
+
+  return {
+    onlineUsersTotal: merged.size,
+    onlineWebUsers,
+    onlineMobileUsers,
+    onlineAndroidUsers,
+    onlineIosUsers,
+    onlineOtherUsers,
+    activeSocketsTotal,
+    activeSocketsWeb,
+    activeSocketsMobile,
+    users,
+  };
 }
 
 export interface UserPresenceState {
@@ -57,4 +314,10 @@ export function presenceStates(ids: string[], lastSeen: Map<string, number>): Us
     online: isUserOnline(userId),
     lastSeenAt: lastSeen.get(userId) ?? 0,
   }));
+}
+
+/** Test helper: clears soft in-memory presence tables cleanly between isolated runs. */
+export function resetAllUserPresence(): void {
+  connections.clear();
+  httpPresence.clear();
 }

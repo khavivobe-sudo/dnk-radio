@@ -110,13 +110,17 @@ class ReactionAvatar {
   const ReactionAvatar({
     required this.id,
     required this.displayName,
+    this.username = '',
     this.avatarUrl,
+    this.vipTier = 0,
     this.type = ReactionKind.like,
   });
 
   final String id;
   final String displayName;
+  final String username;
   final String? avatarUrl;
+  final int vipTier;
   final ReactionKind type;
 
   static ReactionAvatar? tryParse(dynamic raw) {
@@ -126,7 +130,9 @@ class ReactionAvatar {
     return ReactionAvatar(
       id: id,
       displayName: _s(json['displayName'], id),
+      username: _s(json['username']),
       avatarUrl: _sn(json['avatarUrl']),
+      vipTier: _i(json['vipTier']),
       type: ReactionKind.parse(json['type']),
     );
   }

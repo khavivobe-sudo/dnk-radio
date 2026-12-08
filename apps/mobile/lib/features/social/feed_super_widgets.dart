@@ -432,12 +432,12 @@ class TrendingVibeStrip extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return SizedBox(
-      height: 36,
+      height: 30,
       child: ListView.separated(
         scrollDirection: Axis.horizontal,
-        padding: const EdgeInsets.symmetric(horizontal: 16),
+        padding: const EdgeInsets.symmetric(horizontal: 12),
         itemCount: _vibes.length,
-        separatorBuilder: (_, _) => const SizedBox(width: 8),
+        separatorBuilder: (_, _) => const SizedBox(width: 6),
         itemBuilder: (context, index) {
           final (tag, emoji) = _vibes[index];
           final selected = activeTag == tag;
@@ -447,22 +447,23 @@ class TrendingVibeStrip extends StatelessWidget {
               onSelectHashtag(tag);
             },
             child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
+              alignment: Alignment.center,
+              padding: const EdgeInsets.symmetric(horizontal: 10),
               decoration: BoxDecoration(
                 color: selected
-                    ? DnkColors.gold.withValues(alpha: 0.24)
-                    : DnkColors.surface2.withValues(alpha: 0.8),
+                    ? DnkColors.gold.withValues(alpha: 0.22)
+                    : DnkColors.surface2.withValues(alpha: 0.78),
                 borderRadius: BorderRadius.circular(DnkRadius.pill),
                 border: Border.all(
                   color: selected
                       ? DnkColors.goldBright
-                      : DnkColors.borderSoft,
+                      : DnkColors.borderSoft.withValues(alpha: 0.65),
                 ),
               ),
               child: Text(
                 '$emoji #$tag',
                 style: TextStyle(
-                  fontSize: 11.5,
+                  fontSize: 11,
                   fontWeight: FontWeight.w700,
                   color: selected ? DnkColors.goldBright : DnkColors.textSecondary,
                 ),

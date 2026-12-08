@@ -397,7 +397,7 @@ class _ConversationsPageState extends State<ConversationsPage> {
                           SizedBox(width: 8),
                           Expanded(
                             child: Text(
-                              'Bật thông báo ngoài màn hình & thanh Zalo kéo xuống để nhận tin 0 độ trễ',
+                              'Bật thông báo để nhận được thông báo từ những điều thú vị và tin nhắn mới',
                               style: TextStyle(
                                 fontSize: 11.5,
                                 fontWeight: FontWeight.w600,

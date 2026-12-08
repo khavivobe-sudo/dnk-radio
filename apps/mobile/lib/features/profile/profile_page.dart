@@ -808,7 +808,7 @@ class _ProfilePageState extends State<ProfilePage>
               Expanded(
                 child: _ActionTile(
                   icon: Icons.shield_moon_rounded,
-                  label: 'Gia tộc (+5% Sao)',
+                  label: 'Gia tộc',
                   onTap: () {
                     Haptics.tap();
                     AppNav.push(Routes.teams);

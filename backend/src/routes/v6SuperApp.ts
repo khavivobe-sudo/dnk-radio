@@ -14,22 +14,34 @@ import {
   computeCrownTierFromExp,
   createMoment24h,
   createTeam,
+  deleteTeam,
+  FAMILY_EMBLEM_IDS,
+  getTeamDetail,
   getVoiceTagTallies,
   IAP_PACKAGES_V6,
+  inviteToTeam,
   joinTeam,
+  kickTeamMember,
+  leaveTeam,
   listFanboardMessages,
   listFollowingLiveRooms,
   listMutualFollowMoments24h,
+  listMyTeamInvites,
+  listTeamMessages,
   listTeams,
   listUserCasts,
   pokeOfflineDj,
   postFanboardMessage,
   requestStarCashout,
   requestVietnamPhoneOtp,
+  respondToTeamInvite,
   saveRoomCastReplay,
   sendRoomImageComment,
+  sendTeamMessage,
   sendVapPagGiftAtomic,
+  setTeamMemberRole,
   submitDjKyc18Plus,
+  updateTeamInfo,
   VAP_PAG_SIGNATURE_GIFTS,
   verifyIapAndCreditDiamonds,
   verifyVietnamPhoneOtp,
@@ -40,7 +52,7 @@ import { emitRoom, enqueueRoomPriority } from '../realtime/broadcast.ts';
 import { presence } from '../realtime/presence.ts';
 import { forbidden, rateLimited } from '../lib/errors.ts';
 import { assertRoomLive, getRoomRowOrThrow, isRoomManager } from '../services/rooms.ts';
-import { bodyOf, h, param, type RouteDeps } from './helpers.ts';
+import { bodyOf, h, param, queryOf, type RouteDeps } from './helpers.ts';
 
 interface WordChainBucket {
   tokens: number;
@@ -129,9 +141,37 @@ const momentCreateSchema = z.object({
 });
 
 const teamCreateSchema = z.object({
-  code: z.string().min(2).max(8),
-  name: z.string().min(2).max(60),
-  badgeLabel: z.string().min(1).max(10),
+  name: z.string().trim().min(2).max(48),
+  emblemId: z.enum(FAMILY_EMBLEM_IDS).optional(),
+  motto: z.string().max(200).optional(),
+  // Optional legacy fields retained for backward compatibility with older tests/clients
+  code: z.string().min(2).max(8).optional(),
+  badgeLabel: z.string().min(1).max(10).optional(),
+});
+
+const teamUpdateSchema = z.object({
+  name: z.string().trim().min(2).max(48).optional(),
+  emblemId: z.enum(FAMILY_EMBLEM_IDS).optional(),
+  motto: z.string().max(200).optional(),
+});
+
+const teamRoleSchema = z.object({
+  role: z.enum(['manager', 'member']),
+});
+
+const teamInviteSchema = z
+  .object({
+    userId: z.string().min(1).max(64).optional(),
+    username: z.string().min(1).max(64).optional(),
+  })
+  .refine((v) => Boolean(v.userId || v.username), 'Cần cung cấp userId hoặc username để mời');
+
+const teamInviteRespondSchema = z.object({
+  action: z.enum(['accept', 'decline']),
+});
+
+const teamMessageSchema = z.object({
+  content: z.string().trim().min(1).max(1000),
 });
 
 const voiceVoteSchema = z.object({
@@ -167,6 +207,8 @@ export function createV6SuperAppRouter(deps: RouteDeps): Router {
   const kycLimit = createScopedRateLimit(deps.config, { rpm: 10, scope: 'v6_kyc_submit' });
   const starCashoutLimit = createScopedRateLimit(deps.config, { rpm: 10, scope: 'v6_star_cashout' });
   const imgCommentLimit = createScopedRateLimit(deps.config, { rpm: 20, scope: 'v6_room_image_comment' });
+  const teamChatLimit = createScopedRateLimit(deps.config, { rpm: 60, scope: 'v6_team_chat' });
+  const teamInviteLimit = createScopedRateLimit(deps.config, { rpm: 25, scope: 'v6_team_invite' });
 
   // Public catalogs
   router.get('/v6/gifts/vap-pag-catalog', (_req, res) => {
@@ -329,7 +371,7 @@ export function createV6SuperAppRouter(deps: RouteDeps): Router {
     '/v6/teams',
     auth,
     h(async (req, res) => {
-      res.json(await listTeams(deps.db, currentUser(req).id));
+      res.json(await listTeams(deps.db, currentUser(req).id, queryOf(req)));
     }),
   );
 
@@ -338,7 +380,50 @@ export function createV6SuperAppRouter(deps: RouteDeps): Router {
     auth,
     h(async (req, res) => {
       const body = parse(teamCreateSchema, bodyOf(req));
-      res.status(201).json(await createTeam(deps.db, currentUser(req), body));
+      res.status(201).json(await createTeam(deps.db, currentUser(req), body, deps.config));
+    }),
+  );
+
+  // Literal invite paths MUST come before `/v6/teams/:id`
+  router.get(
+    '/v6/teams/invites/mine',
+    auth,
+    h(async (req, res) => {
+      res.json(await listMyTeamInvites(deps.db, currentUser(req).id));
+    }),
+  );
+
+  router.post(
+    '/v6/teams/invites/:inviteId/respond',
+    auth,
+    h(async (req, res) => {
+      const body = parse(teamInviteRespondSchema, bodyOf(req));
+      res.json(await respondToTeamInvite(deps.db, currentUser(req), param(req, 'inviteId'), body.action));
+    }),
+  );
+
+  router.get(
+    '/v6/teams/:id',
+    auth,
+    h(async (req, res) => {
+      res.json(await getTeamDetail(deps.db, currentUser(req).id, param(req, 'id')));
+    }),
+  );
+
+  router.patch(
+    '/v6/teams/:id',
+    auth,
+    h(async (req, res) => {
+      const body = parse(teamUpdateSchema, bodyOf(req));
+      res.json(await updateTeamInfo(deps.db, currentUser(req), param(req, 'id'), body));
+    }),
+  );
+
+  router.delete(
+    '/v6/teams/:id',
+    auth,
+    h(async (req, res) => {
+      res.json(await deleteTeam(deps.db, currentUser(req), param(req, 'id')));
     }),
   );
 
@@ -347,6 +432,61 @@ export function createV6SuperAppRouter(deps: RouteDeps): Router {
     auth,
     h(async (req, res) => {
       res.json(await joinTeam(deps.db, currentUser(req), param(req, 'id')));
+    }),
+  );
+
+  router.post(
+    '/v6/teams/:id/leave',
+    auth,
+    h(async (req, res) => {
+      res.json(await leaveTeam(deps.db, currentUser(req), param(req, 'id')));
+    }),
+  );
+
+  router.post(
+    '/v6/teams/:id/members/:userId/role',
+    auth,
+    h(async (req, res) => {
+      const body = parse(teamRoleSchema, bodyOf(req));
+      res.json(
+        await setTeamMemberRole(deps.db, currentUser(req), param(req, 'id'), param(req, 'userId'), body.role),
+      );
+    }),
+  );
+
+  router.delete(
+    '/v6/teams/:id/members/:userId',
+    auth,
+    h(async (req, res) => {
+      res.json(await kickTeamMember(deps.db, currentUser(req), param(req, 'id'), param(req, 'userId')));
+    }),
+  );
+
+  router.post(
+    '/v6/teams/:id/invites',
+    auth,
+    teamInviteLimit,
+    h(async (req, res) => {
+      const body = parse(teamInviteSchema, bodyOf(req));
+      res.status(201).json(await inviteToTeam(deps.db, currentUser(req), param(req, 'id'), body));
+    }),
+  );
+
+  router.get(
+    '/v6/teams/:id/messages',
+    auth,
+    h(async (req, res) => {
+      res.json(await listTeamMessages(deps.db, currentUser(req).id, param(req, 'id'), queryOf(req)));
+    }),
+  );
+
+  router.post(
+    '/v6/teams/:id/messages',
+    auth,
+    teamChatLimit,
+    h(async (req, res) => {
+      const body = parse(teamMessageSchema, bodyOf(req));
+      res.status(201).json(await sendTeamMessage(deps.db, currentUser(req), param(req, 'id'), body.content));
     }),
   );
 

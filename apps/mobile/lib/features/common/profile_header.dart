@@ -184,42 +184,55 @@ class ProfileHeader extends StatelessWidget {
           Positioned(
             left: user.vipTier >= 7 ? 14 : 22,
             bottom: user.vipTier >= 7 ? -2 : 4,
-            child: VipSupremeAura(
-              vipTier: user.vipTier,
-              size: 82,
-              child: Container(
-                padding: const EdgeInsets.all(3.0),
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  gradient: user.vipTier >= 10
-                      ? const LinearGradient(
-                          begin: Alignment.topLeft,
-                          end: Alignment.bottomRight,
-                          colors: [
-                            Color(0xFFFFF4BD),
-                            Color(0xFFFFBE38),
-                            Color(0xFFFF6698),
-                            Color(0xFFFFE580),
-                          ],
-                        )
-                      : DnkColors.goldGradient,
-                  boxShadow: [
-                    BoxShadow(
-                      color: (user.vipTier >= 10
-                              ? const Color(0xFFFFC846)
-                              : DnkColors.gold)
-                          .withValues(alpha: user.vipTier >= 10 ? 0.48 : 0.32),
-                      blurRadius: user.vipTier >= 10 ? 18 : 16,
-                      spreadRadius: 1,
-                    ),
-                  ],
-                ),
-                child: DnkAvatar(
+            child: Semantics(
+              button: true,
+              label: 'Xem ảnh đại diện của ${user.displayName}',
+              child: GestureDetector(
+                key: ValueKey<String>('profile-avatar-tap-${user.id}'),
+                onTap: () => showAvatarViewer(
+                  context,
                   imageUrl: context.api.absoluteUrl(user.avatarUrl),
+                  displayName: user.displayName,
                   initials: user.initials,
-                  size: 76,
-                  live: _live && showLiveRing,
-                  borderColor: DnkColors.ink,
+                ),
+                child: VipSupremeAura(
+                  vipTier: user.vipTier,
+                  size: 82,
+                  child: Container(
+                    padding: const EdgeInsets.all(3.0),
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      gradient: user.vipTier >= 10
+                          ? const LinearGradient(
+                              begin: Alignment.topLeft,
+                              end: Alignment.bottomRight,
+                              colors: [
+                                Color(0xFFFFF4BD),
+                                Color(0xFFFFBE38),
+                                Color(0xFFFF6698),
+                                Color(0xFFFFE580),
+                              ],
+                            )
+                          : DnkColors.goldGradient,
+                      boxShadow: [
+                        BoxShadow(
+                          color: (user.vipTier >= 10
+                                  ? const Color(0xFFFFC846)
+                                  : DnkColors.gold)
+                              .withValues(alpha: user.vipTier >= 10 ? 0.48 : 0.32),
+                          blurRadius: user.vipTier >= 10 ? 18 : 16,
+                          spreadRadius: 1,
+                        ),
+                      ],
+                    ),
+                    child: DnkAvatar(
+                      imageUrl: context.api.absoluteUrl(user.avatarUrl),
+                      initials: user.initials,
+                      size: 76,
+                      live: _live && showLiveRing,
+                      borderColor: DnkColors.ink,
+                    ),
+                  ),
                 ),
               ),
             ),

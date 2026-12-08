@@ -18,6 +18,7 @@ import { logger } from '../lib/logger.ts';
 import { decryptPii } from '../lib/piiVault.ts';
 import { flag, type UserRow } from '../lib/shapes.ts';
 import { presence } from '../realtime/presence.ts';
+import { getOnlinePlatformBreakdown } from '../realtime/userPresence.ts';
 import { emitUser } from '../realtime/broadcast.ts';
 import { banUser, grantDiamonds, unbanUser } from './admin.ts';
 import { diamondBuybackLines, recordLedgerTxn } from './ledger.ts';
@@ -456,6 +457,74 @@ async function resolveStaffActorUser(db: Db, staff: StaffAdminIdentity): Promise
 // 3. Overview KPIs & Active Live Operations Monitor
 // ---------------------------------------------------------------------------
 
+export async function getOnlineConnectionsSnapshot(db: Db): Promise<{
+  serverTimeMs: number;
+  onlineUsersTotal: number;
+  onlineWebUsers: number;
+  onlineMobileUsers: number;
+  onlineAndroidUsers: number;
+  onlineIosUsers: number;
+  onlineOtherUsers: number;
+  activeSocketsTotal: number;
+  activeSocketsWeb: number;
+  activeSocketsMobile: number;
+  users: Array<Record<string, unknown>>;
+}> {
+  const now = nowMs();
+  const snap = getOnlinePlatformBreakdown(now);
+  const top = snap.users.slice(0, 100);
+  const ids = top.map((u) => u.userId);
+
+  const userMap = new Map<
+    string,
+    { id: string; username: string; display_name: string; avatar_url: string | null; vip_tier: number; role: string }
+  >();
+  if (ids.length > 0) {
+    const placeholders = ids.map(() => '?').join(',');
+    const rows = await db.all<{
+      id: string;
+      username: string;
+      display_name: string;
+      avatar_url: string | null;
+      vip_tier: number;
+      role: string;
+    }>(
+      `SELECT id, username, display_name, avatar_url, vip_tier, role FROM users WHERE id IN (${placeholders})`,
+      ids,
+    );
+    for (const r of rows) userMap.set(r.id, r);
+  }
+
+  return {
+    serverTimeMs: now,
+    onlineUsersTotal: snap.onlineUsersTotal,
+    onlineWebUsers: snap.onlineWebUsers,
+    onlineMobileUsers: snap.onlineMobileUsers,
+    onlineAndroidUsers: snap.onlineAndroidUsers,
+    onlineIosUsers: snap.onlineIosUsers,
+    onlineOtherUsers: snap.onlineOtherUsers,
+    activeSocketsTotal: snap.activeSocketsTotal,
+    activeSocketsWeb: snap.activeSocketsWeb,
+    activeSocketsMobile: snap.activeSocketsMobile,
+    users: top.map((item) => {
+      const u = userMap.get(item.userId);
+      return {
+        userId: item.userId,
+        username: u?.username ?? item.userId,
+        displayName: u?.display_name ?? u?.username ?? 'Thành viên',
+        avatarUrl: u?.avatar_url ?? null,
+        vipTier: Number(u?.vip_tier ?? 0),
+        platforms: item.platforms,
+        primaryPlatform: item.primaryPlatform,
+        socketCount: item.socketCount,
+        viaSocket: item.viaSocket,
+        connectedAt: item.connectedAt,
+        lastActivityAt: item.lastActivityAt,
+      };
+    }),
+  };
+}
+
 export async function getPortalOverview(db: Db): Promise<Record<string, unknown>> {
   const now = nowMs();
   const today = vnTodayRangeMs(now);
@@ -524,6 +593,8 @@ export async function getPortalOverview(db: Db): Promise<Record<string, unknown>
     totalLiveSecondsToday += overlapSeconds(start, end, today.fromMs, now);
   }
 
+  const onlineBreakdown = getOnlinePlatformBreakdown(now);
+
   return {
     // Existing contract fields preserved for backward compatibility
     verifiedPhoneUsers: Number(verifiedPhone?.c ?? 0),
@@ -540,6 +611,16 @@ export async function getPortalOverview(db: Db): Promise<Record<string, unknown>
     newUsers7d: Number(newUsers7d?.c ?? 0),
     bannedUsers: Number(bannedUsers?.c ?? 0),
     onlineListenersNow: presence.totalListeners(),
+    // v8.4: Real-time logged-in / connected user breakdown (Web App vs Mobile App)
+    onlineUsersTotal: onlineBreakdown.onlineUsersTotal,
+    onlineWebUsers: onlineBreakdown.onlineWebUsers,
+    onlineMobileUsers: onlineBreakdown.onlineMobileUsers,
+    onlineAndroidUsers: onlineBreakdown.onlineAndroidUsers,
+    onlineIosUsers: onlineBreakdown.onlineIosUsers,
+    onlineOtherUsers: onlineBreakdown.onlineOtherUsers,
+    activeSocketsTotal: onlineBreakdown.activeSocketsTotal,
+    activeSocketsWeb: onlineBreakdown.activeSocketsWeb,
+    activeSocketsMobile: onlineBreakdown.activeSocketsMobile,
     totalLiveSecondsToday,
     activePrHostsLive: Number(activePrLive?.c ?? 0),
     openFeedbackCount: Number(openFb?.c ?? 0),

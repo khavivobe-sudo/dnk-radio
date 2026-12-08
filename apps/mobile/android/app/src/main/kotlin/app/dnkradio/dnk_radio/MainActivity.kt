@@ -534,7 +534,7 @@ class MainActivity : AudioServiceActivity() {
             "Thanh truy cập nhanh DNK Radio",
             NotificationManager.IMPORTANCE_LOW,
         ).apply {
-            description = "Thanh ngang gọn trên thanh thông báo (giống Zalo) hiển thị số phòng Live và tin nhắn mới"
+            description = "Thanh truy cập nhanh trên thanh thông báo giúp theo dõi phòng Live và tin nhắn mới"
             setShowBadge(false)
             setSound(null, null)
             enableVibration(false)

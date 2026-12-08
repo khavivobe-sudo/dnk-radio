@@ -35,7 +35,10 @@ export type NotificationType =
   | 'system'
   | 'repost'
   | 'community_invite'
-  | 'poll_vote';
+  | 'poll_vote'
+  | 'team_invite'
+  | 'team_role'
+  | 'team_kicked';
 
 export type NotificationActor = NotificationActorDto;
 
@@ -130,6 +133,45 @@ export async function unreadCount(db: Db, userId: string): Promise<number> {
     userId,
   ]);
   return Number(row?.c ?? 0);
+}
+
+/** Delete a single notification owned strictly by `userId` (anti-IDOR). */
+export async function deleteNotification(
+  db: Db,
+  userId: string,
+  notificationId: string,
+): Promise<{ ok: true; deleted: number }> {
+  const result = await db.run('DELETE FROM notifications WHERE id = ? AND user_id = ?', [notificationId, userId]);
+  return { ok: true, deleted: result.changes };
+}
+
+/**
+ * Flexible bulk notification deletion scoped strictly to `userId`:
+ *  - `all: true`      -> delete every notification for this user
+ *  - `readOnly: true` -> delete all already-read notifications for this user
+ *  - `ids: [...]`     -> delete specific notification IDs owned by this user
+ */
+export async function deleteNotifications(
+  db: Db,
+  userId: string,
+  input: { ids?: string[] | null; all?: boolean | null; readOnly?: boolean | null },
+): Promise<{ ok: true; deleted: number }> {
+  if (input.all) {
+    const result = await db.run('DELETE FROM notifications WHERE user_id = ?', [userId]);
+    return { ok: true, deleted: result.changes };
+  }
+  if (input.readOnly) {
+    const result = await db.run('DELETE FROM notifications WHERE user_id = ? AND read = 1', [userId]);
+    return { ok: true, deleted: result.changes };
+  }
+  const ids = (input.ids ?? []).filter((id) => typeof id === 'string' && id.trim().length > 0).slice(0, 200);
+  if (ids.length === 0) return { ok: true, deleted: 0 };
+  const placeholders = ids.map(() => '?').join(',');
+  const result = await db.run(`DELETE FROM notifications WHERE user_id = ? AND id IN (${placeholders})`, [
+    userId,
+    ...ids,
+  ]);
+  return { ok: true, deleted: result.changes };
 }
 
 /** Follower ids of a user — used for `room_live` / `room:started` fan-out. */

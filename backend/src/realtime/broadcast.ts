@@ -2,6 +2,7 @@
 import type { Server } from 'socket.io';
 import { getIo } from './io.ts';
 import { presence } from './presence.ts';
+import { clearHttpUserPresence } from './userPresence.ts';
 
 export function roomChannel(roomId: string): string {
   return `room:${roomId}`;
@@ -9,6 +10,10 @@ export function roomChannel(roomId: string): string {
 
 export function userChannel(userId: string): string {
   return `user:${userId}`;
+}
+
+export function teamChannel(teamId: string): string {
+  return `team:${teamId}`;
 }
 
 export const ADMINS_CHANNEL = 'admins';
@@ -33,6 +38,31 @@ export function emitUser(userId: string, event: string, payload: unknown): void 
   io.to(userChannel(userId)).emit(event, payload);
 }
 
+export function emitTeam(teamId: string, event: string, payload: unknown): void {
+  const io = getIo();
+  if (!io) return;
+  io.to(teamChannel(teamId)).emit(event, payload);
+}
+
+/** Immediately evict a user's sockets from a family/team chat room on leave, kick, or disband. */
+export function removeUserSocketsFromTeam(userId: string, teamId: string): void {
+  const io = getIo();
+  if (!io) return;
+  const ch = teamChannel(teamId);
+  for (const socket of io.sockets.sockets.values()) {
+    const data = socket.data as { user?: { id?: string } };
+    if (data.user?.id !== userId) continue;
+    void socket.leave(ch);
+  }
+}
+
+/** Evict every connected socket from a deleted family/team room. */
+export function clearTeamChannel(teamId: string): void {
+  const io = getIo();
+  if (!io) return;
+  io.in(teamChannel(teamId)).socketsLeave(teamChannel(teamId));
+}
+
 /**
  * Immediately severs active Socket.IO connections for a user on logout, session
  * revocation, password change, or account ban so stolen live sockets cannot linger.
@@ -41,6 +71,9 @@ export function disconnectUserSockets(
   userId: string,
   opts: { sessionId?: string | null; exceptSessionId?: string | null; reason?: string } = {},
 ): number {
+  if (!opts.exceptSessionId) {
+    clearHttpUserPresence(userId);
+  }
   const io = getIo();
   if (!io) return 0;
   let disconnected = 0;

@@ -13,7 +13,9 @@ import '../../core/widgets/common.dart';
 import '../settings/report_page.dart';
 import '../social/community_api.dart';
 import '../social/community_models.dart';
+import '../social/feed_super_widgets.dart';
 import '../social/poll_widget.dart';
+import '../social/share_sheet.dart';
 import '../social/social_v390_models.dart';
 import 'motion.dart';
 import 'ui.dart';
@@ -352,12 +354,12 @@ class _PostCardState extends State<PostCard>
             padding: const EdgeInsets.only(top: 6),
             child: Row(
               children: [
-                _ActionButton(
-                  onTap: _toggleLike,
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      ScaleTransition(
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    _ActionButton(
+                      onTap: _toggleLike,
+                      child: ScaleTransition(
                         scale: _heartScale,
                         child: Icon(
                           _post.likedByMe
@@ -369,21 +371,40 @@ class _PostCardState extends State<PostCard>
                               : DnkColors.textSecondary,
                         ),
                       ),
-                      const SizedBox(width: 6),
-                      CountUpText(
-                        value: _post.likeCount,
-                        duration: const Duration(milliseconds: 340),
-                        style: TextStyle(
-                          fontFamily: 'BeVietnamPro',
-                          fontSize: 12.5,
-                          fontWeight: FontWeight.w600,
-                          color: _post.likedByMe
-                              ? DnkColors.heart
-                              : DnkColors.textSecondary,
+                    ),
+                    GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onTap: () {
+                        if (_post.likeCount > 0) {
+                          showReactionSheet(
+                            context,
+                            postId: _post.id,
+                            total: _post.likeCount,
+                          );
+                        } else {
+                          _toggleLike();
+                        }
+                      },
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 6,
+                          vertical: 6,
+                        ),
+                        child: CountUpText(
+                          value: _post.likeCount,
+                          duration: const Duration(milliseconds: 340),
+                          style: TextStyle(
+                            fontFamily: 'BeVietnamPro',
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w600,
+                            color: _post.likedByMe
+                                ? DnkColors.heart
+                                : DnkColors.textSecondary,
+                          ),
                         ),
                       ),
-                    ],
-                  ),
+                    ),
+                  ],
                 ),
                 const SizedBox(width: 18),
                 _ActionButton(
@@ -430,11 +451,18 @@ class _PostCardState extends State<PostCard>
   Widget _images(BuildContext context) {
     final urls = _post.imageUrls;
     if (urls.length == 1) {
-      return ClipRRect(
-        borderRadius: BorderRadius.circular(DnkRadius.md),
-        child: AspectRatio(
-          aspectRatio: 4 / 3,
-          child: RemoteImage(url: urls.first),
+      return GestureDetector(
+        onTap: () => showPostImageLightbox(
+          context,
+          urls: urls,
+          initialIndex: 0,
+        ),
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(DnkRadius.md),
+          child: AspectRatio(
+            aspectRatio: 4 / 3,
+            child: RemoteImage(url: urls.first),
+          ),
         ),
       );
     }
@@ -452,9 +480,16 @@ class _PostCardState extends State<PostCard>
             onPageChanged: (i) => setState(() => _page = i),
             itemBuilder: (_, i) => Padding(
               padding: const EdgeInsets.only(right: 6),
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(DnkRadius.md),
-                child: RemoteImage(url: urls[i]),
+              child: GestureDetector(
+                onTap: () => showPostImageLightbox(
+                  context,
+                  urls: urls,
+                  initialIndex: i,
+                ),
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(DnkRadius.md),
+                  child: RemoteImage(url: urls[i]),
+                ),
               ),
             ),
           ),

@@ -936,10 +936,13 @@ export function ddlStatements(driver: DbDriver): string[] {
       code            TEXT NOT NULL UNIQUE,
       name            TEXT NOT NULL UNIQUE,
       badge_label     TEXT NOT NULL,
+      emblem_id       TEXT NOT NULL DEFAULT 'phoenix_gold',
+      motto           TEXT NOT NULL DEFAULT '',
       founder_id      TEXT NOT NULL,
       bonus_star_bps  INTEGER NOT NULL DEFAULT 500,
       member_count    INTEGER NOT NULL DEFAULT 1,
-      created_at      ${BIG} NOT NULL
+      created_at      ${BIG} NOT NULL,
+      updated_at      ${BIG}
     )`,
     `CREATE TABLE IF NOT EXISTS team_members (
       team_id    TEXT NOT NULL,
@@ -948,6 +951,29 @@ export function ddlStatements(driver: DbDriver): string[] {
       joined_at  ${BIG} NOT NULL,
       PRIMARY KEY (team_id, user_id)
     )`,
+    `CREATE INDEX IF NOT EXISTS idx_team_members_user ON team_members (user_id)`,
+    `CREATE INDEX IF NOT EXISTS idx_team_members_role ON team_members (team_id, role, joined_at)`,
+    `CREATE TABLE IF NOT EXISTS team_messages (
+      id          TEXT PRIMARY KEY,
+      team_id     TEXT NOT NULL,
+      sender_id   TEXT NOT NULL,
+      type        TEXT NOT NULL DEFAULT 'text',
+      content     TEXT NOT NULL,
+      created_at  ${BIG} NOT NULL
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_team_messages_team_created ON team_messages (team_id, created_at, id)`,
+    `CREATE TABLE IF NOT EXISTS team_invites (
+      id           TEXT PRIMARY KEY,
+      team_id      TEXT NOT NULL,
+      inviter_id   TEXT NOT NULL,
+      invitee_id   TEXT NOT NULL,
+      status       TEXT NOT NULL DEFAULT 'pending',
+      created_at   ${BIG} NOT NULL,
+      responded_at ${BIG},
+      UNIQUE (team_id, invitee_id)
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_team_invites_invitee ON team_invites (invitee_id, status, created_at)`,
+    `CREATE INDEX IF NOT EXISTS idx_team_invites_team ON team_invites (team_id, status)`,
     `CREATE TABLE IF NOT EXISTS fanboard_messages (
       id          TEXT PRIMARY KEY,
       dj_id       TEXT NOT NULL,
@@ -1386,6 +1412,10 @@ const ADDITIVE_COLUMNS: AdditiveColumn[] = [
   { table: 'dm_messages', column: 'nonce', sqlite: 'TEXT', postgres: 'TEXT' },
   { table: 'dm_messages', column: 'sender_public_key', sqlite: 'TEXT', postgres: 'TEXT' },
   { table: 'dm_messages', column: 'key_version', sqlite: 'INTEGER NOT NULL DEFAULT 1', postgres: 'INTEGER NOT NULL DEFAULT 1' },
+  // ---- v8.4: Family / Clan (Gia tộc) emblem crest + motto + updated_at ----
+  { table: 'teams', column: 'emblem_id', sqlite: "TEXT NOT NULL DEFAULT 'phoenix_gold'", postgres: "TEXT NOT NULL DEFAULT 'phoenix_gold'" },
+  { table: 'teams', column: 'motto', sqlite: "TEXT NOT NULL DEFAULT ''", postgres: "TEXT NOT NULL DEFAULT ''" },
+  { table: 'teams', column: 'updated_at', sqlite: 'BIGINT', postgres: 'BIGINT' },
 ];
 
 async function tableColumns(db: Db, table: string): Promise<Set<string>> {

@@ -942,12 +942,21 @@ class _PostDetailPageState extends State<PostDetailPage>
           children: [
             PageView.builder(
               itemCount: urls.length,
-              itemBuilder: (context, index) => Padding(
-                padding: const EdgeInsets.only(right: 6),
-                child: KenBurnsImage(
-                  url: context.api.absoluteUrl(urls[index]),
-                  height: 244,
-                  radius: BorderRadius.circular(10),
+              itemBuilder: (context, index) => GestureDetector(
+                onTap: () => showPostImageLightbox(
+                  context,
+                  urls: urls,
+                  initialIndex: index,
+                  authorName: post.author.displayName,
+                  caption: post.content,
+                ),
+                child: Padding(
+                  padding: const EdgeInsets.only(right: 6),
+                  child: KenBurnsImage(
+                    url: context.api.absoluteUrl(urls[index]),
+                    height: 244,
+                    radius: BorderRadius.circular(10),
+                  ),
                 ),
               ),
             ),

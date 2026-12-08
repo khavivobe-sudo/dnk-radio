@@ -74,7 +74,7 @@ class DnkDrawer extends StatelessWidget {
                     context,
                     index: 1,
                     icon: Icons.shield_moon_outlined,
-                    label: 'Gia tộc (Team +5% Sao)',
+                    label: 'Gia tộc',
                     onTap: () {
                       Navigator.of(context).pop();
                       AppNav.push(Routes.teams);

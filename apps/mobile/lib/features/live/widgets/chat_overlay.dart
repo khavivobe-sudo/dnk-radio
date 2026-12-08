@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -100,11 +102,11 @@ class _ChatRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     if (message.type == 'join') return _joinRow();
-    if (message.isSystem) return _systemRow();
+    if (message.isSystem) return _systemRow(context);
     if (message.type == 'gift') return _giftRow(context);
     if (message.type == 'voice') return _voiceRow(context);
     if (message.type == 'image') return _imageRow(context);
-    return _textRow();
+    return _textRow(context);
   }
 
   Widget _nameButton(String label, {Color? color}) {
@@ -127,49 +129,127 @@ class _ChatRow extends StatelessWidget {
     );
   }
 
-  Widget _wrap(Widget child, {double opacity = 1, int vipLevel = 0}) {
+  Widget _wrap(
+    BuildContext context,
+    Widget child, {
+    double opacity = 1,
+    int vipLevel = 0,
+    bool fairyHighlight = true,
+  }) {
     final isSupreme = vipLevel >= 10;
-    final isHighVip = vipLevel >= 8;
+    final isHighVip = vipLevel >= 6;
+    final isVip = vipLevel > 0;
+    final disableAnim = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
+    final tierAccent = isSupreme
+        ? const Color(0xFFFFE585)
+        : (isVip ? VipStyles.accentOf(vipLevel) : DnkColors.goldBright);
+    final tierBase = isSupreme
+        ? const Color(0xFFFFCA3A)
+        : (isVip ? VipStyles.colorOf(vipLevel) : DnkColors.gold);
+
     return Opacity(
       opacity: opacity,
-      child: Container(
-        margin: const EdgeInsets.only(bottom: 5),
-        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
-        decoration: BoxDecoration(
-          gradient: isSupreme
-              ? LinearGradient(
-                  colors: [
-                    const Color(0xFF3A1E08).withValues(alpha: 0.74),
-                    const Color(0xFF4B142C).withValues(alpha: 0.68),
-                    const Color(0xFF2A160A).withValues(alpha: 0.72),
-                  ],
-                )
-              : null,
-          color: isSupreme
-              ? null
-              : (isHighVip
-                  ? VipStyles.colorOf(vipLevel).withValues(alpha: 0.16)
-                  : DnkColors.ink.withValues(alpha: 0.34)),
-          borderRadius: BorderRadius.circular(DnkRadius.md),
-          border: Border.all(
-            color: isSupreme
-                ? const Color(0xFFFFD868).withValues(alpha: 0.78)
-                : (isHighVip
-                    ? VipStyles.accentOf(vipLevel).withValues(alpha: 0.42)
-                    : Colors.white.withValues(alpha: 0.05)),
-            width: isSupreme ? 1.1 : 1.0,
+      child: RepaintBoundary(
+        child: Container(
+          margin: const EdgeInsets.only(bottom: 5),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(14),
+            gradient: isSupreme
+                ? LinearGradient(
+                    begin: Alignment.topLeft,
+                    end: Alignment.bottomRight,
+                    colors: [
+                      const Color(0xFF47182B).withValues(alpha: 0.82),
+                      const Color(0xFF3E2208).withValues(alpha: 0.78),
+                      const Color(0xFF28122E).withValues(alpha: 0.80),
+                    ],
+                  )
+                : isHighVip
+                    ? LinearGradient(
+                        begin: Alignment.topLeft,
+                        end: Alignment.bottomRight,
+                        colors: [
+                          tierBase.withValues(alpha: 0.28),
+                          const Color(0xFF151024).withValues(alpha: 0.72),
+                        ],
+                      )
+                    : LinearGradient(
+                        begin: Alignment.topLeft,
+                        end: Alignment.bottomRight,
+                        colors: [
+                          const Color(0xFF161124).withValues(alpha: 0.62),
+                          const Color(0xFF0C0915).withValues(alpha: 0.56),
+                        ],
+                      ),
+            border: Border.all(
+              color: isSupreme
+                  ? const Color(0xFFFFDF7A).withValues(alpha: 0.88)
+                  : (isVip
+                      ? tierAccent.withValues(alpha: 0.52)
+                      : DnkColors.gold.withValues(alpha: 0.24)),
+              width: isSupreme ? 1.25 : 0.9,
+            ),
+            boxShadow: [
+              BoxShadow(
+                color: (isSupreme
+                        ? const Color(0xFFFFC83C)
+                        : (isVip ? tierBase : DnkColors.gold))
+                    .withValues(alpha: isSupreme ? 0.34 : (isVip ? 0.18 : 0.08)),
+                blurRadius: isSupreme ? 12 : 7,
+              ),
+            ],
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: CustomPaint(
+            foregroundPainter: fairyHighlight
+                ? _FairyDustChatPainter(
+                    clock: disableAnim ? null : SharedVipShimmerClock.instance,
+                    seed: message.id.hashCode,
+                    vipLevel: vipLevel,
+                    accent: tierAccent,
+                  )
+                : null,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: [
+                // Subtle luminous left accent bar ("điểm nhấn")
+                Container(
+                  width: isSupreme ? 3.2 : (isVip ? 2.4 : 1.8),
+                  constraints: const BoxConstraints(minHeight: 22),
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      begin: Alignment.topCenter,
+                      end: Alignment.bottomCenter,
+                      colors: isSupreme
+                          ? const [Color(0xFFFFF8D0), Color(0xFFFFCA3A), Color(0xFFFF5A92)]
+                          : [tierAccent, tierBase.withValues(alpha: 0.45)],
+                    ),
+                  ),
+                ),
+                Flexible(
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5.5),
+                    child: child,
+                  ),
+                ),
+              ],
+            ),
           ),
         ),
-        child: child,
       ),
     );
   }
 
-  Widget _textRow() {
+  Widget _textRow(BuildContext context) {
     final text = message.text ?? '';
     final vipLevel = message.user?.vipTier ?? 0;
-    final nameColor = vipLevel > 0 ? VipStyles.accentOf(vipLevel) : DnkColors.moon;
+    final isSupreme = vipLevel >= 10;
+    final nameColor = isSupreme
+        ? const Color(0xFFFFEE9C)
+        : (vipLevel > 0 ? VipStyles.accentOf(vipLevel) : DnkColors.goldBright);
     final row = _wrap(
+      context,
       Text.rich(
         TextSpan(
           children: [
@@ -180,6 +260,18 @@ class _ChatRow extends StatelessWidget {
                   padding: const EdgeInsets.only(right: 5),
                   child: VipChatBadge(level: vipLevel),
                 ),
+              )
+            else
+              const WidgetSpan(
+                alignment: PlaceholderAlignment.middle,
+                child: Padding(
+                  padding: EdgeInsets.only(right: 4),
+                  child: Icon(
+                    Icons.auto_awesome_rounded,
+                    size: 11,
+                    color: Color(0xCCFFD984),
+                  ),
+                ),
               ),
             TextSpan(
               text: '${message.user?.displayName ?? ''}: ',
@@ -188,15 +280,22 @@ class _ChatRow extends StatelessWidget {
                 fontSize: 12.5,
                 fontWeight: FontWeight.w700,
                 color: nameColor,
+                shadows: [
+                  Shadow(
+                    color: (isSupreme ? const Color(0xFFFFC83C) : Colors.black)
+                        .withValues(alpha: isSupreme ? 0.55 : 0.6),
+                    blurRadius: isSupreme ? 6 : 3,
+                  ),
+                ],
               ),
             ),
             TextSpan(
               text: text,
-              style: const TextStyle(
+              style: TextStyle(
                 fontFamily: 'BeVietnamPro',
                 fontSize: 12.5,
-                fontWeight: FontWeight.w400,
-                color: DnkColors.textPrimary,
+                fontWeight: isSupreme ? FontWeight.w600 : FontWeight.w400,
+                color: isSupreme ? const Color(0xFFFFFBF0) : DnkColors.textPrimary,
                 height: 1.35,
               ),
             ),
@@ -240,8 +339,9 @@ class _ChatRow extends StatelessWidget {
     );
   }
 
-  Widget _systemRow() {
+  Widget _systemRow(BuildContext context) {
     return _wrap(
+      context,
       Row(
         mainAxisSize: MainAxisSize.min,
         children: [
@@ -261,12 +361,14 @@ class _ChatRow extends StatelessWidget {
           ),
         ],
       ),
+      fairyHighlight: false,
     );
   }
 
   Widget _giftRow(BuildContext context) {
     final gift = message.gift;
     return _wrap(
+      context,
       Row(
         mainAxisSize: MainAxisSize.min,
         children: [
@@ -308,12 +410,13 @@ class _ChatRow extends StatelessWidget {
           ),
         ],
       ),
+      vipLevel: 8,
     );
   }
 
   Widget _voiceRow(BuildContext context) {
     final payload = VoicePayload.parse(message);
-    if (payload == null) return _textRow();
+    if (payload == null) return _textRow(context);
     final playback = this.playback;
     return Padding(
       padding: const EdgeInsets.only(bottom: 5),
@@ -327,6 +430,7 @@ class _ChatRow extends StatelessWidget {
             opacity: message.pending ? 0.6 : 1,
             child: playback == null
                 ? _wrap(
+                    context,
                     Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
@@ -355,6 +459,7 @@ class _ChatRow extends StatelessWidget {
     final url = context.api.absoluteUrl(message.imageUrl);
     final heroTag = 'dnk-chat-photo-${message.id}';
     return _wrap(
+      context,
       Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
@@ -542,3 +647,95 @@ String giftEmoji(String code) {
 
 /// Small helper the page wires to the quick-profile sheet.
 void openUserFromChat(BuildContext context, User user, void Function(User) handler) => handler(user);
+
+/// Lightweight animated fairy-dust ("bụi tiên") & soft sheen painter overlaid on
+/// Live Radio chat bubbles. All visible chat rows share [SharedVipShimmerClock]
+/// (one ticker for the entire room, zero per-row allocations).
+class _FairyDustChatPainter extends CustomPainter {
+  _FairyDustChatPainter({
+    required this.clock,
+    required this.seed,
+    required this.vipLevel,
+    required this.accent,
+  }) : super(repaint: clock);
+
+  final SharedVipShimmerClock? clock;
+  final int seed;
+  final int vipLevel;
+  final Color accent;
+
+  void _drawFourPointStar(Canvas canvas, Offset p, double r, Paint paint) {
+    final path = Path()
+      ..moveTo(p.dx, p.dy - r)
+      ..quadraticBezierTo(p.dx, p.dy, p.dx + r, p.dy)
+      ..quadraticBezierTo(p.dx, p.dy, p.dx, p.dy + r)
+      ..quadraticBezierTo(p.dx, p.dy, p.dx - r, p.dy)
+      ..quadraticBezierTo(p.dx, p.dy, p.dx, p.dy - r)
+      ..close();
+    canvas.drawPath(path, paint);
+  }
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (size.width <= 8 || size.height <= 6) return;
+    final t = clock?.value ?? 0.3;
+    final isSupreme = vipLevel >= 10;
+    final isHighVip = vipLevel >= 6;
+    final s = (seed.abs() % 97) / 97.0;
+
+    // 1. Soft metallic sweeping light sheen across high-VIP & VIP 10 bubbles
+    if (isSupreme || isHighVip) {
+      final sweepX = ((t + s) % 1.0) * (size.width + 90) - 45;
+      final sheenRect = Rect.fromLTWH(sweepX - 28, 0, 56, size.height);
+      canvas.drawRect(
+        sheenRect,
+        Paint()
+          ..blendMode = BlendMode.plus
+          ..shader = LinearGradient(
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            colors: [
+              Colors.transparent,
+              accent.withValues(alpha: isSupreme ? 0.17 : 0.09),
+              Colors.transparent,
+            ],
+          ).createShader(sheenRect),
+      );
+    }
+
+    // 2. Drifting fairy-dust motes ("bụi tiên") + sparkling star glints
+    final moteCount = isSupreme ? 9 : (isHighVip ? 6 : 4);
+    final dustPaint = Paint()..blendMode = BlendMode.plus;
+    for (var i = 0; i < moteCount; i++) {
+      final phase = (t * (isSupreme ? 1.0 : 0.7) + s + i * 0.19) % 1.0;
+      final xFrac = ((s * 0.7 + i * 0.27 + phase * 0.28) % 0.92) + 0.04;
+      final yWave = math.sin(phase * math.pi * 2.0 + i * 1.4) * 0.28;
+      final yFrac = (0.5 + yWave + ((i % 3) - 1) * 0.22).clamp(0.14, 0.86);
+      final pt = Offset(size.width * xFrac, size.height * yFrac);
+      final twinkle = 0.35 + 0.65 * (0.5 + 0.5 * math.sin(phase * math.pi * 4.0 + i));
+
+      final Color moteColor;
+      if (isSupreme) {
+        moteColor = i % 3 == 0
+            ? const Color(0xFFFFF8CC)
+            : (i % 3 == 1 ? const Color(0xFFFFA0C8) : const Color(0xFF9DF2FF));
+      } else if (isHighVip) {
+        moteColor = i.isEven ? accent : const Color(0xFFFFF5CC);
+      } else {
+        moteColor = i.isEven ? const Color(0xFFFFE79B) : const Color(0xFFFFC7DE);
+      }
+
+      if (i % 3 == 0) {
+        dustPaint.color = moteColor.withValues(alpha: (isSupreme ? 0.85 : 0.55) * twinkle);
+        _drawFourPointStar(canvas, pt, isSupreme ? 2.8 : 2.1, dustPaint);
+      } else {
+        dustPaint.color = moteColor.withValues(alpha: (isSupreme ? 0.75 : 0.45) * twinkle);
+        canvas.drawCircle(pt, isSupreme ? 1.35 : 1.0, dustPaint);
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _FairyDustChatPainter old) =>
+      old.vipLevel != vipLevel || old.seed != seed || old.clock != clock;
+}

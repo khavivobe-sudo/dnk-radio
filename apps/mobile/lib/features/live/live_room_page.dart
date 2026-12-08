@@ -1250,7 +1250,7 @@ class _LiveRoomViewState extends State<_LiveRoomView> {
                     if (hasCover) ...[
                       QuickAction(
                         icon: Icons.tune_rounded,
-                        label: 'Chỉnh khung 2:3',
+                        label: 'Chỉnh ảnh nền',
                         onPressed: () => _openCoverAdjustSheet(controller),
                       ),
                       QuickAction(

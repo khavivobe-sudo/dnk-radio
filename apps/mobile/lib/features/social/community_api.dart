@@ -86,8 +86,8 @@ class CommunityApi {
   }
 
   // -------------------------------------------------------------- reactions
-  Future<ReactionState> reactions(String postId) async {
-    final json = await api.postReactions(postId);
+  Future<ReactionState> reactions(String postId, {int limit = 100}) async {
+    final json = await api.postReactions(postId, limit: limit);
     return ReactionState.fromJson(json);
   }
 

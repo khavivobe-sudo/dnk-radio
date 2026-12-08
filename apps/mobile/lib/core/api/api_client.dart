@@ -127,12 +127,22 @@ class ApiClient {
     return uri.replace(queryParameters: {...uri.queryParameters, ...q});
   }
 
+  static String get clientPlatformTag {
+    if (kIsWeb) return 'web';
+    return switch (defaultTargetPlatform) {
+      TargetPlatform.android => 'android',
+      TargetPlatform.iOS => 'ios',
+      _ => 'desktop',
+    };
+  }
+
   Map<String, String> _headers({bool auth = true, Map<String, String>? extra}) {
     final h = <String, String>{
       'Accept': 'application/json',
       'Content-Type': 'application/json; charset=utf-8',
       'X-App-Version': AppConfig.version,
       'X-Device-Id': store.deviceId,
+      'X-Client-Platform': clientPlatformTag,
     };
     if (auth && (_access ?? '').isNotEmpty) {
       h['Authorization'] = 'Bearer $_access';
@@ -1698,10 +1708,11 @@ class ApiClient {
   Future<Json> unreactToPost(String postId) async =>
       _asJson(await _send('DELETE', '/api/v1/social/posts/$postId/reaction'));
 
-  Future<Json> postReactions(String postId) async => _asJson(
+  Future<Json> postReactions(String postId, {int limit = 100}) async => _asJson(
     await _send(
       'GET',
       '/api/v1/social/posts/$postId/reactions',
+      query: {'limit': limit},
     ),
   );
 
@@ -1789,6 +1800,23 @@ class ApiClient {
         '/api/v1/notifications/read',
         body: {'ids': ?ids, 'all': all},
       );
+
+  Future<void> deleteNotification(String id) =>
+      _send('DELETE', '/api/v1/notifications/$id');
+
+  Future<void> deleteNotifications({
+    List<String>? ids,
+    bool all = false,
+    bool readOnly = false,
+  }) => _send(
+    'POST',
+    '/api/v1/notifications/delete',
+    body: {
+      'ids': ?ids,
+      'all': all,
+      'readOnly': readOnly,
+    },
+  );
 
   // =========================================================== room host & v6 super-app
   /// DJ Host only: broadcast "X joined" lines in this room.

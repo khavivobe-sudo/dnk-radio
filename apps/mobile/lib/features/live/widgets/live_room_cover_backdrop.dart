@@ -122,14 +122,15 @@ ColorFilter? buildUltraHdColorFilter(double sharpness) {
   ]);
 }
 
-/// Exact `2:3` Ultra-HD framed portrait backdrop for the Live Radio room.
+/// Full-bleed centered Ultra-HD Live Room cover backdrop (Image-2 layout).
 ///
 /// - When the DJ attached a cover photo (`coverUrl.isNotEmpty` or
-///   [imageOverride] supplied), NEVER stretches or overflows it edge-to-edge!
-///   Instead displays the photo at native DPR Ultra-HD sharpness inside a
-///   luxury gold-bezel `AspectRatio(aspectRatio: 2 / 3)` portrait frame seated
-///   cleanly over a serene dark-velvet room canvas, with user-adjustable
-///   [frameScale] (`0.70..1.00`) and [ultraHdSharpness] (`0.0..1.0`).
+///   [imageOverride] supplied), fills the entire room viewport cleanly edge-to-edge
+///   and perfectly centered (`BoxFit.cover`, `Alignment.center`, Ultra-HD clarity
+///   filter, zero lopsided boxed offset!), with soft top & bottom gradient scrims
+///   so the HUD and bottom chat remain crisp and unobstructed.
+/// - When [containMode] is toggled on ("Hiện toàn bộ ảnh gốc"), displays 100% of
+///   the uncropped photo centered cleanly over a serene dark-velvet canvas.
 /// - When no cover photo is set, renders [LiveCampfireBeachScene] (or the DJ's
 ///   selected [RoomThemeBackdrop] when [useCustomThemeBackdrop] is true).
 class LiveRoomCoverBackdrop extends StatelessWidget {
@@ -252,121 +253,59 @@ class LiveRoomCoverBackdrop extends StatelessWidget {
       );
     }
 
-    final safeScale = frameScale.clamp(kLiveCoverMinScale, kLiveCoverMaxScale);
-    final topInset = MediaQuery.viewPaddingOf(context).top;
-    final bottomInset = MediaQuery.viewPaddingOf(context).bottom;
-
-    return Stack(
-      fit: StackFit.expand,
-      children: [
-        // Serene dark-velvet ambient room backdrop around the 2:3 frame.
-        RoomThemeBackdrop(theme: theme, animate: false),
-        const IgnorePointer(
-          child: DecoratedBox(
-            decoration: BoxDecoration(
-              gradient: RadialGradient(
-                center: Alignment(0, -0.18),
-                radius: 1.05,
-                colors: [
-                  Color(0x28D4A24C),
-                  Color(0xA6090710),
-                  Color(0xEB05040A),
-                ],
-                stops: [0.0, 0.56, 1.0],
-              ),
-            ),
-          ),
-        ),
-        // Exact 2:3 Ultra-HD framed portrait seated cleanly inside the stage
-        // safe zone (never stretches or overflows across the screen!).
-        LayoutBuilder(
-          builder: (context, constraints) {
-            final topReserve = topInset + 58.0;
-            final bottomReserve = bottomInset + 312.0;
-            final availW = math.max(120.0, constraints.maxWidth - 28.0);
-            final availH = math.max(
-              180.0,
-              constraints.maxHeight - topReserve - bottomReserve,
-            );
-            // Compute the largest exact 2:3 box fitting in availW x availH,
-            // then scale cleanly by the DJ's chosen frameScale (0.70..1.00).
-            final maxBoxW = math.min(availW, availH * kLiveCoverAspectRatio);
-            final targetW = (maxBoxW * safeScale).clamp(112.0, availW);
-            final targetH = targetW / kLiveCoverAspectRatio;
-
-            return Padding(
-              padding: EdgeInsets.fromLTRB(14, topReserve, 14, bottomReserve),
-              child: Center(
-                child: RepaintBoundary(
-                  child: SizedBox(
-                    width: targetW,
-                    height: targetH,
-                    child: AspectRatio(
-                      key: ValueKey(
-                        containMode
-                            ? 'live-cover-framed'
-                            : 'live-cover-2x3-frame',
-                      ),
-                      aspectRatio: kLiveCoverAspectRatio,
-                      child: DecoratedBox(
-                        decoration: BoxDecoration(
-                          borderRadius: BorderRadius.circular(20),
-                          boxShadow: [
-                            BoxShadow(
-                              color: Colors.black.withValues(alpha: 0.62),
-                              blurRadius: 28,
-                              offset: const Offset(0, 12),
-                            ),
-                            BoxShadow(
-                              color: DnkColors.gold.withValues(alpha: 0.22),
-                              blurRadius: 22,
-                              spreadRadius: -3,
-                            ),
-                          ],
-                        ),
-                        child: Container(
-                          decoration: BoxDecoration(
-                            borderRadius: BorderRadius.circular(20),
-                            color: const Color(0xFF0E0B16),
-                            border: Border.all(
-                              color: DnkColors.gold.withValues(alpha: 0.62),
-                              width: 1.35,
-                            ),
-                          ),
-                          clipBehavior: Clip.antiAlias,
-                          child: Stack(
-                            fit: StackFit.expand,
-                            children: [
-                              _buildCoverImage(
-                                context: context,
-                                frameLogicalWidth: targetW,
-                                fit: containMode ? BoxFit.contain : BoxFit.cover,
-                              ),
-                              // Subtle hairline inner rim light — leaves 100%
-                              // of the photograph crystal-clear and unobstructed.
-                              IgnorePointer(
-                                child: DecoratedBox(
-                                  decoration: BoxDecoration(
-                                    borderRadius: BorderRadius.circular(18.6),
-                                    border: Border.all(
-                                      color: Colors.white.withValues(alpha: 0.14),
-                                      width: 0.75,
-                                    ),
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                    ),
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final vw = math.max(360.0, constraints.maxWidth);
+        return Stack(
+          fit: StackFit.expand,
+          children: [
+            if (containMode)
+              const DecoratedBox(
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.topCenter,
+                    end: Alignment.bottomCenter,
+                    colors: [Color(0xFF14101F), Color(0xFF07060C)],
                   ),
                 ),
               ),
-            );
-          },
-        ),
-      ],
+            Positioned.fill(
+              key: ValueKey(
+                containMode
+                    ? 'live-cover-framed'
+                    : 'live-cover-fullbleed',
+              ),
+              child: RepaintBoundary(
+                child: _buildCoverImage(
+                  context: context,
+                  frameLogicalWidth: vw,
+                  fit: containMode ? BoxFit.contain : BoxFit.cover,
+                ),
+              ),
+            ),
+            // Balanced top & bottom atmospheric readability scrims (Image-2 style):
+            // leaves the center photograph 100% crisp, centered, and unobstructed.
+            const IgnorePointer(
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.topCenter,
+                    end: Alignment.bottomCenter,
+                    colors: [
+                      Color(0xA605040A),
+                      Color(0x1405040A),
+                      Color(0x0005040A),
+                      Color(0x2805040A),
+                      Color(0xCC05040A),
+                    ],
+                    stops: [0.0, 0.18, 0.48, 0.72, 1.0],
+                  ),
+                ),
+              ),
+            ),
+          ],
+        );
+      },
     );
   }
 }
@@ -565,7 +504,7 @@ class _LiveCoverAdjustSheetState extends State<_LiveCoverAdjustSheet> {
               const SizedBox(width: 8),
               const Expanded(
                 child: Text(
-                  'Khung ảnh Live 2:3 · Ultra-HD',
+                  'Hiển thị ảnh nền Live · Ultra-HD',
                   style: TextStyle(
                     fontFamily: 'BeVietnamPro',
                     fontSize: 14.5,
@@ -662,7 +601,7 @@ class _LiveCoverAdjustSheetState extends State<_LiveCoverAdjustSheet> {
             children: [
               Expanded(
                 child: ChoiceChip(
-                  label: const Text('Khớp khung 2:3'),
+                  label: const Text('Tràn màn hình (Chuẩn)'),
                   selected: !_cfg.containMode,
                   onSelected: (_) => _update(_cfg.copyWith(containMode: false)),
                 ),

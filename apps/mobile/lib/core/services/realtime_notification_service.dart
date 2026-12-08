@@ -746,7 +746,7 @@ Future<bool> showNotificationPermissionSheet(BuildContext context) async {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        'Bật thông báo tức thì (0 độ trễ)',
+                        'Bật thông báo ngay',
                         style: TextStyle(
                           fontSize: 16,
                           fontWeight: FontWeight.w800,
@@ -755,7 +755,7 @@ Future<bool> showNotificationPermissionSheet(BuildContext context) async {
                       ),
                       SizedBox(height: 2),
                       Text(
-                        'Không bỏ lỡ phòng Live & tin nhắn ngoài màn hình',
+                        'Bật thông báo để nhận được thông báo từ những điều thú vị',
                         style: TextStyle(fontSize: 12, color: DnkColors.textSecondary),
                       ),
                     ],
@@ -781,7 +781,7 @@ Future<bool> showNotificationPermissionSheet(BuildContext context) async {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          'DNK Radio · Thanh trạng thái nhanh (như Zalo)',
+                          'DNK Radio · Thanh trạng thái nhanh',
                           style: TextStyle(
                             fontSize: 12,
                             fontWeight: FontWeight.w700,
@@ -790,7 +790,7 @@ Future<bool> showNotificationPermissionSheet(BuildContext context) async {
                         ),
                         SizedBox(height: 2),
                         Text(
-                          '🔴 Báo ngay ai đang Live · 💬 Hiện tin nhắn mới khi kéo thanh thông báo xuống',
+                          'Nhận tin vui khi bạn bè mở phòng Live hoặc gửi lời nhắn mới cho bạn',
                           style: TextStyle(fontSize: 11, color: DnkColors.textSecondary),
                         ),
                       ],

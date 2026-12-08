@@ -4,10 +4,15 @@ import { z } from 'zod';
 import { currentUser } from '../lib/http.ts';
 import { parse } from '../lib/validate.ts';
 import { createFeedback, createReport, REPORT_REASONS, TARGET_TYPES } from '../services/reports.ts';
-import { listNotifications, markNotificationsRead } from '../services/notifications.ts';
+import {
+  deleteNotification,
+  deleteNotifications,
+  listNotifications,
+  markNotificationsRead,
+} from '../services/notifications.ts';
 import { requireAuth } from '../middleware/auth.ts';
 import { createScopedRateLimit } from '../middleware/rateLimit.ts';
-import { bodyOf, h, queryOf, type RouteDeps } from './helpers.ts';
+import { bodyOf, h, param, queryOf, type RouteDeps } from './helpers.ts';
 
 const reportSchema = z.object({
   targetType: z.enum([...TARGET_TYPES] as [string, ...string[]]),
@@ -28,6 +33,14 @@ const readSchema = z
   .object({
     ids: z.array(z.string().min(1).max(100)).max(200).nullish(),
     all: z.boolean().nullish(),
+  })
+  .default({});
+
+const deleteNotificationsSchema = z
+  .object({
+    ids: z.array(z.string().min(1).max(100)).max(200).nullish(),
+    all: z.boolean().nullish(),
+    readOnly: z.boolean().nullish(),
   })
   .default({});
 
@@ -70,6 +83,44 @@ export function createReportsRouter(deps: RouteDeps): Router {
     h(async (req, res) => {
       const body = parse(readSchema, bodyOf(req));
       res.json(await markNotificationsRead(deps.db, currentUser(req).id, body));
+    }),
+  );
+
+  router.post(
+    '/notifications/delete',
+    auth,
+    h(async (req, res) => {
+      const body = parse(deleteNotificationsSchema, bodyOf(req));
+      res.json(await deleteNotifications(deps.db, currentUser(req).id, body));
+    }),
+  );
+
+  router.delete(
+    '/notifications',
+    auth,
+    h(async (req, res) => {
+      const q = queryOf(req);
+      const scope = typeof q.scope === 'string' ? q.scope.trim().toLowerCase() : '';
+      const readOnlyQuery = q.readOnly === 'true' || q.readOnly === '1' || scope === 'read';
+      const rawBody = bodyOf(req);
+      const parsed = parse(deleteNotificationsSchema, rawBody);
+      const readOnly = readOnlyQuery || parsed.readOnly === true;
+      const all = scope === 'all' || parsed.all === true || (!readOnly && (!parsed.ids || parsed.ids.length === 0));
+      res.json(
+        await deleteNotifications(deps.db, currentUser(req).id, {
+          all,
+          readOnly,
+          ids: parsed.ids,
+        }),
+      );
+    }),
+  );
+
+  router.delete(
+    '/notifications/:id',
+    auth,
+    h(async (req, res) => {
+      res.json(await deleteNotification(deps.db, currentUser(req).id, param(req, 'id')));
     }),
   );
 

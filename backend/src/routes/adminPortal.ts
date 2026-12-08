@@ -30,6 +30,7 @@ import {
   getActiveIpBan,
   getLiveHoursReport,
   getLiveMonitor,
+  getOnlineConnectionsSnapshot,
   getPortalFinanceWatchdog,
   getPortalGiftsStats,
   getPortalMemberDetail,
@@ -468,6 +469,14 @@ export function createAdminPortalRouter(deps: RouteDeps): Router {
     requirePortalMfa,
     h(async (_req, res) => {
       res.json(await getLiveMonitor(deps.db));
+    }),
+  );
+
+  router.get(
+    '/admin-portal/online-connections',
+    requirePortalMfa,
+    h(async (_req, res) => {
+      res.json(await getOnlineConnectionsSnapshot(deps.db));
     }),
   );
 

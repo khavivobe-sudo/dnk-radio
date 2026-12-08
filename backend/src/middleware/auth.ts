@@ -6,6 +6,8 @@ import { ApiError, ErrorCodes, unauthorized } from '../lib/errors.ts';
 import { flag, type UserRow } from '../lib/shapes.ts';
 import { verifyAccessToken } from '../lib/jwt.ts';
 import { attachClaims, attachUser } from '../lib/http.ts';
+import { isGhostUser } from '../lib/roles.ts';
+import { detectClientPlatform, touchHttpUserPresence } from '../realtime/userPresence.ts';
 import { isAccessJtiRevoked } from '../services/tokenRevocation.ts';
 
 function extractBearer(req: Request): string | null {
@@ -99,6 +101,14 @@ export function requireAuth(db: Db) {
       const { user, claims } = await loadUserForToken(db, token);
       attachUser(req, user);
       attachClaims(req, claims);
+      touchHttpUserPresence(user.id, {
+        platform: detectClientPlatform({
+          headerPlatform: req.headers['x-client-platform'],
+          userAgent: req.headers['user-agent'],
+          origin: req.headers.origin,
+        }),
+        isGhost: isGhostUser(user),
+      });
       next();
     } catch (err) {
       next(err);
@@ -115,6 +125,14 @@ export function optionalAuth(db: Db) {
         const { user, claims } = await loadUserForToken(db, token);
         attachUser(req, user);
         attachClaims(req, claims);
+        touchHttpUserPresence(user.id, {
+          platform: detectClientPlatform({
+            headerPlatform: req.headers['x-client-platform'],
+            userAgent: req.headers['user-agent'],
+            origin: req.headers.origin,
+          }),
+          isGhost: isGhostUser(user),
+        });
       }
     } catch {
       // ignore invalid tokens on public endpoints

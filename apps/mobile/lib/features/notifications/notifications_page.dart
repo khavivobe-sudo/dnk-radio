@@ -25,6 +25,7 @@ enum NotificationDestinationKind {
   liveRoom,
   post,
   userProfile,
+  teams,
   scheduleReminder,
   securitySessions,
   details,
@@ -121,6 +122,14 @@ NotificationDestination resolveNotificationDestination(
     );
   }
 
+  // 5b. Family / Gia tộc invites & role updates jump straight to Teams hub.
+  if (type == 'team_invite' || type == 'team_role' || type == 'team_kicked') {
+    return NotificationDestination(
+      kind: NotificationDestinationKind.teams,
+      id: str(data['teamId']),
+    );
+  }
+
   // 6. Follow, poke_dj, mention without postId, or any actor-backed alert.
   if (userId != null) {
     return NotificationDestination(
@@ -154,6 +163,8 @@ class _NotificationsPageState extends State<NotificationsPage> {
   int _arrivalTick = 0;
   int _unreadSeen = 0;
   bool _primed = false;
+  bool _selectMode = false;
+  final Set<String> _selectedIds = <String>{};
 
   @override
   void initState() {
@@ -217,7 +228,120 @@ class _NotificationsPageState extends State<NotificationsPage> {
     }
   }
 
+  Future<void> _deleteOne(AppNotification notification) async {
+    Haptics.tap();
+    try {
+      await _notifications.deleteOne(notification);
+      if (!mounted) return;
+      _selectedIds.remove(notification.id);
+      showSnack(context, 'Đã xóa thông báo');
+    } on ApiException catch (error) {
+      if (!mounted) return;
+      showSnack(context, error.friendly, isError: true);
+    } catch (_) {
+      if (!mounted) return;
+      showSnack(context, 'Không thể xóa thông báo lúc này.', isError: true);
+    }
+  }
+
+  Future<void> _deleteSelected() async {
+    if (_selectedIds.isEmpty) return;
+    Haptics.impact();
+    final ids = Set<String>.from(_selectedIds);
+    try {
+      await _notifications.deleteSelected(ids);
+      if (!mounted) return;
+      setState(() {
+        _selectedIds.clear();
+        _selectMode = false;
+      });
+      showSnack(context, 'Đã xóa ${ids.length} thông báo');
+    } on ApiException catch (error) {
+      if (!mounted) return;
+      showSnack(context, error.friendly, isError: true);
+    } catch (_) {
+      if (!mounted) return;
+      showSnack(context, 'Không thể xóa các thông báo đã chọn.', isError: true);
+    }
+  }
+
+  Future<void> _deleteRead() async {
+    Haptics.tap();
+    try {
+      await _notifications.deleteRead();
+      if (!mounted) return;
+      setState(() {
+        _selectedIds.clear();
+        _selectMode = false;
+      });
+      showSnack(context, 'Đã dọn sạch các thông báo đã đọc');
+    } on ApiException catch (error) {
+      if (!mounted) return;
+      showSnack(context, error.friendly, isError: true);
+    } catch (_) {
+      if (!mounted) return;
+      showSnack(context, 'Không thể xóa thông báo đã đọc lúc này.', isError: true);
+    }
+  }
+
+  Future<void> _confirmDeleteAll() async {
+    Haptics.tap();
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: DnkColors.surface2,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(18),
+          side: BorderSide(color: DnkColors.borderSoft),
+        ),
+        title: const Text('Xóa tất cả thông báo?'),
+        content: const Text(
+          'Toàn bộ danh sách thông báo hiện tại sẽ được xóa gọn để hộp thư luôn thoáng sạch.',
+          style: TextStyle(fontSize: 13, color: DnkColors.textSecondary),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Hủy'),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(backgroundColor: DnkColors.danger),
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('Xóa tất cả', style: TextStyle(color: Colors.white)),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    try {
+      await _notifications.deleteAll();
+      if (!mounted) return;
+      setState(() {
+        _selectedIds.clear();
+        _selectMode = false;
+      });
+      showSnack(context, 'Đã xóa tất cả thông báo');
+    } on ApiException catch (error) {
+      if (!mounted) return;
+      showSnack(context, error.friendly, isError: true);
+    } catch (_) {
+      if (!mounted) return;
+      showSnack(context, 'Không thể xóa tất cả thông báo lúc này.', isError: true);
+    }
+  }
+
   Future<void> _open(AppNotification notification) async {
+    if (_selectMode) {
+      Haptics.tap();
+      setState(() {
+        if (_selectedIds.contains(notification.id)) {
+          _selectedIds.remove(notification.id);
+        } else {
+          _selectedIds.add(notification.id);
+        }
+      });
+      return;
+    }
     Haptics.tap();
     await _notifications.markRead(notification);
     if (!mounted) return;
@@ -251,6 +375,9 @@ class _NotificationsPageState extends State<NotificationsPage> {
             ),
           );
         }
+        return;
+      case NotificationDestinationKind.teams:
+        AppNav.push(Routes.teams);
         return;
       case NotificationDestinationKind.scheduleReminder:
         await _showScheduleReminderSheet(notification);
@@ -394,15 +521,48 @@ class _NotificationsPageState extends State<NotificationsPage> {
     final error = _notifications.error;
     final unread = _notifications.unread;
 
+    final readCount = items.where((i) => i.read).length;
+
     return Scaffold(
       backgroundColor: palette.ink,
       appBar: AppBar(
-        title: const Text('Thông báo'),
+        title: Text(
+          _selectMode
+              ? 'Đã chọn ${_selectedIds.length} thông báo'
+              : 'Thông báo',
+        ),
         actions: [
-          if (unread > 0)
-            Padding(
-              padding: const EdgeInsets.only(right: 8),
-              child: TextButton(
+          if (_selectMode) ...[
+            TextButton(
+              onPressed: () {
+                Haptics.tap();
+                setState(() {
+                  if (_selectedIds.length == items.length) {
+                    _selectedIds.clear();
+                  } else {
+                    _selectedIds
+                      ..clear()
+                      ..addAll(items.map((e) => e.id));
+                  }
+                });
+              },
+              child: Text(
+                _selectedIds.length == items.length ? 'Bỏ chọn' : 'Chọn hết',
+                style: const TextStyle(fontSize: 12, color: DnkColors.goldBright),
+              ),
+            ),
+            TextButton(
+              onPressed: () {
+                setState(() {
+                  _selectMode = false;
+                  _selectedIds.clear();
+                });
+              },
+              child: const Text('Xong', style: TextStyle(fontSize: 12)),
+            ),
+          ] else ...[
+            if (unread > 0)
+              TextButton(
                 onPressed: _notifications.marking ? null : _markAllRead,
                 style: TextButton.styleFrom(
                   visualDensity: VisualDensity.compact,
@@ -417,16 +577,158 @@ class _NotificationsPageState extends State<NotificationsPage> {
                         ),
                       )
                     : const Text(
-                        'Đánh dấu đã đọc',
+                        'Đọc hết',
                         style: TextStyle(fontSize: 12),
                       ),
               ),
-            ),
+            if (items.isNotEmpty)
+              PopupMenuButton<String>(
+                tooltip: 'Dọn dẹp thông báo',
+                color: DnkColors.surface2,
+                icon: const Icon(
+                  Icons.delete_sweep_rounded,
+                  size: 21,
+                  color: DnkColors.textSecondary,
+                ),
+                onSelected: (value) {
+                  if (value == 'select') {
+                    Haptics.tap();
+                    setState(() {
+                      _selectMode = true;
+                      _selectedIds.clear();
+                    });
+                  } else if (value == 'read') {
+                    _deleteRead();
+                  } else if (value == 'all') {
+                    _confirmDeleteAll();
+                  }
+                },
+                itemBuilder: (_) => [
+                  const PopupMenuItem<String>(
+                    value: 'select',
+                    child: Row(
+                      children: [
+                        Icon(Icons.checklist_rounded, size: 18, color: DnkColors.goldBright),
+                        SizedBox(width: 8),
+                        Text('Chọn xóa linh hoạt'),
+                      ],
+                    ),
+                  ),
+                  if (readCount > 0)
+                    PopupMenuItem<String>(
+                      value: 'read',
+                      child: Row(
+                        children: [
+                          const Icon(Icons.cleaning_services_rounded, size: 18, color: DnkColors.moon),
+                          const SizedBox(width: 8),
+                          Text('Xóa thông báo đã đọc ($readCount)'),
+                        ],
+                      ),
+                    ),
+                  const PopupMenuItem<String>(
+                    value: 'all',
+                    child: Row(
+                      children: [
+                        Icon(Icons.delete_forever_rounded, size: 18, color: DnkColors.danger),
+                        SizedBox(width: 8),
+                        Text(
+                          'Xóa tất cả thông báo',
+                          style: TextStyle(color: DnkColors.danger),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+          ],
         ],
       ),
+      bottomNavigationBar: _selectMode
+          ? SafeArea(
+              top: false,
+              child: Container(
+                padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
+                decoration: BoxDecoration(
+                  color: DnkColors.surface2,
+                  border: Border(
+                    top: BorderSide(color: DnkColors.borderSoft),
+                  ),
+                ),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: SecondaryButton(
+                        label: 'Xóa tất cả',
+                        onPressed: _confirmDeleteAll,
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: ElevatedButton.icon(
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: DnkColors.danger,
+                          foregroundColor: Colors.white,
+                          padding: const EdgeInsets.symmetric(vertical: 12),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(14),
+                          ),
+                        ),
+                        onPressed: _selectedIds.isEmpty ? null : _deleteSelected,
+                        icon: const Icon(Icons.delete_outline_rounded, size: 18),
+                        label: Text('Xóa (${_selectedIds.length})'),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            )
+          : null,
       body: Column(
         children: [
           _SystemNotificationControlsCard(),
+          if (items.isNotEmpty && !_selectMode)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(14, 2, 14, 6),
+              child: Row(
+                children: [
+                  Text(
+                    '${items.length} thông báo',
+                    style: const TextStyle(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w600,
+                      color: DnkColors.textTertiary,
+                    ),
+                  ),
+                  const Spacer(),
+                  _QuickCleanupChip(
+                    icon: Icons.checklist_rounded,
+                    label: 'Chọn xóa',
+                    onTap: () {
+                      Haptics.tap();
+                      setState(() {
+                        _selectMode = true;
+                        _selectedIds.clear();
+                      });
+                    },
+                  ),
+                  if (readCount > 0) ...[
+                    const SizedBox(width: 6),
+                    _QuickCleanupChip(
+                      icon: Icons.done_all_rounded,
+                      label: 'Xóa đã đọc',
+                      onTap: _deleteRead,
+                    ),
+                  ],
+                  const SizedBox(width: 6),
+                  _QuickCleanupChip(
+                    icon: Icons.delete_outline_rounded,
+                    label: 'Xóa hết',
+                    danger: true,
+                    onTap: _confirmDeleteAll,
+                  ),
+                ],
+              ),
+            ),
           Expanded(
             child: GoldArrivalFlash(
               trigger: _arrivalTick,
@@ -483,19 +785,45 @@ class _NotificationsPageState extends State<NotificationsPage> {
                             );
                           }
                           final notification = items[index];
+                          final selected = _selectedIds.contains(notification.id);
                           return Column(
                             mainAxisSize: MainAxisSize.min,
                             children: [
-                              SwipeReadAction(
-                                itemKey: notification.id,
-                                enabled: !notification.read,
-                                onSwipe: () => _notifications.markRead(notification),
+                              Dismissible(
+                                key: ValueKey<String>('notif-dismiss-${notification.id}'),
+                                direction: _selectMode
+                                    ? DismissDirection.none
+                                    : DismissDirection.endToStart,
+                                background: Container(
+                                  color: DnkColors.danger.withValues(alpha: 0.85),
+                                  alignment: Alignment.centerRight,
+                                  padding: const EdgeInsets.only(right: 20),
+                                  child: const Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Icon(Icons.delete_outline_rounded, color: Colors.white, size: 18),
+                                      SizedBox(width: 6),
+                                      Text(
+                                        'Xóa',
+                                        style: TextStyle(
+                                          fontSize: 12.5,
+                                          fontWeight: FontWeight.w700,
+                                          color: Colors.white,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                                onDismissed: (_) => _deleteOne(notification),
                                 child: FadeSlideIn(
                                   key: ValueKey<String>(notification.id),
                                   index: index % 12,
                                   child: _NotificationTile(
                                     notification: notification,
+                                    selectMode: _selectMode,
+                                    selected: selected,
                                     onTap: () => _open(notification),
+                                    onDelete: () => _deleteOne(notification),
                                   ),
                                 ),
                               ),
@@ -554,8 +882,8 @@ class _SystemNotificationControlsCard extends StatelessWidget {
                       children: [
                         Text(
                           granted
-                              ? 'Thông báo ngoài màn hình đã bật (0 độ trễ)'
-                              : 'Bật thông báo Live & Tin nhắn ngoài app',
+                              ? 'Thông báo đã sẵn sàng'
+                              : 'Bật thông báo ngay',
                           style: const TextStyle(
                             fontSize: 12.5,
                             fontWeight: FontWeight.w700,
@@ -565,8 +893,8 @@ class _SystemNotificationControlsCard extends StatelessWidget {
                         const SizedBox(height: 2),
                         Text(
                           granted
-                              ? 'Nhận ngay báo ai đang Live và ai nhắn tin kể cả khi thoát app'
-                              : 'Cho phép quyền để hiện cảnh báo giống Zalo khi có tin mới',
+                              ? 'Bạn đang nhận được thông báo từ những điều thú vị mỗi ngày'
+                              : 'Bật thông báo để nhận được thông báo từ những điều thú vị',
                           style: const TextStyle(
                             fontSize: 11,
                             color: DnkColors.textSecondary,
@@ -606,7 +934,7 @@ class _SystemNotificationControlsCard extends StatelessWidget {
                     const SizedBox(width: 8),
                     const Expanded(
                       child: Text(
-                        'Thanh truy cập nhanh khi kéo thanh trạng thái (như Zalo)',
+                        'Hiển thị thanh truy cập nhanh trên thanh trạng thái',
                         style: TextStyle(
                           fontSize: 11.5,
                           color: DnkColors.textSecondary,
@@ -648,6 +976,9 @@ class _SystemNotificationControlsCard extends StatelessWidget {
   'report' => (icon: Icons.flag_rounded, color: DnkColors.warning),
   'warning' => (icon: Icons.warning_amber_rounded, color: DnkColors.danger),
   'dm' => (icon: Icons.chat_bubble_rounded, color: DnkColors.goldBright),
+  'team_invite' => (icon: Icons.shield_rounded, color: DnkColors.goldBright),
+  'team_role' => (icon: Icons.workspace_premium_rounded, color: DnkColors.jade),
+  'team_kicked' => (icon: Icons.group_remove_rounded, color: DnkColors.warning),
   _ => (icon: Icons.notifications_rounded, color: DnkColors.gold),
 };
 
@@ -666,11 +997,73 @@ class _SystemNotificationControlsCard extends StatelessWidget {
   return (name: name ?? 'Người dùng', avatarUrl: avatar);
 }
 
+class _QuickCleanupChip extends StatelessWidget {
+  const _QuickCleanupChip({
+    required this.icon,
+    required this.label,
+    required this.onTap,
+    this.danger = false,
+  });
+
+  final IconData icon;
+  final String label;
+  final VoidCallback onTap;
+  final bool danger;
+
+  @override
+  Widget build(BuildContext context) {
+    final fg = danger ? DnkColors.danger : DnkColors.textSecondary;
+    return GestureDetector(
+      onTap: onTap,
+      behavior: HitTestBehavior.opaque,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4.5),
+        decoration: BoxDecoration(
+          color: danger
+              ? DnkColors.danger.withValues(alpha: 0.12)
+              : DnkColors.surface2,
+          borderRadius: BorderRadius.circular(999),
+          border: Border.all(
+            color: danger
+                ? DnkColors.danger.withValues(alpha: 0.40)
+                : DnkColors.borderSoft,
+          ),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, size: 12.5, color: fg),
+            const SizedBox(width: 4),
+            Text(
+              label,
+              style: TextStyle(
+                fontFamily: 'BeVietnamPro',
+                fontSize: 10.8,
+                fontWeight: FontWeight.w700,
+                color: fg,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 class _NotificationTile extends StatelessWidget {
-  const _NotificationTile({required this.notification, required this.onTap});
+  const _NotificationTile({
+    required this.notification,
+    required this.onTap,
+    required this.onDelete,
+    this.selectMode = false,
+    this.selected = false,
+  });
 
   final AppNotification notification;
   final VoidCallback onTap;
+  final VoidCallback onDelete;
+  final bool selectMode;
+  final bool selected;
 
   @override
   Widget build(BuildContext context) {
@@ -683,13 +1076,23 @@ class _NotificationTile extends StatelessWidget {
 
     return PressableListRow(
       onTap: onTap,
-      padding: const EdgeInsets.fromLTRB(16, 12, 14, 12),
+      padding: const EdgeInsets.fromLTRB(14, 10, 10, 10),
       pressedColor: isWarning
           ? DnkColors.danger.withValues(alpha: 0.05)
           : null,
       child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
+        crossAxisAlignment: CrossAxisAlignment.center,
         children: [
+          if (selectMode) ...[
+            Icon(
+              selected
+                  ? Icons.check_circle_rounded
+                  : Icons.radio_button_unchecked_rounded,
+              size: 20,
+              color: selected ? DnkColors.goldBright : DnkColors.textTertiary,
+            ),
+            const SizedBox(width: 10),
+          ],
           ArchThumb(
             imageUrl: actor?.avatarUrl == null
                 ? null
@@ -699,12 +1102,12 @@ class _NotificationTile extends StatelessWidget {
                 : actor.name.characters.first.toUpperCase(),
             icon: actor == null ? visual.icon : null,
             accent: visual.color,
-            size: 42,
+            size: 40,
             badge: unread
-                ? BreathingGoldDot(size: 9, color: visual.color)
+                ? BreathingGoldDot(size: 8.5, color: visual.color)
                 : null,
           ),
-          const SizedBox(width: 13),
+          const SizedBox(width: 11),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -715,65 +1118,56 @@ class _NotificationTile extends StatelessWidget {
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
                     fontFamily: 'BeVietnamPro',
-                    fontSize: 13.5,
+                    fontSize: 13,
                     height: 1.25,
                     fontWeight: unread ? FontWeight.w700 : FontWeight.w500,
                     color: isWarning ? DnkColors.danger : DnkColors.textPrimary,
                   ),
                 ),
                 if (notification.body.isNotEmpty) ...[
-                  const SizedBox(height: 3),
+                  const SizedBox(height: 2.5),
                   Text(
                     notification.body,
-                    maxLines: 1,
+                    maxLines: 2,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
                       fontFamily: 'BeVietnamPro',
-                      fontSize: 12,
-                      height: 1.4,
+                      fontSize: 11.5,
+                      height: 1.35,
                       color: isWarning
                           ? DnkColors.danger.withValues(alpha: 0.85)
                           : DnkColors.textSecondary,
                     ),
                   ),
                 ],
+                const SizedBox(height: 2),
+                Text(
+                  timeAgo(notification.createdAt),
+                  style: TextStyle(
+                    fontFamily: 'BeVietnamPro',
+                    fontSize: 9.5,
+                    fontWeight: unread ? FontWeight.w600 : FontWeight.w500,
+                    color: unread
+                        ? DnkColors.goldBright.withValues(alpha: 0.9)
+                        : DnkColors.textTertiary,
+                  ),
+                ),
               ],
             ),
           ),
-          const SizedBox(width: 10),
-          Column(
-            crossAxisAlignment: CrossAxisAlignment.end,
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text(
-                timeAgo(notification.createdAt),
-                style: TextStyle(
-                  fontFamily: 'BeVietnamPro',
-                  fontSize: 9.5,
-                  fontWeight: unread ? FontWeight.w600 : FontWeight.w500,
-                  color: unread
-                      ? DnkColors.goldBright.withValues(alpha: 0.9)
-                      : DnkColors.textTertiary,
-                ),
+          if (!selectMode)
+            IconButton(
+              tooltip: 'Xóa thông báo này',
+              visualDensity: VisualDensity.compact,
+              onPressed: onDelete,
+              icon: Icon(
+                Icons.close_rounded,
+                size: 16,
+                color: DnkColors.textTertiary.withValues(alpha: 0.75),
               ),
-              const SizedBox(height: 6),
-              if (_hasDestination(notification))
-                Icon(
-                  Icons.chevron_right_rounded,
-                  size: 14,
-                  color: DnkColors.textTertiary.withValues(alpha: 0.6),
-                )
-              else
-                const SizedBox(height: 14),
-            ],
-          ),
+            ),
         ],
       ),
     );
-  }
-
-  static bool _hasDestination(AppNotification notification) {
-    final dest = resolveNotificationDestination(notification);
-    return dest.kind != NotificationDestinationKind.details;
   }
 }

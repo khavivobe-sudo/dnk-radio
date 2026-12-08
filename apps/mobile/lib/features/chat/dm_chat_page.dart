@@ -2334,7 +2334,7 @@ class _DmChatPageState extends State<DmChatPage> with WidgetsBindingObserver {
                           const EmptyState(
                             icon: Icons.waving_hand_rounded,
                             title: 'Bắt đầu cuộc trò chuyện',
-                            message: 'Gửi lời chào đầu tiên — tin nhắn tức thì 0 độ trễ.',
+                            message: 'Gửi lời chào đầu tiên để bắt đầu cuộc trò chuyện thú vị.',
                           ),
                           const SizedBox(height: 16),
                           Wrap(

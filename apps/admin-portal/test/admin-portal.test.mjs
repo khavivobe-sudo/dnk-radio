@@ -17,6 +17,7 @@ import {
   formatDurationHms,
   formatDurationHoursMin,
   formatKycStatusMeta,
+  formatOnlinePlatformSummary,
   IAP_UNIT_ECONOMICS_TABLE,
   isDecoupledProductionHost,
   PRODUCTION_API_ORIGIN,
@@ -478,4 +479,36 @@ test('Admin Portal Edge Worker: enforces strict methods, path traversal/dotfile/
   const errBody = await errRes.text();
   assert.equal(errBody, 'Internal Server Error');
   assert.ok(!errBody.includes('SECRET_INTERNAL_STACK_TRACE'));
+});
+
+test('Admin Portal: online Web App vs Mobile App connection breakdown formats accurately and stays zero-innerHTML', () => {
+  const empty = formatOnlinePlatformSummary({});
+  assert.equal(empty.total, 0);
+  assert.equal(empty.web, 0);
+  assert.equal(empty.mobile, 0);
+  assert.match(empty.totalPill, /0 đang kết nối/);
+
+  const active = formatOnlinePlatformSummary({
+    onlineUsersTotal: 15,
+    onlineWebUsers: 6,
+    onlineMobileUsers: 9,
+    onlineAndroidUsers: 7,
+    onlineIosUsers: 2,
+    activeSocketsTotal: 18,
+  });
+  assert.equal(active.total, 15);
+  assert.equal(active.web, 6);
+  assert.equal(active.mobile, 9);
+  assert.match(active.webPill, /Web App: 6/);
+  assert.match(active.mobilePill, /App: 9/);
+  assert.match(active.mobilePill, /Android 7/);
+  assert.match(active.mobilePill, /iOS 2/);
+  assert.match(active.kpiSub, /18 kết nối socket/);
+
+  const html = readFileSync(path.join(PORTAL_ROOT, 'index.html'), 'utf8');
+  assert.ok(html.includes('id="online-users-tbody"'));
+  assert.ok(html.includes('id="online-web-pill"'));
+  assert.ok(html.includes('id="online-mobile-pill"'));
+  const js = readFileSync(path.join(PORTAL_ROOT, 'src', 'portal-app.js'), 'utf8');
+  assert.ok(!/\.\s*innerHTML\s*=/.test(js), 'Admin Portal JS must remain strictly zero-innerHTML');
 });

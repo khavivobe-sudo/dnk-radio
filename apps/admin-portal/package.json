@@ -1,6 +1,6 @@
 {
   "name": "@dnk-radio/admin-portal",
-  "version": "8.3.0",
+  "version": "8.4.0",
   "private": true,
   "type": "module",
   "description": "Standalone Zero-Trust Web Admin Portal for DNK Radio (Cloudflare Access + TOTP MFA + Immutable Audit Chain)",

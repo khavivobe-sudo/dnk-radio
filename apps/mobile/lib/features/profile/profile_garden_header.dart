@@ -235,43 +235,51 @@ class ProfileGardenHeader extends StatelessWidget {
                 Row(
                   crossAxisAlignment: CrossAxisAlignment.center,
                   children: [
-                    VipSupremeAura(
-                      vipTier: user.vipTier,
-                      size: (compact ? 42 : 46) + 3.6,
-                      animate: debugSeconds == null,
-                      child: Container(
-                        padding: const EdgeInsets.all(1.8),
-                        decoration: BoxDecoration(
-                          shape: BoxShape.circle,
-                          gradient: user.vipTier >= 10
-                              ? const LinearGradient(
-                                  begin: Alignment.topLeft,
-                                  end: Alignment.bottomRight,
-                                  colors: [
-                                    Color(0xFFFFF4BE),
-                                    Color(0xFFFFBC38),
-                                    Color(0xFFFF689C),
-                                    Color(0xFFFFE57C),
-                                  ],
-                                )
-                              : DnkColors.goldGradient,
-                          boxShadow: [
-                            BoxShadow(
-                              color: (user.vipTier >= 10
-                                      ? const Color(0xFFFFC846)
-                                      : DnkColors.gold)
-                                  .withValues(alpha: user.vipTier >= 10 ? 0.52 : 0.40),
-                              blurRadius: user.vipTier >= 10 ? 15 : 12,
-                              spreadRadius: 0.6,
-                            ),
-                          ],
-                        ),
-                        child: DnkAvatar(
-                          imageUrl: avatarUrlBuilder(user.avatarUrl),
-                          initials: user.initials,
-                          size: compact ? 42 : 46,
-                          live: user.isLive,
-                          borderColor: DnkColors.ink,
+                    GestureDetector(
+                      onTap: () => showAvatarViewer(
+                        context,
+                        imageUrl: avatarUrlBuilder(user.avatarUrl),
+                        displayName: user.displayName,
+                        initials: user.initials,
+                      ),
+                      child: VipSupremeAura(
+                        vipTier: user.vipTier,
+                        size: (compact ? 42 : 46) + 3.6,
+                        animate: debugSeconds == null,
+                        child: Container(
+                          padding: const EdgeInsets.all(1.8),
+                          decoration: BoxDecoration(
+                            shape: BoxShape.circle,
+                            gradient: user.vipTier >= 10
+                                ? const LinearGradient(
+                                    begin: Alignment.topLeft,
+                                    end: Alignment.bottomRight,
+                                    colors: [
+                                      Color(0xFFFFF4BE),
+                                      Color(0xFFFFBC38),
+                                      Color(0xFFFF689C),
+                                      Color(0xFFFFE57C),
+                                    ],
+                                  )
+                                : DnkColors.goldGradient,
+                            boxShadow: [
+                              BoxShadow(
+                                color: (user.vipTier >= 10
+                                        ? const Color(0xFFFFC846)
+                                        : DnkColors.gold)
+                                    .withValues(alpha: user.vipTier >= 10 ? 0.52 : 0.40),
+                                blurRadius: user.vipTier >= 10 ? 15 : 12,
+                                spreadRadius: 0.6,
+                              ),
+                            ],
+                          ),
+                          child: DnkAvatar(
+                            imageUrl: avatarUrlBuilder(user.avatarUrl),
+                            initials: user.initials,
+                            size: compact ? 42 : 46,
+                            live: user.isLive,
+                            borderColor: DnkColors.ink,
+                          ),
                         ),
                       ),
                     ),
