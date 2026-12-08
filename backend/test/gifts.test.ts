@@ -21,7 +21,7 @@ test('catalogue lists exactly the six gifts, in price order', async () => {
   const items = await catalog();
   assert.equal(items.length, 6);
   assert.deepEqual(items.map((g) => g.code), CODES);
-  assert.deepEqual(items.map((g) => g.diamonds), [1, 10, 10, 100, 200, 1000]);
+  assert.deepEqual(items.map((g) => g.diamonds), [1, 10, 10, 10, 200, 1000]);
   assert.deepEqual((await catalog('/api/v1/gifts')).map((g) => g.code), CODES);
 });
 

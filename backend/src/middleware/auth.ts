@@ -6,6 +6,7 @@ import { ApiError, ErrorCodes, unauthorized } from '../lib/errors.ts';
 import { flag, type UserRow } from '../lib/shapes.ts';
 import { verifyAccessToken } from '../lib/jwt.ts';
 import { attachClaims, attachUser } from '../lib/http.ts';
+import { isAccessJtiRevoked } from '../services/tokenRevocation.ts';
 
 function extractBearer(req: Request): string | null {
   const header = req.headers.authorization;
@@ -62,6 +63,10 @@ export async function loadUserForToken(db: Db, token: string): Promise<{ user: U
   //   * the whole family row is gone (a pruned/expired history), because absence
   //     is not evidence of revocation.
   // It rejects only when a family row exists AND is explicitly revoked.
+  if (claims.jti && (await isAccessJtiRevoked(db, claims.jti))) {
+    throw unauthorized('Phiên đăng nhập đã kết thúc. Vui lòng đăng nhập lại.');
+  }
+
   const sid = typeof claims.sid === 'string' && claims.sid.length > 0 ? claims.sid : null;
   if (sid) {
     // Rotating a refresh token (`refreshSession`) marks the *previous* row in
@@ -71,10 +76,10 @@ export async function loadUserForToken(db: Db, token: string): Promise<{ user: U
     // `MAX(revoked)`, which falsely killed every session after its first refresh!
     const family = await db.one<{ total: number | string | null; active: number | string | null }>(
       `SELECT COUNT(*) AS total,
-              COALESCE(SUM(CASE WHEN revoked = 0 THEN 1 ELSE 0 END), 0) AS active
+              COALESCE(SUM(CASE WHEN revoked = 0 AND expires_at > ? THEN 1 ELSE 0 END), 0) AS active
          FROM refresh_tokens
         WHERE user_id = ? AND family_id = ?`,
-      [user.id, sid],
+      [nowMs(), user.id, sid],
     );
     const total = Number(family?.total ?? 0);
     const active = Number(family?.active ?? 0);

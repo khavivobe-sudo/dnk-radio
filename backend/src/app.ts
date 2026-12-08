@@ -93,7 +93,7 @@ const DEFAULT_BOOT_STATE: BootState = {
   seedCompleted: true,
   ready: true,
   dataDir: null,
-  version: '8.2.0',
+  version: '8.3.0',
 };
 
 const DEFAULT_JSON_LIMIT_MB = 2;
@@ -138,47 +138,63 @@ export function createApp(deps: CreateAppDeps): Express {
     }),
   );
 
-  // ---- CORS ----
-  //
-  // Two modes, and getting the distinction wrong breaks the hosted web build:
-  //
-  //  * `CORS_ORIGIN=*` (the default) must answer with the literal `*`. An earlier
-  //    version wrote `config.corsOrigin` straight into the header, so a
-  //    deployment that set `CORS_ORIGIN` to its own URL replied
-  //    `Access-Control-Allow-Origin: https://backend-production-…` to a page
-  //    served from anywhere else. Chrome rejects that as
-  //    `PreflightAllowOriginMismatch` and **every** REST call fails, while a
-  //    `curl` probe of the same endpoint returns 200 — which is exactly the
-  //    "server is down but the server is up" report this fixes.
-  //
-  //  * An explicit list (comma separated) is honoured by echoing the caller's
-  //    origin only when it is on the list; anything else gets no CORS header at
-  //    all, so the browser blocks it and the server is not silently lying.
-  const allowedOrigins = config.corsOrigin === '*'
-    ? null
-    : config.corsOrigin.split(',').map((s) => s.trim()).filter(Boolean);
+  // ---- CORS (Zero-Wildcard Allowlist in Production; explicit wildcard only in non-prod dev/test) ----
+  const rawCorsEntries = config.corsOrigin
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const wildcardDevAllowed = !config.isProd && rawCorsEntries.includes('*');
+  const allowedOriginSet = new Set(rawCorsEntries.filter((o) => o !== '*'));
+  const ALLOWED_CORS_HEADERS = new Set([
+    'authorization',
+    'content-type',
+    'idempotency-key',
+    'x-request-id',
+    'x-device-id',
+    'x-app-version',
+    'x-admin-token',
+    'cf-access-jwt-assertion',
+    'x-device-attestation',
+    'x-webhook-signature',
+    'x-signature',
+    'accept',
+    'cache-control',
+    'x-test-moderation-verdict',
+    'x-test-moderation-nsfw-score',
+  ]);
+  const DEFAULT_CORS_HEADERS =
+    'Authorization, Content-Type, Idempotency-Key, X-Request-Id, X-Device-Id, X-App-Version, X-Admin-Token, Cf-Access-Jwt-Assertion, X-Device-Attestation';
+
   app.use((req: Request, res: Response, next: NextFunction) => {
-    const requestOrigin = req.headers.origin;
-    let allowOrigin = '*';
-    if (allowedOrigins) {
-      allowOrigin = requestOrigin && allowedOrigins.includes(requestOrigin)
-        ? requestOrigin
-        : '';
+    const requestOrigin = typeof req.headers.origin === 'string' ? req.headers.origin.trim() : '';
+
+    let allowOrigin = '';
+    if (wildcardDevAllowed) {
+      // Explicit `CORS_ORIGIN=*` in dev/test answers literal `*` (never allowed in production).
+      allowOrigin = '*';
+    } else if (requestOrigin && allowedOriginSet.has(requestOrigin)) {
+      allowOrigin = requestOrigin;
     }
-    if (allowOrigin) res.setHeader('Access-Control-Allow-Origin', allowOrigin);
+
+    if (allowOrigin) {
+      res.setHeader('Access-Control-Allow-Origin', allowOrigin);
+    }
     res.setHeader('Vary', 'Origin');
     res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,DELETE,OPTIONS');
-    // Reflect whatever the browser asks for in the preflight. The Flutter web
-    // client sends X-App-Version / X-Device-Id / Idempotency-Key, and any header
-    // missing here makes the browser reject the *whole* request (the app then
-    // reports "Không kết nối được máy chủ" even though the server is healthy).
+
     const requestedHeaders = req.headers['access-control-request-headers'];
-    res.setHeader(
-      'Access-Control-Allow-Headers',
-      typeof requestedHeaders === 'string' && requestedHeaders.length > 0
-        ? requestedHeaders
-        : 'Authorization, Content-Type, Idempotency-Key, X-Request-Id, X-Device-Id, X-App-Version',
-    );
+    if (typeof requestedHeaders === 'string' && requestedHeaders.length > 0) {
+      const safeRequested = requestedHeaders
+        .split(',')
+        .map((h) => h.trim())
+        .filter((h) => h.length > 0 && ALLOWED_CORS_HEADERS.has(h.toLowerCase()));
+      res.setHeader(
+        'Access-Control-Allow-Headers',
+        safeRequested.length > 0 ? safeRequested.join(', ') : DEFAULT_CORS_HEADERS,
+      );
+    } else {
+      res.setHeader('Access-Control-Allow-Headers', DEFAULT_CORS_HEADERS);
+    }
     res.setHeader('Access-Control-Expose-Headers', 'X-Request-Id, X-RateLimit-Limit, X-RateLimit-Remaining, Retry-After');
     res.setHeader('Access-Control-Max-Age', '86400');
     if (req.method === 'OPTIONS') {
@@ -211,6 +227,7 @@ export function createApp(deps: CreateAppDeps): Express {
   const mediaJsonLimitMb = Math.max(
     DEFAULT_JSON_LIMIT_MB,
     config.maxUploadMb + 2,
+    Math.ceil((config.maxCoverUploadMb * 4) / 3) + 2,
     Math.ceil((config.maxMusicUploadMb * 4) / 3) + 2,
   );
   const defaultJsonParser = express.json({ limit: '512kb' });
@@ -342,6 +359,7 @@ export function createApp(deps: CreateAppDeps): Express {
   const routeDeps: RouteDeps = { db, config };
   const api = express.Router();
   api.use(createJsonContentTypeGuard());
+  const allowedOrigins = allowedOriginSet.size > 0 ? [...allowedOriginSet] : null;
   api.use('/admin-portal', createAdminOriginGuard(allowedOrigins));
 
   // ---- read caches (v3.6 perf) -------------------------------------------

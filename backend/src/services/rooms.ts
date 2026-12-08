@@ -14,11 +14,13 @@ import {
   roomFull,
 } from '../lib/errors.ts';
 import { uuid } from '../lib/ids.ts';
+import { logger } from '../lib/logger.ts';
 import { isGhostUser } from '../lib/roles.ts';
 import { isSafeMediaUrlString } from '../lib/ssrf.ts';
 import {
   flag,
   findRoom,
+  inClause,
   loadRoomDto,
   loadRoomDtos,
   loadSeatDtos,
@@ -80,6 +82,7 @@ export interface CreateRoomInput {
   title: string;
   topic?: string;
   coverUrl?: string | null;
+  coverScale?: number | null;
   maxListeners?: number;
   guestSeatCount?: number;
   audioMode?: 'speech_mono' | 'dj_music_stereo';
@@ -575,17 +578,29 @@ export async function refreshPresentDjHeartbeats(db: Db): Promise<void> {
     const live = await db.all<{ id: string; dj_id: string }>(
       "SELECT id, dj_id FROM rooms WHERE status = 'live'",
     );
+    const presentIds: string[] = [];
     for (const room of live) {
       if (!presence.isPresent(room.id, room.dj_id)) continue;
-      // Presence entries have their own 15-minute TTL, so a DJ who is simply
-      // listening gets swept even though their socket is still joined — and then
-      // the room dies out from under them. Keeping the entry fresh here is the
-      // same act as the heartbeat: the socket proves they are still there.
       presence.touch(room.id, room.dj_id);
-      await touchDjHeartbeat(db, room.id, room.dj_id);
+      presentIds.push(room.id);
     }
-  } catch {
-    // Liveness bookkeeping must never break the presence ticker.
+    // Single batched UPDATE eliminates N+1 queries on every 10s presence tick.
+    if (presentIds.length === 0) return;
+    const now = nowMs();
+    const cutoff = now - DJ_HEARTBEAT_THROTTLE_MS;
+    const CHUNK = 200;
+    for (let i = 0; i < presentIds.length; i += CHUNK) {
+      const slice = presentIds.slice(i, i + CHUNK);
+      const inIds = inClause(slice);
+      await db.run(
+        `UPDATE rooms SET dj_heartbeat_at = ?
+          WHERE status = 'live' AND id IN (${inIds.sql})
+            AND (dj_heartbeat_at IS NULL OR dj_heartbeat_at < ?)`,
+        [now, ...inIds.params, cutoff],
+      );
+    }
+  } catch (err) {
+    logger.warn('refresh_dj_heartbeats_failed', { error: err instanceof Error ? err.message : String(err) });
   }
 }
 
@@ -785,6 +800,10 @@ export async function createRoom(db: Db, user: UserRow, input: CreateRoomInput, 
   if (coverUrl && !isSafeMediaUrlString(coverUrl, { ownOrigin: cfg?.publicBaseUrl })) {
     throw badRequest('Đường dẫn ảnh bìa phòng không hợp lệ');
   }
+  const coverScale =
+    input.coverScale !== undefined && input.coverScale !== null && Number.isFinite(Number(input.coverScale))
+      ? Math.min(1, Math.max(0.65, Number(input.coverScale)))
+      : 1;
   let maxListeners = Number.isFinite(input.maxListeners) ? Math.floor(input.maxListeners as number) : 100;
   maxListeners = Math.min(10_000, Math.max(2, maxListeners));
   const tags = (input.tags ?? [])
@@ -808,10 +827,10 @@ export async function createRoom(db: Db, user: UserRow, input: CreateRoomInput, 
 
   await db.tx(async (tx) => {
     await tx.run(
-      `INSERT INTO rooms (id, dj_id, title, topic, cover_url, status, max_listeners, like_total, gift_diamond_total,
+      `INSERT INTO rooms (id, dj_id, title, topic, cover_url, cover_scale, status, max_listeners, like_total, gift_diamond_total,
         score, tags, guest_seat_count, audio_mode, started_at, ended_at, end_reason, created_at, dj_heartbeat_at)
-       VALUES (?, ?, ?, ?, ?, 'live', ?, 0, 0, 0, ?, ?, ?, ?, NULL, NULL, ?, ?)`,
-      [roomId, user.id, title, topic, coverUrl, maxListeners, JSON.stringify(tags), seatCount, audioMode, now, now, now],
+       VALUES (?, ?, ?, ?, ?, ?, 'live', ?, 0, 0, 0, ?, ?, ?, ?, NULL, NULL, ?, ?)`,
+      [roomId, user.id, title, topic, coverUrl, coverScale, maxListeners, JSON.stringify(tags), seatCount, audioMode, now, now, now],
     );
     for (let index = 0; index < seatCount; index += 1) {
       await tx.run(
@@ -1517,4 +1536,54 @@ export async function adminRoomStats(db: Db): Promise<{ liveRooms: number; liste
   let listeners = 0;
   for (const room of liveRoomIds) listeners += presence.count(room.id);
   return { liveRooms, listeners };
+}
+
+/**
+ * DJ-only live room 2:3 cover photo & display scale (`0.65..1.0`) update.
+ * Enforces `assertRoomDJ` ownership (anti-IDOR) and `isSafeMediaUrlString` SSRF guard.
+ */
+export async function updateRoomCover(
+  db: Db,
+  user: UserRow,
+  roomId: string,
+  input: { coverUrl?: string | null; coverScale?: number | null },
+  cfg?: Config,
+): Promise<{ room: RoomDto }> {
+  const row = await assertRoomDJ(db, roomId, user);
+  assertRoomLive(row);
+
+  const updates: string[] = [];
+  const params: Array<string | number | null> = [];
+
+  if (input.coverUrl !== undefined) {
+    const cleanUrl = input.coverUrl ? String(input.coverUrl).trim().slice(0, 500) || null : null;
+    if (cleanUrl && !isSafeMediaUrlString(cleanUrl, { ownOrigin: cfg?.publicBaseUrl })) {
+      throw badRequest('Đường dẫn ảnh bìa phòng không hợp lệ');
+    }
+    updates.push('cover_url = ?');
+    params.push(cleanUrl);
+  }
+  if (input.coverScale !== undefined) {
+    const clamped =
+      input.coverScale !== null && Number.isFinite(Number(input.coverScale))
+        ? Math.min(1, Math.max(0.65, Number(input.coverScale)))
+        : 1;
+    updates.push('cover_scale = ?');
+    params.push(clamped);
+  }
+  if (updates.length === 0) {
+    throw badRequest('Cần truyền coverUrl hoặc coverScale');
+  }
+  params.push(roomId);
+  await db.run(`UPDATE rooms SET ${updates.join(', ')} WHERE id = ?`, params);
+
+  const fresh = await getRoomRowOrThrow(db, roomId);
+  const room = await loadRoomDto(db, fresh, user.id);
+  emitRoom(roomId, 'room:cover_updated', {
+    roomId,
+    coverUrl: room.coverUrl,
+    coverScale: room.coverScale ?? 1,
+  });
+  emitRoom(roomId, 'room:update', { room });
+  return { room };
 }

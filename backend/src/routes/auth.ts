@@ -18,6 +18,7 @@ import {
   verifyTwoFactorLogin,
 } from '../services/auth.ts';
 import { listSessions, revokeOtherSessions, revokeSession } from '../services/sessions.ts';
+import { disconnectUserSockets } from '../realtime/broadcast.ts';
 import {
   disableTwoFactor,
   enableTwoFactor,
@@ -249,6 +250,7 @@ export function createAuthRouter(deps: RouteDeps): Router {
       const user = currentUser(req);
       const sessionId = param(req, 'id');
       const revoked = await revokeSession(deps.db, user.id, sessionId);
+      disconnectUserSockets(user.id, { sessionId, reason: 'session_revoked' });
       await writeAudit(deps.db, {
         actorId: user.id,
         action: 'session_revoked',
@@ -268,6 +270,7 @@ export function createAuthRouter(deps: RouteDeps): Router {
       const user = currentUser(req);
       const currentSessionId = accessClaims(req)?.sid ?? null;
       const result = await revokeOtherSessions(deps.db, user.id, currentSessionId);
+      disconnectUserSockets(user.id, { exceptSessionId: currentSessionId, reason: 'sessions_revoked' });
       await writeAudit(deps.db, {
         actorId: user.id,
         action: 'sessions_revoked',
@@ -312,10 +315,13 @@ export function createAuthRouter(deps: RouteDeps): Router {
     auth,
     h(async (req, res) => {
       const body = parse(logoutSchema, bodyOf(req));
+      const claims = accessClaims(req);
       res.json(
         await logout(deps.db, currentUser(req).id, body.refreshToken, {
           ...requestMeta(req),
-          sessionId: accessClaims(req)?.sid,
+          sessionId: claims?.sid,
+          jti: claims?.jti,
+          exp: claims?.exp,
         }),
       );
     }),

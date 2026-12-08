@@ -372,9 +372,9 @@ test('3. Normal funded listener concurrent 2-device gift burst: zero lock errors
   assert.equal(djReceived.size, 15, 'DJ must receive all 15 distinct gift events');
   assert.equal(fanReceived.size, 15, 'Listener must receive all 15 distinct gift events');
 
-  // Verify exact wallet balance: 5000 - (10*1 + 10 + 10 + 100 + 200 + 1000) = 5000 - 1330 = 3670
+  // Verify exact wallet balance: 5000 - (10*1 + 10 + 10 + 10 + 200 + 1000) = 5000 - 1240 = 3760
   const fanRow = await server.runtime.db.one<{ diamonds: number }>('SELECT diamonds FROM users WHERE id = ?', [fan.user.id]);
-  assert.equal(Number(fanRow?.diamonds), 3670);
+  assert.equal(Number(fanRow?.diamonds), 3760);
 
   // Verify double-entry ledger invariant SUM = 0 and zero user wallet drift
   const audit = expectOk<{ ok: boolean; unbalancedTransactions: unknown[]; driftedUsers: unknown[] }>(

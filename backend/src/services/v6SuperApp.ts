@@ -17,7 +17,8 @@ import { DAY_MS, nowMs } from '../lib/clock.ts';
 import { ApiError, badRequest, conflict, ErrorCodes, forbidden, notFound } from '../lib/errors.ts';
 import { uuid } from '../lib/ids.ts';
 import { encryptPii } from '../lib/piiVault.ts';
-import { loadUserPublic, type UserRow } from '../lib/shapes.ts';
+import { logger } from '../lib/logger.ts';
+import { loadUserPublic, loadUserPublics, type UserRow } from '../lib/shapes.ts';
 import { assertSafeOutboundUrl } from '../lib/ssrf.ts';
 import { emitRoom, enqueueRoomPriority } from '../realtime/broadcast.ts';
 import { publishGlobalVipGiftBroadcast } from './liveAnnouncements.ts';
@@ -860,7 +861,12 @@ export async function sendVapPagGiftAtomic(
         giftEmoji: '🌠',
         count,
         totalDiamonds: diamondCost,
-      }).catch(() => {});
+      }).catch((err) => {
+        logger.warn('vip_global_gift_broadcast_failed', {
+          roomId: input.roomId,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      });
     }
   }
 
@@ -1085,7 +1091,7 @@ export async function listMutualFollowMoments24h(
   // Sweep expired rows lazily on read as well
   await db.run('DELETE FROM moments_24h WHERE expires_at <= ?', [now]);
 
-  // Strict Locket-style rule: ONLY viewer's own moments OR two-way mutual follows!
+  // Strict Locket-style rule: ONLY viewer's own moments OR two-way mutual follows (excluding blocks)!
   const rows = await db.all<{
     id: string;
     author_id: string;
@@ -1104,17 +1110,23 @@ export async function listMutualFollowMoments24h(
           OR (
             EXISTS (SELECT 1 FROM follows f1 WHERE f1.follower_id = ? AND f1.following_id = m.author_id)
             AND EXISTS (SELECT 1 FROM follows f2 WHERE f2.follower_id = m.author_id AND f2.following_id = ?)
+            AND m.author_id NOT IN (SELECT blocked_id FROM blocks WHERE blocker_id = ?)
+            AND m.author_id NOT IN (SELECT blocker_id FROM blocks WHERE blocked_id = ?)
           )
         )
       ORDER BY m.created_at DESC
       LIMIT 60`,
-    [now, viewerId, viewerId, viewerId],
+    [now, viewerId, viewerId, viewerId, viewerId, viewerId],
   );
 
-  const items: Array<Record<string, unknown>> = [];
-  for (const r of rows) {
-    const author = await loadUserPublic(db, r.author_id);
-    items.push({
+  const authors = await loadUserPublics(
+    db,
+    rows.map((r) => r.author_id),
+    viewerId,
+  );
+  const items: Array<Record<string, unknown>> = rows.map((r) => {
+    const author = authors.get(r.author_id) ?? null;
+    return {
       id: r.id,
       userId: r.author_id,
       displayName: author?.displayName ?? '',
@@ -1127,8 +1139,8 @@ export async function listMutualFollowMoments24h(
       caption: r.caption,
       createdAt: Number(r.created_at),
       expiresAt: Number(r.expires_at),
-    });
-  }
+    };
+  });
   return { items };
 }
 
@@ -1158,11 +1170,15 @@ export async function listFollowingLiveRooms(
     [viewerId, cutoff],
   );
 
-  const items: Array<Record<string, unknown>> = [];
-  for (const r of rows) {
-    const dj = await loadUserPublic(db, r.dj_id);
+  const djs = await loadUserPublics(
+    db,
+    rows.map((r) => r.dj_id),
+    viewerId,
+  );
+  const items: Array<Record<string, unknown>> = rows.map((r) => {
+    const dj = djs.get(r.dj_id) ?? null;
     const summary = r.ai_topic_summary || `${r.topic || 'Live Radio'} · Đang phát sóng trực tiếp`;
-    items.push({
+    return {
       roomId: r.room_id,
       directRoute: `/live/room?roomId=${encodeURIComponent(r.room_id)}`,
       title: r.title,
@@ -1173,8 +1189,8 @@ export async function listFollowingLiveRooms(
       displayName: dj?.displayName ?? '',
       avatarUrl: dj?.avatarUrl ?? null,
       dj,
-    });
-  }
+    };
+  });
   return { items };
 }
 
@@ -1295,6 +1311,25 @@ export async function listUserCasts(
   };
 }
 
+async function assertActiveUnblockedTarget(db: Db, actorId: string, targetUserId: string): Promise<void> {
+  const target = await db.one<{ id: string; is_banned: number; deleted_at: number | null }>(
+    'SELECT id, is_banned, deleted_at FROM users WHERE id = ?',
+    [targetUserId],
+  );
+  if (!target || target.deleted_at !== null || Number(target.is_banned ?? 0) === 1) {
+    throw notFound('Không tìm thấy người dùng');
+  }
+  if (actorId !== targetUserId) {
+    const blocked = await db.one(
+      'SELECT 1 AS x FROM blocks WHERE (blocker_id = ? AND blocked_id = ?) OR (blocker_id = ? AND blocked_id = ?)',
+      [actorId, targetUserId, targetUserId, actorId],
+    );
+    if (blocked) {
+      throw forbidden('Bạn không thể tương tác với người dùng này');
+    }
+  }
+}
+
 export async function voteVoiceTag(
   db: Db,
   voter: UserRow,
@@ -1303,6 +1338,7 @@ export async function voteVoiceTag(
 ): Promise<{ tallies: Record<string, number> }> {
   if (voter.id === targetUserId) throw badRequest('Không thể tự bình chọn giọng của chính mình');
   if (!VOICE_TAGS_14.includes(voiceTag)) throw badRequest('Nhãn giọng nói không hợp lệ');
+  await assertActiveUnblockedTarget(db, voter.id, targetUserId);
 
   await db.run(
     `INSERT INTO voice_profile_votes (target_user_id, voter_user_id, voice_tag, created_at)
@@ -1334,6 +1370,7 @@ export async function postFanboardMessage(
   content: string,
 ): Promise<Record<string, unknown>> {
   await assertDecree147Verified(db, author.id);
+  await assertActiveUnblockedTarget(db, author.id, djId);
   const text = content.trim();
   if (!text || text.length > 500) throw badRequest('Lời nhắn Fanboard cần từ 1–500 ký tự');
   const id = uuid();
@@ -1359,16 +1396,17 @@ export async function listFanboardMessages(
     'SELECT id, author_id, content, pinned, created_at FROM fanboard_messages WHERE dj_id = ? ORDER BY pinned DESC, created_at DESC LIMIT 50',
     [djId],
   );
-  const items: Array<Record<string, unknown>> = [];
-  for (const r of rows) {
-    items.push({
-      id: r.id,
-      author: await loadUserPublic(db, r.author_id),
-      content: r.content,
-      pinned: Number(r.pinned) === 1,
-      createdAt: Number(r.created_at),
-    });
-  }
+  const authors = await loadUserPublics(
+    db,
+    rows.map((r) => r.author_id),
+  );
+  const items: Array<Record<string, unknown>> = rows.map((r) => ({
+    id: r.id,
+    author: authors.get(r.author_id) ?? null,
+    content: r.content,
+    pinned: Number(r.pinned) === 1,
+    createdAt: Number(r.created_at),
+  }));
   return { items };
 }
 
@@ -1378,6 +1416,7 @@ export async function pokeOfflineDj(
   djId: string,
 ): Promise<{ poked: true }> {
   if (poker.id === djId) throw badRequest('Không thể tự chọc chính mình');
+  await assertActiveUnblockedTarget(db, poker.id, djId);
   const now = nowMs();
   const recent = await db.one<{ id: string }>(
     'SELECT id FROM dj_pokes WHERE dj_id = ? AND poker_id = ? AND created_at > ?',

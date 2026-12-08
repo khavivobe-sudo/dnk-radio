@@ -167,7 +167,9 @@ test('GET /auth/sessions lists real devices and revoke kills the refresh token',
     'access token of a revoked session',
   );
 
-  // Fresh session for the rest of the suite.
+  // Fresh session for the rest of the suite. Revoking all other sessions also
+  // disconnects any live Socket.IO session bound to the revoked family, so
+  // re-establish socketA on the new active session.
   const relogin = expectOk(
     await server.api<Session>('POST', '/api/v1/auth/login', {
       body: { identifier: emailA, password: PASSWORD, deviceId: 'sec-a1-rest', platform: 'android' },
@@ -175,6 +177,10 @@ test('GET /auth/sessions lists real devices and revoke kills the refresh token',
     're-login A',
   );
   userA = relogin;
+  socketA?.disconnect();
+  const reconnected = await connectSocket(userA.accessToken);
+  socketA = reconnected.socket;
+  await reconnected.ready;
 });
 
 test('new-device login fires the "đăng nhập mới" notification live', async () => {

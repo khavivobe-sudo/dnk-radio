@@ -23,6 +23,9 @@ import {
   type OtpContext,
 } from './twoFactor.ts';
 import { logger } from '../lib/logger.ts';
+import { isSafeMediaUrlString } from '../lib/ssrf.ts';
+import { disconnectUserSockets } from '../realtime/broadcast.ts';
+import { revokeAccessJti } from './tokenRevocation.ts';
 import { LoginThrottle } from '../lib/loginThrottle.ts';
 
 const prodLoginThrottle = new LoginThrottle(8, 10, 10 * 60_000, 15 * 60_000);
@@ -392,8 +395,8 @@ export async function loginWithGoogle(
       usernameSeed: payload.email.split('@')[0],
     });
     await recordSignup(db, user.id, input.ip, deviceId, input.fingerprint);
-    if (payload.picture) {
-      await db.run('UPDATE users SET avatar_url = ? WHERE id = ?', [payload.picture, user.id]);
+    if (payload.picture && isSafeMediaUrlString(payload.picture, { allowRelativeUploads: false, allowHttpInDev: false })) {
+      await db.run('UPDATE users SET avatar_url = ? WHERE id = ?', [payload.picture.slice(0, 500), user.id]);
     }
     logger.info('user_registered', { userId: user.id, provider: 'google' });
   }
@@ -680,6 +683,7 @@ export async function changeOwnPassword(
     userAgent: meta.userAgent ?? null,
   });
   logger.info('password_changed', { userId });
+  disconnectUserSockets(userId, { reason: 'password_changed' });
   return { ok: true };
 }
 // ---------------------------------------------------------------------------
@@ -764,8 +768,17 @@ export async function logout(
   db: Db,
   userId: string,
   refreshToken?: string,
-  meta: { ip?: string; userAgent?: string; sessionId?: string } = {},
+  meta: { ip?: string; userAgent?: string; sessionId?: string; jti?: string; exp?: number } = {},
 ): Promise<{ ok: true }> {
+  // Always persist the active access token's JTI server-side so replaying it
+  // immediately returns 401 on BOTH HTTP and Socket.IO (even if refreshToken is omitted).
+  if (typeof meta.jti === 'string' && meta.jti.length > 0) {
+    const expiresAtMs = typeof meta.exp === 'number' && Number.isFinite(meta.exp)
+      ? meta.exp * 1000
+      : nowMs() + 3_600_000;
+    await revokeAccessJti(db, { jti: meta.jti, userId, expiresAtMs });
+  }
+  let revokedAnyFamily = false;
   if (typeof refreshToken === 'string' && refreshToken.length > 0) {
     const row = await db.one<RefreshTokenRow>('SELECT * FROM refresh_tokens WHERE token_hash = ? AND user_id = ?', [
       sha256Hex(refreshToken),
@@ -773,10 +786,21 @@ export async function logout(
     ]);
     if (row) {
       await db.run('UPDATE refresh_tokens SET revoked = 1 WHERE family_id = ?', [row.family_id]);
+      revokedAnyFamily = true;
     }
-  } else {
+  }
+  if (typeof meta.sessionId === 'string' && meta.sessionId.length > 0) {
+    await db.run('UPDATE refresh_tokens SET revoked = 1 WHERE user_id = ? AND family_id = ?', [
+      userId,
+      meta.sessionId,
+    ]);
+    revokedAnyFamily = true;
+  }
+  if (!revokedAnyFamily) {
     await db.run('UPDATE refresh_tokens SET revoked = 1 WHERE user_id = ? AND revoked = 0', [userId]);
   }
+  // Immediately sever any live Socket.IO session tied to this logged-out session.
+  disconnectUserSockets(userId, { sessionId: meta.sessionId ?? null, reason: 'logout' });
   await writeAudit(db, {
     actorId: userId,
     action: 'logout',
@@ -809,6 +833,7 @@ export async function changeAdminPassword(
   await db.run('UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?', [passwordHash, nowMs(), userId]);
   // Force re-login on all devices.
   await db.run('UPDATE refresh_tokens SET revoked = 1 WHERE user_id = ? AND revoked = 0', [userId]);
+  disconnectUserSockets(userId, { reason: 'admin_password_changed' });
   await writeAudit(db, {
     actorId: userId,
     action: 'password_changed',
@@ -831,6 +856,7 @@ export async function setBannedDevice(db: Db, deviceId: string, reason: string):
 
 export async function revokeAllSessions(db: Db, userId: string): Promise<void> {
   await db.run('UPDATE refresh_tokens SET revoked = 1 WHERE user_id = ? AND revoked = 0', [userId]);
+  disconnectUserSockets(userId, { reason: 'sessions_revoked' });
 }
 
 export { forbidden };

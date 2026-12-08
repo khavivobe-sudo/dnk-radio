@@ -22,6 +22,7 @@ const purposeEnum = z.enum([...UPLOAD_PURPOSES] as [string, ...string[]]);
 const mediaJsonSchema = z.object({
   dataBase64: z.string().min(4),
   mimeType: z.string().max(100).nullish(),
+  filename: z.string().max(255).nullish(),
   purpose: purposeEnum.nullish(),
 });
 
@@ -44,7 +45,12 @@ export function createMediaRouter(deps: RouteDeps): Router {
   // just the image one, or a 15 MB room-music file is rejected by the body
   // parser before `saveUpload` ever sees it. `saveUpload` still enforces the
   // per-purpose limit afterwards, so nothing larger than allowed is stored.
-  const multipartLimitMb = Math.max(2, deps.config.maxUploadMb + 2, deps.config.maxMusicUploadMb + 2);
+  const multipartLimitMb = Math.max(
+    2,
+    deps.config.maxUploadMb + 2,
+    deps.config.maxCoverUploadMb + 2,
+    deps.config.maxMusicUploadMb + 2,
+  );
   const rawMultipart = express.raw({ type: ['multipart/form-data'], limit: `${multipartLimitMb}mb` });
 
   router.post(
@@ -56,9 +62,6 @@ export function createMediaRouter(deps: RouteDeps): Router {
       const user = currentUser(req);
       const contentType = String(req.headers['content-type'] ?? '');
       const testOverrides = deps.config.env === 'test' && !deps.config.isProd ? readTestModerationOverrides(req) : undefined;
-      // v3.5.0 — the purpose decides the size ceiling (`purpose:'music'` may be
-      // up to `maxMusicUploadMb`, everything else stays at `maxUploadMb`), so it
-      // has to reach `saveUpload` on BOTH transport paths.
       if (contentType.startsWith('multipart/form-data')) {
         const part = readMultipartFile(req);
         if (!part) throw badRequest('Thiếu trường tệp "file" trong multipart');
@@ -67,6 +70,7 @@ export function createMediaRouter(deps: RouteDeps): Router {
         const saved = await saveAndModerateUpload(deps.db, deps.config, {
           buffer: part.buffer,
           mimeType: part.mimeType,
+          filename: part.filename,
           purpose,
           authorId: user.id,
           testOverrides,
@@ -80,6 +84,7 @@ export function createMediaRouter(deps: RouteDeps): Router {
       const saved = await saveAndModerateUpload(deps.db, deps.config, {
         buffer,
         mimeType: mime,
+        filename: body.filename ?? null,
         purpose,
         authorId: user.id,
         testOverrides,

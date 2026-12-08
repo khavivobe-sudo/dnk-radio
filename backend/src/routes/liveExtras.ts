@@ -34,7 +34,11 @@ const moderationSchema = z
     chatLocked: z.boolean().nullish(),
     listenOnly: z.boolean().nullish(),
   })
-  .refine((value) => value.chatLocked != null || value.listenOnly != null, {
+  .refine(
+    (value) =>
+      (value.chatLocked !== null && value.chatLocked !== undefined) ||
+      (value.listenOnly !== null && value.listenOnly !== undefined),
+    {
     message: 'Không có trường nào để cập nhật',
   });
 

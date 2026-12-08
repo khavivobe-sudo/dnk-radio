@@ -7,6 +7,7 @@ import type { Server, Socket } from 'socket.io';
 import type { Config } from '../config.ts';
 import type { Db } from '../db/types.ts';
 import { nowMs } from '../lib/clock.ts';
+import { isApiError } from '../lib/errors.ts';
 import { logger } from '../lib/logger.ts';
 import { RateLimiter } from '../lib/rateLimit.ts';
 import { findRoom, flag, loadRoomDto, loadUserPrivate, loadUserRows, type ChatMessageDto, type UserRow } from '../lib/shapes.ts';
@@ -132,11 +133,19 @@ function fail(socket: Socket, code: string, message: string, details?: unknown):
 }
 
 function toErrorPayload(err: unknown): { code: string; message: string; details?: unknown } {
-  const anyErr = err as { code?: string; status?: number; message?: string; details?: unknown };
+  if (isApiError(err) && err.status < 500) {
+    return {
+      code: err.code !== 'INTERNAL' ? err.code : 'INTERNAL',
+      message: err.message,
+      ...(err.details !== undefined ? { details: err.details } : {}),
+    };
+  }
+  logger.error('socket_handler_internal_error', {
+    error: err instanceof Error ? err.message : String(err),
+  });
   return {
-    code: typeof anyErr?.code === 'string' && anyErr.code !== 'INTERNAL' ? anyErr.code : 'INTERNAL',
-    message: anyErr?.message ?? 'Lỗi không xác định',
-    ...(anyErr?.details !== undefined ? { details: anyErr.details } : {}),
+    code: 'INTERNAL',
+    message: 'Lỗi hệ thống, vui lòng thử lại sau',
   };
 }
 
@@ -194,8 +203,10 @@ export function registerRealtimeHandlers(io: Server, deps: { db: Db; config: Con
         next(new Error('UNAUTHORIZED'));
         return;
       }
-      const { user } = await loadUserForToken(db, token);
+      const { user, claims } = await loadUserForToken(db, token);
       socket.data.user = user;
+      socket.data.sessionId = claims.sid ?? null;
+      socket.data.jti = claims.jti ?? null;
       socket.data.rooms = new Set<string>();
       next();
     } catch (err) {
@@ -854,8 +865,8 @@ export function registerRealtimeHandlers(io: Server, deps: { db: Db; config: Con
           if (!dmTypingLimiter.check(`u:${user.id}`).allowed) return;
           await setDmTyping(db, user, conversationId, Boolean(payload?.isTyping));
         } catch (err) {
-          const e = err as { code?: string; message?: string };
-          fail(socket, e.code ?? 'INTERNAL', e.message ?? 'Lỗi khi gửi trạng thái đang nhập');
+          const payloadErr = toErrorPayload(err);
+          fail(socket, payloadErr.code, payloadErr.message, payloadErr.details);
         }
       })();
     });

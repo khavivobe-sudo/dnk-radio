@@ -107,42 +107,82 @@ export async function createStory(
   );
   const row = await db.one<StoryRow>('SELECT * FROM stories WHERE id = ?', [id]);
   const [story] = await mapStories(db, [row!], author.id);
-  const followers = await db.all<{ follower_id: string }>('SELECT follower_id FROM follows WHERE following_id = ?', [
-    author.id,
-  ]);
-  for (const follower of followers) emitUser(follower.follower_id, 'story:new', { story });
+  // Privacy guard: close-friends-only stories are strictly author-only right now
+  // (`canSeeStory` denies other viewers) — NEVER broadcast them over Socket.IO.
+  if (!closeFriendsOnly) {
+    const followers = await db.all<{ follower_id: string }>(
+      `SELECT follower_id FROM follows
+        WHERE following_id = ?
+          AND follower_id NOT IN (SELECT blocked_id FROM blocks WHERE blocker_id = ?)
+          AND follower_id NOT IN (SELECT blocker_id FROM blocks WHERE blocked_id = ?)`,
+      [author.id, author.id, author.id],
+    );
+    for (const follower of followers) emitUser(follower.follower_id, 'story:new', { story });
+  }
   return { story };
 }
 
-/** GET /stories/feed — own + followed authors, grouped by author, non-expired only. */
+/** GET /stories/feed — own + followed authors, grouped by author, non-expired only (batched, no N+1). */
 export async function storiesFeed(
   db: Db,
   viewer: UserRow,
 ): Promise<{ items: Array<{ author: UserPublicDto; stories: StoryDto[] }> }> {
   const now = nowMs();
-  const authorRows = await db.all<{ id: string }>(
-    `SELECT id FROM users WHERE id = ? OR id IN (SELECT following_id FROM follows WHERE follower_id = ?)`,
-    [viewer.id, viewer.id],
+  const rows = await db.all<StoryRow>(
+    `SELECT * FROM stories
+      WHERE deleted = 0 AND expires_at > ?
+        AND (
+          author_id = ?
+          OR (
+            close_friends_only = 0
+            AND author_id IN (SELECT following_id FROM follows WHERE follower_id = ?)
+            AND author_id NOT IN (SELECT blocked_id FROM blocks WHERE blocker_id = ?)
+            AND author_id NOT IN (SELECT blocker_id FROM blocks WHERE blocked_id = ?)
+          )
+        )
+      ORDER BY created_at ASC`,
+    [now, viewer.id, viewer.id, viewer.id, viewer.id],
   );
+  if (rows.length === 0) return { items: [] };
+
+  const distinctAuthors = [...new Set(rows.map((r) => r.author_id))];
+  const allowedAuthors = new Set<string>([viewer.id]);
+  await Promise.all(
+    distinctAuthors
+      .filter((id) => id !== viewer.id)
+      .map(async (authorId) => {
+        if (await canViewProfile(db, viewer, authorId)) {
+          allowedAuthors.add(authorId);
+        }
+      }),
+  );
+
+  const visibleRows = rows.filter((r) => allowedAuthors.has(r.author_id));
+  if (visibleRows.length === 0) return { items: [] };
+
+  const visibleAuthorIds = [...new Set(visibleRows.map((r) => r.author_id))];
+  const [storyDtos, authorPublics] = await Promise.all([
+    mapStories(db, visibleRows, viewer.id),
+    loadUserPublics(db, visibleAuthorIds, viewer.id),
+  ]);
+
+  const byAuthor = new Map<string, { stories: StoryDto[]; lastAt: number }>();
+  for (let i = 0; i < visibleRows.length; i += 1) {
+    const raw = visibleRows[i]!;
+    const dto = storyDtos[i];
+    if (!dto) continue;
+    const entry = byAuthor.get(raw.author_id) ?? { stories: [], lastAt: 0 };
+    entry.stories.push(dto);
+    const createdAt = Number(raw.created_at);
+    if (createdAt > entry.lastAt) entry.lastAt = createdAt;
+    byAuthor.set(raw.author_id, entry);
+  }
+
   const groups: Array<{ author: UserPublicDto; stories: StoryDto[]; lastAt: number }> = [];
-  for (const author of authorRows) {
-    const rows = await db.all<StoryRow>(
-      'SELECT * FROM stories WHERE author_id = ? AND deleted = 0 AND expires_at > ? ORDER BY created_at ASC',
-      [author.id, now],
-    );
-    if (rows.length === 0) continue;
-    if (author.id !== viewer.id && !(await canViewProfile(db, viewer, author.id))) continue;
-    const visible = author.id === viewer.id ? rows : rows.filter((row) => Number(row.close_friends_only) !== 1);
-    if (visible.length === 0) continue;
-    const stories = await mapStories(db, visible, viewer.id);
-    if (stories.length === 0) continue;
-    const authorPublic = await loadUserPublic(db, author.id, viewer.id);
-    if (!authorPublic) continue;
-    groups.push({
-      author: authorPublic,
-      stories,
-      lastAt: Math.max(...visible.map((row) => Number(row.created_at))),
-    });
+  for (const [authorId, entry] of byAuthor) {
+    const authorPublic = authorPublics.get(authorId);
+    if (!authorPublic || entry.stories.length === 0) continue;
+    groups.push({ author: authorPublic, stories: entry.stories, lastAt: entry.lastAt });
   }
   groups.sort((a, b) => b.lastAt - a.lastAt);
   return { items: groups.map((group) => ({ author: group.author, stories: group.stories })) };

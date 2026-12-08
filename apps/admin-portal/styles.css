@@ -384,6 +384,11 @@ code {
 }
 
 .field-label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
   font-size: 12.5px;
   font-weight: 600;
   color: var(--text-secondary);
@@ -414,6 +419,13 @@ select:focus,
 textarea:focus {
   border-color: var(--gold);
   box-shadow: 0 0 0 3px rgba(230, 184, 92, 0.14);
+}
+
+input[readonly] {
+  background: rgba(230, 184, 92, 0.06);
+  border-color: rgba(45, 212, 156, 0.34);
+  color: var(--gold-soft);
+  cursor: not-allowed;
 }
 
 textarea {

@@ -42,7 +42,27 @@ function socketDeflateOption(): false | Record<string, unknown> {
 }
 
 export function createIo(httpServer: HttpServer, config: Config): Server {
-  const origin = config.corsOrigin === '*' ? '*' : config.corsOrigin.split(',').map((s) => s.trim());
+  const rawCors = config.corsOrigin.split(',').map((s) => s.trim()).filter(Boolean);
+  const allowSet = new Set(rawCors.filter((o) => o !== '*'));
+  const origin = (
+    reqOrigin: string | undefined,
+    callback: (err: Error | null, allow?: boolean) => void,
+  ): void => {
+    // Native mobile clients / server tests send no browser Origin header.
+    if (!reqOrigin) {
+      callback(null, true);
+      return;
+    }
+    if (allowSet.has(reqOrigin)) {
+      callback(null, true);
+      return;
+    }
+    if (!config.isProd && /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(reqOrigin)) {
+      callback(null, true);
+      return;
+    }
+    callback(null, false);
+  };
   const io = new Server(httpServer, {
     path: '/rt',
     serveClient: false,

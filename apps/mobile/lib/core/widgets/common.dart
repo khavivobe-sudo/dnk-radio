@@ -994,7 +994,11 @@ Future<UploadedMedia?> pickAndUploadImage(
     }
   } catch (e) {
     if (context.mounted) {
-      showSnack(context, 'Không tải ảnh lên được: $e', isError: true);
+      showSnack(
+        context,
+        'Không tải ảnh lên được: ${ApiException.friendlyMessage(e)}',
+        isError: true,
+      );
     }
     return null;
   }

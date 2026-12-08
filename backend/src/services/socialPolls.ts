@@ -26,9 +26,11 @@
  */
 import type { Db } from '../db/types.ts';
 import { iso, nowMs } from '../lib/clock.ts';
-import { badRequest, notFound } from '../lib/errors.ts';
+import { badRequest, forbidden, notFound } from '../lib/errors.ts';
 import { uuid } from '../lib/ids.ts';
+import type { PostRow } from '../lib/shapes.ts';
 import { placeholders } from '../lib/validate.ts';
+import { canViewPost } from './posts.ts';
 
 export const MAX_POLL_OPTIONS = 4;
 export const MIN_POLL_OPTIONS = 2;
@@ -280,6 +282,14 @@ export async function votePoll(
 ): Promise<PollDto> {
   const optionId = typeof rawOptionId === 'string' ? rawOptionId.trim() : '';
   if (!optionId) throw badRequest('Thiếu lựa chọn để bình chọn');
+
+  const parentPost = await db.one<PostRow>('SELECT * FROM posts WHERE id = ? AND deleted = 0', [postId]);
+  if (!parentPost || (Number(parentPost.archived_at ?? 0) > 0 && parentPost.author_id !== userId)) {
+    throw notFound('Không tìm thấy bài viết');
+  }
+  if (!(await canViewPost(db, parentPost, userId))) {
+    throw forbidden('Bạn không có quyền bình chọn trên bài viết riêng tư này');
+  }
 
   await db.tx(async (tx) => {
     const poll = await tx.one<PollRow>('SELECT * FROM post_polls WHERE post_id = ?', [postId]);

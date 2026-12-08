@@ -118,7 +118,7 @@ export async function startTestServer(options: StartTestServerOptions = {}): Pro
   process.env.ADMIN_THUYDUY_PASSWORD = 'Dnk@ThuyDuy2026';
   process.env.ADMIN_CHUBOSUA_PASSWORD = 'Dnk@ChuBoSua2026';
   process.env.TRUST_PROXY = 'false';
-  process.env.CORS_ORIGIN = '*';
+  process.env.CORS_ORIGIN = 'http://localhost:5173,http://127.0.0.1:5173,http://localhost:5599,http://127.0.0.1:5599';
   // ---- Pin every value a developer's `.env` could otherwise leak in ------------
   // `loadConfig()` calls `loadDotEnv()`, which fills only *undefined* keys. That
   // is correct for a server, but it means a developer who followed the README

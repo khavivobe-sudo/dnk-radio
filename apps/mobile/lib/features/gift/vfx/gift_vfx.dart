@@ -7,6 +7,7 @@ import 'scenes_bicycle_fireworks.dart';
 import 'scenes_campfire.dart';
 import 'scenes_countryside.dart';
 import 'scenes_forever_together.dart';
+import 'scenes_saigon_fireworks.dart';
 import 'vfx_common.dart';
 import 'vip_finale.dart';
 
@@ -27,7 +28,7 @@ VfxScene? vfxSceneFor(String giftId) {
     case 'gift_forever_together':
       return ForeverTogetherScene();
     case 'gift_fireworks':
-      return FireworksScene();
+      return SaigonFireworksScene();
     case 'gift_countryside_couple':
       return CountrysideScene();
     case 'gift_campfire_meteor_vip':

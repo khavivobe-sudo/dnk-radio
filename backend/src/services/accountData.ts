@@ -27,6 +27,7 @@ import { writeAudit } from './audit.ts';
 import { getPrivacy } from './privacy.ts';
 import { listSessions } from './sessions.ts';
 import { twoFactorStatus } from './twoFactor.ts';
+import { disconnectUserSockets } from '../realtime/broadcast.ts';
 
 const MAX_EXPORT_ROWS = 1000;
 
@@ -247,6 +248,9 @@ export async function deleteAccount(
     await tx.run("UPDATE seats SET state = 'empty', user_id = NULL, mic_muted = 0 WHERE user_id = ?", [user.id]);
     await tx.run("UPDATE rooms SET status = 'ended', ended_at = ?, end_reason = 'account_deleted' WHERE dj_id = ? AND status = 'live'", [now, user.id]);
   });
+
+  // Immediately sever any active Socket.IO sessions for the deleted account.
+  disconnectUserSockets(user.id, { reason: 'account_deleted' });
 
   await writeAudit(db, {
     actorId: user.id,

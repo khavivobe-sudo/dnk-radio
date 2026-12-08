@@ -3,9 +3,126 @@
  * DNK Radio Standalone Zero-Trust Admin Portal
  */
 
+export const PRODUCTION_API_ORIGIN = 'https://dnk-api-production.up.railway.app';
+export const TRUSTED_PRODUCTION_API_ORIGINS = Object.freeze([
+  PRODUCTION_API_ORIGIN,
+  'https://api.dnkradio.app',
+]);
+export const PORTAL_FETCH_TIMEOUT_MS = 15_000;
+export const PORTAL_LOGOUT_TIMEOUT_MS = 5_000;
+
 export const ADMIN_MAX_SINGLE_DIAMOND_GRANT = 500_000;
 export const ADMIN_MAX_24H_DIAMOND_GRANT_TOTAL = 2_000_000;
 export const ADMIN_MAX_SINGLE_DIAMOND_DEDUCT = 1_000_000;
+
+export function isDecoupledProductionHost(hostname) {
+  return /(?:^|\.)dunukha\.store$|\.workers\.dev$|\.pages\.dev$/i.test(String(hostname || '').trim());
+}
+
+/**
+ * Strict API base validator preventing Staff Admin credential/TOTP phishing to untrusted origins.
+ * - On production decoupled hosts (admin.dunukha.store, *.workers.dev, *.pages.dev): ONLY official DNK API origins.
+ * - On HTTPS self-hosted origins: official DNK API origins or exact same HTTPS origin.
+ * - On local loopback development (http://localhost / http://127.0.0.1): official DNK API origins or loopback.
+ */
+export function validatePortalApiBase(raw, pageLoc = null) {
+  const trimmed = String(raw || '').trim().replace(/\/+$/, '');
+  if (!trimmed || /[\u0000-\u001f\u007f]/.test(trimmed)) return null;
+  let parsed;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return null;
+  }
+  if (parsed.username || parsed.password) return null;
+  if ((parsed.pathname && parsed.pathname !== '/') || parsed.search || parsed.hash) return null;
+
+  const loc =
+    pageLoc ||
+    (typeof window !== 'undefined' && window.location
+      ? {
+          protocol: window.location.protocol,
+          hostname: window.location.hostname,
+          origin: window.location.origin,
+        }
+      : { protocol: 'http:', hostname: 'localhost', origin: 'http://localhost:8080' });
+
+  const pageProtocol = String(loc.protocol || '');
+  const pageHostname = String(loc.hostname || '');
+  const pageOrigin = String(loc.origin || '');
+  const isLoopbackTarget = parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1';
+  const isLoopbackPage = pageHostname === 'localhost' || pageHostname === '127.0.0.1';
+  const onDecoupledProd = isDecoupledProductionHost(pageHostname);
+
+  if (parsed.protocol === 'https:') {
+    if (TRUSTED_PRODUCTION_API_ORIGINS.includes(parsed.origin)) {
+      return parsed.origin;
+    }
+    if (!onDecoupledProd && pageProtocol === 'https:' && parsed.origin === pageOrigin) {
+      return parsed.origin;
+    }
+    return null;
+  }
+
+  if (parsed.protocol === 'http:' && isLoopbackTarget && !onDecoupledProd && pageProtocol !== 'https:' && isLoopbackPage) {
+    return parsed.origin;
+  }
+
+  return null;
+}
+
+/**
+ * Strips stack traces / multi-line internal error details and bounds display length.
+ */
+export function sanitizeClientErrorMessage(rawMessage, fallback = 'Thao tác thất bại') {
+  const text = String(rawMessage || '')
+    .split(/\r?\n/)[0]
+    .replace(/\s+at\s+\S+.*$/i, '')
+    .trim();
+  if (!text) return fallback;
+  return text.length > 260 ? `${text.slice(0, 257)}...` : text;
+}
+
+/**
+ * Bounded fetch wrapper with AbortSignal.timeout to prevent hung admin UI requests.
+ */
+export async function fetchWithTimeout(url, opts = {}, timeoutMs = PORTAL_FETCH_TIMEOUT_MS, fetchImpl = fetch) {
+  const safeTimeout = Math.max(1_000, Math.min(60_000, Number(timeoutMs) || PORTAL_FETCH_TIMEOUT_MS));
+  const signal =
+    typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+      ? AbortSignal.timeout(safeTimeout)
+      : undefined;
+  let controller = null;
+  let timerId = null;
+  let activeSignal = signal;
+
+  if (!activeSignal && typeof AbortController !== 'undefined') {
+    controller = new AbortController();
+    activeSignal = controller.signal;
+    timerId = setTimeout(() => controller.abort(new DOMException('Request timeout', 'TimeoutError')), safeTimeout);
+  }
+
+  try {
+    return await fetchImpl(url, {
+      ...opts,
+      signal: activeSignal,
+    });
+  } catch (err) {
+    const errName = String(err?.name || '');
+    if (errName === 'TimeoutError' || errName === 'AbortError') {
+      const timeoutErr = new Error(
+        `Máy chủ API phản hồi quá hạn (${Math.round(safeTimeout / 1000)} giây) — vui lòng thử lại.`,
+      );
+      timeoutErr.code = 'REQUEST_TIMEOUT';
+      throw timeoutErr;
+    }
+    const netErr = new Error('Không thể kết nối tới máy chủ API quản trị — vui lòng kiểm tra mạng.');
+    netErr.code = 'NETWORK_ERROR';
+    throw netErr;
+  } finally {
+    if (timerId !== null) clearTimeout(timerId);
+  }
+}
 
 /**
  * Validates admin diamond grant/deduct input against the backend Financial Circuit Breaker limits.
@@ -283,24 +400,38 @@ export function formatDurationHoursMin(seconds) {
 }
 
 /**
- * Validates image/screenshot URLs strictly: allows only `https://` or relative `/uploads/...`.
+ * Validates image/screenshot URLs strictly: allows only safe `https://` (no embedded credentials or traversal)
+ * or safe relative `/uploads/...` paths (rejecting `..`, backslashes, and percent-encoded path traversal).
  */
 export function sanitizeSafeUrl(raw) {
   if (typeof raw !== 'string') return null;
   const trimmed = raw.trim();
-  if (!trimmed || /[\u0000-\u001f\u007f]/.test(trimmed)) return null;
+  if (!trimmed || /[\u0000-\u001f\u007f\\]/.test(trimmed)) return null;
   if (trimmed.startsWith('/uploads/') && !trimmed.startsWith('//')) {
+    if (!/^\/uploads\/[a-zA-Z0-9._/-]+$/.test(trimmed)) return null;
+    if (trimmed.includes('..') || trimmed.includes('//') || /%(?:2e|2f|5c|00)/i.test(trimmed)) {
+      return null;
+    }
+    try {
+      const decoded = decodeURIComponent(trimmed);
+      if (decoded.includes('..') || decoded.includes('\\') || decoded.includes('\0') || !decoded.startsWith('/uploads/')) {
+        return null;
+      }
+    } catch {
+      return null;
+    }
     return trimmed;
   }
+  if (/(?:^|\/)\.\.(?:\/|$)|%(?:2e|5c|00)/i.test(trimmed)) return null;
   try {
     const parsed = new URL(trimmed);
-    if (parsed.protocol === 'https:') {
-      return parsed.href;
-    }
+    if (parsed.protocol !== 'https:') return null;
+    if (parsed.username || parsed.password || !parsed.hostname) return null;
+    if (parsed.pathname.includes('..') || /%(?:2e|5c|00)/i.test(parsed.pathname)) return null;
+    return parsed.href;
   } catch {
     return null;
   }
-  return null;
 }
 
 /**
@@ -398,10 +529,10 @@ if (typeof document !== 'undefined') {
   const isDecoupledEdgeHost =
     typeof window !== 'undefined' &&
     window.location &&
-    /(?:^|\.)dunukha\.store$|\.workers\.dev$|\.pages\.dev$/i.test(window.location.hostname);
+    isDecoupledProductionHost(window.location.hostname);
 
   const defaultApiBase = isDecoupledEdgeHost
-    ? 'https://dnk-api-production.up.railway.app'
+    ? PRODUCTION_API_ORIGIN
     : typeof window !== 'undefined' &&
         window.location &&
         (window.location.protocol === 'http:' || window.location.protocol === 'https:')
@@ -433,19 +564,7 @@ if (typeof document !== 'undefined') {
 
   const IDLE_LOCK_MS = 15 * 60 * 1000;
 
-  // ---- Zero-Trust Client Hardening & Self-XSS Shield ----
-  try {
-    console.log(
-      '%cDỪNG LẠI! — DNK RADIO FOUNDER ZERO-TRUST CONSOLE',
-      'color:#ff5c7c;font-size:24px;font-weight:800;',
-    );
-    console.log(
-      '%cTUYỆT ĐỐI KHÔNG dán bất kỳ đoạn mã nào vào F12 Console. Mọi thao tác quản trị đều yêu cầu TOTP 2FA và ghi nối chuỗi SHA-256 bất biến.',
-      'color:#f3d7a2;font-size:13px;',
-    );
-  } catch {
-    // ignore
-  }
+  // ---- Zero-Trust Client Hardening & Self-XSS Shield (zero console.log in production) ----
 
   function isEditableElement(target) {
     if (!target || typeof target.tagName !== 'string') return false;
@@ -480,21 +599,6 @@ if (typeof document !== 'undefined') {
     true,
   );
 
-  function validatePortalApiBase(raw) {
-    const trimmed = String(raw || '').trim().replace(/\/+$/, '');
-    if (!trimmed) return null;
-    try {
-      const parsed = new URL(trimmed);
-      const isLoopback = parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1';
-      const pageIsHttps = typeof window !== 'undefined' && window.location && window.location.protocol === 'https:';
-      if (parsed.protocol === 'https:') return parsed.origin;
-      if (parsed.protocol === 'http:' && isLoopback && !pageIsHttps) return parsed.origin;
-      return null;
-    } catch {
-      return null;
-    }
-  }
-
   function resetIdleAutoLock() {
     if (idleTimerId) {
       window.clearTimeout(idleTimerId);
@@ -514,18 +618,27 @@ if (typeof document !== 'undefined') {
     const tokenSnapshot = adminToken;
     const baseSnapshot = apiBase;
     clearSessionState();
+    let serverRevoked = true;
     if (tokenSnapshot && baseSnapshot) {
       try {
-        await fetch(`${baseSnapshot}/api/v1/admin-portal/auth/logout`, {
-          method: 'POST',
-          headers: { Authorization: `Bearer ${tokenSnapshot}` },
-        });
+        const res = await fetchWithTimeout(
+          `${baseSnapshot}/api/v1/admin-portal/auth/logout`,
+          {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${tokenSnapshot}` },
+          },
+          PORTAL_LOGOUT_TIMEOUT_MS,
+        );
+        serverRevoked = res.ok;
       } catch {
-        // best-effort server revocation
+        serverRevoked = false;
       }
     }
     if (noticeMsg) {
-      showToast('Phiên quản trị đã khóa an toàn', noticeMsg, 'warn');
+      const detail = serverRevoked
+        ? noticeMsg
+        : `${noticeMsg} (Cảnh báo: không liên lạc được máy chủ để thu hồi JTI tức thì — bộ nhớ cục bộ đã xóa sạch).`;
+      showToast('Phiên quản trị đã khóa an toàn', detail, 'warn');
     }
   }
 
@@ -536,23 +649,24 @@ if (typeof document !== 'undefined') {
     if (opts) {
       if (opts.className) node.className = opts.className;
       if (opts.id) node.id = opts.id;
-      if (opts.text != null) node.textContent = String(opts.text);
-      if (opts.title != null) node.title = String(opts.title);
-      if (opts.type != null) node.type = opts.type;
-      if (opts.name != null) node.name = opts.name;
-      if (opts.value != null) node.value = String(opts.value);
-      if (opts.placeholder != null) node.placeholder = opts.placeholder;
-      if (opts.checked != null) node.checked = Boolean(opts.checked);
-      if (opts.selected != null) node.selected = Boolean(opts.selected);
-      if (opts.disabled != null) node.disabled = Boolean(opts.disabled);
-      if (opts.required != null) node.required = Boolean(opts.required);
-      if (opts.hidden != null) node.hidden = Boolean(opts.hidden);
-      if (opts.colSpan != null) node.colSpan = opts.colSpan;
-      if (opts.rows != null) node.rows = opts.rows;
-      if (opts.min != null) node.min = String(opts.min);
-      if (opts.max != null) node.max = String(opts.max);
-      if (opts.step != null) node.step = String(opts.step);
-      if (opts.ariaLabel != null) node.setAttribute('aria-label', opts.ariaLabel);
+      const has = (v) => v !== null && v !== undefined;
+      if (has(opts.text)) node.textContent = String(opts.text);
+      if (has(opts.title)) node.title = String(opts.title);
+      if (has(opts.type)) node.type = opts.type;
+      if (has(opts.name)) node.name = opts.name;
+      if (has(opts.value)) node.value = String(opts.value);
+      if (has(opts.placeholder)) node.placeholder = opts.placeholder;
+      if (has(opts.checked)) node.checked = Boolean(opts.checked);
+      if (has(opts.selected)) node.selected = Boolean(opts.selected);
+      if (has(opts.disabled)) node.disabled = Boolean(opts.disabled);
+      if (has(opts.required)) node.required = Boolean(opts.required);
+      if (has(opts.hidden)) node.hidden = Boolean(opts.hidden);
+      if (has(opts.colSpan)) node.colSpan = opts.colSpan;
+      if (has(opts.rows)) node.rows = opts.rows;
+      if (has(opts.min)) node.min = String(opts.min);
+      if (has(opts.max)) node.max = String(opts.max);
+      if (has(opts.step)) node.step = String(opts.step);
+      if (has(opts.ariaLabel)) node.setAttribute('aria-label', opts.ariaLabel);
       if (opts.dataset) {
         for (const [k, v] of Object.entries(opts.dataset)) {
           if (v !== undefined && v !== null) node.dataset[k] = String(v);
@@ -586,10 +700,9 @@ if (typeof document !== 'undefined') {
     if (!safe) return null;
     let resolvedHref = safe;
     if (safe.startsWith('/uploads/')) {
-      const cleanBase = apiBase.replace(/\/+$/, '');
-      if (/^https:\/\//i.test(cleanBase) || /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(cleanBase)) {
-        resolvedHref = `${cleanBase}${safe}`;
-      }
+      const trustedBase = validatePortalApiBase(apiBase);
+      if (!trustedBase) return null;
+      resolvedHref = `${trustedBase}${safe}`;
     }
     const anchor = document.createElement('a');
     anchor.className = 'safe-link';
@@ -790,18 +903,26 @@ if (typeof document !== 'undefined') {
   // ---- Authenticated API Client ----
 
   async function apiFetch(path, opts = {}) {
-    const res = await fetch(`${apiBase}${path}`, {
-      ...opts,
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${adminToken}`,
-        ...(opts.headers || {}),
+    const safeBase = validatePortalApiBase(apiBase);
+    if (!safeBase) {
+      throw new Error('Máy chủ API quản trị không thuộc danh sách tin cậy.');
+    }
+    const res = await fetchWithTimeout(
+      `${safeBase}${path}`,
+      {
+        ...opts,
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${adminToken}`,
+          ...(opts.headers || {}),
+        },
       },
-    });
+      PORTAL_FETCH_TIMEOUT_MS,
+    );
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
-      const code = data?.error?.code || '';
-      const msg = data?.error?.message || code || `HTTP ${res.status}`;
+      const code = typeof data?.error?.code === 'string' ? data.error.code : '';
+      const msg = sanitizeClientErrorMessage(data?.error?.message || code, `Yêu cầu thất bại (HTTP ${res.status})`);
       if (res.status === 403 && code === 'IP_PERMANENTLY_BANNED') {
         triggerPermanentLockout(msg);
       } else if (res.status === 401) {
@@ -1542,8 +1663,9 @@ if (typeof document !== 'undefined') {
     try {
       const data = await apiFetch('/api/v1/admin-portal/broadcasts/global');
       renderGlobalBroadcastHistory(data);
-    } catch {
-      // Non-fatal on older backends
+    } catch (err) {
+      if (err?.status === 401 || err?.code === 'IP_PERMANENTLY_BANNED') throw err;
+      renderGlobalBroadcastHistory({ recent: [] });
     }
   }
 
@@ -1961,7 +2083,7 @@ if (typeof document !== 'undefined') {
                       onClick: () => {
                         navigator.clipboard?.writeText(u.email).then(
                           () => showToast('Đã sao chép email', u.email),
-                          () => {},
+                          () => showToast('Không thể sao chép vào clipboard', 'Trình duyệt từ chối quyền clipboard.', 'warn'),
                         );
                       },
                     })
@@ -2625,7 +2747,7 @@ if (typeof document !== 'undefined') {
                 onClick: () => {
                   navigator.clipboard?.writeText(m.email).then(
                     () => showToast('Đã sao chép Email đăng ký', m.email),
-                    () => {},
+                    () => showToast('Không thể sao chép vào clipboard', 'Trình duyệt từ chối quyền clipboard.', 'warn'),
                   );
                 },
               })
@@ -3713,7 +3835,7 @@ if (typeof document !== 'undefined') {
           el('div', { className: 'kpi-value kpi-value-emerald', text: fmtVnd(s.totalBankMatchedVnd) }),
           el('div', {
             className: 'kpi-sub',
-            text: `${fmtNum(s.totalBankMatchedCount)} giao dịch · Số dư Bank gần nhất: ${s.lastBankBalanceVnd != null ? fmtVnd(s.lastBankBalanceVnd) : 'Chưa đồng bộ'}`,
+            text: `${fmtNum(s.totalBankMatchedCount)} giao dịch · Số dư Bank gần nhất: ${s.lastBankBalanceVnd !== null && s.lastBankBalanceVnd !== undefined ? fmtVnd(s.lastBankBalanceVnd) : 'Chưa đồng bộ'}`,
           }),
         ),
         el(
@@ -3851,7 +3973,7 @@ if (typeof document !== 'undefined') {
               el('td', { className: 'mono', text: b.username ? `@${b.username}` : '—' }),
               el('td', { className: 'num', text: fmtVnd(b.amountVnd) }),
               el('td', { className: 'num cell-highlight', text: `+${fmtNum(b.creditedDiamonds)} 💎` }),
-              el('td', { className: 'num cell-secondary', text: b.bankBalanceVnd != null ? fmtVnd(b.bankBalanceVnd) : '—' }),
+              el('td', { className: 'num cell-secondary', text: b.bankBalanceVnd !== null && b.bankBalanceVnd !== undefined ? fmtVnd(b.bankBalanceVnd) : '—' }),
               el('td', {}, makeBadge(b.status === 'credited' ? 'Đã cộng ví' : b.status, b.status === 'credited' ? 'emerald' : 'amber')),
             ),
           ),
@@ -3960,7 +4082,15 @@ if (typeof document !== 'undefined') {
   // =========================================================================
 
   const apiBaseInput = document.getElementById('api-base-input');
-  if (apiBaseInput) apiBaseInput.value = defaultApiBase;
+  const apiBaseLockBadge = document.getElementById('api-base-lock-badge');
+  if (apiBaseInput) {
+    apiBaseInput.value = defaultApiBase;
+    if (isDecoupledEdgeHost) {
+      apiBaseInput.readOnly = true;
+      apiBaseInput.title = 'Đã khóa cứng máy chủ API production để chống giả mạo đánh cắp mật khẩu & TOTP';
+      if (apiBaseLockBadge) apiBaseLockBadge.hidden = false;
+    }
+  }
   renderStaticEconomicsTables();
 
   // Escape key closes topmost overlay
@@ -3982,16 +4112,22 @@ if (typeof document !== 'undefined') {
     const submitBtn = document.getElementById('login-submit-btn');
     if (errBox) errBox.hidden = true;
 
-    const rawApiBase = (document.getElementById('api-base-input')?.value || defaultApiBase).trim().replace(/\/+$/, '');
+    const rawApiBase = isDecoupledEdgeHost
+      ? PRODUCTION_API_ORIGIN
+      : (document.getElementById('api-base-input')?.value || defaultApiBase).trim().replace(/\/+$/, '');
     const safeApiBase = validatePortalApiBase(rawApiBase);
     if (!safeApiBase) {
       if (errBox) {
-        errBox.textContent = 'Địa chỉ máy chủ API quản trị không hợp lệ (bắt buộc sử dụng HTTPS).';
+        errBox.textContent =
+          'Máy chủ API quản trị không nằm trong danh sách tin cậy chính thức của DNK Radio (chống giả mạo mật khẩu/TOTP).';
         errBox.hidden = false;
       }
       return;
     }
     apiBase = safeApiBase;
+    if (apiBaseInput && isDecoupledEdgeHost) {
+      apiBaseInput.value = safeApiBase;
+    }
     const username = (document.getElementById('admin-username')?.value || '').trim();
     const password = document.getElementById('admin-password')?.value || '';
     const totpCode = (document.getElementById('admin-totp')?.value || '').trim();
@@ -4010,15 +4146,19 @@ if (typeof document !== 'undefined') {
     }
 
     try {
-      const res = await fetch(`${apiBase}/api/v1/admin-portal/auth/login`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ username, password, totpCode }),
-      });
+      const res = await fetchWithTimeout(
+        `${apiBase}/api/v1/admin-portal/auth/login`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ username, password, totpCode }),
+        },
+        PORTAL_FETCH_TIMEOUT_MS,
+      );
       const body = await res.json().catch(() => ({}));
       if (!res.ok) {
-        const code = body?.error?.code || '';
-        const msg = body?.error?.message || 'Xác thực quản trị thất bại';
+        const code = typeof body?.error?.code === 'string' ? body.error.code : '';
+        const msg = sanitizeClientErrorMessage(body?.error?.message || code, 'Xác thực quản trị thất bại');
         if (res.status === 403 && code === 'IP_PERMANENTLY_BANNED') {
           triggerPermanentLockout(msg);
           return;
@@ -4046,7 +4186,7 @@ if (typeof document !== 'undefined') {
       showToast('Đăng nhập Zero-Trust thành công', `Xin chào ${currentAdmin.displayName || currentAdmin.username}`);
     } catch (err) {
       if (errBox) {
-        errBox.textContent = err.message || 'Xác thực thất bại';
+        errBox.textContent = sanitizeClientErrorMessage(err?.message, 'Xác thực thất bại');
         errBox.hidden = false;
       }
     } finally {
@@ -4216,6 +4356,8 @@ if (typeof document !== 'undefined') {
   document.getElementById('firewall-reload-btn')?.addEventListener('click', () => void loadFirewall());
   document.getElementById('manual-ip-ban-form')?.addEventListener('submit', async (ev) => {
     ev.preventDefault();
+    const form = ev.currentTarget;
+    const submitBtn = form?.querySelector('button[type="submit"]');
     const ipInput = document.getElementById('manual-ban-ip');
     const reasonInput = document.getElementById('manual-ban-reason');
     const ip = (ipInput?.value || '').trim();
@@ -4224,6 +4366,7 @@ if (typeof document !== 'undefined') {
       showToast('Thiếu thông tin chặn IP', 'Cần nhập địa chỉ IP và lý do (tối thiểu 3 ký tự).', 'error');
       return;
     }
+    if (submitBtn) submitBtn.disabled = true;
     try {
       const res = await apiFetch('/api/v1/admin-portal/ip-bans', {
         method: 'POST',
@@ -4234,7 +4377,9 @@ if (typeof document !== 'undefined') {
       showToast(`Đã chặn vĩnh viễn IP ${res.ip}`, `Audit Hash: ${String(res.auditHash).slice(0, 14)}…`);
       await Promise.all([loadOverview(), loadFirewall()]);
     } catch (err) {
-      showToast('Không thể chặn IP', err.message, 'error');
+      showToast('Không thể chặn IP', sanitizeClientErrorMessage(err?.message, 'Không thể chặn IP'), 'error');
+    } finally {
+      if (submitBtn) submitBtn.disabled = false;
     }
   });
 

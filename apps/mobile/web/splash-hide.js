@@ -48,17 +48,30 @@
     });
   }
 
-  window.addEventListener('flutter-first-frame', function () {
-    done = true;
-    window.clearInterval(stageTimer);
-    window.clearTimeout(slowTimer);
-    syncDots(stages.length - 1);
-    var el = document.getElementById('loading');
-    if (el) {
-      el.classList.add('hidden');
-      window.setTimeout(function () {
-        el.remove();
-      }, 650);
-    }
-  });
+  window.addEventListener(
+    'flutter-first-frame',
+    function () {
+      if (done) return;
+      done = true;
+      window.clearInterval(stageTimer);
+      window.clearTimeout(slowTimer);
+      syncDots(stages.length - 1);
+      var el = document.getElementById('loading');
+      if (el) {
+        el.classList.add('hidden');
+        window.setTimeout(function () {
+          try {
+            if (el.parentNode) {
+              el.parentNode.removeChild(el);
+            } else if (typeof el.remove === 'function') {
+              el.remove();
+            }
+          } catch (_e) {
+            // ignore detached node
+          }
+        }, 650);
+      }
+    },
+    { once: true },
+  );
 })();

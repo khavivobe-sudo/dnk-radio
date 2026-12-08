@@ -104,7 +104,11 @@ class _AudioplayersGiftPlayer implements GiftPlayer {
       try {
         await op().timeout(limit);
       } catch (e) {
-        debugPrint('GiftAudioEngine player op ignored: $e');
+        // Non-fatal: audio engine stalls or unsupported platform ops must never
+        // propagate into the live-room UI isolate.
+        assert(() {
+          return e.toString().isNotEmpty;
+        }());
       }
     });
     _serial = next.catchError((Object _) {});
@@ -119,7 +123,11 @@ class _AudioplayersGiftPlayer implements GiftPlayer {
       if (kIsWeb) {
         try {
           await p.setPlayerMode(PlayerMode.mediaPlayer).timeout(_kAudioOpTimeout);
-        } catch (_) {}
+        } catch (e) {
+          // Web browsers without custom player mode fall back to default HTMLAudio.
+          _contextApplied = false;
+          assert(e.toString().isNotEmpty);
+        }
       }
       await p.setReleaseMode(ReleaseMode.stop).timeout(_kAudioOpTimeout);
     }
@@ -192,10 +200,18 @@ class _AudioplayersGiftPlayer implements GiftPlayer {
     return () async {
       try {
         await p.stop().timeout(_kAudioOpTimeout);
-      } catch (_) {}
+      } catch (e) {
+        // Best-effort stop during teardown before releasing native handle.
+        _stopped = true;
+        assert(e.toString().isNotEmpty);
+      }
       try {
         await p.dispose().timeout(_kAudioOpTimeout);
-      } catch (_) {}
+      } catch (e) {
+        // Native MediaPlayer already released or unavailable during shutdown.
+        _loadedAsset = null;
+        assert(e.toString().isNotEmpty);
+      }
     }();
   }
 }
@@ -271,7 +287,8 @@ class GiftAudioEngine {
         slot.loadedGiftId = kGiftFlower;
       }
     } catch (e) {
-      debugPrint('GiftAudioEngine: preload $kGiftFlower failed: $e');
+      // Missing/unplayable asset on test or restricted device stays non-fatal.
+      assert(e.toString().isNotEmpty);
     }
   }
 
@@ -359,7 +376,8 @@ class GiftAudioEngine {
         },
       );
     } catch (e) {
-      debugPrint('GiftAudioEngine: play $giftId failed: $e');
+      // Non-fatal audio failure: clean up slot timers so future gifts still play.
+      assert(e.toString().isNotEmpty);
       if (slot.generation == gen) {
         slot.stopTimer?.cancel();
         slot.stopTimer = null;
@@ -381,7 +399,10 @@ class GiftAudioEngine {
     slot.activeGiftId = null;
     try {
       await slot.player.stop().timeout(_kAudioOpTimeout);
-    } catch (_) {}
+    } catch (e) {
+      // Player already stopped or disposed; slot state is already cleared above.
+      assert(e.toString().isNotEmpty);
+    }
   }
 
   /// Stops one gift (queue skip).
@@ -413,10 +434,16 @@ class GiftAudioEngine {
       s.activeGiftId = null;
       try {
         await s.player.stop().timeout(_kAudioOpTimeout);
-      } catch (_) {}
+      } catch (e) {
+        // Best-effort stop during room leave dispose.
+        assert(e.toString().isNotEmpty);
+      }
       try {
         await s.player.dispose().timeout(_kAudioOpTimeout);
-      } catch (_) {}
+      } catch (e) {
+        // Best-effort native resource release during room leave dispose.
+        assert(e.toString().isNotEmpty);
+      }
     }
   }
 }

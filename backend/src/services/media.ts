@@ -46,9 +46,64 @@ export const UPLOAD_PURPOSES = new Set([
 
 /**
  * Purposes that are music uploads: the only ones that may exceed
- * `config.maxUploadMb`. Anything else keeps the tight image/voice limit.
+ * `config.maxUploadMb`. Anything else keeps the tight image/voice limit,
+ * except Ultra-HD `2:3` live/profile covers (`COVER_PURPOSES`, up to 12 MB).
  */
 export const MUSIC_PURPOSES = new Set(['music']);
+export const COVER_PURPOSES = new Set(['cover', 'room', 'live']);
+const IMAGE_ONLY_PURPOSES = new Set(['avatar', 'cover', 'room', 'story', 'report']);
+
+const DANGEROUS_UPLOAD_EXTENSIONS = new Set([
+  'php', 'phtml', 'php3', 'php4', 'php5', 'php7', 'phar',
+  'jsp', 'jspx', 'asp', 'aspx', 'ashx', 'asmx',
+  'cgi', 'pl', 'py', 'rb', 'sh', 'bash', 'zsh', 'bat', 'cmd', 'ps1',
+  'exe', 'dll', 'com', 'msi', 'scr', 'vbs', 'wsf',
+  'js', 'mjs', 'cjs', 'ts', 'jsx', 'tsx',
+  'html', 'htm', 'xhtml', 'shtml', 'svg', 'svgz', 'xml', 'xsl', 'xslt',
+  'htaccess', 'htpasswd', 'ini', 'env',
+]);
+
+const DANGEROUS_DECLARED_MIMES = new Set([
+  'text/html',
+  'application/xhtml+xml',
+  'image/svg+xml',
+  'application/javascript',
+  'text/javascript',
+  'application/x-javascript',
+  'application/x-php',
+  'text/x-php',
+  'application/x-httpd-php',
+  'application/x-sh',
+  'application/x-csh',
+  'application/x-msdownload',
+  'application/x-dosexec',
+  'application/java-archive',
+  'application/xml',
+  'text/xml',
+]);
+
+/**
+ * Rejects dangerous executable/script filenames including double-extensions
+ * (e.g., `shell.php`, `exploit.jsp`, `xss.svg`, `shell.php.jpg`).
+ */
+export function assertSafeUploadFilename(filename: string | null | undefined): void {
+  if (typeof filename !== 'string' || filename.trim().length === 0) return;
+  const clean = filename.trim();
+  if (clean.includes('\0') || clean.includes('..') || clean.includes('/') || clean.includes('\\')) {
+    throw new ApiError(415, ErrorCodes.VALIDATION_ERROR, 'Tên tệp tải lên không hợp lệ');
+  }
+  const lower = clean.toLowerCase();
+  const segments = lower.split('.').filter(Boolean);
+  // Check every dot segment after the base stem (and full basename for `.htaccess`)
+  if (lower === '.htaccess' || lower === '.htpasswd') {
+    throw new ApiError(415, ErrorCodes.VALIDATION_ERROR, 'Loại tệp tải lên không được phép');
+  }
+  for (let i = 1; i < segments.length; i += 1) {
+    if (DANGEROUS_UPLOAD_EXTENSIONS.has(segments[i]!)) {
+      throw new ApiError(415, ErrorCodes.VALIDATION_ERROR, 'Định dạng tệp thực thi/script không được phép tải lên');
+    }
+  }
+}
 
 export interface SavedUpload {
   url: string;
@@ -86,15 +141,26 @@ export function maxUploadBytesFor(
 ): number {
   const explicit = typeof purpose === 'string' && purpose.length > 0 ? purpose : null;
   const isMusic = explicit ? MUSIC_PURPOSES.has(explicit) : isAudioMime(mime);
-  const limitMb = isMusic ? config.maxMusicUploadMb : config.maxUploadMb;
+  const isCover = explicit !== null && COVER_PURPOSES.has(explicit);
+  const limitMb = isMusic
+    ? config.maxMusicUploadMb
+    : isCover
+      ? Math.max(config.maxUploadMb, config.maxCoverUploadMb ?? 12)
+      : config.maxUploadMb;
   return Math.max(1, limitMb) * 1024 * 1024;
 }
 
-/** Human-facing ceiling for error messages ("15MB" / "6MB"). */
+/** Human-facing ceiling for error messages ("15MB" / "12MB" / "6MB"). */
 function limitLabelFor(config: Config, purpose: string | null | undefined, mime?: string | null): string {
   const explicit = typeof purpose === 'string' && purpose.length > 0 ? purpose : null;
   const isMusic = explicit ? MUSIC_PURPOSES.has(explicit) : isAudioMime(mime);
-  return `${Math.max(1, isMusic ? config.maxMusicUploadMb : config.maxUploadMb)}MB`;
+  const isCover = explicit !== null && COVER_PURPOSES.has(explicit);
+  const limitMb = isMusic
+    ? config.maxMusicUploadMb
+    : isCover
+      ? Math.max(config.maxUploadMb, config.maxCoverUploadMb ?? 12)
+      : config.maxUploadMb;
+  return `${Math.max(1, limitMb)}MB`;
 }
 
 /** Sniff image mime type from magic bytes. */
@@ -128,10 +194,24 @@ export function sniffAudioMime(buffer: Buffer): string | null {
   return null;
 }
 
-/** Rejects HTML/SVG/JS polyglots disguised inside image headers. */
-function looksLikeHtmlOrSvgPolyglot(buffer: Buffer): boolean {
-  const head = buffer.subarray(0, Math.min(buffer.length, 4096)).toString('latin1').toLowerCase();
-  return head.includes('<script') || head.includes('<!doctype html') || head.includes('<html') || head.includes('<svg');
+/** Rejects HTML/SVG/JS/PHP/JSP/Shell polyglots disguised inside image/audio headers or trailers. */
+function looksLikeDangerousPolyglot(buffer: Buffer): boolean {
+  const head = buffer.subarray(0, Math.min(buffer.length, 16_384)).toString('latin1').toLowerCase();
+  const tailStart = Math.max(0, buffer.length - 4096);
+  const tail = tailStart > 0 ? buffer.subarray(tailStart).toString('latin1').toLowerCase() : '';
+  const sample = tail ? `${head}\n${tail}` : head;
+  return (
+    sample.includes('<script') ||
+    sample.includes('<!doctype html') ||
+    sample.includes('<html') ||
+    sample.includes('<svg') ||
+    sample.includes('<?php') ||
+    sample.includes('<?=') ||
+    sample.includes('<%') ||
+    sample.includes('javascript:') ||
+    /\bon(?:error|load)\s*=/.test(sample) ||
+    sample.startsWith('#!/')
+  );
 }
 
 /** Extract image dimensions without any third-party decoder. */
@@ -233,6 +313,8 @@ export function isMusicPurpose(purpose: string | null | undefined): boolean {
 export interface SaveUploadInput {
   buffer: Buffer;
   mimeType?: string | null;
+  /** Original client filename (checked for forbidden shell/script extensions). */
+  filename?: string | null;
   /**
    * The validated upload purpose (see [validatePurpose]). Optional because the
    * `/media` route historically did not forward it; when omitted the ceiling is
@@ -253,21 +335,31 @@ function writeUploadFile(config: Config, input: SaveUploadInput): WrittenUpload 
   const { buffer } = input;
   if (!buffer || buffer.length === 0) throw badRequest('Tệp rỗng');
 
-  // Strict magic-byte enforcement: NEVER trust client-declared Content-Type / mimeType.
-  // Rejects arbitrary HTML/SVG/JS/ZIP/EXE uploads masquerading as images or audio.
+  // 1. Filename extension & declared MIME firewall (blocks .php/.jsp/.svg/.html shells immediately with 415).
+  assertSafeUploadFilename(input.filename);
+  const declaredMime = typeof input.mimeType === 'string' ? input.mimeType.split(';')[0].trim().toLowerCase() : '';
+  if (declaredMime && DANGEROUS_DECLARED_MIMES.has(declaredMime)) {
+    throw new ApiError(415, ErrorCodes.VALIDATION_ERROR, 'Định dạng tệp không được hỗ trợ vì lý do bảo mật');
+  }
+
+  // 2. Strict magic-byte enforcement: NEVER trust client-declared Content-Type / mimeType.
+  // Rejects arbitrary PHP/JSP/HTML/SVG/JS/ZIP/EXE uploads masquerading as images or audio.
   const sniffed = sniffMime(buffer) ?? sniffAudioMime(buffer);
   if (!sniffed || !ALLOWED_MIME[sniffed]) {
     throw badRequest('Nội dung tệp không khớp chữ ký ảnh (jpeg/png/webp/gif) hoặc âm thanh (m4a/mp3/aac/ogg/webm/wav) hợp lệ');
   }
-  if (looksLikeHtmlOrSvgPolyglot(buffer)) {
-    throw badRequest('Tệp chứa mã HTML/SVG không được phép');
+  if (looksLikeDangerousPolyglot(buffer)) {
+    throw badRequest('Tệp chứa mã script/PHP/JSP/HTML/SVG không được phép');
   }
   const mime = sniffed;
 
-  // Purpose-specific ceiling (v3.5.0): music may be much larger than an image.
+  // 3. Purpose-specific MIME & size ceiling (`music` up to 15 MB, Ultra-HD 2:3 `cover`/`room`/`live` up to 12 MB).
   const purpose = typeof input.purpose === 'string' && input.purpose.length > 0 ? input.purpose : null;
   if (purpose && isMusicPurpose(purpose) && !isAudioMime(mime)) {
     throw badRequest('purpose "music" chỉ nhận tệp âm thanh (mp3/m4a/aac/wav/ogg)');
+  }
+  if (purpose && IMAGE_ONLY_PURPOSES.has(purpose) && !mime.startsWith('image/')) {
+    throw new ApiError(415, ErrorCodes.VALIDATION_ERROR, `purpose "${purpose}" chỉ chấp nhận tệp hình ảnh hợp lệ`);
   }
   const maxBytes = maxUploadBytesFor(config, purpose, mime);
   if (buffer.length > maxBytes) {

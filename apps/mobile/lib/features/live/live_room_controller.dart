@@ -2458,7 +2458,7 @@ class LiveRoomController extends ChangeNotifier implements LiveAudioSession, Hea
       if (_emitIfDecree147(e)) return;
       AppNav.snack(e.friendly, isError: true);
     } catch (e) {
-      AppNav.snack('Không gửi được ảnh: $e', isError: true);
+      AppNav.snack('Không gửi được ảnh: ${ApiException.friendlyMessage(e)}', isError: true);
     }
   }
 
@@ -2489,7 +2489,7 @@ class LiveRoomController extends ChangeNotifier implements LiveAudioSession, Hea
     } on ApiException catch (e) {
       AppNav.snack(e.friendly, isError: true);
     } catch (e) {
-      AppNav.snack('Không gửi được tin nhắn thoại: $e', isError: true);
+      AppNav.snack('Không gửi được tin nhắn thoại: ${ApiException.friendlyMessage(e)}', isError: true);
     }
   }
 
@@ -2696,7 +2696,7 @@ class LiveRoomController extends ChangeNotifier implements LiveAudioSession, Hea
       if (_emitIfDecree147(e)) return;
       AppNav.snack(e.friendly, isError: true);
     } catch (e) {
-      AppNav.snack('Không gửi được yêu cầu: $e', isError: true);
+      AppNav.snack('Không gửi được yêu cầu: ${ApiException.friendlyMessage(e)}', isError: true);
     }
   }
 
@@ -3053,7 +3053,7 @@ class LiveRoomController extends ChangeNotifier implements LiveAudioSession, Hea
       AppNav.snack(e.friendly, isError: true);
       return null;
     } catch (e) {
-      AppNav.snack('Không đặt được nhạc nền: $e', isError: true);
+      AppNav.snack('Không đặt được nhạc nền: ${ApiException.friendlyMessage(e)}', isError: true);
       return null;
     }
   }
@@ -3079,7 +3079,7 @@ class LiveRoomController extends ChangeNotifier implements LiveAudioSession, Hea
       AppNav.snack(e.friendly, isError: true);
       return false;
     } catch (e) {
-      AppNav.snack('Không điều khiển được nhạc nền: $e', isError: true);
+      AppNav.snack('Không điều khiển được nhạc nền: ${ApiException.friendlyMessage(e)}', isError: true);
       return false;
     }
   }
@@ -3098,7 +3098,7 @@ class LiveRoomController extends ChangeNotifier implements LiveAudioSession, Hea
       AppNav.snack(e.friendly, isError: true);
       return false;
     } catch (e) {
-      AppNav.snack('Không tắt được nhạc nền: $e', isError: true);
+      AppNav.snack('Không tắt được nhạc nền: ${ApiException.friendlyMessage(e)}', isError: true);
       return false;
     }
   }
@@ -3302,7 +3302,7 @@ class LiveRoomController extends ChangeNotifier implements LiveAudioSession, Hea
       AppNav.snack(e.friendly, isError: true);
       return true;
     } catch (e) {
-      AppNav.snack('Không vào được hàng chờ: $e', isError: true);
+      AppNav.snack('Không vào được hàng chờ: ${ApiException.friendlyMessage(e)}', isError: true);
       return true;
     } finally {
       _queueBusy = false;
@@ -3445,7 +3445,7 @@ class LiveRoomController extends ChangeNotifier implements LiveAudioSession, Hea
       }
     } catch (e) {
       _moderation = previous;
-      AppNav.snack('Không cập nhật được chế độ phòng: $e', isError: true);
+      AppNav.snack('Không cập nhật được chế độ phòng: ${ApiException.friendlyMessage(e)}', isError: true);
     } finally {
       _notifyLivePro();
     }
@@ -3499,7 +3499,7 @@ class LiveRoomController extends ChangeNotifier implements LiveAudioSession, Hea
       }
       return null;
     } catch (e) {
-      AppNav.snack('Không lưu được lịch: $e', isError: true);
+      AppNav.snack('Không lưu được lịch: ${ApiException.friendlyMessage(e)}', isError: true);
       return null;
     } finally {
       _scheduleBusy = false;

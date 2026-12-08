@@ -17,6 +17,21 @@ import { adminLiveRooms, adminRoomStats, listRooms } from './rooms.ts';
 import { actorOf, createNotification } from './notifications.ts';
 import { adminGrantLines, recordLedgerTxn } from './ledger.ts';
 import { logger } from '../lib/logger.ts';
+import { disconnectUserSockets } from '../realtime/broadcast.ts';
+
+export const ADMIN_MAX_SINGLE_DIAMOND_GRANT = 500_000;
+export const ADMIN_MAX_24H_DIAMOND_GRANT_TOTAL = 2_000_000;
+
+let diamondGrantQueue: Promise<unknown> = Promise.resolve();
+
+function serializeDiamondGrant<T>(task: () => Promise<T>): Promise<T> {
+  const next = diamondGrantQueue.then(task, task);
+  diamondGrantQueue = next.then(
+    () => undefined,
+    () => undefined,
+  );
+  return next;
+}
 
 export interface AdminStats {
   users: number;
@@ -108,6 +123,8 @@ export async function banUser(
     targetId,
   ]);
   await db.run('UPDATE refresh_tokens SET revoked = 1 WHERE user_id = ? AND revoked = 0', [targetId]);
+  // Immediately sever any active Socket.IO sessions for the banned user.
+  disconnectUserSockets(targetId, { reason: 'account_banned' });
   await createNotification(db, {
     userId: targetId,
     type: 'admin',
@@ -148,46 +165,72 @@ export async function grantDiamonds(
   if (!Number.isInteger(amount) || amount === 0 || Math.abs(amount) > 1_000_000) {
     throw badRequest('amount phải là số nguyên khác 0, tối đa 1.000.000');
   }
-  const note = (input.note ?? '').slice(0, 200);
-  const now = nowMs();
-  const grantId = uuid();
-  const result = await db.tx(async (tx) => {
-    const lockSql = tx.driver === 'postgres' ? 'SELECT * FROM users WHERE id = ? FOR UPDATE' : 'SELECT * FROM users WHERE id = ?';
-    const target = await tx.one<UserRow>(lockSql, [targetId]);
-    if (!target) throw notFound('Không tìm thấy người dùng');
-    if (flag(target.is_vfx_test_account) && amount > 0) {
-      throw forbidden('Tài khoản test hiệu ứng (VFX-only) không được phép cộng Kim Cương thật');
-    }
-    const unlimited = flag(target.is_unlimited_diamonds) || isAdmin(target);
-    const beforeBalance = Number(target.diamonds);
-    const newBalance = Math.max(0, beforeBalance + amount);
-    const actualDelta = unlimited ? amount : newBalance - beforeBalance;
-    if (!unlimited) {
-      await tx.run('UPDATE users SET diamonds = ?, updated_at = ? WHERE id = ?', [newBalance, now, targetId]);
-    }
-    await tx.run(
-      `INSERT INTO transactions (id, user_id, type, amount, balance_after, currency, description, room_id, counterparty_id, gift_event_id, created_at)
-       VALUES (?, ?, 'admin_grant', ?, ?, 'diamond', ?, NULL, NULL, NULL, ?)`,
-      [
-        grantId,
-        targetId,
-        actualDelta,
-        unlimited ? -1 : newBalance,
-        note ? `Quản trị viên tặng kim cương: ${note}` : `Quản trị viên tặng kim cương`,
-        now,
-      ],
+  // Financial circuit breaker: enforced across BOTH legacy `/admin/users/:id/diamonds`
+  // AND Zero-Trust `/admin-portal/members/:id/diamonds` so a compromised admin token
+  // can never bypass single-grant or rolling 24h mint caps.
+  if (amount > ADMIN_MAX_SINGLE_DIAMOND_GRANT) {
+    throw forbidden(
+      `Vượt hạn mức an toàn tối đa ${ADMIN_MAX_SINGLE_DIAMOND_GRANT.toLocaleString('en-US')} Kim Cương cho mỗi lần cấp phát`,
     );
-    // ---- double-entry journal: user_diamond +N / promo_credit −N ----
-    // Admin grants are promotional credit, never revenue.
-    if (!unlimited && actualDelta !== 0) {
-      await recordLedgerTxn(tx, {
-        txnId: grantId,
-        refType: 'admin_grant',
-        refId: grantId,
-        lines: adminGrantLines(actualDelta, targetId, newBalance),
-      });
+  }
+  const note = (input.note ?? '').slice(0, 200);
+  const grantId = uuid();
+  const result = await serializeDiamondGrant(async () => {
+    const now = nowMs();
+    if (amount > 0) {
+      const since = now - DAY_MS;
+      const sumRow = await db.one<{ total: number | string | null }>(
+        "SELECT COALESCE(SUM(amount), 0) AS total FROM transactions WHERE type = 'admin_grant' AND amount > 0 AND created_at >= ?",
+        [since],
+      );
+      const granted24h = Number(sumRow?.total ?? 0);
+      if (granted24h + amount > ADMIN_MAX_24H_DIAMOND_GRANT_TOTAL) {
+        throw forbidden(
+          `Đã chạm cầu chì bảo vệ kinh tế 24h (${ADMIN_MAX_24H_DIAMOND_GRANT_TOTAL.toLocaleString('en-US')} Kim Cương/ngày)`,
+        );
+      }
     }
-    return unlimited ? -1 : newBalance;
+    return db.tx(
+      async (tx) => {
+        const lockSql = tx.driver === 'postgres' ? 'SELECT * FROM users WHERE id = ? FOR UPDATE' : 'SELECT * FROM users WHERE id = ?';
+        const target = await tx.one<UserRow>(lockSql, [targetId]);
+        if (!target) throw notFound('Không tìm thấy người dùng');
+        if (flag(target.is_vfx_test_account) && amount > 0) {
+          throw forbidden('Tài khoản test hiệu ứng (VFX-only) không được phép cộng Kim Cương thật');
+        }
+        const unlimited = flag(target.is_unlimited_diamonds) || isAdmin(target);
+        const beforeBalance = Number(target.diamonds);
+        const newBalance = Math.max(0, beforeBalance + amount);
+        const actualDelta = unlimited ? amount : newBalance - beforeBalance;
+        if (!unlimited) {
+          await tx.run('UPDATE users SET diamonds = ?, updated_at = ? WHERE id = ?', [newBalance, now, targetId]);
+        }
+        await tx.run(
+          `INSERT INTO transactions (id, user_id, type, amount, balance_after, currency, description, room_id, counterparty_id, gift_event_id, created_at)
+           VALUES (?, ?, 'admin_grant', ?, ?, 'diamond', ?, NULL, NULL, NULL, ?)`,
+          [
+            grantId,
+            targetId,
+            actualDelta,
+            unlimited ? -1 : newBalance,
+            note ? `Quản trị viên tặng kim cương: ${note}` : `Quản trị viên tặng kim cương`,
+            now,
+          ],
+        );
+        // ---- double-entry journal: user_diamond +N / promo_credit −N ----
+        // Admin grants are promotional credit, never revenue.
+        if (!unlimited && actualDelta !== 0) {
+          await recordLedgerTxn(tx, {
+            txnId: grantId,
+            refType: 'admin_grant',
+            refId: grantId,
+            lines: adminGrantLines(actualDelta, targetId, newBalance),
+          });
+        }
+        return unlimited ? -1 : newBalance;
+      },
+      { immediate: true },
+    );
   });
   await createNotification(db, {
     userId: targetId,

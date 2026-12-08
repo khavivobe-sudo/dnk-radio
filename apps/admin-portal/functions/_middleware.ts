@@ -16,6 +16,23 @@ interface CfAccessJwk extends JsonWebKey {
 
 const jwksCache = new Map<string, { keys: CfAccessJwk[]; fetchedAt: number }>();
 const JWKS_TTL_MS = 5 * 60 * 1000;
+const JWKS_FETCH_TIMEOUT_MS = 8_000;
+const SAFE_HOSTNAME_RE = /^[a-z0-9-]+(?:\.[a-z0-9-]+)+$/i;
+
+const FORBIDDEN_HEADERS: Record<string, string> = {
+  'Content-Type': 'text/plain; charset=utf-8',
+  'Cache-Control': 'no-store, no-cache, must-revalidate, max-age=0',
+  'X-Content-Type-Options': 'nosniff',
+  'X-Frame-Options': 'DENY',
+  'X-Robots-Tag': 'noindex, nofollow, noarchive',
+  'Referrer-Policy': 'no-referrer',
+};
+
+function sanitizeTeamDomain(teamDomain: string): string | null {
+  const cleanHost = teamDomain.replace(/^https?:\/\//i, '').replace(/\/.*$/, '').trim().toLowerCase();
+  if (!cleanHost || !SAFE_HOSTNAME_RE.test(cleanHost)) return null;
+  return cleanHost;
+}
 
 function base64UrlToBytes(input: string): Uint8Array {
   const pad = '='.repeat((4 - (input.length % 4)) % 4);
@@ -31,17 +48,20 @@ function decodeJsonSegment<T>(segment: string): T {
 }
 
 async function loadTeamJwks(teamDomain: string): Promise<CfAccessJwk[]> {
-  const cleanHost = teamDomain.replace(/^https?:\/\//i, '').replace(/\/.*$/, '').trim();
+  const cleanHost = sanitizeTeamDomain(teamDomain);
+  if (!cleanHost) throw new Error('INVALID_TEAM_DOMAIN');
   const cached = jwksCache.get(cleanHost);
   if (cached && Date.now() - cached.fetchedAt < JWKS_TTL_MS) {
     return cached.keys;
   }
   const res = await fetch(`https://${cleanHost}/cdn-cgi/access/certs`, {
     headers: { Accept: 'application/json' },
+    signal: AbortSignal.timeout(JWKS_FETCH_TIMEOUT_MS),
   });
   if (!res.ok) throw new Error('JWKS_FETCH_FAILED');
   const data = (await res.json()) as { keys?: CfAccessJwk[] };
   const keys = Array.isArray(data.keys) ? data.keys : [];
+  if (keys.length === 0) throw new Error('JWKS_EMPTY');
   jwksCache.set(cleanHost, { keys, fetchedAt: Date.now() });
   return keys;
 }
@@ -68,8 +88,9 @@ async function verifyCfAccessJwt(assertion: string, expectedAud: string, teamDom
   const audList = Array.isArray(payload.aud) ? payload.aud : [payload.aud];
   if (!audList.includes(expectedAud)) return false;
 
-  const cleanHost = teamDomain.replace(/^https?:\/\//i, '').replace(/\/.*$/, '').trim();
-  if (typeof payload.iss === 'string' && payload.iss !== `https://${cleanHost}`) return false;
+  const cleanHost = sanitizeTeamDomain(teamDomain);
+  if (!cleanHost) return false;
+  if (typeof payload.iss !== 'string' || payload.iss !== `https://${cleanHost}`) return false;
 
   const keys = await loadTeamJwks(cleanHost);
   const jwk = keys.find((k) => k.kid === header.kid && k.kty === 'RSA');
@@ -106,29 +127,22 @@ export async function onRequest(context: {
   if (!assertion || !expectedAud || !teamDomain) {
     return new Response('403 Forbidden — Cloudflare Access Zero-Trust Required', {
       status: 403,
-      headers: {
-        'Content-Type': 'text/plain; charset=utf-8',
-        'Cache-Control': 'no-store',
-        'X-Content-Type-Options': 'nosniff',
-      },
+      headers: FORBIDDEN_HEADERS,
     });
   }
 
   let valid = false;
   try {
     valid = await verifyCfAccessJwt(assertion, expectedAud, teamDomain);
-  } catch {
+  } catch (err) {
     valid = false;
+    void err;
   }
 
   if (!valid) {
     return new Response('403 Forbidden — Invalid Cloudflare Access Assertion', {
       status: 403,
-      headers: {
-        'Content-Type': 'text/plain; charset=utf-8',
-        'Cache-Control': 'no-store',
-        'X-Content-Type-Options': 'nosniff',
-      },
+      headers: FORBIDDEN_HEADERS,
     });
   }
 

@@ -27,11 +27,12 @@
  */
 import type { Db } from '../db/types.ts';
 import { iso, nowMs } from '../lib/clock.ts';
-import { badRequest, notFound } from '../lib/errors.ts';
+import { badRequest, forbidden, notFound } from '../lib/errors.ts';
 import { uuid } from '../lib/ids.ts';
 import { decodeCursor, encodeCursor, parsePageQuery } from '../lib/validate.ts';
 import { loadPostDtos, type PostDto, type PostRow } from '../lib/shapes.ts';
 import { attachPostMentions } from './mentions.ts';
+import { canViewPost } from './posts.ts';
 
 /** Hard cap per user; enough for a personal library, small enough to list. */
 export const MAX_COLLECTIONS = 50;
@@ -235,8 +236,23 @@ export async function collectionItems(
   const row = await ownedCollection(db, userId, collectionId);
   const { limit, cursor: rawCursor } = parsePageQuery(query, 20, 50);
   const cursor = decodeCursor(rawCursor);
-  const conditions = ['i.collection_id = ?', 'p.deleted = 0', 'p.archived_at IS NULL'];
-  const params: Array<string | number> = [collectionId];
+  const conditions = [
+    'i.collection_id = ?',
+    'p.deleted = 0',
+    'p.archived_at IS NULL',
+    `(p.community_id IS NULL OR NOT EXISTS (
+        SELECT 1 FROM communities c
+         WHERE c.id = p.community_id AND c.is_public = 0
+           AND c.owner_id <> ?
+           AND NOT EXISTS (
+             SELECT 1 FROM community_members cm WHERE cm.community_id = c.id AND cm.user_id = ?
+           )
+      ))`,
+    `(COALESCE(p.visibility, 'public') = 'public'
+        OR p.author_id = ?
+        OR EXISTS (SELECT 1 FROM follows f WHERE f.follower_id = ? AND f.following_id = p.author_id))`,
+  ];
+  const params: Array<string | number> = [collectionId, userId, userId, userId, userId];
   if (cursor) {
     conditions.push('(i.created_at < ? OR (i.created_at = ? AND i.post_id < ?))');
     params.push(cursor.k, cursor.k, cursor.id);
@@ -283,8 +299,13 @@ export async function addToCollection(
   await ownedCollection(db, userId, collectionId);
   const postId = typeof input.postId === 'string' ? input.postId.trim() : '';
   if (postId.length === 0) throw badRequest('Thiếu postId');
-  const post = await db.one<{ id: string }>('SELECT id FROM posts WHERE id = ? AND deleted = 0', [postId]);
-  if (!post) throw notFound('Không tìm thấy bài viết');
+  const post = await db.one<PostRow>('SELECT * FROM posts WHERE id = ? AND deleted = 0', [postId]);
+  if (!post || (Number(post.archived_at ?? 0) > 0 && post.author_id !== userId)) {
+    throw notFound('Không tìm thấy bài viết');
+  }
+  if (!(await canViewPost(db, post, userId))) {
+    throw forbidden('Bạn không có quyền lưu bài viết riêng tư này vào bộ sưu tập');
+  }
 
   const count = await db.one<{ c: number }>('SELECT COUNT(*) AS c FROM saved_items WHERE collection_id = ?', [
     collectionId,

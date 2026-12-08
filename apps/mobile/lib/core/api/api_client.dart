@@ -713,17 +713,24 @@ class ApiClient {
   );
 
   Future<void> logout() async {
+    final refreshToRevoke = _refresh;
     try {
       await _send(
         'POST',
         '/api/v1/auth/logout',
-        body: {'refreshToken': _refresh},
-      );
+        body: {'refreshToken': refreshToRevoke},
+        retryOnAuth: false,
+      ).timeout(const Duration(seconds: 4));
     } catch (_) {
-      // best effort
+      // Best-effort server revoke; always wipe local session below even when offline.
+    } finally {
+      clearSession();
+      try {
+        await store.clearSession();
+      } catch (_) {
+        // Storage failures on restricted web browsers must never block logout.
+      }
     }
-    clearSession();
-    await store.clearSession();
   }
 
   Future<User> me() async =>

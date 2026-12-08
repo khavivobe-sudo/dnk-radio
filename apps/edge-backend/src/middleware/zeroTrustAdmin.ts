@@ -130,6 +130,7 @@ export async function verifyCfAccessJwtWithJwks(cfJwt: string, teamDomain: strin
   } else {
     const res = await fetch(`https://${cleanHost}/cdn-cgi/access/certs`, {
       headers: { Accept: 'application/json' },
+      signal: AbortSignal.timeout(5_000),
     });
     if (!res.ok) return false;
     const body = (await res.json()) as { keys?: CfAccessJwk[] };

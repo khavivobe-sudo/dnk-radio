@@ -292,7 +292,7 @@ export async function listPortalIpBans(db: Db): Promise<{
       bannedAt: Number(b.banned_at),
       bannedBy: b.banned_by,
       isActive: Number(b.is_active) === 1,
-      unbannedAt: b.unbanned_at != null ? Number(b.unbanned_at) : null,
+      unbannedAt: b.unbanned_at !== null && b.unbanned_at !== undefined ? Number(b.unbanned_at) : null,
       unbannedBy: b.unbanned_by,
     })),
     recentFailures: failures.map((f) => ({
@@ -520,7 +520,7 @@ export async function getPortalOverview(db: Db): Promise<Record<string, unknown>
   let totalLiveSecondsToday = 0;
   for (const r of todayRooms) {
     const start = Number(r.started_at);
-    const end = r.status === 'live' || r.ended_at == null ? now : Number(r.ended_at);
+    const end = r.status === 'live' || r.ended_at === null || r.ended_at === undefined ? now : Number(r.ended_at);
     totalLiveSecondsToday += overlapSeconds(start, end, today.fromMs, now);
   }
 
@@ -647,12 +647,12 @@ export async function getLiveMonitor(db: Db): Promise<{
         occupiedSeats: seatCounts.get(r.id) ?? 0,
         giftDiamondTotal: Number(r.gift_diamond_total ?? 0),
         likeTotal: Number(r.like_total ?? 0),
-        lastHeartbeatAt: r.dj_heartbeat_at != null ? Number(r.dj_heartbeat_at) : null,
+        lastHeartbeatAt: r.dj_heartbeat_at !== null && r.dj_heartbeat_at !== undefined ? Number(r.dj_heartbeat_at) : null,
       };
     }),
     endedTodayRooms: endedRows.map((r) => {
       const startedAt = Number(r.started_at);
-      const endedAt = r.ended_at != null ? Number(r.ended_at) : startedAt;
+      const endedAt = r.ended_at !== null && r.ended_at !== undefined ? Number(r.ended_at) : startedAt;
       return {
         id: r.id,
         djId: r.dj_id,
@@ -854,7 +854,7 @@ export async function getLiveHoursReport(
   for (const r of rooms) {
     const start = Number(r.started_at);
     const isLive = r.status === 'live';
-    const end = isLive || r.ended_at == null ? now : Number(r.ended_at);
+    const end = isLive || r.ended_at === null || r.ended_at === undefined ? now : Number(r.ended_at);
     const rangeSec = overlapSeconds(start, end, range.fromMs, effectiveRangeEnd);
     const todaySec = overlapSeconds(start, end, today.fromMs, now);
     if (rangeSec <= 0 && todaySec <= 0 && !isLive && !prMap.has(r.dj_id)) continue;
@@ -1112,7 +1112,7 @@ export async function listPortalMembers(
   for (const r of roomAggs) {
     const cur = roomStats.get(r.dj_id) ?? { roomsCount: 0, liveSeconds: 0, isLiveNow: false };
     cur.roomsCount += 1;
-    const end = r.status === 'live' || r.ended_at == null ? now : Number(r.ended_at);
+    const end = r.status === 'live' || r.ended_at === null || r.ended_at === undefined ? now : Number(r.ended_at);
     cur.liveSeconds += Math.max(0, Math.floor((end - Number(r.started_at)) / 1000));
     if (r.status === 'live') cur.isLiveNow = true;
     roomStats.set(r.dj_id, cur);
@@ -1130,10 +1130,10 @@ export async function listPortalMembers(
       role: u.role,
       provider: u.provider,
       phoneE164: u.phone_e164,
-      phoneVerified: u.phone_verified_at != null,
-      phoneVerifiedAt: u.phone_verified_at != null ? Number(u.phone_verified_at) : null,
+      phoneVerified: u.phone_verified_at !== null && u.phone_verified_at !== undefined,
+      phoneVerifiedAt: u.phone_verified_at !== null && u.phone_verified_at !== undefined ? Number(u.phone_verified_at) : null,
       isMinorUnder16: Number(u.is_minor_under_16 ?? 0) === 1,
-      guardianVerified: u.guardian_verified_at != null,
+      guardianVerified: u.guardian_verified_at !== null && u.guardian_verified_at !== undefined,
       kycStatus: u.kyc_status ?? 'unverified',
       diamonds: Number(u.diamonds ?? 0),
       stars: Number(u.stars ?? 0),
@@ -1146,7 +1146,7 @@ export async function listPortalMembers(
       passwordHidden: true,
       isBanned: flag(u.is_banned),
       banReason: u.ban_reason,
-      banExpiresAt: u.ban_expires_at != null ? Number(u.ban_expires_at) : null,
+      banExpiresAt: u.ban_expires_at !== null && u.ban_expires_at !== undefined ? Number(u.ban_expires_at) : null,
       createdAt: Number(u.created_at),
       lastSeenAt: Number(u.last_seen_at),
       postsCount: postMap.get(u.id) ?? 0,
@@ -1241,7 +1241,7 @@ export async function getPortalMemberDetail(
   let todayLiveSeconds = 0;
   const formattedRooms = rooms.map((r) => {
     const start = Number(r.started_at);
-    const end = r.status === 'live' || r.ended_at == null ? now : Number(r.ended_at);
+    const end = r.status === 'live' || r.ended_at === null || r.ended_at === undefined ? now : Number(r.ended_at);
     const dur = Math.max(0, Math.floor((end - start) / 1000));
     totalLiveSeconds += dur;
     todayLiveSeconds += overlapSeconds(start, end, today.fromMs, now);
@@ -1272,12 +1272,12 @@ export async function getPortalMemberDetail(
       provider: u.provider,
       verificationMethod: u.verification_method ?? null,
       phoneE164: u.phone_e164 ?? null,
-      phoneVerifiedAt: u.phone_verified_at != null ? Number(u.phone_verified_at) : null,
+      phoneVerifiedAt: u.phone_verified_at !== null && u.phone_verified_at !== undefined ? Number(u.phone_verified_at) : null,
       isMinorUnder16: Number(u.is_minor_under_16 ?? 0) === 1,
       guardianPhoneE164: u.guardian_phone_e164 ?? null,
-      guardianVerifiedAt: u.guardian_verified_at != null ? Number(u.guardian_verified_at) : null,
+      guardianVerifiedAt: u.guardian_verified_at !== null && u.guardian_verified_at !== undefined ? Number(u.guardian_verified_at) : null,
       kycStatus: u.kyc_status ?? 'unverified',
-      kycVerifiedAt: u.kyc_verified_at != null ? Number(u.kyc_verified_at) : null,
+      kycVerifiedAt: u.kyc_verified_at !== null && u.kyc_verified_at !== undefined ? Number(u.kyc_verified_at) : null,
       kycFullName: decryptPii(u.kyc_full_name, 'pii:kyc', u.id, cfg),
       age18Verified: Number(u.age_18_verified ?? 0) === 1,
       diamonds: Number(u.diamonds ?? 0),
@@ -1291,7 +1291,7 @@ export async function getPortalMemberDetail(
       vipPoints: Number(u.vip_points ?? 0),
       vipRechargedDiamonds: Number(u.vip_recharged_diamonds ?? 0),
       vipLifetimeSpent: Number(u.vip_lifetime_spent ?? 0),
-      vipSince: u.vip_since != null ? Number(u.vip_since) : null,
+      vipSince: u.vip_since !== null && u.vip_since !== undefined ? Number(u.vip_since) : null,
       e2eeEnabled: Boolean(e2eeKey),
       e2eeKeyFingerprint: e2eeKey?.key_fingerprint ?? null,
       e2eeKeyVersion: e2eeKey ? Number(e2eeKey.key_version) : null,
@@ -1300,9 +1300,9 @@ export async function getPortalMemberDetail(
       passwordHidden: true,
       isBanned: Number(u.is_banned ?? 0) === 1,
       banReason: u.ban_reason ?? null,
-      banExpiresAt: u.ban_expires_at != null ? Number(u.ban_expires_at) : null,
+      banExpiresAt: u.ban_expires_at !== null && u.ban_expires_at !== undefined ? Number(u.ban_expires_at) : null,
       createdAt: Number(u.created_at),
-      updatedAt: u.updated_at != null ? Number(u.updated_at) : null,
+      updatedAt: u.updated_at !== null && u.updated_at !== undefined ? Number(u.updated_at) : null,
       lastSeenAt: Number(u.last_seen_at),
       postsCount: Number(counts[0]?.c ?? 0),
       followersCount: Number(counts[1]?.c ?? 0),
@@ -1628,7 +1628,7 @@ export async function listPortalReports(
       resolutionAction: r.resolution_action,
       adminNote: r.admin_note,
       createdAt: Number(r.created_at),
-      resolvedAt: r.resolved_at != null ? Number(r.resolved_at) : null,
+      resolvedAt: r.resolved_at !== null && r.resolved_at !== undefined ? Number(r.resolved_at) : null,
     })),
   };
 }
@@ -1711,7 +1711,7 @@ export async function listPortalFeedback(
       adminNote: f.admin_note ?? null,
       resolvedBy: f.resolved_by ?? null,
       createdAt: Number(f.created_at),
-      resolvedAt: f.resolved_at != null ? Number(f.resolved_at) : null,
+      resolvedAt: f.resolved_at !== null && f.resolved_at !== undefined ? Number(f.resolved_at) : null,
     })),
   };
 }
@@ -2090,7 +2090,7 @@ export async function getPortalFinanceWatchdog(
     status: c.status,
     reviewReason: c.review_reason,
     createdAt: Number(c.created_at),
-    reviewedAt: c.reviewed_at != null ? Number(c.reviewed_at) : null,
+    reviewedAt: c.reviewed_at !== null && c.reviewed_at !== undefined ? Number(c.reviewed_at) : null,
   }));
 
   const pendingCashouts = mappedCashouts.filter((c) => c.status === 'pending');
@@ -2103,7 +2103,7 @@ export async function getPortalFinanceWatchdog(
       totalCirculationVnd: totalCirculation * VND_PER_DIAMOND,
       totalBankMatchedVnd: Number(bankTotalsRow?.vnd ?? 0),
       totalBankMatchedCount: Number(bankTotalsRow?.cnt ?? 0),
-      lastBankBalanceVnd: lastBankBalRow?.bal != null ? Number(lastBankBalRow.bal) : null,
+      lastBankBalanceVnd: lastBankBalRow?.bal !== null && lastBankBalRow?.bal !== undefined ? Number(lastBankBalRow.bal) : null,
       pendingDiamondCashoutsCount: pendingCashouts.length,
       pendingDiamondCashoutsVnd: pendingCashouts.reduce((acc, c) => acc + c.netPayoutVnd, 0),
       anomalyUsersCount: holders.filter((h) => h.isAnomaly).length,
@@ -2125,10 +2125,10 @@ export async function getPortalFinanceWatchdog(
       status: o.status,
       transferCode: o.transfer_code,
       bankTxnId: o.bank_txn_id,
-      receivedVnd: o.received_vnd != null ? Number(o.received_vnd) : null,
-      creditedDiamonds: o.credited_diamonds != null ? Number(o.credited_diamonds) : null,
+      receivedVnd: o.received_vnd !== null && o.received_vnd !== undefined ? Number(o.received_vnd) : null,
+      creditedDiamonds: o.credited_diamonds !== null && o.credited_diamonds !== undefined ? Number(o.credited_diamonds) : null,
       createdAt: Number(o.created_at),
-      completedAt: o.completed_at != null ? Number(o.completed_at) : null,
+      completedAt: o.completed_at !== null && o.completed_at !== undefined ? Number(o.completed_at) : null,
     })),
     recentBankTxns: recentBankTxns.map((b) => ({
       bankTxnId: b.bank_txn_id,
@@ -2141,7 +2141,7 @@ export async function getPortalFinanceWatchdog(
       userId: b.user_id,
       username: b.username,
       creditedDiamonds: Number(b.credited_diamonds),
-      bankBalanceVnd: b.bank_balance_vnd != null ? Number(b.bank_balance_vnd) : null,
+      bankBalanceVnd: b.bank_balance_vnd !== null && b.bank_balance_vnd !== undefined ? Number(b.bank_balance_vnd) : null,
       status: b.status,
       createdAt: Number(b.created_at),
     })),

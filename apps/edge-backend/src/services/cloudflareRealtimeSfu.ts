@@ -47,6 +47,7 @@ export async function issueCloudflareTurnCredentials(
       'Content-Type': 'application/json',
     },
     body: JSON.stringify({ ttl: Math.max(300, Math.min(86_400, ttlSeconds)) }),
+    signal: AbortSignal.timeout(6_000),
   });
 
   if (!res.ok) {
@@ -131,6 +132,7 @@ export async function createCloudflareSfuSession(
         sdp: tunedOffer,
       },
     }),
+    signal: AbortSignal.timeout(8_000),
   });
 
   if (!res.ok) {

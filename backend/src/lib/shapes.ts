@@ -287,6 +287,7 @@ export interface RoomRow {
   title: string;
   topic: string;
   cover_url: string | null;
+  cover_scale?: number | null;
   status: string;
   max_listeners: number;
   like_total: number;
@@ -343,6 +344,8 @@ export interface RoomDto {
   title: string;
   topic: string;
   coverUrl: string | null;
+  /** Optional DJ display scale for the exact 2:3 live cover frame (0.65..1.0, default 1.0). */
+  coverScale?: number;
   dj: RoomDjDto;
   status: string;
   maxListeners: number;
@@ -392,11 +395,14 @@ export function mapRoom(
   listenerCount: number,
   managerIds: string[] = [],
 ): RoomDto {
+  const rawScale = Number(row.cover_scale);
+  const coverScale = Number.isFinite(rawScale) ? Math.min(1, Math.max(0.65, rawScale)) : 1;
   return {
     id: row.id,
     title: row.title,
     topic: row.topic ?? '',
     coverUrl: row.cover_url ?? null,
+    coverScale,
     dj,
     status: row.status,
     maxListeners: Number(row.max_listeners),
@@ -1043,6 +1049,8 @@ export interface PostRow {
   comment_count: number;
   deleted: number;
   archived_at?: number | null;
+  /** v3.9.0 — optional community id; private communities restrict visibility to members. */
+  community_id?: string | null;
   /** Cheap share counter, kept in sync by `socialDiscovery.sharePost`. */
   share_count?: number | null;
   /** v5.1.0 — `public` | `followers`; absent on rows read before the column existed. */
@@ -1131,6 +1139,35 @@ export async function loadPostDtos(db: Db, rows: PostRow[], viewerId?: string | 
     for (const row of followRows) followed.add(row.following_id);
   }
 
+  // Defense-in-depth: batch-check private communities (`is_public = 0`) so a
+  // private group post can NEVER leak its caption or media to a non-member.
+  const communityIds = uniqueStrings(rows.map((r) => r.community_id));
+  const lockedCommunities = new Set<string>();
+  if (communityIds.length > 0) {
+    const cIn = inClause(communityIds);
+    const privComms = await db.all<{ id: string; owner_id: string }>(
+      `SELECT id, owner_id FROM communities WHERE is_public = 0 AND id IN (${cIn.sql})`,
+      cIn.params,
+    );
+    if (privComms.length > 0) {
+      const privIds = privComms.map((c) => c.id);
+      const memberSet = new Set<string>();
+      if (viewerId) {
+        const pIn = inClause(privIds);
+        const memRows = await db.all<{ community_id: string }>(
+          `SELECT community_id FROM community_members WHERE user_id = ? AND community_id IN (${pIn.sql})`,
+          [viewerId, ...pIn.params],
+        );
+        for (const m of memRows) memberSet.add(m.community_id);
+      }
+      for (const c of privComms) {
+        if (!viewerId || (c.owner_id !== viewerId && !memberSet.has(c.id))) {
+          lockedCommunities.add(c.id);
+        }
+      }
+    }
+  }
+
   return rows.map((row) => {
     const visibility: PostVisibility = row.visibility === 'followers' ? 'followers' : 'public';
     // The author always sees their own post; a follower sees it too. Everyone
@@ -1144,7 +1181,8 @@ export async function loadPostDtos(db: Db, rows: PostRow[], viewerId?: string | 
     // Anonymous visitors are treated like non-followers: a `followers` post is
     // published to a follow graph they are not part of, so it must stay shut.
     const lockedForVisitor = visibility === 'followers' && (viewerId === null || viewerId === undefined);
-    const locked = isLocked || lockedForVisitor;
+    const lockedForCommunity = Boolean(row.community_id && lockedCommunities.has(row.community_id));
+    const locked = isLocked || lockedForVisitor || lockedForCommunity;
     return {
       id: row.id,
       author: authors.get(row.author_id) ?? null,
@@ -1266,10 +1304,10 @@ export function mapWalletOrder(row: WalletOrderRow): WalletOrderDto {
     method: row.method,
     packageId: row.package_id,
     transferCode: row.transfer_code ?? null,
-    expiresAt: row.expires_at != null ? iso(row.expires_at) : null,
+    expiresAt: row.expires_at !== null && row.expires_at !== undefined ? iso(row.expires_at) : null,
     bankTxnId: row.bank_txn_id ?? null,
-    receivedVnd: row.received_vnd != null ? Number(row.received_vnd) : null,
-    creditedDiamonds: row.credited_diamonds != null ? Number(row.credited_diamonds) : null,
+    receivedVnd: row.received_vnd !== null && row.received_vnd !== undefined ? Number(row.received_vnd) : null,
+    creditedDiamonds: row.credited_diamonds !== null && row.credited_diamonds !== undefined ? Number(row.credited_diamonds) : null,
     createdAt: iso(row.created_at) as string,
     completedAt: iso(row.completed_at),
   };

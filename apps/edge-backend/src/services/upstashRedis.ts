@@ -36,6 +36,7 @@ export class UpstashHttpAdapter implements RedisCommandAdapter {
         'Content-Type': 'application/json',
       },
       body: JSON.stringify(commands),
+      signal: AbortSignal.timeout(5_000),
     });
     if (!res.ok) {
       throw new Error(`UPSTASH_HTTP_${res.status}`);

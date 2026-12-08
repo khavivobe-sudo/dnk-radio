@@ -7,14 +7,134 @@
   'use strict';
 
   var ROOM_ID_RE = /^[a-zA-Z0-9_-]{4,64}$/;
-  var TRUSTED_EXTERNAL_PREFIXES = [
+  var CONTROL_AND_BIDI_RE = /[\u0000-\u001F\u007F\u200E\u200F\u202A-\u202E\u2066-\u2069]/g;
+  var RAW_CONTROL_RE = /[\u0000-\u001F\u007F]/;
+  var MAX_COPY_LENGTH = 4096;
+  var MAX_ARTWORK_URL_LENGTH = 1024;
+  var TRUSTED_EXTERNAL_PREFIXES = Object.freeze([
     'https://dunukha.store',
     'https://www.dunukha.store',
     'https://github.com/khavivobe-sudo/dnk-radio',
-  ];
+  ]);
+  var ALLOWED_MEDIA_ACTIONS = Object.freeze({ play: true, pause: true, stop: true });
 
   var deferredInstallPrompt = null;
   var initialRoomId = null;
+
+  function sanitizeDisplayText(raw, fallback, maxLen) {
+    var clean = String(raw === null || raw === undefined ? '' : raw)
+      .replace(CONTROL_AND_BIDI_RE, '')
+      .trim();
+    if (!clean) clean = fallback;
+    return clean.slice(0, maxLen);
+  }
+
+  function hasEncodedTraversal(pathname) {
+    var current = String(pathname || '');
+    for (var pass = 0; pass < 3; pass++) {
+      if (
+        current.indexOf('..') !== -1 ||
+        current.indexOf('\\') !== -1 ||
+        current.indexOf('\0') !== -1 ||
+        RAW_CONTROL_RE.test(current)
+      ) {
+        return true;
+      }
+      var lower = current.toLowerCase();
+      if (lower.indexOf('%2e') !== -1 || lower.indexOf('%5c') !== -1 || lower.indexOf('%00') !== -1) {
+        return true;
+      }
+      var decoded;
+      try {
+        decoded = decodeURIComponent(current);
+      } catch (_e) {
+        return true;
+      }
+      if (decoded === current) break;
+      current = decoded;
+    }
+    return (
+      current.indexOf('..') !== -1 ||
+      current.indexOf('\\') !== -1 ||
+      current.indexOf('\0') !== -1 ||
+      RAW_CONTROL_RE.test(current)
+    );
+  }
+
+  function isPrivateOrLocalHost(hostname) {
+    var host = String(hostname || '').toLowerCase();
+    if (!host) return true;
+    if (host.charAt(0) === '[' && host.charAt(host.length - 1) === ']') {
+      host = host.slice(1, -1);
+    }
+    if (
+      host === 'localhost' ||
+      host === '0.0.0.0' ||
+      host === '::1' ||
+      host === '::' ||
+      host.slice(-6) === '.local' ||
+      host.slice(-9) === '.internal' ||
+      host.slice(-10) === '.localhost'
+    ) {
+      return true;
+    }
+    // IPv6 ULA / link-local / IPv4-mapped loopback or private ranges
+    if (host.indexOf(':') !== -1) {
+      if (
+        host.indexOf('fe80:') === 0 ||
+        host.indexOf('fc') === 0 ||
+        host.indexOf('fd') === 0 ||
+        host.indexOf('::ffff:') === 0
+      ) {
+        return true;
+      }
+    }
+    // Numeric IPv4 dotted quad or integer/hex shorthand
+    if (/^\d+$/.test(host) || /^0x[0-9a-f]+$/i.test(host)) {
+      return true;
+    }
+    var ipv4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+    if (ipv4) {
+      var a = Number(ipv4[1]);
+      var b = Number(ipv4[2]);
+      if (a === 0 || a === 10 || a === 127) return true;
+      if (a === 169 && b === 254) return true;
+      if (a === 192 && b === 168) return true;
+      if (a === 172 && b >= 16 && b <= 31) return true;
+      if (a === 100 && b >= 64 && b <= 127) return true;
+    }
+    return false;
+  }
+
+  function sanitizeArtworkUrl(raw) {
+    var fallback = (window.location && window.location.origin ? window.location.origin : '') + '/icons/Icon-512.png';
+    if (typeof raw !== 'string') return fallback;
+    var trimmed = raw.trim();
+    if (
+      !trimmed ||
+      trimmed.length > MAX_ARTWORK_URL_LENGTH ||
+      RAW_CONTROL_RE.test(trimmed) ||
+      trimmed.indexOf('\\') !== -1
+    ) {
+      return fallback;
+    }
+    try {
+      var baseOrigin = window.location && window.location.origin ? window.location.origin : '';
+      var parsed = new URL(trimmed, baseOrigin || undefined);
+      if (parsed.username || parsed.password) return fallback;
+      if (hasEncodedTraversal(parsed.pathname)) return fallback;
+      // Same-origin artwork is trusted regardless of local dev HTTP vs prod HTTPS
+      if (baseOrigin && parsed.origin === baseOrigin && (parsed.protocol === 'https:' || parsed.protocol === 'http:')) {
+        return parsed.href;
+      }
+      // Cross-origin artwork MUST be HTTPS on a public, non-private host
+      if (parsed.protocol !== 'https:') return fallback;
+      if (isPrivateOrLocalHost(parsed.hostname)) return fallback;
+      return parsed.href;
+    } catch (_e) {
+      return fallback;
+    }
+  }
 
   // Capture `?room=<id>` once at boot so deep links from dunukha.store land straight in the live room.
   try {
@@ -60,6 +180,7 @@
   });
 
   function dispatchMediaAction(action) {
+    if (!ALLOWED_MEDIA_ACTIONS[action]) return;
     try {
       window.dispatchEvent(new CustomEvent('dnk:media-action', { detail: { action: action } }));
     } catch (_e) {
@@ -67,34 +188,44 @@
     }
   }
 
-  function isTrustedExternal(raw) {
-    if (typeof raw !== 'string') return false;
+  function normalizeTrustedExternal(raw) {
+    if (typeof raw !== 'string') return null;
     var trimmed = raw.trim();
-    if (!trimmed || trimmed.indexOf('..') !== -1 || trimmed.indexOf('\\') !== -1) {
-      return false;
+    if (
+      !trimmed ||
+      trimmed.length > 1024 ||
+      RAW_CONTROL_RE.test(trimmed) ||
+      trimmed.indexOf('..') !== -1 ||
+      trimmed.indexOf('\\') !== -1
+    ) {
+      return null;
     }
     try {
       var parsed = new URL(trimmed);
-      if (parsed.protocol !== 'https:') return false;
-      if (parsed.pathname.indexOf('..') !== -1) return false;
+      if (parsed.protocol !== 'https:') return null;
+      if (parsed.username || parsed.password) return null;
+      if (hasEncodedTraversal(parsed.pathname)) return null;
       var normalized = parsed.href;
       for (var i = 0; i < TRUSTED_EXTERNAL_PREFIXES.length; i++) {
         var prefix = TRUSTED_EXTERNAL_PREFIXES[i];
         if (normalized === prefix || normalized.indexOf(prefix + '/') === 0) {
-          return true;
+          return normalized;
         }
       }
     } catch (_e) {
-      return false;
+      return null;
     }
-    return false;
+    return null;
   }
 
   var bridge = Object.freeze({
     setDocumentMeta: function (title, themeColorHex) {
       try {
-        if (typeof title === 'string' && title.trim().length > 0) {
-          document.title = title.trim().slice(0, 120);
+        if (typeof title === 'string') {
+          var cleanTitle = sanitizeDisplayText(title, '', 120);
+          if (cleanTitle.length > 0) {
+            document.title = cleanTitle;
+          }
         }
         if (typeof themeColorHex === 'string' && /^#[0-9a-fA-F]{6}$/.test(themeColorHex)) {
           var meta = document.querySelector('meta[name="theme-color"]');
@@ -108,14 +239,11 @@
     setMediaSession: function (title, artist, album, artworkUrl, isPlaying) {
       try {
         if (!('mediaSession' in navigator) || typeof window.MediaMetadata !== 'function') return;
-        var safeArt =
-          typeof artworkUrl === 'string' && /^https?:\/\//i.test(artworkUrl)
-            ? artworkUrl
-            : window.location.origin + '/icons/Icon-512.png';
+        var safeArt = sanitizeArtworkUrl(artworkUrl);
         navigator.mediaSession.metadata = new window.MediaMetadata({
-          title: String(title || 'DNK Radio Live').slice(0, 100),
-          artist: String(artist || 'DNK Radio').slice(0, 80),
-          album: String(album || 'DNK Radio · Ngôi nhà âm nhạc').slice(0, 80),
+          title: sanitizeDisplayText(title, 'DNK Radio Live', 100),
+          artist: sanitizeDisplayText(artist, 'DNK Radio', 80),
+          album: sanitizeDisplayText(album, 'DNK Radio · Ngôi nhà âm nhạc', 80),
           artwork: [
             { src: safeArt, sizes: '192x192', type: 'image/png' },
             { src: safeArt, sizes: '512x512', type: 'image/png' },
@@ -203,7 +331,7 @@
 
     copyText: function (text) {
       try {
-        var str = String(text || '');
+        var str = String(text === null || text === undefined ? '' : text).slice(0, MAX_COPY_LENGTH);
         if (!str) return false;
         if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
           Promise.resolve(navigator.clipboard.writeText(str)).catch(function () {});
@@ -231,9 +359,17 @@
     },
 
     openTrustedExternal: function (url) {
-      if (!isTrustedExternal(url)) return false;
+      var safeUrl = normalizeTrustedExternal(url);
+      if (!safeUrl) return false;
       try {
-        window.open(url, '_blank', 'noopener,noreferrer');
+        var opened = window.open(safeUrl, '_blank', 'noopener,noreferrer');
+        if (opened) {
+          try {
+            opened.opener = null;
+          } catch (_openerErr) {
+            // ignore cross-origin window handle restriction
+          }
+        }
         return true;
       } catch (_e) {
         return false;

@@ -19,10 +19,10 @@ const privacyPatchSchema = z
   })
   .refine(
     (value) =>
-      value.whoCanSeeProfile != null ||
-      value.whoCanMessage != null ||
-      value.whoCanInviteToMic != null ||
-      value.hideOnlineStatus != null,
+      (value.whoCanSeeProfile !== null && value.whoCanSeeProfile !== undefined) ||
+      (value.whoCanMessage !== null && value.whoCanMessage !== undefined) ||
+      (value.whoCanInviteToMic !== null && value.whoCanInviteToMic !== undefined) ||
+      (value.hideOnlineStatus !== null && value.hideOnlineStatus !== undefined),
     { message: 'Không có trường nào để cập nhật' },
   );
 
@@ -60,10 +60,10 @@ export function createAccountRouter(deps: RouteDeps): Router {
     h(async (req, res) => {
       const body = parse(privacyPatchSchema, bodyOf(req));
       const patch = {
-        ...(body.whoCanSeeProfile != null ? { whoCanSeeProfile: body.whoCanSeeProfile } : {}),
-        ...(body.whoCanMessage != null ? { whoCanMessage: body.whoCanMessage } : {}),
-        ...(body.whoCanInviteToMic != null ? { whoCanInviteToMic: body.whoCanInviteToMic } : {}),
-        ...(body.hideOnlineStatus != null ? { hideOnlineStatus: body.hideOnlineStatus } : {}),
+        ...(body.whoCanSeeProfile !== null && body.whoCanSeeProfile !== undefined ? { whoCanSeeProfile: body.whoCanSeeProfile } : {}),
+        ...(body.whoCanMessage !== null && body.whoCanMessage !== undefined ? { whoCanMessage: body.whoCanMessage } : {}),
+        ...(body.whoCanInviteToMic !== null && body.whoCanInviteToMic !== undefined ? { whoCanInviteToMic: body.whoCanInviteToMic } : {}),
+        ...(body.hideOnlineStatus !== null && body.hideOnlineStatus !== undefined ? { hideOnlineStatus: body.hideOnlineStatus } : {}),
       };
       const user = currentUser(req);
       const result = await updatePrivacy(deps.db, user.id, patch);

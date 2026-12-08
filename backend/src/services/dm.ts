@@ -298,8 +298,39 @@ async function attachSharedPosts(db: Db, messages: DmMessageDto[], viewerId: str
     for (const row of fRows) followed.add(row.following_id);
   }
 
+  // Check private communities for any shared community posts in one batch query.
+  const commIds = [
+    ...new Set(
+      postRows
+        .map((p) => p.community_id)
+        .filter((cid): cid is string => typeof cid === 'string' && cid.length > 0),
+    ),
+  ];
+  const hiddenCommunities = new Set<string>();
+  if (commIds.length > 0) {
+    const cPh = commIds.map(() => '?').join(', ');
+    const privComms = await db.all<{ id: string; owner_id: string }>(
+      `SELECT id, owner_id FROM communities WHERE is_public = 0 AND id IN (${cPh})`,
+      commIds,
+    );
+    if (privComms.length > 0) {
+      const privIds = privComms.map((c) => c.id);
+      const pPh = privIds.map(() => '?').join(', ');
+      const mems = await db.all<{ community_id: string }>(
+        `SELECT community_id FROM community_members WHERE user_id = ? AND community_id IN (${pPh})`,
+        [viewerId, ...privIds],
+      );
+      const memSet = new Set(mems.map((m) => m.community_id));
+      for (const c of privComms) {
+        if (c.owner_id !== viewerId && !memSet.has(c.id)) hiddenCommunities.add(c.id);
+      }
+    }
+  }
+
   const visiblePosts = postRows.filter(
-    (p) => p.visibility !== 'followers' || p.author_id === viewerId || followed.has(p.author_id),
+    (p) =>
+      (p.visibility !== 'followers' || p.author_id === viewerId || followed.has(p.author_id)) &&
+      (!p.community_id || !hiddenCommunities.has(p.community_id)),
   );
   if (visiblePosts.length === 0) return;
 
@@ -810,12 +841,32 @@ export async function sendMessage(
       stickerId = source.sticker_id ?? '';
       if (!sharedPostId && source.shared_post_id) sharedPostId = source.shared_post_id;
     } else {
-      // Not a DM message — treat it as a shared post (contract §5.2). The share
-      // keeps the caller's own text/media and only records the origin id, so the
-      // client can render a post card. Validating that the post exists here would
-      // couple the DM service to the feed; the share route owns that check.
-      const post = await db.one<{ id: string }>('SELECT id FROM posts WHERE id = ?', [forwardFrom]);
-      if (!post) throw notFound('Không tìm thấy nội dung để chuyển tiếp', 'MESSAGE_NOT_FOUND');
+      // Not a DM message — treat it as a shared post (contract §5.2). Enforce
+      // deletion, archive, followers-only, and private-community visibility.
+      const post = await db.one<PostRow>('SELECT * FROM posts WHERE id = ? AND deleted = 0', [forwardFrom]);
+      if (!post || (Number(post.archived_at ?? 0) > 0 && post.author_id !== me.id)) {
+        throw notFound('Không tìm thấy nội dung để chuyển tiếp', 'MESSAGE_NOT_FOUND');
+      }
+      if (post.visibility === 'followers' && post.author_id !== me.id) {
+        const follows = await db.one('SELECT 1 AS x FROM follows WHERE follower_id = ? AND following_id = ?', [
+          me.id,
+          post.author_id,
+        ]);
+        if (!follows) throw forbidden('Bạn không có quyền chuyển tiếp bài viết riêng tư này', 'FORBIDDEN');
+      }
+      if (post.community_id) {
+        const comm = await db.one<{ is_public: number; owner_id: string }>(
+          'SELECT is_public, owner_id FROM communities WHERE id = ?',
+          [post.community_id],
+        );
+        if (comm && Number(comm.is_public ?? 1) === 0 && comm.owner_id !== me.id) {
+          const member = await db.one(
+            'SELECT 1 AS x FROM community_members WHERE community_id = ? AND user_id = ?',
+            [post.community_id, me.id],
+          );
+          if (!member) throw forbidden('Bạn không có quyền chuyển tiếp bài viết trong nhóm riêng tư này', 'FORBIDDEN');
+        }
+      }
       forwardedFromId = post.id;
       sharedPostId = post.id;
     }

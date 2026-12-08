@@ -9,6 +9,7 @@ import 'package:provider/provider.dart';
 import '../../core/api/api_exception.dart';
 import '../../core/app_services.dart';
 import '../../core/audio/ambient_sound.dart';
+import '../../core/config/server_config.dart';
 import '../../core/router/routes.dart';
 import '../../core/state/auth_state.dart';
 import '../../core/theme/app_colors.dart';
@@ -377,6 +378,7 @@ class _LoginPageState extends State<LoginPage> with SingleTickerProviderStateMix
   }
 
   void _startVersionHold() {
+    if (!ServerConfig.allowsCustomEndpoints) return;
     _versionHold?.cancel();
     _versionHold = Timer(const Duration(milliseconds: 2500), _openServerSettings);
   }
@@ -388,7 +390,7 @@ class _LoginPageState extends State<LoginPage> with SingleTickerProviderStateMix
 
   void _openServerSettings() {
     _versionHold = null;
-    if (!mounted) return;
+    if (!mounted || !ServerConfig.allowsCustomEndpoints) return;
     Haptics.heavy();
     ServerSettingsSheet.show(context);
   }

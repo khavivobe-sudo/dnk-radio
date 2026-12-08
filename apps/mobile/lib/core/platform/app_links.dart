@@ -47,6 +47,7 @@ class AppLinks {
   bool _started = false;
 
   static final RegExp _safeRoomIdRe = RegExp(r'^[a-zA-Z0-9_-]{4,64}$');
+  static final RegExp _safeNativeIdRe = RegExp(r'^[a-zA-Z0-9_:-]{3,64}$');
 
   /// Extracts a strictly validated room id from a web URL such as
   /// `https://host/?room=<id>`, `https://host/rooms/<id>`, or `https://host/#/rooms/<id>`.
@@ -56,7 +57,7 @@ class AppLinks {
     if (_safeRoomIdRe.hasMatch(qRoom)) return qRoom;
 
     String? fromSegments(List<String> segments) {
-      if (segments.length >= 2 && (segments[0] == 'rooms' || segments[0] == 'live')) {
+      if (segments.length == 2 && (segments[0] == 'rooms' || segments[0] == 'live')) {
         final candidate = segments[1].trim();
         if (candidate != 'room' && candidate != 'create' && _safeRoomIdRe.hasMatch(candidate)) {
           return candidate;
@@ -116,31 +117,55 @@ class AppLinks {
     });
   }
 
+  static String? _validatedSingleSegmentId(Uri uri, {bool rejectReservedRoom = false}) {
+    final segments = uri.pathSegments;
+    // Allow either `/<id>` or `/<id>/` (trailing slash creates a final empty segment),
+    // but strictly reject multi-segment paths like `/<id>/extra` or `/<id>/../../admin`.
+    final hasTrailingSlash = segments.length == 2 && segments[1].isEmpty;
+    if (segments.length != 1 && !hasTrailingSlash) return null;
+    final id = segments.first.trim();
+    if (!_safeNativeIdRe.hasMatch(id)) return null;
+    if (rejectReservedRoom && (id == 'room' || id == 'create')) return null;
+    return id;
+  }
+
   /// Accepts `dnkradio://live/<id>` and the `app://live/<id>` form the spec
-  /// names, and returns the room id. Anything else yields `null`.
+  /// names, and returns the strictly validated room id. Anything else yields `null`.
   @visibleForTesting
   static String? roomIdOf(String? raw) {
     final value = (raw ?? '').trim();
-    if (value.isEmpty) return null;
+    if (value.isEmpty ||
+        value.contains('..') ||
+        value.contains('\\') ||
+        value.toLowerCase().contains('%2e') ||
+        value.toLowerCase().contains('%2f') ||
+        value.toLowerCase().contains('%5c')) {
+      return null;
+    }
     final uri = Uri.tryParse(value);
     if (uri == null) return null;
     if (uri.scheme != 'dnkradio' && uri.scheme != 'app') return null;
     if (uri.host != 'live') return null;
-    final id = uri.pathSegments.isEmpty ? '' : uri.pathSegments.first.trim();
-    return id.isEmpty ? null : id;
+    return _validatedSingleSegmentId(uri, rejectReservedRoom: true);
   }
 
   /// Accepts `dnkradio://dm/<conversationId>` and `app://dm/<conversationId>`.
   @visibleForTesting
   static String? dmConversationIdOf(String? raw) {
     final value = (raw ?? '').trim();
-    if (value.isEmpty) return null;
+    if (value.isEmpty ||
+        value.contains('..') ||
+        value.contains('\\') ||
+        value.toLowerCase().contains('%2e') ||
+        value.toLowerCase().contains('%2f') ||
+        value.toLowerCase().contains('%5c')) {
+      return null;
+    }
     final uri = Uri.tryParse(value);
     if (uri == null) return null;
     if (uri.scheme != 'dnkradio' && uri.scheme != 'app') return null;
     if (uri.host != 'dm') return null;
-    final id = uri.pathSegments.isEmpty ? '' : uri.pathSegments.first.trim();
-    return id.isEmpty ? null : id;
+    return _validatedSingleSegmentId(uri);
   }
 
   /// True when [raw] targets the inbox (`dnkradio://inbox` or `app://inbox`).

@@ -75,6 +75,13 @@
       window.top.location.href = window.self.location.href;
     }
   } catch (_e) {
-    // Cross-origin framing blocked by browser SOP + CSP
+    // Cross-origin framing blocked by browser SOP + CSP; hide DOM defensively if somehow framed
+    try {
+      if (window.top !== window.self && document.documentElement) {
+        document.documentElement.style.display = 'none';
+      }
+    } catch (_inner) {
+      // ignore
+    }
   }
 })();

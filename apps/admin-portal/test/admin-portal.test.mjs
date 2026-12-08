@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { buildHashChainedAuditEntry } from '../../edge-backend/src/middleware/zeroTrustAdmin.ts';
 import {
@@ -13,13 +13,19 @@ import {
   combineAuditVerificationVerdicts,
   computeRowEconomics,
   describeAuditChainFailureReason,
+  fetchWithTimeout,
   formatDurationHms,
   formatDurationHoursMin,
   formatKycStatusMeta,
   IAP_UNIT_ECONOMICS_TABLE,
+  isDecoupledProductionHost,
+  PRODUCTION_API_ORIGIN,
+  sanitizeClientErrorMessage,
   sanitizeSafeUrl,
   SIGNATURE_3D_GIFTS,
+  TRUSTED_PRODUCTION_API_ORIGINS,
   validateDiamondGrantAmount,
+  validatePortalApiBase,
   verifyAuditHashChain,
 } from '../src/portal-app.js';
 
@@ -42,13 +48,25 @@ test('Admin Portal: zero innerHTML/outerHTML/unsafe sinks and strict CSP complia
   const jsSource = readFileSync(path.join(PORTAL_ROOT, 'src', 'portal-app.js'), 'utf8');
   const htmlSource = readFileSync(path.join(PORTAL_ROOT, 'index.html'), 'utf8');
 
-  // Automated anti-XSS & in-memory token regression checks
+  // Automated anti-XSS, strict equality, zero console.log/debugger, timeout, & in-memory token checks
   assert.doesNotMatch(jsSource, /\b(innerHTML|outerHTML|insertAdjacentHTML)\b/);
   assert.doesNotMatch(jsSource, /\bdocument\.write\s*\(/);
   assert.doesNotMatch(jsSource, /\beval\s*\(|\bnew\s+Function\s*\(/);
   assert.doesNotMatch(jsSource, /\b(localStorage|sessionStorage)\b/);
   assert.doesNotMatch(jsSource, /\b(window\.)?(alert|prompt|confirm)\s*\(/);
   assert.doesNotMatch(jsSource, /\.setAttribute\(\s*['"]style['"]/);
+  assert.doesNotMatch(jsSource, /\bconsole\.log\s*\(/);
+  assert.doesNotMatch(jsSource, /\bdebugger\b/);
+  assert.doesNotMatch(jsSource, /(?<![=!<>])={2}(?!=)|(?<![!])!={1}(?!=)/, 'Must use strict === / !== only');
+  assert.match(jsSource, /AbortSignal\.timeout/);
+  assert.doesNotMatch(jsSource, /BEGIN\s+(?:RSA\s+)?PRIVATE\s+KEY|sk_live_|ghp_[A-Za-z0-9]{20,}/);
+
+  // Verify Cloudflare Pages middleware hygiene (strict ===, AbortSignal.timeout, unconditional iss check)
+  const mwSource = readFileSync(path.join(PORTAL_ROOT, 'functions', '_middleware.ts'), 'utf8');
+  assert.doesNotMatch(mwSource, /\bconsole\.log\s*\(|\bdebugger\b/);
+  assert.doesNotMatch(mwSource, /(?<![=!<>])={2}(?!=)|(?<![!])!={1}(?!=)/);
+  assert.match(mwSource, /AbortSignal\.timeout/);
+  assert.match(mwSource, /typeof payload\.iss !== 'string' \|\| payload\.iss !==/);
 
   // Strict CSP HTML checks: no inline scripts, no inline event handlers, no inline styles
   const scriptTags = htmlSource.match(/<script\b[^>]*>[\s\S]*?<\/script>/gi) || [];
@@ -147,13 +165,20 @@ test('Admin Portal: duration formatters produce exact HH:MM:SS and Vietnamese Xh
   assert.equal(formatDurationHoursMin(7500), '2h 05p');
 });
 
-test('Admin Portal: sanitizeSafeUrl strictly permits only https:// and relative /uploads/ URLs', () => {
+test('Admin Portal: sanitizeSafeUrl strictly permits only safe https:// and relative /uploads/ URLs (blocks path traversal)', () => {
   assert.equal(sanitizeSafeUrl('https://cdn.dnkradio.app/proof/img.webp'), 'https://cdn.dnkradio.app/proof/img.webp');
   assert.equal(sanitizeSafeUrl('/uploads/reports/shot1.png'), '/uploads/reports/shot1.png');
   assert.equal(sanitizeSafeUrl('javascript:alert(1)'), null);
   assert.equal(sanitizeSafeUrl('data:text/html,<script>alert(1)</script>'), null);
   assert.equal(sanitizeSafeUrl('http://insecure.example.com/img.png'), null);
   assert.equal(sanitizeSafeUrl('//evil.example.com/uploads/x.png'), null);
+  // Path traversal, backslash, encoded traversal, and credential smuggling probes MUST be rejected
+  assert.equal(sanitizeSafeUrl('/uploads/../../etc/passwd'), null);
+  assert.equal(sanitizeSafeUrl('/uploads/%2e%2e/secret.png'), null);
+  assert.equal(sanitizeSafeUrl('/uploads/reports/..\\..\\win.ini'), null);
+  assert.equal(sanitizeSafeUrl('/uploads//double.png'), null);
+  assert.equal(sanitizeSafeUrl('https://user:pass@cdn.dnkradio.app/img.png'), null);
+  assert.equal(sanitizeSafeUrl('https://cdn.dnkradio.app/../../etc/passwd'), null);
   assert.equal(sanitizeSafeUrl(''), null);
   assert.equal(sanitizeSafeUrl(null), null);
 });
@@ -312,4 +337,145 @@ test('Admin Portal: dual-layer server + client SHA-256 audit verification combin
 
   assert.match(describeAuditChainFailureReason('prev_hash_mismatch'), /prev_hash/);
   assert.match(describeAuditChainFailureReason('corrupt_metadata_json'), /metadata_json/);
+});
+
+test('Admin Portal: API base origin allowlist blocks credential-phishing third-party origins on production', () => {
+  const prodLoc = {
+    protocol: 'https:',
+    hostname: 'admin.dunukha.store',
+    origin: 'https://admin.dunukha.store',
+  };
+  const localLoc = {
+    protocol: 'http:',
+    hostname: 'localhost',
+    origin: 'http://localhost:5173',
+  };
+
+  assert.equal(isDecoupledProductionHost('admin.dunukha.store'), true);
+  assert.equal(isDecoupledProductionHost('localhost'), false);
+  assert.ok(TRUSTED_PRODUCTION_API_ORIGINS.includes(PRODUCTION_API_ORIGIN));
+
+  // Production host MUST ONLY accept official DNK API origins
+  assert.equal(validatePortalApiBase('https://dnk-api-production.up.railway.app', prodLoc), PRODUCTION_API_ORIGIN);
+  assert.equal(validatePortalApiBase('https://api.dnkradio.app/', prodLoc), 'https://api.dnkradio.app');
+  assert.equal(validatePortalApiBase('https://evil.example.com', prodLoc), null);
+  assert.equal(validatePortalApiBase('https://dnk-api-production.up.railway.app.evil.com', prodLoc), null);
+  assert.equal(validatePortalApiBase('https://user:pass@dnk-api-production.up.railway.app', prodLoc), null);
+  assert.equal(validatePortalApiBase('https://dnk-api-production.up.railway.app/phish', prodLoc), null);
+  assert.equal(validatePortalApiBase('http://127.0.0.1:8080', prodLoc), null);
+  assert.equal(validatePortalApiBase('javascript:alert(1)', prodLoc), null);
+
+  // Local dev host allows loopback + official API origins, but STILL rejects untrusted external hosts / metadata IP
+  assert.equal(validatePortalApiBase('http://127.0.0.1:8080', localLoc), 'http://127.0.0.1:8080');
+  assert.equal(validatePortalApiBase('http://localhost:8080', localLoc), 'http://localhost:8080');
+  assert.equal(validatePortalApiBase('https://dnk-api-production.up.railway.app', localLoc), PRODUCTION_API_ORIGIN);
+  assert.equal(validatePortalApiBase('https://evil.example.com', localLoc), null);
+  assert.equal(validatePortalApiBase('http://169.254.169.254', localLoc), null);
+});
+
+test('Admin Portal: fetchWithTimeout aborts stalled requests and sanitizes error messages without stack leaks', async () => {
+  await assert.rejects(
+    () =>
+      fetchWithTimeout(
+        'https://dnk-api-production.up.railway.app/api/v1/admin-portal/overview',
+        {},
+        1000,
+        (_url, { signal }) =>
+          new Promise((_resolve, reject) => {
+            assert.ok(signal instanceof AbortSignal, 'Expected AbortSignal passed to fetch');
+            const err = new Error('The operation was aborted due to timeout');
+            err.name = 'TimeoutError';
+            reject(err);
+          }),
+      ),
+    (err) => err.code === 'REQUEST_TIMEOUT' && /quá hạn/.test(err.message),
+  );
+
+  await assert.rejects(
+    () =>
+      fetchWithTimeout(
+        'https://dnk-api-production.up.railway.app/api/v1/admin-portal/overview',
+        {},
+        1000,
+        async () => {
+          throw new TypeError('fetch failed: ECONNREFUSED internal-host:5432');
+        },
+      ),
+    (err) => err.code === 'NETWORK_ERROR' && !err.message.includes('internal-host'),
+  );
+
+  const cleaned = sanitizeClientErrorMessage(
+    'Lỗi truy vấn nội bộ\n    at Object.run (C:\\secret\\path\\db.ts:99:12)',
+    'Fallback',
+  );
+  assert.equal(cleaned, 'Lỗi truy vấn nội bộ');
+  assert.ok(!cleaned.includes('db.ts'));
+});
+
+test('Admin Portal Edge Worker: enforces strict methods, path traversal/dotfile/sourcemap blocks, UTF-8 headers, observability, and zero stack leaks', async () => {
+  const scratchRoot = path.resolve(process.env.USERPROFILE || '', '.gemini', 'antigravity', 'scratch', 'dnk-admin-portal');
+  const workerFile = path.join(scratchRoot, 'worker', 'index.ts');
+  const configFile = path.join(scratchRoot, 'cloudflare.config.ts');
+  if (!existsSync(workerFile) || !existsSync(configFile)) return;
+
+  const workerSrc = readFileSync(workerFile, 'utf8');
+  const configSrc = readFileSync(configFile, 'utf8');
+  assert.doesNotMatch(workerSrc, /\bconsole\.log\s*\(|\bdebugger\b/);
+  assert.doesNotMatch(workerSrc, /(?<![=!<>])={2}(?!=)|(?<![!])!={1}(?!=)/);
+  assert.match(configSrc, /runWorkerFirst:\s*(?:true|\[\s*['"]\/\*['"]\s*\])/);
+  assert.match(configSrc, /observability:\s*\{/);
+  assert.match(configSrc, /redactQueryString:\s*true/);
+
+  const mod = await import(pathToFileURL(workerFile).href);
+  const worker = mod.default;
+  const okAssets = {
+    async fetch(req) {
+      const u = new URL(typeof req === 'string' ? req : req.url);
+      if (u.pathname === '/') return new Response('<!doctype html>', { status: 200 });
+      if (u.pathname.endsWith('.js')) return new Response('console.warn(1);', { status: 200 });
+      if (u.pathname.endsWith('.css')) return new Response('body{}', { status: 200 });
+      return new Response('Not Found', { status: 404 });
+    },
+  };
+
+  // Non-GET/HEAD -> 405 + Allow + strict security headers
+  const postRes = await worker.fetch(new Request('https://admin.dunukha.store/', { method: 'POST' }), { ASSETS: okAssets });
+  assert.equal(postRes.status, 405);
+  assert.equal(postRes.headers.get('allow'), 'GET, HEAD');
+  assert.equal(postRes.headers.get('x-frame-options'), 'DENY');
+  assert.equal(postRes.headers.get('content-type'), 'text/plain; charset=utf-8');
+
+  // Dotfile, path traversal, and sourcemap probes -> 404 + full security headers
+  for (const probe of ['/.env', '/.git/config', '/%2e%2e/.env', '/assets/index-abc.js.map', '/../../etc/passwd']) {
+    const r = await worker.fetch(new Request(`https://admin.dunukha.store${probe}`), { ASSETS: okAssets });
+    assert.equal(r.status, 404, `Expected 404 for ${probe}`);
+    assert.equal(r.headers.get('x-frame-options'), 'DENY');
+    assert.equal(r.headers.get('content-type'), 'text/plain; charset=utf-8');
+    assert.match(r.headers.get('content-security-policy') || '', /script-src 'self'/);
+  }
+
+  // Root & assets -> 200 with explicit UTF-8 Content-Type
+  const rootRes = await worker.fetch(new Request('https://admin.dunukha.store/'), { ASSETS: okAssets });
+  assert.equal(rootRes.status, 200);
+  assert.equal(rootRes.headers.get('content-type'), 'text/html; charset=utf-8');
+  const jsRes = await worker.fetch(new Request('https://admin.dunukha.store/assets/index-abc.js'), { ASSETS: okAssets });
+  assert.equal(jsRes.status, 200);
+  assert.equal(jsRes.headers.get('content-type'), 'application/javascript; charset=utf-8');
+  const cssRes = await worker.fetch(new Request('https://admin.dunukha.store/assets/index-abc.css'), { ASSETS: okAssets });
+  assert.equal(cssRes.status, 200);
+  assert.equal(cssRes.headers.get('content-type'), 'text/css; charset=utf-8');
+
+  // Upstream asset error -> 500 with ZERO stack/internal message leak + full security headers
+  const errRes = await worker.fetch(new Request('https://admin.dunukha.store/'), {
+    ASSETS: {
+      async fetch() {
+        throw new Error('SECRET_INTERNAL_STACK_TRACE');
+      },
+    },
+  });
+  assert.equal(errRes.status, 500);
+  assert.equal(errRes.headers.get('x-frame-options'), 'DENY');
+  const errBody = await errRes.text();
+  assert.equal(errBody, 'Internal Server Error');
+  assert.ok(!errBody.includes('SECRET_INTERNAL_STACK_TRACE'));
 });

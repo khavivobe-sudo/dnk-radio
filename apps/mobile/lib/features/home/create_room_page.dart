@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:permission_handler/permission_handler.dart';
 
 import '../../core/api/api_exception.dart';
@@ -16,6 +17,8 @@ import '../../services/audio/media_engine_adapter.dart';
 import '../common/dnk_ui.dart';
 import '../live/live_pro_api.dart';
 import '../live/widgets/category_chips.dart';
+import '../live/widgets/live_cover_editor_sheet.dart';
+import '../live/widgets/live_room_cover_backdrop.dart';
 import '../live/widgets/mic_test_sheet.dart';
 import '../social/decree147_gate.dart';
 
@@ -36,6 +39,11 @@ class _CreateRoomPageState extends State<CreateRoomPage> {
   final TextEditingController _title = TextEditingController();
   String _topic = LiveCategories.all.first.code;
   String? _coverUrl;
+  Uint8List? _rawCoverBytes;
+  Uint8List? _editedCoverPreviewBytes;
+  double _coverFrameScale = kLiveCoverDefaultScale;
+  double _coverSharpness = kLiveCoverDefaultSharpness;
+  bool _uploadingCover = false;
   int _maxListeners = 100;
   int _guestSeatCount = 8;
   AudioBroadcastMode _audioMode = AudioBroadcastMode.speechMono;
@@ -49,10 +57,74 @@ class _CreateRoomPageState extends State<CreateRoomPage> {
   }
 
   Future<void> _pickCover() async {
+    if (_uploadingCover) return;
     Haptics.tap();
-    final media = await pickAndUploadImage(context, purpose: 'room');
-    if (media == null || !mounted) return;
-    setState(() => _coverUrl = media.url);
+    try {
+      final picker = ImagePicker();
+      // Preserve Ultra-HD native source detail (no aggressive 1600px / 88% squeeze).
+      final file = await picker.pickImage(
+        source: ImageSource.gallery,
+        maxWidth: 2400,
+        maxHeight: 3600,
+        imageQuality: 100,
+        requestFullMetadata: false,
+      );
+      if (file == null || !mounted) return;
+      final rawBytes = Uint8List.fromList(await file.readAsBytes());
+      if (!mounted) return;
+      await _editAndUploadCover(rawBytes);
+    } catch (e) {
+      if (mounted) {
+        showSnack(context, 'Không chọn được ảnh bìa: $e', isError: true);
+      }
+    }
+  }
+
+  Future<void> _reEditCover() async {
+    final raw = _rawCoverBytes;
+    if (raw == null || _uploadingCover) return;
+    Haptics.tap();
+    await _editAndUploadCover(raw);
+  }
+
+  Future<void> _editAndUploadCover(Uint8List rawBytes) async {
+    final edited = await showLiveCoverEditorSheet(
+      context,
+      sourceBytes: rawBytes,
+      initialFrameScale: _coverFrameScale,
+      initialSharpness: _coverSharpness,
+    );
+    if (edited == null || !mounted) return;
+    setState(() => _uploadingCover = true);
+    try {
+      final media = await context.api.uploadImage(
+        bytes: edited.bytes,
+        mimeType: edited.mimeType,
+        purpose: 'room',
+      );
+      if (!mounted) return;
+      LiveCoverPrefs.remember(
+        url: media.url,
+        frameScale: edited.frameScale,
+        sharpness: edited.sharpness,
+      );
+      setState(() {
+        _rawCoverBytes = rawBytes;
+        _editedCoverPreviewBytes = edited.bytes;
+        _coverUrl = media.url;
+        _coverFrameScale = edited.frameScale;
+        _coverSharpness = edited.sharpness;
+      });
+    } on ApiException catch (e) {
+      if (mounted) showSnack(context, e.friendly, isError: true);
+    } catch (_) {
+      if (mounted) {
+        showSnack(context, 'Không tải ảnh 2:3 Ultra-HD lên được. Vui lòng thử lại.',
+            isError: true);
+      }
+    } finally {
+      if (mounted) setState(() => _uploadingCover = false);
+    }
   }
 
   Future<void> _testMicrophone() async {
@@ -98,12 +170,22 @@ class _CreateRoomPageState extends State<CreateRoomPage> {
       if (previewStarted && previewEngine != null) {
         try {
           await previewEngine.stopMicPreview();
-        } catch (_) {}
+        } catch (err) {
+          assert(() {
+            // Best-effort mic preview stop during sheet teardown.
+            return err.toString().isNotEmpty;
+          }());
+        }
       }
       if (previewEngine != null) {
         try {
           await previewEngine.dispose();
-        } catch (_) {}
+        } catch (err) {
+          assert(() {
+            // Best-effort preview engine release during sheet teardown.
+            return err.toString().isNotEmpty;
+          }());
+        }
       }
       if (!levelCtrl.isClosed) await levelCtrl.close();
       if (mounted) setState(() => _testingMic = false);
@@ -139,14 +221,13 @@ class _CreateRoomPageState extends State<CreateRoomPage> {
       if (await handleDecree147Error(context, e)) return;
       if (!mounted) return;
       showSnack(context, e.friendly, isError: true);
-    } catch (e) {
+    } catch (_) {
       if (!mounted) return;
       showSnack(
         context,
         'Không tạo được phòng Live. Vui lòng thử lại.',
         isError: true,
       );
-      debugPrint('create room failed: $e');
     } finally {
       if (mounted) setState(() => _submitting = false);
     }
@@ -312,83 +393,169 @@ class _CreateRoomPageState extends State<CreateRoomPage> {
 
   Widget _coverPicker() {
     final radius = BorderRadius.circular(DnkRadius.lg);
+    final hasCover = _coverUrl != null || _editedCoverPreviewBytes != null;
+    final scalePct = (_coverFrameScale * 100).round();
+    final sharpPct = (_coverSharpness * 100).round();
     return GestureDetector(
-      onTap: _pickCover,
+      onTap: _uploadingCover ? null : _pickCover,
       child: Container(
-        height: 176,
+        height: hasCover ? 248 : 186,
         decoration: BoxDecoration(
           borderRadius: radius,
-          border: Border.all(color: DnkColors.gold.withValues(alpha: 0.3)),
+          border: Border.all(color: DnkColors.gold.withValues(alpha: 0.34)),
           color: DnkColors.surface2,
         ),
         clipBehavior: Clip.antiAlias,
         child: Stack(
           fit: StackFit.expand,
           children: [
-            if (_coverUrl != null)
-              RemoteImage(url: _coverUrl, radius: BorderRadius.zero)
-            else
-              DecoratedBox(
-                decoration: const BoxDecoration(
-                  gradient: LinearGradient(
-                    begin: Alignment.topCenter,
-                    end: Alignment.bottomCenter,
-                    colors: [Color(0x2ED4A24C), DnkColors.surface2],
-                  ),
-                ),
-                child: Column(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: const [
-                    ArchLogo(size: 52, glow: false, lightIntensity: 0.85),
-                    SizedBox(height: 12),
-                    Text(
-                      'Thêm ảnh bìa cho phòng Live',
-                      style: TextStyle(
-                        fontFamily: 'BeVietnamPro',
-                        fontSize: 12.5,
-                        fontWeight: FontWeight.w600,
-                        color: DnkColors.textSecondary,
-                      ),
-                    ),
-                    SizedBox(height: 3),
-                    Text(
-                      'Chạm để chọn từ thư viện ảnh',
-                      style: TextStyle(
-                        fontSize: 10.5,
-                        color: DnkColors.textTertiary,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            const Positioned.fill(
-              child: DecoratedBox(
-                decoration: BoxDecoration(
-                  gradient: LinearGradient(
-                    begin: Alignment.topCenter,
-                    end: Alignment.bottomCenter,
-                    colors: [Colors.transparent, Color(0x6608060A)],
-                    stops: [0.6, 1.0],
-                  ),
+            const DecoratedBox(
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  colors: [Color(0x28D4A24C), Color(0xFF100C18)],
                 ),
               ),
             ),
+            if (hasCover)
+              Center(
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(12, 12, 12, 44),
+                  child: AspectRatio(
+                    key: const ValueKey('create-room-2x3-preview'),
+                    aspectRatio: kLiveCoverAspectRatio,
+                    child: Container(
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(
+                          color: DnkColors.goldBright.withValues(alpha: 0.72),
+                          width: 1.3,
+                        ),
+                        boxShadow: [
+                          BoxShadow(
+                            color: Colors.black.withValues(alpha: 0.52),
+                            blurRadius: 16,
+                            offset: const Offset(0, 6),
+                          ),
+                        ],
+                      ),
+                      clipBehavior: Clip.antiAlias,
+                      child: _editedCoverPreviewBytes != null
+                          ? Image.memory(
+                              _editedCoverPreviewBytes!,
+                              fit: BoxFit.cover,
+                              filterQuality: FilterQuality.high,
+                              isAntiAlias: true,
+                            )
+                          : RemoteImage(
+                              url: _coverUrl,
+                              radius: BorderRadius.zero,
+                            ),
+                    ),
+                  ),
+                ),
+              )
+            else
+              Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: const [
+                  ArchLogo(size: 52, glow: false, lightIntensity: 0.85),
+                  SizedBox(height: 12),
+                  Text(
+                    'Thêm ảnh bìa tỷ lệ 2:3 Siêu nét cho phòng Live',
+                    style: TextStyle(
+                      fontFamily: 'BeVietnamPro',
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w600,
+                      color: DnkColors.textSecondary,
+                    ),
+                  ),
+                  SizedBox(height: 3),
+                  Text(
+                    'Tùy chỉnh khung 2:3 · Cỡ hiển thị · Độ nét Ultra-HD',
+                    style: TextStyle(
+                      fontSize: 10.5,
+                      color: DnkColors.textTertiary,
+                    ),
+                  ),
+                ],
+              ),
+            if (_uploadingCover)
+              ColoredBox(
+                color: Colors.black.withValues(alpha: 0.56),
+                child: const Center(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      CircularProgressIndicator(color: DnkColors.goldBright),
+                      SizedBox(height: 8),
+                      Text(
+                        'Đang tải ảnh 2:3 Ultra-HD…',
+                        style: TextStyle(
+                          fontFamily: 'BeVietnamPro',
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w700,
+                          color: DnkColors.goldBright,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            if (hasCover)
+              Positioned(
+                left: 10,
+                top: 10,
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                  decoration: BoxDecoration(
+                    color: Colors.black.withValues(alpha: 0.62),
+                    borderRadius: BorderRadius.circular(DnkRadius.pill),
+                    border: Border.all(
+                      color: DnkColors.goldBright.withValues(alpha: 0.55),
+                    ),
+                  ),
+                  child: Text(
+                    '2:3 · $scalePct% · HD $sharpPct%',
+                    style: const TextStyle(
+                      fontFamily: 'BeVietnamPro',
+                      fontSize: 10,
+                      fontWeight: FontWeight.w700,
+                      color: DnkColors.goldBright,
+                    ),
+                  ),
+                ),
+              ),
             Positioned(
               right: 10,
               bottom: 10,
               child: Row(
                 children: [
-                  if (_coverUrl != null)
+                  if (hasCover)
                     Padding(
-                      padding: const EdgeInsets.only(right: 8),
+                      padding: const EdgeInsets.only(right: 6),
                       child: _CoverAction(
                         icon: Icons.close_rounded,
-                        onTap: () => setState(() => _coverUrl = null),
+                        onTap: () => setState(() {
+                          _coverUrl = null;
+                          _rawCoverBytes = null;
+                          _editedCoverPreviewBytes = null;
+                        }),
+                      ),
+                    ),
+                  if (_rawCoverBytes != null)
+                    Padding(
+                      padding: const EdgeInsets.only(right: 6),
+                      child: _CoverAction(
+                        icon: Icons.tune_rounded,
+                        label: 'Chỉnh 2:3',
+                        onTap: _reEditCover,
                       ),
                     ),
                   _CoverAction(
                     icon: Icons.photo_library_outlined,
-                    label: _coverUrl == null ? 'Chọn ảnh' : 'Đổi ảnh',
+                    label: hasCover ? 'Đổi ảnh' : 'Chọn ảnh 2:3',
                     onTap: _pickCover,
                   ),
                 ],

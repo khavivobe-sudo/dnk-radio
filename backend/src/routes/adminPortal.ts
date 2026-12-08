@@ -58,6 +58,7 @@ import { syncMbBankTransactions } from '../services/sieuthicodeMb.ts';
 import { escapeTelegramHtml, sendTelegramMessage } from '../services/telegramNotify.ts';
 import { generateNodeTotp } from '../services/v6SuperApp.ts';
 import { bodyOf, h, param, queryOf, type RouteDeps } from './helpers.ts';
+import { isAccessJtiRevoked, revokeAccessJti } from '../services/tokenRevocation.ts';
 
 interface AdminPortalJwtPayload {
   sub: string;
@@ -405,6 +406,9 @@ export function createAdminPortalRouter(deps: RouteDeps): Router {
       const hdr = req.headers.authorization ?? '';
       if (!hdr.toLowerCase().startsWith('bearer ')) throw unauthorized();
       const claims = verifyAdminPortalJwt(hdr.slice(7).trim(), deps.config.adminPortalJwtSecret);
+      if (claims.jti && (await isAccessJtiRevoked(deps.db, claims.jti))) {
+        throw unauthorized('Phiên quản trị đã đăng xuất');
+      }
       // Live DB active-staff check ensures disabling a staff account revokes access immediately.
       const staff = await deps.db.one<{ is_active: number }>('SELECT is_active FROM staff_admins WHERE id = ?', [
         claims.sub,
@@ -431,6 +435,11 @@ export function createAdminPortalRouter(deps: RouteDeps): Router {
       if (admin.jti) {
         pruneRevokedJtis(Math.floor(Date.now() / 1000));
         revokedPortalJtis.set(admin.jti, admin.exp);
+        await revokeAccessJti(deps.db, {
+          jti: admin.jti,
+          userId: admin.sub,
+          expiresAtMs: admin.exp * 1000,
+        });
       }
       await appendHashChainedAdminAudit(deps.db, {
         adminId: admin.sub,
@@ -526,8 +535,8 @@ export function createAdminPortalRouter(deps: RouteDeps): Router {
           q: typeof q.q === 'string' ? q.q : undefined,
           filter: typeof q.filter === 'string' ? q.filter : undefined,
           sort: typeof q.sort === 'string' ? q.sort : undefined,
-          limit: q.limit != null ? Number(q.limit) : undefined,
-          offset: q.offset != null ? Number(q.offset) : undefined,
+          limit: q.limit !== null && q.limit !== undefined ? Number(q.limit) : undefined,
+          offset: q.offset !== null && q.offset !== undefined ? Number(q.offset) : undefined,
         }),
       );
     }),
@@ -622,7 +631,7 @@ export function createAdminPortalRouter(deps: RouteDeps): Router {
         await listPortalReports(deps.db, {
           status: typeof q.status === 'string' ? q.status : undefined,
           targetType: typeof q.targetType === 'string' ? q.targetType : undefined,
-          limit: q.limit != null ? Number(q.limit) : undefined,
+          limit: q.limit !== null && q.limit !== undefined ? Number(q.limit) : undefined,
         }),
       );
     }),
@@ -645,7 +654,7 @@ export function createAdminPortalRouter(deps: RouteDeps): Router {
       res.json(
         await listPortalFeedback(deps.db, {
           status: typeof q.status === 'string' ? q.status : undefined,
-          limit: q.limit != null ? Number(q.limit) : undefined,
+          limit: q.limit !== null && q.limit !== undefined ? Number(q.limit) : undefined,
         }),
       );
     }),

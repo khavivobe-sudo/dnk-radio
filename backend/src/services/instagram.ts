@@ -20,6 +20,7 @@ import {
 import { actorOf, createNotification } from './notifications.ts';
 import { attachCommentMentions, attachPostMentions } from './mentions.ts';
 import { gridScore, type RankWeights } from './communityGrid.ts';
+import { canViewPost } from './posts.ts';
 
 const HASHTAG_RE = /#([\p{L}\p{N}_]{1,50})/gu;
 
@@ -212,8 +213,29 @@ export async function hashtagPosts(
   const tag = normalizeTag(rawTag);
   const { limit, cursor: rawCursor } = parsePageQuery(query, 20, 50);
   const cursor = decodeCursor(rawCursor);
-  const conditions = ['p.deleted = 0', 'p.archived_at IS NULL', 'h.tag = ?'];
-  const params: Array<string | number> = [tag];
+  const vid = viewerId ?? '';
+  const conditions = [
+    'p.deleted = 0',
+    'p.archived_at IS NULL',
+    'h.tag = ?',
+    `(p.community_id IS NULL OR NOT EXISTS (
+        SELECT 1 FROM communities c
+         WHERE c.id = p.community_id AND c.is_public = 0
+           AND (? = '' OR (c.owner_id <> ? AND NOT EXISTS (
+             SELECT 1 FROM community_members cm WHERE cm.community_id = c.id AND cm.user_id = ?
+           )))
+      ))`,
+    `(COALESCE(p.visibility, 'public') = 'public'
+        OR (? <> '' AND (p.author_id = ? OR EXISTS (
+          SELECT 1 FROM follows f WHERE f.follower_id = ? AND f.following_id = p.author_id
+        ))))`,
+  ];
+  const params: Array<string | number> = [tag, vid, vid, vid, vid, vid, vid];
+  if (viewerId) {
+    conditions.push('p.author_id NOT IN (SELECT blocked_id FROM blocks WHERE blocker_id = ?)');
+    conditions.push('p.author_id NOT IN (SELECT blocker_id FROM blocks WHERE blocked_id = ?)');
+    params.push(viewerId, viewerId);
+  }
   if (cursor) {
     conditions.push('(p.created_at < ? OR (p.created_at = ? AND p.id < ?))');
     params.push(cursor.k, cursor.k, cursor.id);
@@ -232,7 +254,7 @@ export async function hashtagPosts(
   return { tag, items: await attachPostMentions(db, await loadPostDtos(db, page, viewerId)), nextCursor };
 }
 
-/** GET /hashtags/trending — most used tags on posts from the last 7 days. */
+/** GET /hashtags/trending — most used tags on public posts from the last 7 days. */
 export async function trendingHashtags(
   db: Db,
   query: Record<string, unknown>,
@@ -242,6 +264,10 @@ export async function trendingHashtags(
     `SELECT h.tag, COUNT(*) AS post_count
      FROM post_hashtags h JOIN posts p ON p.id = h.post_id
      WHERE p.deleted = 0 AND p.archived_at IS NULL AND p.created_at > ?
+       AND COALESCE(p.visibility, 'public') = 'public'
+       AND (p.community_id IS NULL OR NOT EXISTS (
+         SELECT 1 FROM communities c WHERE c.id = p.community_id AND c.is_public = 0
+       ))
      GROUP BY h.tag ORDER BY post_count DESC, h.tag ASC LIMIT ?`,
     [nowMs() - 7 * 86_400_000, limit],
   );
@@ -256,7 +282,11 @@ async function loadVisiblePost(db: Db, postId: string): Promise<PostRow> {
 
 /** POST /posts/:id/save — bookmark a post (additive, per-user). */
 export async function savePost(db: Db, userId: string, postId: string): Promise<{ ok: true; saved: true }> {
-  await loadVisiblePost(db, postId);
+  const post = await loadVisiblePost(db, postId);
+  if (Number(post.archived_at ?? 0) > 0 && post.author_id !== userId) throw notFound('Không tìm thấy bài viết');
+  if (!(await canViewPost(db, post, userId))) {
+    throw forbidden('Bạn không có quyền lưu bài viết riêng tư này');
+  }
   await db.run('INSERT INTO post_saves (post_id, user_id, created_at) VALUES (?, ?, ?) ON CONFLICT (post_id, user_id) DO NOTHING', [
     postId,
     userId,
@@ -278,8 +308,23 @@ export async function listSavedPosts(
 ): Promise<{ items: PostDto[]; nextCursor: string | null }> {
   const { limit, cursor: rawCursor } = parsePageQuery(query, 20, 50);
   const cursor = decodeCursor(rawCursor);
-  const conditions = ['s.user_id = ?', 'p.deleted = 0', 'p.archived_at IS NULL'];
-  const params: Array<string | number> = [userId];
+  const conditions = [
+    's.user_id = ?',
+    'p.deleted = 0',
+    'p.archived_at IS NULL',
+    `(p.community_id IS NULL OR NOT EXISTS (
+        SELECT 1 FROM communities c
+         WHERE c.id = p.community_id AND c.is_public = 0
+           AND c.owner_id <> ?
+           AND NOT EXISTS (
+             SELECT 1 FROM community_members cm WHERE cm.community_id = c.id AND cm.user_id = ?
+           )
+      ))`,
+    `(COALESCE(p.visibility, 'public') = 'public'
+        OR p.author_id = ?
+        OR EXISTS (SELECT 1 FROM follows f WHERE f.follower_id = ? AND f.following_id = p.author_id))`,
+  ];
+  const params: Array<string | number> = [userId, userId, userId, userId, userId];
   if (cursor) {
     conditions.push('(s.created_at < ? OR (s.created_at = ? AND s.post_id < ?))');
     params.push(cursor.k, cursor.k, cursor.id);
@@ -341,6 +386,13 @@ export async function likeComment(
 ): Promise<{ liked: true; likeCount: number }> {
   const comment = await db.one<CommentRow>('SELECT * FROM comments WHERE id = ? AND deleted = 0', [commentId]);
   if (!comment) throw notFound('Không tìm thấy bình luận');
+  const parentPost = await db.one<PostRow>('SELECT * FROM posts WHERE id = ? AND deleted = 0', [comment.post_id]);
+  if (!parentPost || (Number(parentPost.archived_at ?? 0) > 0 && parentPost.author_id !== actor.id)) {
+    throw notFound('Không tìm thấy bài viết');
+  }
+  if (!(await canViewPost(db, parentPost, actor.id))) {
+    throw forbidden('Bạn không có quyền tương tác với bình luận trên bài viết riêng tư này');
+  }
   const result = await db.tx(async (tx) => {
     const inserted = await tx.run(
       'INSERT INTO comment_likes (comment_id, user_id, created_at) VALUES (?, ?, ?) ON CONFLICT (comment_id, user_id) DO NOTHING',

@@ -191,7 +191,11 @@ class _DmGroupPageState extends State<DmGroupPage> {
     } catch (error) {
       if (!mounted) return;
       setState(() => _creating = false);
-      showSnack(context, 'Không tạo được nhóm: $error', isError: true);
+      showSnack(
+        context,
+        'Không tạo được nhóm: ${ApiException.friendlyMessage(error)}',
+        isError: true,
+      );
     }
   }
 

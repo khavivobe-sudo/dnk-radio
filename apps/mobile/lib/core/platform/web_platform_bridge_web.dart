@@ -38,6 +38,9 @@ extension type _EventDetailLike(JSObject _) implements JSObject {
   external JSBoolean? get fullscreen;
 }
 
+const Set<String> _allowedMediaActions = {'play', 'pause', 'stop'};
+final RegExp _safeRoomIdRe = RegExp(r'^[a-zA-Z0-9_-]{4,64}$');
+
 final StreamController<String> _mediaCtrl = StreamController<String>.broadcast();
 final StreamController<bool> _pwaCtrl = StreamController<bool>.broadcast();
 final StreamController<bool> _fullscreenCtrl = StreamController<bool>.broadcast();
@@ -54,7 +57,7 @@ void _ensureListeners() {
           if (ev == null) return;
           final custom = ev as _CustomEventLike;
           final action = custom.detail?.action?.toDart ?? '';
-          if (action.isNotEmpty) _mediaCtrl.add(action);
+          if (_allowedMediaActions.contains(action)) _mediaCtrl.add(action);
         } catch (_) {}
       }).toJS,
     );
@@ -191,7 +194,8 @@ bool copyText(String text) {
 String? consumeInitialRoomId() {
   try {
     final raw = (_jsBridge?.consumeInitialRoomId() ?? '').trim();
-    return raw.isEmpty ? null : raw;
+    if (raw.isEmpty || !_safeRoomIdRe.hasMatch(raw)) return null;
+    return raw;
   } catch (_) {
     return null;
   }

@@ -237,14 +237,22 @@ export async function forYouFeed(
   // Score the whole window but cap it: 20 pages worth is plenty for any client.
   const candidateLimit = Math.min(600, Math.max(200, limit * 12));
 
+  const vid = viewerId ?? '';
   const rows = await db.all<PostRow>(
     `SELECT p.*, 
             (SELECT COUNT(*) FROM posts r WHERE r.repost_of_id = p.id AND r.deleted = 0) AS repost_cnt
        FROM posts p
       WHERE p.deleted = 0 AND p.archived_at IS NULL AND p.created_at >= ?
+        AND (p.community_id IS NULL OR NOT EXISTS (
+          SELECT 1 FROM communities c
+           WHERE c.id = p.community_id AND c.is_public = 0
+             AND (? = '' OR (c.owner_id <> ? AND NOT EXISTS (
+               SELECT 1 FROM community_members cm WHERE cm.community_id = c.id AND cm.user_id = ?
+             )))
+        ))
       ORDER BY p.created_at DESC, p.id DESC
       LIMIT ?`,
-    [since, candidateLimit],
+    [since, vid, vid, vid, candidateLimit],
   );
 
   const ranked: RankedPost[] = rows
@@ -369,6 +377,10 @@ export async function trendingTopics(
             COUNT(*) AS post_count
        FROM post_hashtags h JOIN posts p ON p.id = h.post_id
       WHERE p.deleted = 0 AND p.archived_at IS NULL AND p.created_at >= ?
+        AND COALESCE(p.visibility, 'public') = 'public'
+        AND (p.community_id IS NULL OR NOT EXISTS (
+          SELECT 1 FROM communities c WHERE c.id = p.community_id AND c.is_public = 0
+        ))
       GROUP BY h.tag, bucket`,
     [since, previousSince],
   );
@@ -399,6 +411,10 @@ export async function trendingTopics(
     const sampleRows = await db.all<PostRow & { tag: string }>(
       `SELECT p.*, h.tag AS tag FROM post_hashtags h JOIN posts p ON p.id = h.post_id
         WHERE h.tag IN (${placeholders}) AND p.deleted = 0 AND p.archived_at IS NULL
+          AND COALESCE(p.visibility, 'public') = 'public'
+          AND (p.community_id IS NULL OR NOT EXISTS (
+            SELECT 1 FROM communities c WHERE c.id = p.community_id AND c.is_public = 0
+          ))
         ORDER BY p.like_count DESC, p.created_at DESC`,
       rankedTags.map((entry) => entry.tag),
     );

@@ -829,6 +829,14 @@ export function ddlStatements(driver: DbDriver): string[] {
     )`,
     `CREATE INDEX IF NOT EXISTS idx_admin_audit_logs_created ON admin_audit_logs (created_at)`,
 
+    `CREATE TABLE IF NOT EXISTS revoked_access_tokens (
+      jti         TEXT PRIMARY KEY,
+      user_id     TEXT NOT NULL,
+      expires_at  ${BIG} NOT NULL,
+      revoked_at  ${BIG} NOT NULL
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_revoked_access_tokens_exp ON revoked_access_tokens (expires_at)`,
+
     ...(driver === 'sqlite'
       ? [
           `CREATE TRIGGER IF NOT EXISTS trg_admin_audit_no_update
@@ -1255,6 +1263,7 @@ const ADDITIVE_COLUMNS: AdditiveColumn[] = [
   // existed": such rows are treated as stale, which is the correct reading —
   // they are exactly the abandoned rooms this feature exists to remove.
   { table: 'rooms', column: 'dj_heartbeat_at', sqlite: 'BIGINT', postgres: 'BIGINT' },
+  { table: 'rooms', column: 'cover_scale', sqlite: 'REAL NOT NULL DEFAULT 1.0', postgres: 'DOUBLE PRECISION NOT NULL DEFAULT 1.0' },
   // ---- v3.5.0: community / social discovery ----
   // Share counter surfaced directly on the post card (post_shares stays the
   // source of truth for the share *audit trail*; this is the cheap read path).
@@ -1503,9 +1512,10 @@ async function applyPostColumnIndexes(db: Db): Promise<string[]> {
 
 /** Idempotent: safe to call on every boot. */
 /**
- * v8.2: only the 6 official catalog gifts stay enabled; every other row is disabled
+ * v8.3: only the 6 official catalog gifts stay enabled; every other row is disabled
  * (never deleted: gift_events / gift_transactions reference them) and all 6 catalog
- * gifts are idempotently upserted in place on both SQLite and existing PostgreSQL DBs.
+ * gifts (including gift_fireworks 10 xu / 8500ms) are idempotently upserted in place
+ * on both SQLite and existing PostgreSQL DBs.
  */
 export async function retireLegacyGifts(db: Db): Promise<void> {
   const now = Date.now();

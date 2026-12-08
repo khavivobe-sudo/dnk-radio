@@ -25,6 +25,7 @@ import 'package:dnk_radio/features/live/live_room_controller.dart';
 import 'package:dnk_radio/features/live/live_room_page.dart';
 import 'package:dnk_radio/features/live/widgets/live_campfire_beach_scene.dart';
 import 'package:dnk_radio/features/live/widgets/live_controls.dart';
+import 'package:dnk_radio/features/live/widgets/live_cover_editor_sheet.dart';
 import 'package:dnk_radio/features/live/widgets/live_room_cover_backdrop.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
@@ -631,9 +632,57 @@ void main() {
     });
   });
 
-  group('DJ Live Room Cover Image Clarity, Flexibility & Visual Proof', () {
+  group('DJ Live Room Exact 2:3 Ultra-HD Cover, Interactive Editor & Visual Proof', () {
+    test('computeCoverCropRect enforces strict 2:3 ratio and applyLuminanceUnsharpMaskRgba sharpens edges cleanly', () {
+      // Wide landscape 1920x1080 -> strict 2:3 crop rect (720x1080 at 1x)
+      final wideCrop = computeCoverCropRect(
+        imageSize: const Size(1920, 1080),
+        viewportSize: const Size(240, 360),
+        zoom: 1.0,
+        panNormalized: Offset.zero,
+      );
+      expect(wideCrop.width / wideCrop.height, closeTo(2 / 3, 1e-4));
+      expect(wideCrop.width, closeTo(720, 1e-3));
+      expect(wideCrop.height, closeTo(1080, 1e-3));
+
+      // Zoomed 2x & panned -> still strictly 2:3 inside image bounds
+      final zoomedCrop = computeCoverCropRect(
+        imageSize: const Size(1800, 2400),
+        viewportSize: const Size(200, 300),
+        zoom: 2.0,
+        panNormalized: const Offset(0.5, -0.5),
+      );
+      expect(zoomedCrop.width / zoomedCrop.height, closeTo(2 / 3, 1e-4));
+      expect(zoomedCrop.left, greaterThanOrEqualTo(0));
+      expect(zoomedCrop.top, greaterThanOrEqualTo(0));
+      expect(zoomedCrop.right, lessThanOrEqualTo(1800.01));
+      expect(zoomedCrop.bottom, lessThanOrEqualTo(2400.01));
+
+      // Unsharp mask: 5x5 image with dark left (40) and bright right (200)
+      const w = 5;
+      const h = 5;
+      final rgba = Uint8List(w * h * 4);
+      for (var y = 0; y < h; y++) {
+        for (var x = 0; x < w; x++) {
+          final v = x < 2 ? 40 : 200;
+          final p = (y * w + x) * 4;
+          rgba[p] = v;
+          rgba[p + 1] = v;
+          rgba[p + 2] = v;
+          rgba[p + 3] = 255;
+        }
+      }
+      final sharpened = applyLuminanceUnsharpMaskRgba(rgba, w, h, 0.9);
+      // Flat interior pixel (x=3, y=2) stays unchanged at 200
+      expect(sharpened[(2 * w + 3) * 4], 200);
+      // Bright side of step edge (x=2, y=2) gets crisp contrast lift (> 200)
+      expect(sharpened[(2 * w + 2) * 4], greaterThan(200));
+      // Dark side of step edge (x=1, y=2) gets crisp contrast deepen (< 40)
+      expect(sharpened[(2 * w + 1) * 4], lessThan(40));
+    });
+
     testWidgets(
-      'displays DJ uploaded cover vividly without blur, toggles framed contain mode, falls back cleanly when unset, and exports visual proof PNG',
+      'displays DJ cover in exact 2:3 Ultra-HD centered frame without overflow, supports live size/sharpness tuning, falls back cleanly when unset, and exports visual proof PNG',
       (tester) async {
         await _loadFontsForProof();
 
@@ -686,36 +735,51 @@ void main() {
             ),
           ),
         );
-        // Let _boot() post-frame callback mount the room, precache MemoryImage,
-        // and settle DnkRise (520ms) cleanly so stage pills & seats are visible!
         await tester.pump();
         await tester.runAsync(() => precacheImage(coverProvider, tester.element(find.byType(LiveRoomPage))));
         await tester.pump(const Duration(milliseconds: 100));
         await tester.pump(const Duration(milliseconds: 700));
 
-        // 1. Hero DJ cover is mounted crisply with ZERO ImageFiltered blur!
-        expect(find.byKey(const ValueKey('live-cover-hero')), findsOneWidget);
+        // 1. DJ cover is rendered inside the exact 2:3 Ultra-HD portrait frame
+        //    (NEVER stretched full-bleed across the entire screen, ZERO blur!).
+        final frameFinder = find.byKey(const ValueKey('live-cover-2x3-frame'));
+        expect(frameFinder, findsOneWidget);
+        final frameSize = tester.getSize(frameFinder);
+        expect(frameSize.width / frameSize.height, closeTo(2 / 3, 0.015));
+        expect(frameSize.width, lessThan(390));
+        expect(frameSize.height, lessThan(844));
         expect(find.byType(ImageFiltered), findsNothing);
         expect(find.byType(LiveCampfireBeachScene), findsNothing);
         expect(find.text('DJ Minh Anh'), findsWidgets);
         expect(find.text('Khách Mời Hoà'), findsOneWidget);
         expect(tester.takeException(), isNull);
 
-        // Export high-res full-bleed hero proof PNG when DNK_EXPORT_SHOWCASE_DIR is set.
-        await tester.runAsync(() => _captureBoundary(proofKey, 'live_room_dj_cover_hero.png'));
+        // Export Round 7 exact 2:3 Ultra-HD Live Room proof PNG.
+        await tester.runAsync(() => _captureBoundary(proofKey, 'r7_live_room_cover_2x3_ultrahd.png'));
 
-        // 2. Toggle flexible framed gallery mode ('Xem đủ ảnh') interactively via QuickActionBar!
+        // 2. Open in-room 'Chỉnh khung 2:3' sheet, adjust scale & Ultra-HD sharpness,
+        //    and verify the 2:3 ratio stays strictly locked!
         await tester.tap(find.byIcon(Icons.chevron_left_rounded));
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 320));
-        expect(find.text('Xem đủ ảnh'), findsOneWidget);
-        await tester.tap(find.text('Xem đủ ảnh'));
+        expect(find.text('Chỉnh khung 2:3'), findsOneWidget);
+        await tester.tap(find.text('Chỉnh khung 2:3'));
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 320));
+        expect(find.byKey(const ValueKey('live-cover-scale-slider')), findsOneWidget);
+        expect(find.byKey(const ValueKey('live-cover-sharpness-slider')), findsOneWidget);
+        await tester.tap(find.text('Hiện toàn bộ ảnh'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 220));
         expect(find.byKey(const ValueKey('live-cover-framed')), findsOneWidget);
-        expect(find.byType(ImageFiltered), findsNothing);
+        final framedSize = tester.getSize(find.byKey(const ValueKey('live-cover-framed')));
+        expect(framedSize.width / framedSize.height, closeTo(2 / 3, 0.015));
         expect(tester.takeException(), isNull);
-        await tester.runAsync(() => _captureBoundary(proofKey, 'live_room_dj_cover_framed.png'));
+
+        // Close bottom sheet before switching trees.
+        Navigator.of(tester.element(find.byKey(const ValueKey('live-cover-scale-slider')))).pop();
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 260));
 
         // 3. When DJ sets NO cover image, cleanly falls back to LiveCampfireBeachScene.
         await tester.pumpWidget(
@@ -738,6 +802,73 @@ void main() {
         await h.controller.giftAudio.dispose();
         h.controller.dispose();
         await tester.pump(const Duration(seconds: 2));
+      },
+    );
+
+    testWidgets(
+      'LiveCoverEditorSheet renders interactive 2:3 crop, size & Ultra-HD sharpness controls with zero overflow and exports valid 2:3 PNG',
+      (tester) async {
+        await _loadFontsForProof();
+
+        tester.view.devicePixelRatio = 2.0;
+        tester.view.physicalSize = const Size(780, 1688);
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+
+        final coverBytes = File('assets/scenes/reading_girl_cover.jpg').readAsBytesSync();
+        LiveCoverEditorResult? saved;
+        final editorKey = GlobalKey();
+
+        await tester.pumpWidget(
+          MaterialApp(
+            debugShowCheckedModeBanner: false,
+            theme: AppTheme.dark(),
+            home: RepaintBoundary(
+              key: editorKey,
+              child: Scaffold(
+                backgroundColor: const Color(0xFF0A0812),
+                body: Align(
+                  alignment: Alignment.bottomCenter,
+                  child: LiveCoverEditorSheet(
+                    sourceBytes: coverBytes,
+                    onCompleted: (r) => saved = r,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 150)));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 150));
+
+        final vp = find.byKey(const ValueKey('cover-editor-2x3-viewport'));
+        expect(vp, findsOneWidget);
+        final vpSize = tester.getSize(vp);
+        expect(vpSize.width / vpSize.height, closeTo(2 / 3, 0.015));
+        expect(find.byKey(const ValueKey('cover-editor-zoom-slider')), findsOneWidget);
+        expect(find.byKey(const ValueKey('cover-editor-scale-slider')), findsOneWidget);
+        expect(find.byKey(const ValueKey('cover-editor-sharpness-slider')), findsOneWidget);
+        expect(tester.takeException(), isNull);
+
+        // Export Round 7 interactive 2:3 Cover Editor proof PNG.
+        await tester.runAsync(() => _captureBoundary(editorKey, 'r7_live_cover_editor_2x3.png'));
+
+        // Tap 'Áp dụng' and pump frames while real engine image encoding +
+        // Unsharp Mask isolate completes, then verify exact 2:3 lossless PNG.
+        await tester.tap(find.byKey(const ValueKey('cover-editor-save')));
+        for (var i = 0; i < 40 && saved == null; i++) {
+          await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 100)));
+          await tester.pump();
+        }
+        expect(saved, isNotNull);
+        expect(saved!.mimeType, 'image/png');
+        expect(saved!.width / saved!.height, closeTo(2 / 3, 1e-4));
+        expect(saved!.width, greaterThanOrEqualTo(720));
+        expect(saved!.bytes.sublist(0, 4), [0x89, 0x50, 0x4E, 0x47]); // PNG magic!
+        expect(tester.takeException(), isNull);
       },
     );
   });

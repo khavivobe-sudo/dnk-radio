@@ -249,7 +249,7 @@ function mapCommunity(
     avatarUrl: row.avatar_url ?? null,
     pinnedPostId: row.pinned_post_id ?? null,
     category: (row.category as CommunityCategory | null) ?? 'general',
-    lastActivityAtMs: row.last_activity_at == null ? null : Number(row.last_activity_at),
+    lastActivityAtMs: row.last_activity_at === null || row.last_activity_at === undefined ? null : Number(row.last_activity_at),
     unreadCount: options.unreadCount ?? 0,
     trendingScore: trendingScoreOf(row, nowValue),
   };
@@ -1010,7 +1010,10 @@ export async function removeCommunityMember(
       targetUserId,
     ]);
     if (Number(result.changes) > 0) {
-      await tx.run('UPDATE communities SET member_count = MAX(0, member_count - 1) WHERE id = ?', [row.id]);
+      await tx.run(
+        'UPDATE communities SET member_count = CASE WHEN member_count > 0 THEN member_count - 1 ELSE 0 END WHERE id = ?',
+        [row.id],
+      );
     }
   }, { immediate: true });
   return { ok: true, left: leavingSelf };

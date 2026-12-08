@@ -255,7 +255,11 @@ class _CreatePostPageState extends State<CreatePostPage> {
       );
     } catch (e) {
       if (!mounted) return;
-      showSnack(context, 'Không tải được đoạn ghi âm: $e', isError: true);
+      showSnack(
+        context,
+        'Không tải được đoạn ghi âm: ${ApiException.friendlyMessage(e)}',
+        isError: true,
+      );
     } finally {
       _voiceStopping = false;
       if (mounted && _uploadingVoice) {
@@ -339,7 +343,11 @@ class _CreatePostPageState extends State<CreatePostPage> {
       }
     } catch (e) {
       if (!mounted) return;
-      showSnack(context, 'Không chọn được ảnh: $e', isError: true);
+      showSnack(
+        context,
+        'Không chọn được ảnh: ${ApiException.friendlyMessage(e)}',
+        isError: true,
+      );
     } finally {
       if (mounted) setState(() => _pickingImages = false);
     }
@@ -422,7 +430,11 @@ class _CreatePostPageState extends State<CreatePostPage> {
     } catch (e) {
       if (!mounted) return;
       setState(() => _submitting = false);
-      showSnack(context, 'Không đăng được bài viết: $e', isError: true);
+      showSnack(
+        context,
+        'Không đăng được bài viết: ${ApiException.friendlyMessage(e)}',
+        isError: true,
+      );
     } finally {
       if (mounted && _submitting) setState(() => _submitting = false);
     }

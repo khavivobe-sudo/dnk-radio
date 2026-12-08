@@ -292,12 +292,22 @@ export default {
 
       return jsonError('NOT_FOUND', 404);
     } catch (err) {
-      const code = (err as Error).message || 'INTERNAL_ERROR';
+      const rawMsg = err instanceof Error ? err.message : '';
+      const rawCode = rawMsg.split(':')[0].trim();
+      const isKnownSafeCode =
+        /^[A-Z][A-Z0-9_]{2,63}$/.test(rawCode) &&
+        /^(MISSING_BEARER|JWT_|DECREE147|CF_ACCESS|ADMIN_|APPLE_JWS|GOOGLE_PLAY|IAP_|RATE_LIMIT|INVALID_|FORBIDDEN_|MODERATION_|R2_|UPSTASH_HTTP_|CLOUDFLARE_SFU_ERROR_)/.test(
+          rawCode,
+        );
+      if (!isKnownSafeCode) {
+        return jsonError('INTERNAL_ERROR', 500);
+      }
       const status =
-        code.includes('MISSING_BEARER') || code.includes('JWT') ? 401 :
-        code.includes('DECREE147') || code.includes('CF_ACCESS') || code.includes('ADMIN') || code.includes('APPLE_JWS') ? 403 :
-        code.includes('RATE_LIMIT') ? 429 : 400;
-      return jsonError(code, status);
+        rawCode.includes('MISSING_BEARER') || rawCode.includes('JWT') ? 401 :
+        rawCode.includes('DECREE147') || rawCode.includes('CF_ACCESS') || rawCode.includes('ADMIN') || rawCode.includes('APPLE_JWS') || rawCode.includes('FORBIDDEN') ? 403 :
+        rawCode.includes('RATE_LIMIT') ? 429 :
+        rawCode.startsWith('UPSTASH_HTTP_') || rawCode.startsWith('CLOUDFLARE_SFU_ERROR_') ? 502 : 400;
+      return jsonError(rawCode, status);
     }
   },
 

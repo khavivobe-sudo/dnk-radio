@@ -48,6 +48,8 @@ export interface Config {
   adminPortalTotpSecret: string;
   uploadDir: string;
   maxUploadMb: number;
+  /** Ceiling for Ultra-HD 2:3 live & profile cover uploads (`cover`/`room`/`live`), in MB. */
+  maxCoverUploadMb: number;
   /**
    * Ceiling for one room-background-music upload (`purpose:'music'`), in MB.
    *
@@ -363,6 +365,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     adminPortalTotpSecret,
     uploadDir: path.resolve(process.cwd(), e.str('UPLOAD_DIR', './data/uploads')),
     maxUploadMb: e.int('MAX_UPLOAD_MB', 6, 1, 50),
+    maxCoverUploadMb: e.int('MAX_COVER_UPLOAD_MB', 12, 1, 50),
     // v3.5.0 — room background music. 15 MB is roughly a 320 kbps track of
     // ~6 minutes, which is what a DJ actually picks from their phone.
     maxMusicUploadMb: e.int('MAX_MUSIC_UPLOAD_MB', 15, 1, 100),
@@ -386,7 +389,35 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     logLevel: (LOG_LEVELS.includes(logLevelRaw as LogLevel) ? logLevelRaw : 'info') as LogLevel,
     trustProxy,
     minAppVersion: e.str('MIN_APP_VERSION', APP_VERSION),
-    corsOrigin: e.str('CORS_ORIGIN', '*'),
+    corsOrigin: (() => {
+      const defaultOrigins = new Set<string>([
+        publicBaseUrl,
+        'https://dnk-api-production.up.railway.app',
+        'https://dunukha.store',
+        'https://www.dunukha.store',
+        'https://admin.dunukha.store',
+        'https://dnk-radio.pages.dev',
+      ]);
+      if (!isProd) {
+        for (const devOrigin of [
+          'http://localhost:5173',
+          'http://127.0.0.1:5173',
+          'http://localhost:5599',
+          'http://127.0.0.1:5599',
+          'http://localhost:3000',
+          'http://127.0.0.1:3000',
+          'http://localhost:8080',
+          'http://127.0.0.1:8080',
+        ]) {
+          defaultOrigins.add(devOrigin);
+        }
+      }
+      const rawCors = e.str('CORS_ORIGIN', [...defaultOrigins].join(','));
+      if (isProd && rawCors.split(',').some((o) => o.trim() === '*')) {
+        e.problems.push('CORS_ORIGIN must not contain "*" in production; specify explicit trusted origins');
+      }
+      return rawCors;
+    })(),
     // v5.1.0 — community grid ranking. Defaults mirror the "for you" feed's
     // intent (engagement first, recency second) with a extra weight on shares,
     // which is the strongest signal a discovery grid has.
@@ -439,7 +470,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
         e.problems.push('DATA_ENCRYPTION_KEY must be at least 32 characters (64 hex chars recommended, non-dev)');
       }
       const serveAdminPortal = e.bool('SERVE_ADMIN_PORTAL', true);
-      const maxDbMediaBlobBytes = e.int('MAX_DB_MEDIA_BLOB_MB', 4, 0, 20) * 1024 * 1024;
+      const maxDbMediaBlobBytes = e.int('MAX_DB_MEDIA_BLOB_MB', 12, 0, 20) * 1024 * 1024;
       const maxDailyUploadBytesPerUser = e.int('MAX_DAILY_UPLOAD_MB_PER_USER', 50, 5, 500) * 1024 * 1024;
       return {
         smsProvider,

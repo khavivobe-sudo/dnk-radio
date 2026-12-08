@@ -128,11 +128,11 @@ class AuthState extends ChangeNotifier {
         ),
       );
     } on ApiException catch (e) {
-      if (e.isUnauthorized) {
+      if (e.isUnauthorized || e.isBanned) {
         await _hardSignOut();
       } else if (!_bootstrappedFromCache) {
-        // Offline: keep cached identity but stay usable.
-        _error = e.message;
+        // Offline: keep cached identity but expose only sanitized friendly text.
+        _error = e.friendly;
       }
     } catch (_) {
       // offline — cached identity is enough
@@ -444,17 +444,24 @@ class AuthState extends ChangeNotifier {
     } catch (_) {
       // ignore
     }
-    api.clearSession();
-    await store.clearSession();
-    await _googleSignOut();
-    DmE2eeVault.instance.clearMemoryCache();
-    DmInboxState.reset();
-    LivePresence.instance.reset();
-    _user = null;
-    _pending2fa = null;
-    _busy = false;
-    _initialized = true;
-    notifyListeners();
+    try {
+      api.clearSession();
+      try {
+        await store.clearSession();
+      } catch (_) {
+        // Storage failure must never block wiping in-memory credentials.
+      }
+      await _googleSignOut();
+    } finally {
+      DmE2eeVault.instance.clearMemoryCache();
+      DmInboxState.reset();
+      LivePresence.instance.reset();
+      _user = null;
+      _pending2fa = null;
+      _busy = false;
+      _initialized = true;
+      notifyListeners();
+    }
   }
 
   /// Drops the Google account from the plugin's cache.
@@ -483,10 +490,22 @@ class AuthState extends ChangeNotifier {
   }
 
   Future<void> _hardSignOutInternal() async {
-    socket.disconnect();
+    try {
+      socket.disconnect();
+    } catch (_) {
+      // ignore
+    }
     api.clearSession();
-    await store.clearSession();
-    await _googleSignOut();
+    try {
+      await store.clearSession();
+    } catch (_) {
+      // Storage failure (e.g. restricted Web localStorage) must never skip memory wipe.
+    }
+    try {
+      await _googleSignOut();
+    } catch (_) {
+      // ignore
+    }
     DmE2eeVault.instance.clearMemoryCache();
     DmInboxState.reset();
     LivePresence.instance.reset();

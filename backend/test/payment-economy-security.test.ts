@@ -232,11 +232,11 @@ test('4. Live gift anti-wash-trade: 0% fee under 60 diamonds per room, 10% fee o
   djWallet = expectOk(await server.api<any>('GET', '/api/v1/wallet', { token: dj.accessToken }), 'dj wallet 2');
   assert.equal(djWallet.diamonds, 69, '50 + 10 (free) + 9 (taxed) = 69 💎');
 
-  // Gift 3: 100 💎 (gift_fireworks) -> room already >= 60 -> full 10% platform fee (10 💎) -> DJ gets +90!
+  // Gift 3: 100 💎 (10 x 10 💎 gift_fireworks) -> room already >= 60 -> full 10% platform fee (10 💎) -> DJ gets +90!
   expectOk(
     await server.api<any>('POST', `/api/v1/rooms/${room.id}/gifts`, {
       token: fan.accessToken,
-      body: { giftCode: 'gift_fireworks', count: 1, receiverId: dj.user.id },
+      body: { giftCode: 'gift_fireworks', count: 10, receiverId: dj.user.id },
     }),
     'gift 100 above threshold',
   );

@@ -1,4 +1,4 @@
-import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/foundation.dart' show kDebugMode, kIsWeb, visibleForTesting;
 
 import '../storage/local_store.dart';
 import 'app_config.dart';
@@ -20,6 +20,18 @@ class ServerConfig {
   static String _ws = _defaultWs;
   static LocalStore? _store;
 
+  /// Production web builds MUST stay pinned to their trusted origin / compile-time
+  /// backend so localStorage tampering or social engineering cannot redirect
+  /// authentication tokens or credentials to an attacker server.
+  static bool get allowsCustomEndpoints =>
+      isCustomEndpointOverrideAllowed(isWeb: kIsWeb, isDebug: kDebugMode);
+
+  @visibleForTesting
+  static bool isCustomEndpointOverrideAllowed({
+    required bool isWeb,
+    required bool isDebug,
+  }) => !isWeb || isDebug;
+
   /// `true` when the build is meant to talk to the page's own origin — used for
   /// the hosted web app, where one URL serves the UI + REST + WebSocket.
   ///
@@ -27,6 +39,7 @@ class ServerConfig {
   /// endpoint was configured, default to same-origin automatically so serving
   /// the built web bundle from any host/port never breaks against `localhost:8080`.
   static bool get isSameOrigin =>
+      (kIsWeb && !kDebugMode && !AppConfig.hasExplicitBaseApiUrl) ||
       _apiBase.isEmpty ||
       _apiBase == 'same-origin' ||
       _ws == 'same-origin' ||
@@ -63,14 +76,27 @@ class ServerConfig {
 
   static Future<void> load(LocalStore store) async {
     _store = store;
+    if (!allowsCustomEndpoints) {
+      // Production web: never trust persisted localStorage API/WS overrides.
+      _apiBase = _defaultApi;
+      _ws = _defaultWs;
+      return;
+    }
     final savedApi = store.serverApiUrl;
     final savedWs = store.serverWsUrl;
-    if (savedApi != null && savedApi.isNotEmpty) _apiBase = savedApi;
-    if (savedWs != null && savedWs.isNotEmpty) _ws = savedWs;
+    if (savedApi != null && savedApi.isNotEmpty && _validateApi(savedApi) == null) {
+      _apiBase = _normaliseApi(savedApi);
+    }
+    if (savedWs != null && savedWs.isNotEmpty && _validateWs(savedWs) == null) {
+      _ws = _normaliseWs(savedWs);
+    }
   }
 
   /// Applies and persists new endpoints. Returns an error message, or null.
   static Future<String?> save({required String apiBaseUrl, required String wsUrl}) async {
+    if (!allowsCustomEndpoints) {
+      return 'Phiên bản Web chính thức chỉ cho phép kết nối tới máy chủ cùng nguồn an toàn.';
+    }
     final apiErr = _validateApi(apiBaseUrl);
     if (apiErr != null) return apiErr;
     final wsErr = _validateWs(wsUrl);
@@ -132,21 +158,43 @@ class ServerConfig {
     return v;
   }
 
+  static final RegExp _controlOrSpaceRe = RegExp(r'[\x00-\x20\x7F\\]');
+
+  @visibleForTesting
+  static String? validateApiForTest(String value) => _validateApi(value);
+
+  @visibleForTesting
+  static String? validateWsForTest(String value) => _validateWs(value);
+
   static String? _validateApi(String value) {
     final v = value.trim();
     if (v.isEmpty) return 'Vui lòng nhập địa chỉ máy chủ (API).';
-    final withScheme = v.startsWith('http') ? v : 'http://$v';
+    if (_controlOrSpaceRe.hasMatch(v)) return 'Địa chỉ API không hợp lệ.';
+    final hasExplicitScheme = v.contains('://') || v.contains(':') && !RegExp(r'^[^/:]+:\d+(/.*)?$').hasMatch(v);
+    final withScheme = hasExplicitScheme ? v : 'http://$v';
     final uri = Uri.tryParse(withScheme);
-    if (uri == null || uri.host.isEmpty) return 'Địa chỉ API không hợp lệ.';
+    if (uri == null ||
+        (uri.scheme != 'http' && uri.scheme != 'https') ||
+        uri.host.isEmpty ||
+        uri.userInfo.isNotEmpty) {
+      return 'Địa chỉ API không hợp lệ.';
+    }
     return null;
   }
 
   static String? _validateWs(String value) {
     final v = value.trim();
     if (v.isEmpty) return null; // derived from API is fine
-    final withScheme = (v.startsWith('ws') || v.startsWith('http')) ? v : 'ws://$v';
+    if (_controlOrSpaceRe.hasMatch(v)) return 'Địa chỉ WebSocket không hợp lệ.';
+    final hasExplicitScheme = v.contains('://') || v.contains(':') && !RegExp(r'^[^/:]+:\d+(/.*)?$').hasMatch(v);
+    final withScheme = hasExplicitScheme ? v : 'ws://$v';
     final uri = Uri.tryParse(withScheme);
-    if (uri == null || uri.host.isEmpty) return 'Địa chỉ WebSocket không hợp lệ.';
+    if (uri == null ||
+        (uri.scheme != 'ws' && uri.scheme != 'wss' && uri.scheme != 'http' && uri.scheme != 'https') ||
+        uri.host.isEmpty ||
+        uri.userInfo.isNotEmpty) {
+      return 'Địa chỉ WebSocket không hợp lệ.';
+    }
     return null;
   }
 

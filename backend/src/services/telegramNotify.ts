@@ -92,10 +92,10 @@ export async function notifyTelegramTopup(params: {
     `• Kim cương cộng: <b>+${fmtNum(params.creditedDiamonds)} 💎</b> (Số dư mới: ${fmtNum(params.newBalance)} 💎 · VIP ${params.vipTier})`,
     `• Mã GD MB Bank: <code>${escHtml(params.bankRefNo)}</code>`,
   ];
-  if (params.bankBalanceVnd != null && Number.isFinite(params.bankBalanceVnd)) {
+  if (params.bankBalanceVnd !== null && params.bankBalanceVnd !== undefined && Number.isFinite(params.bankBalanceVnd)) {
     lines.push(`• Số dư MB Bank hiện tại: <b>${fmtNum(params.bankBalanceVnd)} VNĐ</b>`);
   }
-  if (params.systemDiamondsTotal != null && Number.isFinite(params.systemDiamondsTotal)) {
+  if (params.systemDiamondsTotal !== null && params.systemDiamondsTotal !== undefined && Number.isFinite(params.systemDiamondsTotal)) {
     lines.push(`• Tổng Kim Cương lưu thông toàn hệ thống: <b>${fmtNum(params.systemDiamondsTotal)} 💎</b>`);
   }
   await sendTelegramMessage(lines.join('\n'));

@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../../../core/api/api_exception.dart';
 import '../../../core/app_services.dart';
 import '../../../core/models/models.dart';
 import '../../../core/router/routes.dart';
@@ -68,7 +69,13 @@ class _QuickProfileSheetState extends State<_QuickProfileSheet> {
       setState(() => _following = _following ? !result : result);
       Haptics.tap();
     } catch (e) {
-      if (mounted) showSnack(context, 'Không cập nhật được theo dõi: $e', isError: true);
+      if (mounted) {
+        showSnack(
+          context,
+          'Không cập nhật được theo dõi: ${ApiException.friendlyMessage(e)}',
+          isError: true,
+        );
+      }
     } finally {
       if (mounted) setState(() => _busy = false);
     }

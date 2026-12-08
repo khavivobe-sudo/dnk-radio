@@ -1092,7 +1092,11 @@ class _DmChatPageState extends State<DmChatPage> with WidgetsBindingObserver {
     } catch (error) {
       if (!mounted) return;
       if (local != null) setState(() => _failLocal(local!.id));
-      showSnack(context, 'Không gửi được ảnh: $error', isError: true);
+      showSnack(
+        context,
+        'Không gửi được ảnh: ${ApiException.friendlyMessage(error)}',
+        isError: true,
+      );
     } finally {
       if (mounted) setState(() => _uploading = false);
     }

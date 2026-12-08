@@ -22,26 +22,35 @@ import assert from 'node:assert/strict';
 import { startTestServer, type TestServer } from './helpers.ts';
 
 // ===========================================================================
-// 1. WILDCARD — the default, and what the Android/LAN story relies on
+// 1. ZERO-WILDCARD DEFAULT — explicit trusted origins only (never `*`)
 // ===========================================================================
 
-test('cors: CORS_ORIGIN=* answers the literal wildcard, whatever Origin asks', async (t) => {
+test('cors: default config echoes allowlisted origins verbatim and NEVER returns wildcard *', async (t) => {
   const server = await startTestServer();
   t.after(() => server.close());
 
-  for (const origin of ['http://127.0.0.1:5599', 'http://localhost:5599', undefined]) {
+  for (const origin of ['http://127.0.0.1:5599', 'http://localhost:5599']) {
     const res = await server.fetchRaw('/api/v1/config', {
-      headers: origin ? { origin } : {},
+      headers: { origin },
     });
     assert.equal(
       res.headers.get('access-control-allow-origin'),
-      '*',
-      `wildcard config must answer "*" for origin=${String(origin)}`,
+      origin,
+      `trusted dev origin=${origin} must be echoed verbatim (never *)`,
     );
   }
+
+  const stranger = await server.fetchRaw('/api/v1/auth/login', {
+    headers: { origin: 'https://evil.attacker.example' },
+  });
+  assert.equal(
+    stranger.headers.get('access-control-allow-origin'),
+    null,
+    'untrusted origin must receive NO Access-Control-Allow-Origin header',
+  );
 });
 
-test('cors: wildcard preflight is 204 and reflects the headers the browser asked for', async (t) => {
+test('cors: preflight is 204, filters requested headers to allowlist, and blocks arbitrary headers', async (t) => {
   const server = await startTestServer();
   t.after(() => server.close());
 
@@ -50,19 +59,20 @@ test('cors: wildcard preflight is 204 and reflects the headers the browser asked
     headers: {
       origin: 'http://127.0.0.1:5599',
       'access-control-request-method': 'POST',
-      'access-control-request-headers': 'content-type,x-app-version,idempotency-key',
+      'access-control-request-headers': 'content-type,x-app-version,idempotency-key,x-evil-header',
     },
   });
 
   assert.equal(res.status, 204, 'preflight must short-circuit with 204');
-  assert.equal(res.headers.get('access-control-allow-origin'), '*');
+  assert.equal(res.headers.get('access-control-allow-origin'), 'http://127.0.0.1:5599');
   const allowHeaders = (res.headers.get('access-control-allow-headers') ?? '').toLowerCase();
   for (const header of ['content-type', 'x-app-version', 'idempotency-key']) {
     assert.ok(
       allowHeaders.includes(header),
-      `preflight must allow "${header}", got "${allowHeaders}" — a header missing here makes Chrome reject the whole request`,
+      `preflight must allow "${header}", got "${allowHeaders}"`,
     );
   }
+  assert.ok(!allowHeaders.includes('x-evil-header'), 'unlisted custom header must NOT be blindly reflected');
 });
 
 // ===========================================================================

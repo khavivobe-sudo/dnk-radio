@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:shared_preferences/shared_preferences.dart';
 
 /// Small typed wrapper over `shared_preferences` for tokens and local settings.
@@ -76,10 +78,15 @@ class LocalStore {
   }
 
   static String _generateDeviceId() {
-    final now = DateTime.now().microsecondsSinceEpoch;
-    final rnd = List<int>.generate(12, (i) => (now >> (i % 8) ^ (i * 37 + 11)) & 0xFF);
-    final hex = rnd.map((b) => b.toRadixString(16).padLeft(2, '0')).join();
-    return 'dev-$now-$hex';
+    math.Random rng;
+    try {
+      rng = math.Random.secure();
+    } catch (_) {
+      rng = math.Random();
+    }
+    final bytes = List<int>.generate(16, (_) => rng.nextInt(256));
+    final hex = bytes.map((b) => b.toRadixString(16).padLeft(2, '0')).join();
+    return 'dev-$hex';
   }
 
   // ------------------------------------------------------------------ settings

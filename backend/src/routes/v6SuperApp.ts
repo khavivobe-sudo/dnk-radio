@@ -352,8 +352,12 @@ export function createV6SuperAppRouter(deps: RouteDeps): Router {
 
   router.get(
     '/v6/users/:id/voice-tags',
+    maybeAuth,
     h(async (req, res) => {
-      res.json(await getVoiceTagTallies(deps.db, param(req, 'id')));
+      const targetId = param(req, 'id');
+      const viewer = currentUserOrNull(req);
+      await assertCanViewProfile(deps.db, viewer ? { id: viewer.id, role: viewer.role } : { id: '', role: 'guest' }, targetId);
+      res.json(await getVoiceTagTallies(deps.db, targetId));
     }),
   );
 

@@ -21,7 +21,7 @@
 import type { Db } from '../db/types.ts';
 import { DJ_OFFLINE_AFTER_MS } from '../jobs/roomReaper.ts';
 import { DAY_MS, nowMs } from '../lib/clock.ts';
-import { badRequest, notFound } from '../lib/errors.ts';
+import { badRequest, forbidden, notFound } from '../lib/errors.ts';
 import { uuid } from '../lib/ids.ts';
 import {
   flag,
@@ -40,6 +40,7 @@ import { decodeCursor, parsePageQuery } from '../lib/validate.ts';
 import { presence } from '../realtime/presence.ts';
 import { attachPostMentions } from './mentions.ts';
 import { actorOf, createNotification } from './notifications.ts';
+import { canViewPost } from './posts.ts';
 import { privacyMap } from './privacy.ts';
 
 /** The six reactions the app paints. Order is the on-screen picker order. */
@@ -142,6 +143,10 @@ export async function trending(
             COUNT(*) AS post_count
        FROM post_hashtags h JOIN posts p ON p.id = h.post_id
       WHERE p.deleted = 0 AND p.archived_at IS NULL AND p.created_at >= ?
+        AND COALESCE(p.visibility, 'public') = 'public'
+        AND (p.community_id IS NULL OR NOT EXISTS (
+          SELECT 1 FROM communities c WHERE c.id = p.community_id AND c.is_public = 0
+        ))
       GROUP BY h.tag, bucket`,
     [resolved.since, resolved.previousSince],
   );
@@ -598,10 +603,13 @@ export interface ReactionStateDto {
   avatars: ReactionAvatarDto[];
 }
 
-async function loadPostRowForReaction(db: Db, postId: string): Promise<PostRow> {
+async function loadPostRowForReaction(db: Db, postId: string, viewerId?: string | null): Promise<PostRow> {
   const row = await db.one<PostRow>('SELECT * FROM posts WHERE id = ? AND deleted = 0', [postId]);
   if (!row) throw notFound('Không tìm thấy bài viết');
-  if (Number(row.archived_at ?? 0) > 0) throw notFound('Không tìm thấy bài viết');
+  if (Number(row.archived_at ?? 0) > 0 && row.author_id !== viewerId) throw notFound('Không tìm thấy bài viết');
+  if (!(await canViewPost(db, row, viewerId))) {
+    throw forbidden('Bạn không có quyền truy cập bài viết riêng tư này');
+  }
   return row;
 }
 
@@ -626,7 +634,7 @@ export async function postReactions(
   query: Record<string, unknown>,
 ): Promise<ReactionStateDto> {
   void query;
-  await loadPostRowForReaction(db, postId);
+  await loadPostRowForReaction(db, postId, viewerId);
   const rows = await reactionRowsFor(db, postId);
   const counts = countsFromRows(rows);
   const mineRow = viewerId ? rows.find((row) => row.user_id === viewerId) : undefined;
@@ -713,7 +721,7 @@ export async function reactToPost(
   if (!isReactionType(type)) {
     throw badRequest(`Cảm xúc phải là một trong: ${REACTION_TYPES.join(', ')}`);
   }
-  const post = await loadPostRowForReaction(db, postId);
+  const post = await loadPostRowForReaction(db, postId, actor.id);
   const now = nowMs();
 
   const { previous } = await db.tx(
@@ -765,7 +773,7 @@ export async function unreactToPost(
   userId: string,
   postId: string,
 ): Promise<ReactionStateDto> {
-  await loadPostRowForReaction(db, postId);
+  await loadPostRowForReaction(db, postId, userId);
   await db.tx(
     async (tx) => {
       if (tx.driver === 'postgres') {
@@ -893,7 +901,7 @@ export async function sharePostToChannel(
   postId: string,
   channel: unknown,
 ): Promise<ShareResult> {
-  const post = await loadPostRowForReaction(db, postId);
+  const post = await loadPostRowForReaction(db, postId, actor.id);
   const resolvedChannel = typeof channel === 'string' && SHARE_CHANNELS.has(channel) ? channel : 'link';
   const shareUrl = `${config.publicBaseUrl}/p/${post.id}`;
   const now = nowMs();
@@ -1043,6 +1051,10 @@ export async function discover(
   const topRows = await db.all<PostRow>(
     `SELECT p.* FROM posts p
       WHERE p.deleted = 0 AND p.archived_at IS NULL AND p.created_at >= ?
+        AND COALESCE(p.visibility, 'public') = 'public'
+        AND (p.community_id IS NULL OR NOT EXISTS (
+          SELECT 1 FROM communities c WHERE c.id = p.community_id AND c.is_public = 0
+        ))
       ORDER BY p.like_count DESC, p.comment_count DESC, p.created_at DESC LIMIT 9`,
     [nowMs() - 7 * DAY_MS],
   );
@@ -1050,7 +1062,13 @@ export async function discover(
     topRows.length > 0
       ? topRows
       : await db.all<PostRow>(
-          `SELECT * FROM posts WHERE deleted = 0 AND archived_at IS NULL ORDER BY created_at DESC LIMIT 9`,
+          `SELECT p.* FROM posts p
+            WHERE p.deleted = 0 AND p.archived_at IS NULL
+              AND COALESCE(p.visibility, 'public') = 'public'
+              AND (p.community_id IS NULL OR NOT EXISTS (
+                SELECT 1 FROM communities c WHERE c.id = p.community_id AND c.is_public = 0
+              ))
+            ORDER BY p.created_at DESC LIMIT 9`,
         );
   const topPosts = await attachPostMentions(db, await loadPostDtos(db, fallbackRows, viewerId));
 
@@ -1111,15 +1129,23 @@ export async function trendingPosts(
 ): Promise<{ items: PostDto[]; nextCursor: string | null }> {
   const { limit, cursor: rawCursor } = parsePageQuery(query, 20, 50);
   const cursor = decodeCursor(rawCursor);
-  const conditions = ['deleted = 0', 'archived_at IS NULL', 'created_at >= ?'];
+  const conditions = [
+    'p.deleted = 0',
+    'p.archived_at IS NULL',
+    'p.created_at >= ?',
+    "COALESCE(p.visibility, 'public') = 'public'",
+    `(p.community_id IS NULL OR NOT EXISTS (
+        SELECT 1 FROM communities c WHERE c.id = p.community_id AND c.is_public = 0
+      ))`,
+  ];
   const params: Array<string | number> = [nowMs() - 7 * DAY_MS];
   if (cursor) {
-    conditions.push('(like_count < ? OR (like_count = ? AND id < ?))');
+    conditions.push('(p.like_count < ? OR (p.like_count = ? AND p.id < ?))');
     params.push(cursor.k, cursor.k, cursor.id);
   }
   const rows = await db.all<PostRow>(
-    `SELECT * FROM posts WHERE ${conditions.join(' AND ')}
-      ORDER BY like_count DESC, comment_count DESC, created_at DESC, id DESC LIMIT ?`,
+    `SELECT p.* FROM posts p WHERE ${conditions.join(' AND ')}
+      ORDER BY p.like_count DESC, p.comment_count DESC, p.created_at DESC, p.id DESC LIMIT ?`,
     [...params, limit + 1],
   );
   const page = rows.length > limit ? rows.slice(0, limit) : rows;
@@ -1179,15 +1205,20 @@ export async function hashtagPage(
   const tag = normalizeHashtagTag(rawTag);
   const { limit } = parsePageQuery(query, 12, 30);
 
+  const publicPostFilter = `AND COALESCE(p.visibility, 'public') = 'public'
+      AND (p.community_id IS NULL OR NOT EXISTS (
+        SELECT 1 FROM communities c WHERE c.id = p.community_id AND c.is_public = 0
+      ))`;
+
   const total = await db.one<{ c: number }>(
     `SELECT COUNT(*) AS c FROM post_hashtags h JOIN posts p ON p.id = h.post_id
-      WHERE h.tag = ? AND p.deleted = 0 AND p.archived_at IS NULL`,
+      WHERE h.tag = ? AND p.deleted = 0 AND p.archived_at IS NULL ${publicPostFilter}`,
     [tag],
   );
 
   const topRows = await db.all<PostRow>(
     `SELECT p.* FROM posts p JOIN post_hashtags h ON h.post_id = p.id
-      WHERE h.tag = ? AND p.deleted = 0 AND p.archived_at IS NULL AND p.created_at >= ?
+      WHERE h.tag = ? AND p.deleted = 0 AND p.archived_at IS NULL AND p.created_at >= ? ${publicPostFilter}
       ORDER BY p.like_count DESC, p.comment_count DESC, p.created_at DESC, p.id DESC
       LIMIT ?`,
     [tag, nowMs() - 30 * DAY_MS, limit],
@@ -1200,7 +1231,7 @@ export async function hashtagPage(
        FROM post_hashtags mine
        JOIN post_hashtags other ON other.post_id = mine.post_id AND other.tag <> mine.tag
        JOIN posts p ON p.id = mine.post_id
-      WHERE mine.tag = ? AND p.deleted = 0 AND p.archived_at IS NULL
+      WHERE mine.tag = ? AND p.deleted = 0 AND p.archived_at IS NULL ${publicPostFilter}
       GROUP BY other.tag
       ORDER BY post_count DESC, other.tag ASC
       LIMIT ?`,
@@ -1310,9 +1341,13 @@ export async function trendingV2(
   const trend = await trending(db, query);
 
   const postRows = await db.all<PostRow>(
-    `SELECT * FROM posts
-      WHERE deleted = 0 AND archived_at IS NULL AND created_at >= ?
-      ORDER BY like_count DESC, comment_count DESC, created_at DESC, id DESC
+    `SELECT p.* FROM posts p
+      WHERE p.deleted = 0 AND p.archived_at IS NULL AND p.created_at >= ?
+        AND COALESCE(p.visibility, 'public') = 'public'
+        AND (p.community_id IS NULL OR NOT EXISTS (
+          SELECT 1 FROM communities c WHERE c.id = p.community_id AND c.is_public = 0
+        ))
+      ORDER BY p.like_count DESC, p.comment_count DESC, p.created_at DESC, p.id DESC
       LIMIT ?`,
     [resolved.since, resolved.limit],
   );

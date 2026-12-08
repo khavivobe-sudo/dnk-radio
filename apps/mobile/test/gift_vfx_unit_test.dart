@@ -13,7 +13,7 @@ import 'package:dnk_radio/features/gift/vfx/vfx_common.dart';
 const _dur = {
   'gift_bicycle': 5000,
   'gift_forever_together': 7800,
-  'gift_fireworks': 7000,
+  'gift_fireworks': 8500,
   'gift_countryside_couple': 8000,
   'gift_campfire_meteor_vip': 12000,
 };
@@ -144,7 +144,7 @@ void main() {
     await tester.pumpWidget(Directionality(
       textDirection: TextDirection.ltr,
       child: Stack(children: [
-        buildGiftVfx(giftId: 'gift_fireworks', progress: p, durationMs: 7000),
+        buildGiftVfx(giftId: 'gift_fireworks', progress: p, durationMs: 8500),
         buildGiftVfx(giftId: 'gift_flower', progress: p, durationMs: 3000),
         buildFlowerPetalFlight(
             from: const Offset(10, 10), to: const Offset(200, 200), progress: p),

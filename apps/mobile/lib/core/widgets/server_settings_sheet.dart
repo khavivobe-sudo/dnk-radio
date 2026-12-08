@@ -14,6 +14,9 @@ class ServerSettingsSheet extends StatefulWidget {
   const ServerSettingsSheet({super.key});
 
   static Future<void> show(BuildContext context) {
+    if (!ServerConfig.allowsCustomEndpoints) {
+      return Future<void>.value();
+    }
     return showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
@@ -100,7 +103,7 @@ class _ServerSettingsSheetState extends State<ServerSettingsSheet> {
       if (!mounted) return;
       setState(() {
         _saving = false;
-        _error = 'Không kết nối được: ${e.message}. Kiểm tra IP/port, firewall và đảm bảo '
+        _error = 'Không kết nối được: ${e.friendly} Kiểm tra IP/port, firewall và đảm bảo '
             'điện thoại cùng mạng Wi-Fi với máy chủ.';
       });
     }

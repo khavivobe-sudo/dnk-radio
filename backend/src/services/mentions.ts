@@ -18,6 +18,7 @@ import { uuid } from '../lib/ids.ts';
 import type { CommentDto, PostDto, PostRow, UserRow } from '../lib/shapes.ts';
 import { sendMessage, type DmMessageDto } from './dm.ts';
 import { actorOf, createNotification } from './notifications.ts';
+import { canViewPost } from './posts.ts';
 import { canDirectMessage } from './privacy.ts';
 
 /**
@@ -290,6 +291,9 @@ export async function sharePost(
   if (!post) throw notFound('Không tìm thấy bài viết');
   // Archived posts are private to their author — same rule as getPost().
   if (Number(post.archived_at ?? 0) > 0 && post.author_id !== me.id) throw notFound('Không tìm thấy bài viết');
+  if (!(await canViewPost(db, post, me.id))) {
+    throw forbidden('Bạn không có quyền chia sẻ bài viết riêng tư này');
+  }
 
   const raw = Array.isArray(rawConversationIds) ? rawConversationIds : [];
   const conversationIds = [...new Set(raw.map((id) => String(id ?? '').trim()).filter(Boolean))];

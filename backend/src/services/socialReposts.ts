@@ -27,6 +27,7 @@ import { descCursorClause } from '../lib/paging.ts';
 import { decodeCursor, parsePageQuery } from '../lib/validate.ts';
 import { attachPostMentions, notifyMentions } from './mentions.ts';
 import { actorOf, createNotification } from './notifications.ts';
+import { canViewPost } from './posts.ts';
 
 export const MAX_QUOTE_LENGTH = 500;
 
@@ -47,10 +48,13 @@ function normalizeQuote(raw: unknown): string | null {
   return text;
 }
 
-async function loadVisiblePost(db: Db, postId: string): Promise<PostRow> {
+async function loadVisiblePost(db: Db, postId: string, viewerId?: string | null): Promise<PostRow> {
   const row = await db.one<PostRow>('SELECT * FROM posts WHERE id = ? AND deleted = 0', [postId]);
   if (!row) throw notFound('Không tìm thấy bài viết');
-  if (Number(row.archived_at ?? 0) > 0) throw notFound('Không tìm thấy bài viết');
+  if (Number(row.archived_at ?? 0) > 0 && row.author_id !== viewerId) throw notFound('Không tìm thấy bài viết');
+  if (!(await canViewPost(db, row, viewerId))) {
+    throw forbidden('Bạn không có quyền truy cập bài viết riêng tư này');
+  }
   return row;
 }
 
@@ -76,7 +80,7 @@ export async function repostPost(
   originalId: string,
   rawQuote: unknown,
 ): Promise<RepostResult> {
-  const original = await loadVisiblePost(db, originalId);
+  const original = await loadVisiblePost(db, originalId, actor.id);
   if (original.author_id === actor.id) throw badRequest('Không thể đăng lại bài của chính mình');
 
   // Blocked either way → cannot amplify the other person's post.
@@ -185,7 +189,7 @@ export async function listReposts(
   originalId: string,
   query: Record<string, unknown>,
 ): Promise<{ originalId: string; items: PostDto[]; nextCursor: string | null }> {
-  await loadVisiblePost(db, originalId);
+  await loadVisiblePost(db, originalId, viewerId);
   const { limit, cursor: rawCursor } = parsePageQuery(query, 20, 50);
   const cursor = decodeCursor(rawCursor);
   const c = descCursorClause(cursor);
@@ -223,14 +227,30 @@ export async function postsMentioningUser(
   const username = target.username.toLowerCase();
   const { limit, cursor: rawCursor } = parsePageQuery(query, 20, 50);
   const cursor = decodeCursor(rawCursor);
-  const conditions = ['deleted = 0', 'archived_at IS NULL', 'lower(content) LIKE ?'];
-  const params: Array<string | number> = [`%@${username}%`];
+  const vid = viewerId ?? '';
+  const conditions = [
+    'p.deleted = 0',
+    'p.archived_at IS NULL',
+    'lower(p.content) LIKE ?',
+    `(p.community_id IS NULL OR NOT EXISTS (
+        SELECT 1 FROM communities c
+         WHERE c.id = p.community_id AND c.is_public = 0
+           AND (? = '' OR (c.owner_id <> ? AND NOT EXISTS (
+             SELECT 1 FROM community_members cm WHERE cm.community_id = c.id AND cm.user_id = ?
+           )))
+      ))`,
+    `(COALESCE(p.visibility, 'public') = 'public'
+        OR (? <> '' AND (p.author_id = ? OR EXISTS (
+          SELECT 1 FROM follows f WHERE f.follower_id = ? AND f.following_id = p.author_id
+        ))))`,
+  ];
+  const params: Array<string | number> = [`%@${username}%`, vid, vid, vid, vid, vid, vid];
   if (cursor) {
-    conditions.push('(created_at < ? OR (created_at = ? AND id < ?))');
+    conditions.push('(p.created_at < ? OR (p.created_at = ? AND p.id < ?))');
     params.push(cursor.k, cursor.k, cursor.id);
   }
   const rows = await db.all<PostRow>(
-    `SELECT * FROM posts WHERE ${conditions.join(' AND ')} ORDER BY created_at DESC, id DESC LIMIT ?`,
+    `SELECT p.* FROM posts p WHERE ${conditions.join(' AND ')} ORDER BY p.created_at DESC, p.id DESC LIMIT ?`,
     [...params, Math.min(50, Math.max(1, limit)) * 3],
   );
   const matcher = new RegExp(`(^|[^a-z0-9_.])@${username.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![a-z0-9_.])`, 'i');

@@ -534,7 +534,11 @@ class _StoryComposeSheetState extends State<_StoryComposeSheet> {
       });
     } catch (e) {
       if (!mounted) return;
-      showSnack(context, 'Không chọn được ảnh: $e', isError: true);
+      showSnack(
+        context,
+        'Không chọn được ảnh: ${ApiException.friendlyMessage(e)}',
+        isError: true,
+      );
     }
   }
 
@@ -649,7 +653,11 @@ class _StoryComposeSheetState extends State<_StoryComposeSheet> {
     } catch (e) {
       if (!mounted) return;
       setState(() => _rendering = false);
-      showSnack(context, 'Không tạo được ảnh tin văn bản: $e', isError: true);
+      showSnack(
+        context,
+        'Không tạo được ảnh tin văn bản: ${ApiException.friendlyMessage(e)}',
+        isError: true,
+      );
     }
   }
 

@@ -110,14 +110,14 @@ export function errorHandler(config: Config) {
       stack: config.isProd ? undefined : err instanceof Error ? err.stack : undefined,
     });
     // A 500's own message can contain a SQL fragment or an absolute path, so it is
-    // never sent to the client — not even in development (the log has it).
+    // NEVER sent to the client in any environment (server logs keep full diagnostics).
     res.status(500).json(
       buildErrorEnvelope({
         code: ErrorCodes.INTERNAL,
-        message: config.isProd ? 'Lỗi hệ thống, vui lòng thử lại sau' : `Internal error: ${message}`,
+        message: 'Lỗi hệ thống, vui lòng thử lại sau',
         requestId: rid,
         isProd: config.isProd,
-        hideMessage: config.isProd,
+        hideMessage: true,
       }),
     );
   };

@@ -128,16 +128,16 @@ test('server-side combo counts quantity per key and resets after the TTL', async
 test('receiver gets v8.0.0 tiered payout (0% fee under 60, 10% above) and ledger stays balanced', async () => {
   const f = await fixture('reward');
   const djBefore = await f.walletOf(f.dj);
-  // First 100 💎 gift in a fresh room: first 60 💎 at 0% fee + remaining 40 💎 at 10% fee (4 💎) => 96 💎.
-  const res1 = expectOk(await send(f, { giftId: 'gift_fireworks', quantity: 1, clientRequestId: 'r1' }), 'send 1');
+  // First 100 💎 gift batch (10 x 10 💎 gift_fireworks) in a fresh room: first 60 💎 at 0% fee + remaining 40 💎 at 10% fee (4 💎) => 96 💎.
+  const res1 = expectOk(await send(f, { giftId: 'gift_fireworks', quantity: 10, clientRequestId: 'r1' }), 'send 1');
   assert.equal(res1.event.paidDiamonds, 100);
   const expectedFirst = 100 - Math.ceil((100 - GIFT_FREE_ROOM_THRESHOLD) * GIFT_PLATFORM_FEE_RATE);
   const djAfter1 = await f.walletOf(f.dj);
   assert.equal(djAfter1 - djBefore, expectedFirst);
   assert.equal(djAfter1 - djBefore, 96);
 
-  // Second 100 💎 gift once room total >= 60 💎: full 10% platform fee (10 💎) => 90 💎.
-  const res2 = expectOk(await send(f, { giftId: 'gift_fireworks', quantity: 1, clientRequestId: 'r2' }), 'send 2');
+  // Second 100 💎 gift batch once room total >= 60 💎: full 10% platform fee (10 💎) => 90 💎.
+  const res2 = expectOk(await send(f, { giftId: 'gift_fireworks', quantity: 10, clientRequestId: 'r2' }), 'send 2');
   assert.equal(res2.event.paidDiamonds, 100);
   const djAfter2 = await f.walletOf(f.dj);
   assert.equal(djAfter2 - djAfter1, 100 - Math.ceil(100 * GIFT_PLATFORM_FEE_RATE));
@@ -212,11 +212,13 @@ test('old gifts are disabled by the migration on an existing database', async ()
   const legacy = await db.one<{ enabled: number }>("SELECT enabled FROM gifts WHERE code = 'legacy_rose'");
   assert.ok(legacy, 'row is kept (history references it)');
   assert.equal(Number(legacy.enabled), 0);
-  const fw = await db.one<{ diamonds: number; render_type: string; enabled: number }>(
-    "SELECT diamonds, render_type, enabled FROM gifts WHERE code = 'gift_fireworks'",
+  const fw = await db.one<{ diamonds: number; render_type: string; duration_ms: number; rarity: string; enabled: number }>(
+    "SELECT diamonds, render_type, duration_ms, rarity, enabled FROM gifts WHERE code = 'gift_fireworks'",
   );
-  assert.equal(Number(fw?.diamonds), 100);
+  assert.equal(Number(fw?.diamonds), 10);
   assert.equal(fw?.render_type, 'FULLSCREEN_ALPHA_VFX');
+  assert.equal(Number(fw?.duration_ms), 8500);
+  assert.equal(fw?.rarity, 'rare');
   assert.equal(Number(fw?.enabled), 1);
   const forever = await db.one<{ name: string; diamonds: number; render_type: string; duration_ms: number; sort_order: number; enabled: number }>(
     "SELECT name, diamonds, render_type, duration_ms, sort_order, enabled FROM gifts WHERE code = 'gift_forever_together'",

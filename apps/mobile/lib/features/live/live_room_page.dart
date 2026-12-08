@@ -112,7 +112,7 @@ class _LiveRoomViewState extends State<_LiveRoomView> {
   bool _seatSheetOpen = false;
   final ValueNotifier<bool> _effectActive = ValueNotifier<bool>(false);
   final ValueNotifier<bool> _giftDrawerOpen = ValueNotifier<bool>(false);
-  bool _coverContainMode = false;
+  LiveCoverDisplayConfig _coverConfig = const LiveCoverDisplayConfig();
   bool _themeOverridden = false;
   Timer? _audioPreloadTimer;
 
@@ -209,6 +209,7 @@ class _LiveRoomViewState extends State<_LiveRoomView> {
       controller.attachPage();
       controller.addListener(_onControllerChanged);
       _endedHandled = controller.isEnded;
+      _coverConfig = LiveCoverPrefs.forUrl(controller.coverUrl);
       _syncDjFollowState(controller.room?.dj);
       setState(() => _booting = false);
       _watchMusic(controller);
@@ -248,7 +249,10 @@ class _LiveRoomViewState extends State<_LiveRoomView> {
     } catch (e) {
       if (!mounted) return;
       setState(() => _booting = false);
-      AppNav.snack('Không mở được phòng Live: $e', isError: true);
+      AppNav.snack(
+        'Không mở được phòng Live: ${ApiException.friendlyMessage(e)}',
+        isError: true,
+      );
     }
   }
 
@@ -769,7 +773,13 @@ class _LiveRoomViewState extends State<_LiveRoomView> {
       if (!mounted) return;
       await controller.sendImageBytes(bytes, mimeType: mime);
     } catch (e) {
-      if (mounted) showSnack(context, 'Không gửi được ảnh: $e', isError: true);
+      if (mounted) {
+        showSnack(
+          context,
+          'Không gửi được ảnh: ${ApiException.friendlyMessage(e)}',
+          isError: true,
+        );
+      }
     } finally {
       if (mounted) setState(() => _mediaBusy = false);
     }
@@ -851,7 +861,9 @@ class _LiveRoomViewState extends State<_LiveRoomView> {
       final unsupported = e is UnsupportedError || kIsWeb;
       showSnack(
         context,
-        unsupported ? 'Thiết bị này chưa hỗ trợ ghi âm trong trình duyệt.' : 'Không mở được micro để ghi âm: $e',
+        unsupported
+            ? 'Thiết bị này chưa hỗ trợ ghi âm trong trình duyệt.'
+            : 'Không mở được micro để ghi âm: ${ApiException.friendlyMessage(e)}',
         isError: true,
       );
       unawaited(_voiceRecorder?.cancel() ?? Future<void>.value());
@@ -905,7 +917,13 @@ class _LiveRoomViewState extends State<_LiveRoomView> {
       if (mounted) setState(() => _mediaBusy = true);
       await controller.sendVoiceBytes(clip.bytes, mimeType: clip.mimeType, durationMs: durationMs);
     } catch (e) {
-      if (mounted) showSnack(context, 'Không gửi được tin nhắn thoại: $e', isError: true);
+      if (mounted) {
+        showSnack(
+          context,
+          'Không gửi được tin nhắn thoại: ${ApiException.friendlyMessage(e)}',
+          isError: true,
+        );
+      }
     } finally {
       _voiceStopping = false;
       if (mounted) setState(() => _mediaBusy = false);
@@ -1229,15 +1247,18 @@ class _LiveRoomViewState extends State<_LiveRoomView> {
                       badge: controller.canModerate ? controller.queueWaitingCount : controller.myQueuePosition,
                       onPressed: () => showMicQueueSheet(context, controller: controller),
                     ),
-                    if (hasCover)
+                    if (hasCover) ...[
                       QuickAction(
-                        icon: _coverContainMode
-                            ? Icons.fullscreen_rounded
-                            : Icons.fit_screen_rounded,
-                        label: _coverContainMode ? 'Ảnh phủ kín' : 'Xem đủ ảnh',
-                        onPressed: () =>
-                            setState(() => _coverContainMode = !_coverContainMode),
+                        icon: Icons.tune_rounded,
+                        label: 'Chỉnh khung 2:3',
+                        onPressed: () => _openCoverAdjustSheet(controller),
                       ),
+                      QuickAction(
+                        icon: Icons.zoom_in_rounded,
+                        label: 'Xem ảnh gốc',
+                        onPressed: () => _openCoverLightbox(controller),
+                      ),
+                    ],
                     if (controller.isDj)
                       QuickAction(
                         icon: Icons.palette_outlined,
@@ -1367,10 +1388,45 @@ class _LiveRoomViewState extends State<_LiveRoomView> {
     return LiveRoomCoverBackdrop(
       coverUrl: controller.coverUrl,
       imageOverride: widget.coverImageOverride,
-      containMode: _coverContainMode,
+      containMode: _coverConfig.containMode,
+      frameScale: _coverConfig.frameScale,
+      ultraHdSharpness: _coverConfig.sharpness,
       theme: _roomTheme,
       useCustomThemeBackdrop: _themeOverridden,
       fixedSceneSeconds: widget.fixedSceneSeconds,
+    );
+  }
+
+  void _openCoverAdjustSheet(LiveRoomController controller) {
+    Haptics.tap();
+    unawaited(
+      showLiveCoverAdjustSheet(
+        context,
+        initial: _coverConfig,
+        onChanged: (next) {
+          if (!mounted) return;
+          setState(() => _coverConfig = next);
+          LiveCoverPrefs.remember(
+            url: controller.coverUrl,
+            frameScale: next.frameScale,
+            sharpness: next.sharpness,
+            containMode: next.containMode,
+          );
+        },
+        onViewOriginal: () => _openCoverLightbox(controller),
+      ),
+    );
+  }
+
+  void _openCoverLightbox(LiveRoomController controller) {
+    Haptics.tap();
+    unawaited(
+      showLiveCoverLightbox(
+        context,
+        coverUrl: controller.coverUrl,
+        imageOverride: widget.coverImageOverride,
+        ultraHdSharpness: _coverConfig.sharpness,
+      ),
     );
   }
 

@@ -20,6 +20,7 @@ import {
   removeRoomManager,
   sendHearts,
   setRoomJoinNotice,
+  updateRoomCover,
 } from '../services/rooms.ts';
 import { requireAuth, optionalAuth } from '../middleware/auth.ts';
 import { requireAdmin } from '../middleware/admin.ts';
@@ -29,11 +30,21 @@ const createRoomSchema = z.object({
   title: z.string().min(1).max(80),
   topic: z.string().max(60).nullish(),
   coverUrl: z.string().max(500).nullish(),
+  coverScale: z.number().min(0.65).max(1.0).nullish(),
   maxListeners: z.number().int().min(2).max(10000).nullish(),
   guestSeatCount: z.number().int().min(3).max(8).nullish(),
   audioMode: z.enum(['speech_mono', 'dj_music_stereo']).nullish(),
   tags: z.array(z.string().max(24)).max(5).nullish(),
 });
+
+const updateCoverSchema = z
+  .object({
+    coverUrl: z.string().max(500).nullish(),
+    coverScale: z.number().min(0.65).max(1.0).nullish(),
+  })
+  .refine((v) => v.coverUrl !== undefined || v.coverScale !== undefined, {
+    message: 'Cần truyền coverUrl hoặc coverScale',
+  });
 
 const endRoomSchema = z.object({ reason: z.string().max(500).nullish() }).default({});
 const forceStopSchema = z.object({ reason: z.string().min(1).max(500) });
@@ -80,6 +91,7 @@ export function createRoomsRouter(deps: RouteDeps): Router {
             title: body.title,
             topic: body.topic ?? undefined,
             coverUrl: body.coverUrl ?? null,
+            coverScale: body.coverScale ?? undefined,
             maxListeners: body.maxListeners ?? undefined,
             guestSeatCount: body.guestSeatCount ?? undefined,
             audioMode: body.audioMode ?? undefined,
@@ -182,6 +194,24 @@ export function createRoomsRouter(deps: RouteDeps): Router {
     h(async (req, res) => {
       const body = parse(noticeSchema, bodyOf(req));
       res.json(await setRoomJoinNotice(deps.db, currentUser(req), param(req, 'id'), body.announceJoin));
+    }),
+  );
+
+  // DJ only: update live room 2:3 coverUrl and/or display coverScale (0.65..1.0).
+  router.patch(
+    '/rooms/:id/cover',
+    auth,
+    h(async (req, res) => {
+      const body = parse(updateCoverSchema, bodyOf(req));
+      res.json(
+        await updateRoomCover(
+          deps.db,
+          currentUser(req),
+          param(req, 'id'),
+          { coverUrl: body.coverUrl, coverScale: body.coverScale },
+          deps.config,
+        ),
+      );
     }),
   );
 

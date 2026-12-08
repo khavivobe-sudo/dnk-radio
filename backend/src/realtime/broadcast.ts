@@ -33,6 +33,29 @@ export function emitUser(userId: string, event: string, payload: unknown): void 
   io.to(userChannel(userId)).emit(event, payload);
 }
 
+/**
+ * Immediately severs active Socket.IO connections for a user on logout, session
+ * revocation, password change, or account ban so stolen live sockets cannot linger.
+ */
+export function disconnectUserSockets(
+  userId: string,
+  opts: { sessionId?: string | null; exceptSessionId?: string | null; reason?: string } = {},
+): number {
+  const io = getIo();
+  if (!io) return 0;
+  let disconnected = 0;
+  for (const socket of io.sockets.sockets.values()) {
+    const data = socket.data as { user?: { id?: string }; sessionId?: string | null };
+    if (data.user?.id !== userId) continue;
+    if (opts.sessionId && data.sessionId && data.sessionId !== opts.sessionId) continue;
+    if (opts.exceptSessionId && data.sessionId === opts.exceptSessionId) continue;
+    socket.emit('session:revoked', { reason: opts.reason ?? 'logout' });
+    socket.disconnect(true);
+    disconnected += 1;
+  }
+  return disconnected;
+}
+
 export function emitAdmins(event: string, payload: unknown): void {
   const io = getIo();
   if (!io) return;

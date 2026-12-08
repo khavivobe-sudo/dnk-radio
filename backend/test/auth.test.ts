@@ -36,11 +36,11 @@ test('config exposes the live gift catalogue', async () => {
   assert.equal(body.minAppVersion, '1.0.0');
   assert.equal(body.features.webrtcMesh, true);
   assert.equal(body.features.livekit, false);
-  // v8.2: exactly the six contract gifts.
+  // v8.3: exactly the six contract gifts (gift_fireworks updated to 10 xu).
   assert.ok(Array.isArray(body.gifts), 'config must carry a gifts array');
   assert.equal(body.gifts.length, 6, 'config must expose exactly six gifts');
   assert.deepEqual(body.gifts.map((gift: any) => gift.code), ['gift_flower', 'gift_bicycle', 'gift_forever_together', 'gift_fireworks', 'gift_countryside_couple', 'gift_campfire_meteor_vip']);
-  assert.deepEqual(body.gifts.map((gift: any) => gift.price), [1, 10, 10, 100, 200, 1000]);
+  assert.deepEqual(body.gifts.map((gift: any) => gift.price), [1, 10, 10, 10, 200, 1000]);
   assert.equal(typeof body.legalDisclaimer, 'string');
   assert.ok(body.legalDisclaimer.length > 20);
 });
@@ -247,7 +247,7 @@ test('X-Request-Id is echoed and generated', async () => {
   assert.ok((generated.headers.get('x-request-id') ?? '').length >= 8);
 });
 
-test('CORS is permissive and answers preflight', async () => {
+test('CORS enforces explicit allowlist (zero wildcard *) and answers preflight', async () => {
   const preflight = await server.api('OPTIONS', '/api/v1/rooms', {
     headers: {
       origin: 'http://localhost:5173',
@@ -256,14 +256,17 @@ test('CORS is permissive and answers preflight', async () => {
     },
   });
   assert.equal(preflight.status, 204);
-  assert.equal(preflight.headers.get('access-control-allow-origin'), '*');
+  assert.equal(preflight.headers.get('access-control-allow-origin'), 'http://localhost:5173');
   const allowedHeaders = preflight.headers.get('access-control-allow-headers') ?? '';
   assert.ok(allowedHeaders.toLowerCase().includes('authorization'));
   assert.ok(allowedHeaders.toLowerCase().includes('idempotency-key'));
   assert.ok((preflight.headers.get('access-control-allow-methods') ?? '').includes('DELETE'));
 
   const normal = await server.api('GET', '/api/v1/time', { headers: { origin: 'http://localhost:5173' } });
-  assert.equal(normal.headers.get('access-control-allow-origin'), '*');
+  assert.equal(normal.headers.get('access-control-allow-origin'), 'http://localhost:5173');
+
+  const evil = await server.api('GET', '/api/v1/time', { headers: { origin: 'https://evil.attacker.example' } });
+  assert.equal(evil.headers.get('access-control-allow-origin'), null);
 });
 
 test('unknown routes render the error envelope', async () => {

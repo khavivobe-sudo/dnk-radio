@@ -538,3 +538,46 @@ test('Edge Worker /edge/v1/r2/presign blocks mobile upload to admin-only gift_va
   const okJson = (await okRes.json()) as { objectKey?: string };
   assert.match(okJson.objectKey ?? '', /^room-comments-webp\//);
 });
+
+test('Edge Worker sanitizes unexpected runtime errors to 500 INTERNAL_ERROR with zero internal leak', async () => {
+  const secret = 'test-edge-secret-32-bytes-minimum-1234';
+  const validMobileJwt = await signHs256Jwt(
+    {
+      sub: 'u_err_test',
+      aud: 'dnk-mobile-app',
+      username: 'err_tester',
+      displayName: 'Err Tester',
+      phoneVerified: true,
+      verificationMethod: 'vn_phone_otp',
+      isMinorUnder16: false,
+      guardianVerified: false,
+      exp: Math.floor(Date.now() / 1000) + 300,
+    },
+    secret,
+  );
+  // Broken DO binding throws a raw internal TypeError with sensitive path/SQL text
+  const brokenEnv = {
+    JWT_MOBILE_SECRET: secret,
+    LIVE_ROOM_ACTOR: {
+      getByName() {
+        throw new Error('SQLITE_CORRUPT: /srv/internal/secret_table failed at line 42');
+      },
+    },
+  } as any;
+
+  const res = await worker.fetch(
+    new Request('https://edge.dnkradio.app/edge/v1/rooms/create', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${validMobileJwt}`,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({ roomId: 'room_safe_1', title: 'Test Room', category: 'music' }),
+    }),
+    brokenEnv,
+  );
+  assert.equal(res.status, 500);
+  const text = await res.text();
+  assert.ok(!text.includes('SQLITE_CORRUPT') && !text.includes('/srv/internal'), 'Raw internal error must NEVER leak');
+  assert.deepEqual(JSON.parse(text), { error: { code: 'INTERNAL_ERROR' } });
+});

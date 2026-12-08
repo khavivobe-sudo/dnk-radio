@@ -77,11 +77,12 @@ export function verifyAccessToken(token: string, secret: string = config.jwtAcce
   const b = Buffer.from(signature);
   if (a.length !== b.length || !timingSafeEqual(a, b)) throw unauthorized('Invalid token signature');
   if (payload.type !== 'access') throw unauthorized('Invalid token type');
-  // Prevent cross-audience token confusion (e.g., admin-portal JWT replayed as mobile token)
-  if (payload.aud !== undefined && payload.aud !== AUDIENCE) {
+  // Prevent cross-audience / cross-issuer token confusion (e.g., admin-portal JWT
+  // or unsigned-issuer token replayed as a mobile access token).
+  if (payload.aud !== AUDIENCE) {
     throw unauthorized('Invalid token audience');
   }
-  if (payload.iss !== undefined && payload.iss !== ISSUER) {
+  if (payload.iss !== ISSUER) {
     throw unauthorized('Invalid token issuer');
   }
   const nowSec = Math.floor(Date.now() / 1000);

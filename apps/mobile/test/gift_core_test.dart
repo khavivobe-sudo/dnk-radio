@@ -56,10 +56,11 @@ void main() {
         'Bình Yên Đồng Quê',
         'Vũ Điệu Sao Băng (VIP)',
       ]);
-      expect(kGiftCatalog.map((g) => g.price), [1, 10, 10, 100, 200, 1000]);
-      expect(kGiftCatalog.map((g) => g.durationMs), [3000, 5000, 7800, 7000, 8000, 12000]);
+      expect(kGiftCatalog.map((g) => g.price), [1, 10, 10, 10, 200, 1000]);
+      expect(kGiftCatalog.map((g) => g.durationMs), [3000, 5000, 7800, 8500, 8000, 12000]);
       expect(kGiftCatalog.map((g) => g.priority), [1, 2, 3, 4, 5, 10]);
       expect(kGiftCatalog.map((g) => g.audioVolume), [0.30, 0.40, 0.50, 0.50, 0.55, 0.65]);
+      expect(kGiftCatalog.map((g) => g.rarity), ['common', 'rare', 'rare', 'rare', 'epic', 'legendary']);
       expect(kGiftCatalog.map((g) => g.renderType), [
         'COMBO_TOAST',
         'MINI_ANIMATION',
@@ -501,6 +502,11 @@ void main() {
         final lastSample = bd.getInt16(dataOffset + (sampleCount - 1) * 2, Endian.little).abs();
         expect(firstSample, lessThan(32), reason: '${gift.code} fade-in click');
         expect(lastSample, lessThan(32), reason: '${gift.code} fade-out click');
+
+        if (gift.code == kGiftFireworks) {
+          final durationSec = (sampleCount / 2) / sampleRate;
+          expect(durationSec, closeTo(8.5, 0.05), reason: 'gift_fireworks.wav must sync 8.50s Saigon countdown');
+        }
       }
     });
   });

@@ -62,6 +62,25 @@ export async function feed(
         ))`,
     );
     params.push(viewerId, viewerId, viewerId, viewerId, viewerId, viewerId, viewerId);
+  } else {
+    conditions.push(
+      `(p.community_id IS NULL OR NOT EXISTS (
+          SELECT 1 FROM communities c
+           WHERE c.id = p.community_id
+             AND c.is_public = 0
+             AND c.owner_id <> ?
+             AND NOT EXISTS (
+               SELECT 1 FROM community_members cm WHERE cm.community_id = c.id AND cm.user_id = ?
+             )
+        ))`,
+    );
+    conditions.push(
+      `(p.author_id = ? OR NOT EXISTS (
+          SELECT 1 FROM community_moderation_queue cmq
+           WHERE cmq.post_id = p.id AND cmq.status IN ('pending', 'rejected')
+        ))`,
+    );
+    params.push(viewerId, viewerId, viewerId);
   }
   if (cursor) {
     conditions.push('(p.created_at < ? OR (p.created_at = ? AND p.id < ?))');
@@ -114,8 +133,19 @@ export async function listUserPosts(
   const cursor = decodeCursor(rawCursor);
   const c = descCursorClause(cursor, 'created_at');
   const rows = await db.all<PostRow>(
-    `SELECT * FROM posts WHERE author_id = ? AND deleted = 0 AND archived_at IS NULL${c.sql} ORDER BY created_at DESC, id DESC LIMIT ?`,
-    [authorId, ...c.params, limit + 1],
+    `SELECT p.* FROM posts p
+      WHERE p.author_id = ? AND p.deleted = 0 AND p.archived_at IS NULL
+        AND (p.community_id IS NULL OR NOT EXISTS (
+          SELECT 1 FROM communities c
+           WHERE c.id = p.community_id
+             AND c.is_public = 0
+             AND c.owner_id <> ?
+             AND NOT EXISTS (
+               SELECT 1 FROM community_members cm WHERE cm.community_id = c.id AND cm.user_id = ?
+             )
+        ))${c.sql}
+      ORDER BY p.created_at DESC, p.id DESC LIMIT ?`,
+    [authorId, viewerId, viewerId, ...c.params, limit + 1],
   );
   const { items, nextCursor } = paginateDesc(rows, limit);
   return { items: await attachPostMentions(db, await loadPostDtos(db, items, viewerId)), nextCursor };
@@ -189,6 +219,27 @@ export async function canViewPost(
   row: PostRow,
   viewerId: string | null | undefined,
 ): Promise<boolean> {
+  if (Number(row.deleted ?? 0) !== 0) return false;
+  if (Number(row.archived_at ?? 0) > 0 && row.author_id !== viewerId) return false;
+
+  // Private community membership check (anti-IDOR for closed groups).
+  if (typeof row.community_id === 'string' && row.community_id.length > 0) {
+    const comm = await db.one<{ is_public: number; owner_id: string }>(
+      'SELECT is_public, owner_id FROM communities WHERE id = ?',
+      [row.community_id],
+    );
+    if (comm && Number(comm.is_public ?? 1) === 0) {
+      if (!viewerId) return false;
+      if (comm.owner_id !== viewerId) {
+        const member = await db.one(
+          'SELECT 1 AS ok FROM community_members WHERE community_id = ? AND user_id = ?',
+          [row.community_id, viewerId],
+        );
+        if (!member) return false;
+      }
+    }
+  }
+
   if (row.visibility !== 'followers') return true;
   if (!viewerId) return false;
   if (row.author_id === viewerId) return true;
@@ -302,8 +353,8 @@ export async function listComments(
 ): Promise<{ items: CommentDto[]; nextCursor: string | null }> {
   const post = await db.one<PostRow>('SELECT * FROM posts WHERE id = ? AND deleted = 0', [postId]);
   if (!post) throw notFound('Không tìm thấy bài viết');
-  // v5.1.0: a locked post must not leak its conversation either — the captions
-  // people wrote underneath would give the hidden body away.
+  if (Number(post.archived_at ?? 0) > 0 && post.author_id !== viewerId) throw notFound('Không tìm thấy bài viết');
+  // v5.1.0: a locked or private-community post must not leak its conversation either.
   if (!(await canViewPost(db, post, viewerId))) {
     throw forbidden('Bài viết này chỉ dành cho người theo dõi. Hãy theo dõi tác giả để xem.');
   }
@@ -347,6 +398,7 @@ export async function createComment(
   await assertDecree147ForCoreUgc(db, user.id, cfg);
   const post = await db.one<PostRow>('SELECT * FROM posts WHERE id = ? AND deleted = 0', [postId]);
   if (!post) throw notFound('Không tìm thấy bài viết');
+  if (Number(post.archived_at ?? 0) > 0 && post.author_id !== user.id) throw notFound('Không tìm thấy bài viết');
   // v5.1.0: commenting is reading. Someone who cannot see the body must not be
   // able to append to its thread (and be notified as a participant).
   if (!(await canViewPost(db, post, user.id))) {
@@ -409,9 +461,10 @@ export async function deleteComment(db: Db, actor: UserRow, commentId: string): 
     if (replies.length > 0) {
       await tx.run('UPDATE comments SET deleted = 1 WHERE parent_id = ? AND deleted = 0', [commentId]);
     }
+    const decrement = 1 + replies.length;
     await tx.run(
-      `UPDATE posts SET comment_count = CASE WHEN comment_count > ${1 + replies.length} THEN comment_count - ${1 + replies.length} ELSE 0 END WHERE id = ?`,
-      [row.post_id],
+      'UPDATE posts SET comment_count = CASE WHEN comment_count > ? THEN comment_count - ? ELSE 0 END WHERE id = ?',
+      [decrement, decrement, row.post_id],
     );
   });
   void flag;
@@ -444,6 +497,7 @@ export async function sendPostBouquetTip(
   }
   const post = await db.one<PostRow>('SELECT * FROM posts WHERE id = ? AND deleted = 0', [postId]);
   if (!post) throw notFound('Không tìm thấy bài viết');
+  if (Number(post.archived_at ?? 0) > 0 && post.author_id !== sender.id) throw notFound('Không tìm thấy bài viết');
   if (!(await canViewPost(db, post, sender.id))) {
     throw forbidden('Bài viết này chỉ dành cho người theo dõi. Hãy theo dõi tác giả để xem.');
   }
