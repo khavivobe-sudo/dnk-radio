@@ -1416,6 +1416,8 @@ const ADDITIVE_COLUMNS: AdditiveColumn[] = [
   { table: 'teams', column: 'emblem_id', sqlite: "TEXT NOT NULL DEFAULT 'phoenix_gold'", postgres: "TEXT NOT NULL DEFAULT 'phoenix_gold'" },
   { table: 'teams', column: 'motto', sqlite: "TEXT NOT NULL DEFAULT ''", postgres: "TEXT NOT NULL DEFAULT ''" },
   { table: 'teams', column: 'updated_at', sqlite: 'BIGINT', postgres: 'BIGINT' },
+  // ---- v8.4.1: Exact last-logout timestamp for accurate inactivity duration -
+  { table: 'users', column: 'last_logout_at', sqlite: 'BIGINT', postgres: 'BIGINT' },
 ];
 
 async function tableColumns(db: Db, table: string): Promise<Set<string>> {

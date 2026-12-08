@@ -477,6 +477,40 @@ function csvEscapeCell(value) {
 }
 
 /**
+ * Formats exact Vietnamese relative last-active duration since logout / inactivity.
+ * Pure, zero-DOM helper reused across Admin Portal tables, drawer, and tests.
+ */
+export function formatExactActivityAgo(lastSeenAtMs, opts = {}) {
+  if (opts && opts.isOnline) {
+    const plats = Array.isArray(opts.platforms) ? opts.platforms.filter((p) => p && p !== 'unknown') : [];
+    const labelMap = { web: 'Web App', android: 'Android', ios: 'iOS', desktop: 'Desktop' };
+    if (plats.length > 0) {
+      const names = plats.map((p) => labelMap[p] || p).join(' · ');
+      return `Đang hoạt động (${names})`;
+    }
+    return 'Đang hoạt động';
+  }
+  const ts = Number(lastSeenAtMs);
+  if (!Number.isFinite(ts) || ts <= 0) return 'Chưa có dữ liệu hoạt động';
+  const now = Number.isFinite(Number(opts?.nowMs)) ? Number(opts.nowMs) : Date.now();
+  const diffSec = Math.max(0, Math.floor((now - ts) / 1000));
+  if (diffSec < 60) return 'Hoạt động vừa xong';
+  const mins = Math.floor(diffSec / 60);
+  if (mins < 60) return `Hoạt động ${mins} phút trước`;
+  const hours = Math.floor(mins / 60);
+  const remMins = mins % 60;
+  if (hours < 24) {
+    return remMins > 0 ? `Hoạt động ${hours} giờ ${remMins} phút trước` : `Hoạt động ${hours} giờ trước`;
+  }
+  const days = Math.floor(hours / 24);
+  const remHours = hours % 24;
+  if (days < 7) {
+    return remHours > 0 ? `Hoạt động ${days} ngày ${remHours} giờ trước` : `Hoạt động ${days} ngày trước`;
+  }
+  return `Hoạt động ${days} ngày trước`;
+}
+
+/**
  * Generates an Excel-friendly UTF-8 BOM CSV for the Live Hours & Launch PR Payroll report.
  */
 export function buildLiveHoursCsv(report) {
@@ -1692,7 +1726,19 @@ if (typeof document !== 'undefined') {
               ? makeBadge(`${fmtNum(u.socketCount || 1)} socket online`, 'emerald')
               : makeBadge('Phiên HTTP hoạt động', 'amber'),
           ),
-          el('td', { className: 'mono cell-secondary', text: formatVnDateTime(u.lastActivityAt, true) }),
+          el(
+            'td',
+            {},
+            el(
+              'div',
+              { className: 'cell-stack' },
+              el('span', {
+                className: 'cell-primary',
+                text: formatExactActivityAgo(u.lastActivityAt, { nowMs: nowServerMs() }),
+              }),
+              el('span', { className: 'mono cell-secondary', text: formatVnDateTime(u.lastActivityAt, true) }),
+            ),
+          ),
           el(
             'td',
             {},
@@ -2226,7 +2272,22 @@ if (typeof document !== 'undefined') {
             el(
               'div',
               { className: 'cell-stack' },
-              el('span', { className: 'mono', text: formatVnDateTime(u.lastSeenAt) }),
+              u.isOnline
+                ? makeBadge(
+                    formatExactActivityAgo(u.lastSeenAt, { isOnline: true, platforms: u.onlinePlatforms }),
+                    'emerald',
+                  )
+                : el('span', {
+                    className: 'cell-primary',
+                    text: formatExactActivityAgo(u.lastSeenAt, { nowMs: nowServerMs() }),
+                    title: formatVnDateTime(u.lastSeenAt, true),
+                  }),
+              el('span', {
+                className: 'mono cell-secondary',
+                text: u.lastLogoutAt
+                  ? `Cuối: ${formatVnDateTime(u.lastSeenAt)} · Đăng xuất: ${formatVnDateTime(u.lastLogoutAt)}`
+                  : formatVnDateTime(u.lastSeenAt),
+              }),
               el('span', {
                 className: 'cell-secondary mono',
                 text: `${u.lastIp || 'Chưa có IP'} · ${fmtNum(u.devicesCount)} thiết bị`,
@@ -2308,6 +2369,7 @@ if (typeof document !== 'undefined') {
     if (q) qs.set('q', q);
 
     const data = await apiFetch(`/api/v1/admin-portal/members?${qs.toString()}`);
+    if (data?.serverTimeMs) syncServerClock(data.serverTimeMs);
     renderMembers(data);
   }
 
@@ -2815,6 +2877,7 @@ if (typeof document !== 'undefined') {
       const detail = await apiFetch(`/api/v1/admin-portal/members/${encodeURIComponent(userId)}`);
       if (activeDrawerUserId !== userId) return;
 
+      if (detail?.serverTimeMs) syncServerClock(detail.serverTimeMs);
       const m = detail.member;
       const pr = detail.prHost;
       const rooms = Array.isArray(detail.rooms) ? detail.rooms : [];
@@ -2830,6 +2893,7 @@ if (typeof document !== 'undefined') {
       if (badgesEl) {
         const drawerKycMeta = formatKycStatusMeta(m.kycStatus);
         const badgeNodes = [
+          m.isOnline ? makeBadge('● ĐANG ONLINE', 'emerald') : makeBadge(formatExactActivityAgo(m.lastSeenAt, { nowMs: nowServerMs() }), 'muted'),
           m.isBanned ? makeBadge('ĐANG BỊ KHÓA', 'crimson') : makeBadge('Hoạt động', 'emerald'),
           pr?.isActive ? makeBadge(`CTV PR · ${pr.tierLabel}`, 'gold') : null,
           m.phoneVerifiedAt ? makeBadge('OTP +84 ✓', 'emerald') : makeBadge('Chưa OTP', 'amber'),
@@ -2881,7 +2945,19 @@ if (typeof document !== 'undefined') {
           makeInfoItem('Nguồn đăng ký & Xác thực', `${m.provider || '—'}${m.verificationMethod ? ` · ${m.verificationMethod}` : ''}`),
           makeInfoItem('Tiểu sử (Bio)', m.bio && String(m.bio).trim() ? m.bio : 'Chưa cập nhật'),
           makeInfoItem('Ngày giờ tạo nick (VN)', formatVnDateTime(m.createdAt, true), true),
-          makeInfoItem('Lần online gần nhất', formatVnDateTime(m.lastSeenAt, true), true),
+          makeInfoItem(
+            'Trạng thái hoạt động (từ lúc ngừng / đăng xuất)',
+            m.isOnline
+              ? formatExactActivityAgo(m.lastSeenAt, { isOnline: true, platforms: m.onlinePlatforms })
+              : `Ngoại tuyến · ${formatExactActivityAgo(m.lastSeenAt, { nowMs: nowServerMs() })}`,
+          ),
+          makeInfoItem(
+            'Lần hoạt động cuối & Đăng xuất (VN)',
+            m.lastLogoutAt
+              ? `Cuối: ${formatVnDateTime(m.lastSeenAt, true)} · Đăng xuất: ${formatVnDateTime(m.lastLogoutAt, true)}`
+              : `Cuối: ${formatVnDateTime(m.lastSeenAt, true)} (chưa ghi nhận đăng xuất)`,
+            true,
+          ),
           makeInfoItem('Số điện thoại (+84)', m.phoneE164 ? `${m.phoneE164}${m.phoneVerifiedAt ? ` · OTP ${formatVnDateTime(m.phoneVerifiedAt)}` : ''}` : 'Chưa xác thực', true),
           makeInfoItem('KYC 18+', `${m.kycStatus}${m.kycFullName ? ` · ${m.kycFullName}` : ''}${m.age18Verified ? ' (18+ ✓)' : ''}${m.kycVerifiedAt ? ` · ${formatVnDateTime(m.kycVerifiedAt)}` : ''}`),
           makeInfoItem('Giám hộ (<16 tuổi)', m.isMinorUnder16 ? `${m.guardianPhoneE164 || 'Chưa có'} ${m.guardianVerifiedAt ? '(Đã duyệt)' : '(Chưa duyệt)'}` : 'Không áp dụng (>=16)'),

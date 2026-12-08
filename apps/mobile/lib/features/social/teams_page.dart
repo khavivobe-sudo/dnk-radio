@@ -28,6 +28,7 @@ class _TeamsPageState extends State<TeamsPage> {
   Object? _error;
   String? _myTeamId;
   String? _myRole;
+  Map<String, dynamic>? _myTeamSnapshot;
   List<Map<String, dynamic>> _teams = const <Map<String, dynamic>>[];
   List<Map<String, dynamic>> _invites = const <Map<String, dynamic>>[];
 
@@ -47,6 +48,9 @@ class _TeamsPageState extends State<TeamsPage> {
     if (_myTeamId == null) return null;
     for (final t in _teams) {
       if ('${t['id'] ?? ''}' == _myTeamId) return t;
+    }
+    if (_myTeamSnapshot != null && '${_myTeamSnapshot!['id'] ?? ''}' == _myTeamId) {
+      return _myTeamSnapshot;
     }
     return null;
   }
@@ -87,9 +91,15 @@ class _TeamsPageState extends State<TeamsPage> {
               .toList()
           : const <Map<String, dynamic>>[];
 
+      final rawMyTeam = rawTeams['myTeam'];
+      final parsedMyTeam = rawMyTeam is Map<dynamic, dynamic>
+          ? rawMyTeam.map((k, v) => MapEntry('$k', v))
+          : null;
+
       setState(() {
         _myTeamId = rawTeams['myTeamId']?.toString();
         _myRole = rawTeams['myRole']?.toString();
+        _myTeamSnapshot = parsedMyTeam;
         _teams = items;
         _invites = invites;
         _loading = false;

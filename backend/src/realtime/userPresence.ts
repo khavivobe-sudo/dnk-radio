@@ -24,10 +24,12 @@ interface HttpPresenceEntry {
 }
 
 const HTTP_ACTIVE_WINDOW_MS = 120_000;
+const LAST_SEEN_DB_FLUSH_INTERVAL_MS = 30_000;
 const MAX_HTTP_ENTRIES = 50_000;
 
 const connections = new Map<string, Map<string, SocketPresenceMeta>>();
 const httpPresence = new Map<string, HttpPresenceEntry>();
+const lastSeenDbFlush = new Map<string, number>();
 
 export function presenceChannel(userId: string): string {
   return `presence-watch:${userId}`;
@@ -135,6 +137,31 @@ export function touchHttpUserPresence(
 /** Clear HTTP presence immediately on logout/ban/session revocation. */
 export function clearHttpUserPresence(userId: string): void {
   httpPresence.delete(userId);
+  lastSeenDbFlush.delete(userId);
+}
+
+/**
+ * Throttles DB `users.last_seen_at` updates to at most once every 30 s per user
+ * during active HTTP/socket traffic so timestamps stay accurate without write storms.
+ */
+export function shouldFlushLastSeenDb(userId: string, now = Date.now()): boolean {
+  const prev = lastSeenDbFlush.get(userId);
+  if (prev !== undefined && now - prev < LAST_SEEN_DB_FLUSH_INTERVAL_MS) {
+    return false;
+  }
+  if (lastSeenDbFlush.size >= MAX_HTTP_ENTRIES && !lastSeenDbFlush.has(userId)) {
+    const cutoff = now - LAST_SEEN_DB_FLUSH_INTERVAL_MS * 2;
+    for (const [uid, ts] of lastSeenDbFlush) {
+      if (ts < cutoff) lastSeenDbFlush.delete(uid);
+    }
+  }
+  lastSeenDbFlush.set(userId, now);
+  return true;
+}
+
+/** Record an explicit DB `last_seen_at` write (login/logout/disconnect) to reset throttle. */
+export function noteLastSeenDbWritten(userId: string, at = Date.now()): void {
+  lastSeenDbFlush.set(userId, at);
 }
 
 function pruneExpiredHttpPresence(now = Date.now()): void {
@@ -144,8 +171,66 @@ function pruneExpiredHttpPresence(now = Date.now()): void {
   }
 }
 
-export function isUserOnline(userId: string): boolean {
+export function hasSocketConnection(userId: string): boolean {
   return (connections.get(userId)?.size ?? 0) > 0;
+}
+
+export function isUserOnline(userId: string, now = Date.now()): boolean {
+  if ((connections.get(userId)?.size ?? 0) > 0) return true;
+  const httpEntry = httpPresence.get(userId);
+  if (!httpEntry) return false;
+  if (now - httpEntry.lastActivityAt > HTTP_ACTIVE_WINDOW_MS) {
+    httpPresence.delete(userId);
+    return false;
+  }
+  return true;
+}
+
+export interface UserLivePresenceMeta {
+  isOnline: boolean;
+  viaSocket: boolean;
+  socketCount: number;
+  platforms: ClientPlatform[];
+  lastActivityAt: number | null;
+}
+
+/** Per-user live presence snapshot (used by Admin Portal Member Inspector & tables). */
+export function getUserLivePresenceMeta(userId: string, now = Date.now()): UserLivePresenceMeta {
+  const sockMap = connections.get(userId);
+  const platforms = new Set<ClientPlatform>();
+  let socketCount = 0;
+  let lastActivityAt: number | null = null;
+
+  if (sockMap && sockMap.size > 0) {
+    for (const meta of sockMap.values()) {
+      socketCount += 1;
+      platforms.add(meta.platform);
+      lastActivityAt = lastActivityAt === null ? meta.lastActivityAt : Math.max(lastActivityAt, meta.lastActivityAt);
+    }
+  }
+
+  const httpEntry = httpPresence.get(userId);
+  const httpActive = Boolean(httpEntry && now - httpEntry.lastActivityAt <= HTTP_ACTIVE_WINDOW_MS);
+  if (httpEntry && !httpActive) {
+    httpPresence.delete(userId);
+  } else if (httpEntry && httpActive) {
+    if (httpEntry.platform !== 'unknown' || platforms.size === 0) {
+      platforms.add(httpEntry.platform);
+    }
+    lastActivityAt = lastActivityAt === null ? httpEntry.lastActivityAt : Math.max(lastActivityAt, httpEntry.lastActivityAt);
+  }
+
+  if (platforms.size > 1 && platforms.has('unknown')) {
+    platforms.delete('unknown');
+  }
+
+  return {
+    isOnline: socketCount > 0 || httpActive,
+    viaSocket: socketCount > 0,
+    socketCount,
+    platforms: Array.from(platforms),
+    lastActivityAt,
+  };
 }
 
 export function onlineUserCount(): number {
@@ -320,4 +405,5 @@ export function presenceStates(ids: string[], lastSeen: Map<string, number>): Us
 export function resetAllUserPresence(): void {
   connections.clear();
   httpPresence.clear();
+  lastSeenDbFlush.clear();
 }

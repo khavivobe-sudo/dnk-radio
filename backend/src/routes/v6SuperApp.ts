@@ -406,7 +406,8 @@ export function createV6SuperAppRouter(deps: RouteDeps): Router {
     '/v6/teams/:id',
     auth,
     h(async (req, res) => {
-      res.json(await getTeamDetail(deps.db, currentUser(req).id, param(req, 'id')));
+      const u = currentUser(req);
+      res.json(await getTeamDetail(deps.db, u.id, param(req, 'id'), u.role));
     }),
   );
 

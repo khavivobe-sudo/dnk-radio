@@ -88,10 +88,12 @@ class User {
     this.followerCount = 0,
     this.followingCount = 0,
     this.isFollowing = false,
+    this.isOnline = false,
     this.isLive = false,
     this.liveRoomId,
     this.createdAt,
     this.lastSeenAt,
+    this.lastLogoutAt,
     this.postsCount = 0,
   });
 
@@ -119,10 +121,12 @@ class User {
   final int followerCount;
   final int followingCount;
   final bool isFollowing;
+  final bool isOnline;
   final bool isLive;
   final String? liveRoomId;
   final DateTime? createdAt;
   final DateTime? lastSeenAt;
+  final DateTime? lastLogoutAt;
   final int postsCount;
 
   bool get isAdmin => role == 'admin' || role == 'superadmin';
@@ -165,10 +169,12 @@ class User {
         followerCount: _i(j['followerCount']),
         followingCount: _i(j['followingCount']),
         isFollowing: _b(j['isFollowing']),
+        isOnline: _b(j['isOnline']),
         isLive: _b(j['isLive']),
         liveRoomId: _sn(j['liveRoomId']),
         createdAt: _dt(j['createdAt']),
         lastSeenAt: _dt(j['lastSeenAt']),
+        lastLogoutAt: _dt(j['lastLogoutAt']),
         postsCount: _i(j['postsCount']),
       );
 
@@ -183,8 +189,11 @@ class User {
     bool? isFollowing,
     int? followerCount,
     int? followingCount,
+    bool? isOnline,
     bool? isLive,
     String? liveRoomId,
+    DateTime? lastSeenAt,
+    DateTime? lastLogoutAt,
     bool? isUnlimitedDiamonds,
     bool? isVfxTestAccount,
     int? vipTier,
@@ -214,10 +223,12 @@ class User {
         followerCount: followerCount ?? this.followerCount,
         followingCount: followingCount ?? this.followingCount,
         isFollowing: isFollowing ?? this.isFollowing,
+        isOnline: isOnline ?? this.isOnline,
         isLive: isLive ?? this.isLive,
         liveRoomId: liveRoomId ?? this.liveRoomId,
         createdAt: createdAt,
-        lastSeenAt: lastSeenAt,
+        lastSeenAt: lastSeenAt ?? this.lastSeenAt,
+        lastLogoutAt: lastLogoutAt ?? this.lastLogoutAt,
         postsCount: postsCount,
       );
 

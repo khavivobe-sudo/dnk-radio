@@ -11,7 +11,7 @@ import 'room_themes.dart';
 const double kLiveCoverAspectRatio = 2.0 / 3.0;
 const double kLiveCoverMinScale = 0.70;
 const double kLiveCoverMaxScale = 1.00;
-const double kLiveCoverDefaultScale = 0.90;
+const double kLiveCoverDefaultScale = 1.00;
 const double kLiveCoverDefaultSharpness = 0.85;
 
 /// Lightweight in-memory preference store remembering the DJ's chosen 2:3
@@ -276,11 +276,24 @@ class LiveRoomCoverBackdrop extends StatelessWidget {
                     : 'live-cover-fullbleed',
               ),
               child: RepaintBoundary(
-                child: _buildCoverImage(
-                  context: context,
-                  frameLogicalWidth: vw,
-                  fit: containMode ? BoxFit.contain : BoxFit.cover,
-                ),
+                child: containMode
+                    ? Center(
+                        child: FractionallySizedBox(
+                          widthFactor: frameScale.clamp(kLiveCoverMinScale, kLiveCoverMaxScale),
+                          heightFactor: frameScale.clamp(kLiveCoverMinScale, kLiveCoverMaxScale),
+                          alignment: Alignment.center,
+                          child: _buildCoverImage(
+                            context: context,
+                            frameLogicalWidth: vw,
+                            fit: BoxFit.contain,
+                          ),
+                        ),
+                      )
+                    : _buildCoverImage(
+                        context: context,
+                        frameLogicalWidth: vw,
+                        fit: BoxFit.cover,
+                      ),
               ),
             ),
             // Balanced top & bottom atmospheric readability scrims (Image-2 style):
@@ -372,14 +385,11 @@ class _LiveCoverLightboxDialog extends StatelessWidget {
           InteractiveViewer(
             minScale: 1.0,
             maxScale: 4.0,
-            child: AspectRatio(
-              aspectRatio: kLiveCoverAspectRatio,
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(18),
-                child: DecoratedBox(
-                  decoration: const BoxDecoration(color: Color(0xFF0A0810)),
-                  child: photo,
-                ),
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(18),
+              child: DecoratedBox(
+                decoration: const BoxDecoration(color: Color(0xFF0A0810)),
+                child: photo,
               ),
             ),
           ),
@@ -406,7 +416,7 @@ class _LiveCoverLightboxDialog extends StatelessWidget {
                 border: Border.all(color: DnkColors.gold.withValues(alpha: 0.45)),
               ),
               child: const Text(
-                'Tỷ lệ 2:3 · Chụm 2 ngón để phóng to 4× Ultra-HD',
+                'Ảnh nền gốc · Chụm 2 ngón để phóng to 4× Ultra-HD',
                 style: TextStyle(
                   fontFamily: 'BeVietnamPro',
                   fontSize: 11,
@@ -532,9 +542,9 @@ class _LiveCoverAdjustSheetState extends State<_LiveCoverAdjustSheet> {
           const SizedBox(height: 8),
           Row(
             children: [
-              const Text(
-                'Kích thước khung 2:3',
-                style: TextStyle(
+              Text(
+                _cfg.containMode ? 'Kích thước ảnh hiển thị' : 'Tỷ lệ ảnh (tự chuyển Hiện toàn bộ)',
+                style: const TextStyle(
                   fontFamily: 'BeVietnamPro',
                   fontSize: 12,
                   fontWeight: FontWeight.w600,
@@ -561,7 +571,12 @@ class _LiveCoverAdjustSheetState extends State<_LiveCoverAdjustSheet> {
             divisions: 30,
             activeColor: DnkColors.goldBright,
             inactiveColor: Colors.white12,
-            onChanged: (v) => _update(_cfg.copyWith(frameScale: v)),
+            onChanged: (v) => _update(
+              _cfg.copyWith(
+                frameScale: v,
+                containMode: v < kLiveCoverMaxScale ? true : _cfg.containMode,
+              ),
+            ),
           ),
           Row(
             children: [

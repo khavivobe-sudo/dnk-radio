@@ -606,6 +606,8 @@ export interface ReactionStateDto {
   avatars: ReactionAvatarDto[];
   /** Alias for `avatars` for explicit clarity on the likers list UI. */
   users?: ReactionAvatarDto[];
+  /** True when additional likers exist beyond `offset + limit`. */
+  hasMore?: boolean;
 }
 
 async function loadPostRowForReaction(db: Db, postId: string, viewerId?: string | null): Promise<PostRow> {
@@ -679,9 +681,12 @@ export async function postReactions(
 
   const rawLimit = Number(query?.limit ?? 50);
   const limit = Number.isFinite(rawLimit) ? Math.max(1, Math.min(200, Math.trunc(rawLimit))) : 50;
+  const rawOffset = Number(query?.offset ?? 0);
+  const offset = Number.isFinite(rawOffset) ? Math.max(0, Math.trunc(rawOffset)) : 0;
 
-  const avatarRows = rows.slice(0, limit);
-  const users = await loadUserPublics(db, avatarRows.map((row) => row.user_id));
+  const avatarRows = rows.slice(offset, offset + limit);
+  const hasMore = offset + avatarRows.length < rows.length;
+  const users = await loadUserPublics(db, avatarRows.map((row) => row.user_id), viewerId);
   const avatars: ReactionAvatarDto[] = [];
   for (const row of avatarRows) {
     const user = users.get(row.user_id);
@@ -698,7 +703,7 @@ export async function postReactions(
   }
 
   const total = Object.values(counts).reduce((sum, n) => sum + n, 0);
-  return { counts, mine, total, likeCount: total, avatars, users: avatars };
+  return { counts, mine, total, likeCount: total, avatars, users: avatars, hasMore };
 }
 
 /**

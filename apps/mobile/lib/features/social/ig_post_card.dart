@@ -669,37 +669,40 @@ class _IgPostCardState extends State<IgPostCard> with TickerProviderStateMixin {
 
   Widget _buildMediaCarousel(BuildContext context) {
     final urls = _post.imageUrls;
-    return GestureDetector(
-      key: ValueKey<String>('ig-media-tap-${_post.id}'),
-      behavior: HitTestBehavior.opaque,
-      onTap: () => _openImageLightbox(_page),
-      onDoubleTap: _onDoubleTapMedia,
-      child: AspectRatio(
-        aspectRatio: widget.aspectRatio,
-        child: Stack(
-          fit: StackFit.expand,
-          children: [
-            if (urls.length == 1)
-              RemoteImage(
-                url: urls.first,
-                fit: BoxFit.cover,
-                fallbackIcon: Icons.auto_awesome_rounded,
-              )
-            else
-              PageView.builder(
-                controller: _pages,
-                itemCount: urls.length,
-                onPageChanged: (index) => setState(() => _page = index),
-                itemBuilder: (_, index) => RemoteImage(
-                  url: urls[index],
-                  fit: BoxFit.cover,
-                  fallbackIcon: Icons.auto_awesome_rounded,
-                ),
-              ),
-            if (urls.length > 1)
-              Positioned(
-                top: 10,
-                right: 10,
+    return AspectRatio(
+      aspectRatio: widget.aspectRatio,
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          // Keep media tap/double-tap as a sibling beneath the 'Xem ảnh' pill so
+          // tapping 'Xem ảnh' never enters DoubleTapGestureRecognizer's 300ms arena.
+          GestureDetector(
+            key: ValueKey<String>('ig-media-tap-${_post.id}'),
+            behavior: HitTestBehavior.opaque,
+            onTap: () => _openImageLightbox(_page),
+            onDoubleTap: _onDoubleTapMedia,
+            child: urls.length == 1
+                ? RemoteImage(
+                    url: urls.first,
+                    fit: BoxFit.cover,
+                    fallbackIcon: Icons.auto_awesome_rounded,
+                  )
+                : PageView.builder(
+                    controller: _pages,
+                    itemCount: urls.length,
+                    onPageChanged: (index) => setState(() => _page = index),
+                    itemBuilder: (_, index) => RemoteImage(
+                      url: urls[index],
+                      fit: BoxFit.cover,
+                      fallbackIcon: Icons.auto_awesome_rounded,
+                    ),
+                  ),
+          ),
+          if (urls.length > 1)
+            Positioned(
+              top: 10,
+              right: 10,
+              child: IgnorePointer(
                 child: Container(
                   padding: const EdgeInsets.symmetric(
                     horizontal: 8,
@@ -720,23 +723,28 @@ class _IgPostCardState extends State<IgPostCard> with TickerProviderStateMixin {
                   ),
                 ),
               ),
-            Positioned(
-              right: 10,
-              bottom: 10,
+            ),
+          Positioned(
+            right: 10,
+            bottom: 10,
+            child: GestureDetector(
+              key: ValueKey<String>('ig-view-photo-btn-${_post.id}'),
+              behavior: HitTestBehavior.opaque,
+              onTap: () => _openImageLightbox(_page),
               child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 4),
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4.5),
                 decoration: BoxDecoration(
-                  color: Colors.black.withValues(alpha: 0.56),
+                  color: Colors.black.withValues(alpha: 0.62),
                   borderRadius: BorderRadius.circular(999),
                   border: Border.all(
-                    color: Colors.white.withValues(alpha: 0.18),
+                    color: Colors.white.withValues(alpha: 0.24),
                   ),
                 ),
                 child: const Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     Icon(Icons.open_in_full_rounded, size: 11.5, color: Colors.white),
-                    SizedBox(width: 3),
+                    SizedBox(width: 3.5),
                     Text(
                       'Xem ảnh',
                       style: TextStyle(
@@ -750,9 +758,9 @@ class _IgPostCardState extends State<IgPostCard> with TickerProviderStateMixin {
                 ),
               ),
             ),
-            _buildHeartOverlay(),
-          ],
-        ),
+          ),
+          _buildHeartOverlay(),
+        ],
       ),
     );
   }

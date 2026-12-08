@@ -287,6 +287,9 @@ class LivePresence extends ChangeNotifier {
   /// Currently watched peer userIds (ref-count > 0).
   Set<String> get watchedUserIds => Set<String>.unmodifiable(_watchCounts.keys);
 
+  /// True when `presence:state` / `user:presence` has reported at least one frame for [userId].
+  bool hasPeerPresence(String userId) => _peerPresence.containsKey(userId);
+
   /// True when [userId] is currently online according to `presence:state` /
   /// `user:presence`.
   bool isUserOnline(String userId) => _peerPresence[userId]?.online == true;

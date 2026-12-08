@@ -25,6 +25,9 @@ import {
 import { logger } from '../lib/logger.ts';
 import { isSafeMediaUrlString } from '../lib/ssrf.ts';
 import { disconnectUserSockets } from '../realtime/broadcast.ts';
+import { getIo } from '../realtime/io.ts';
+import { clearHttpUserPresence, isUserOnline, noteLastSeenDbWritten, presenceChannel } from '../realtime/userPresence.ts';
+import { isGhostUser } from '../lib/roles.ts';
 import { revokeAccessJti } from './tokenRevocation.ts';
 import { LoginThrottle } from '../lib/loginThrottle.ts';
 
@@ -769,13 +772,14 @@ export async function logout(
   userId: string,
   refreshToken?: string,
   meta: { ip?: string; userAgent?: string; sessionId?: string; jti?: string; exp?: number } = {},
-): Promise<{ ok: true }> {
+): Promise<{ ok: true; loggedOutAt: string }> {
+  const at = nowMs();
   // Always persist the active access token's JTI server-side so replaying it
   // immediately returns 401 on BOTH HTTP and Socket.IO (even if refreshToken is omitted).
   if (typeof meta.jti === 'string' && meta.jti.length > 0) {
     const expiresAtMs = typeof meta.exp === 'number' && Number.isFinite(meta.exp)
       ? meta.exp * 1000
-      : nowMs() + 3_600_000;
+      : at + 3_600_000;
     await revokeAccessJti(db, { jti: meta.jti, userId, expiresAtMs });
   }
   let revokedAnyFamily = false;
@@ -799,16 +803,40 @@ export async function logout(
   if (!revokedAnyFamily) {
     await db.run('UPDATE refresh_tokens SET revoked = 1 WHERE user_id = ? AND revoked = 0', [userId]);
   }
+  // Persist exact logout / last-active timestamp so offline duration counts accurately from logout.
+  await db.run('UPDATE users SET last_seen_at = ?, last_logout_at = ?, updated_at = ? WHERE id = ?', [
+    at,
+    at,
+    at,
+    userId,
+  ]);
+  clearHttpUserPresence(userId);
+  noteLastSeenDbWritten(userId, at);
   // Immediately sever any live Socket.IO session tied to this logged-out session.
   disconnectUserSockets(userId, { sessionId: meta.sessionId ?? null, reason: 'logout' });
+  // Notify presence watchers immediately (even for HTTP-only sessions that had no open socket).
+  if (!isUserOnline(userId)) {
+    const uRow = await db.one<{ role: string; ghost_mode: number }>('SELECT role, ghost_mode FROM users WHERE id = ?', [
+      userId,
+    ]);
+    if (uRow && !isGhostUser(uRow)) {
+      getIo()?.to(presenceChannel(userId)).emit('user:presence', {
+        userId,
+        online: false,
+        lastSeenAt: at,
+        lastLogoutAt: at,
+        serverTimeMs: at,
+      });
+    }
+  }
   await writeAudit(db, {
     actorId: userId,
     action: 'logout',
     ip: meta.ip ?? null,
     userAgent: meta.userAgent ?? null,
-    metadata: meta.sessionId ? { sessionId: meta.sessionId } : {},
+    metadata: meta.sessionId ? { sessionId: meta.sessionId, loggedOutAt: at } : { loggedOutAt: at },
   });
-  return { ok: true };
+  return { ok: true, loggedOutAt: new Date(at).toISOString() };
 }
 
 // ---------------------------------------------------------------------------

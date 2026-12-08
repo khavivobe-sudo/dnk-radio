@@ -16,6 +16,7 @@ import '../../core/state/auth_state.dart';
 import '../../core/state/mini_player.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/theme/day_phase.dart';
+import '../../core/utils/formatters.dart';
 import '../../core/widgets/common.dart';
 import '../../core/widgets/delight.dart';
 import '../../core/widgets/premium_list.dart';
@@ -143,6 +144,8 @@ class _DmChatPageState extends State<DmChatPage> with WidgetsBindingObserver {
     _inbox = DmInboxState.ensure(api: _api, socket: _socket, myId: _myId);
     _inbox?.setActiveConversation(widget.conversation.id);
     _peerLastReadMessageId = widget.conversation.peerLastReadMessageId;
+    _peerOnline = widget.conversation.otherUser?.isOnline ?? false;
+    _peerLastSeen = widget.conversation.otherUser?.lastSeenAt;
     _emitOpen();
     _subs.add(_socket.onMap('dm:new').listen(_onDmNew));
     _subs.add(_socket.onMap('dm:update').listen(_onDmUpdate));
@@ -151,7 +154,10 @@ class _DmChatPageState extends State<DmChatPage> with WidgetsBindingObserver {
     _subs.add(_socket.onMap('presence:state').listen(_onPresenceState));
     _subs.add(_socket.onMap('user:presence').listen(_onPresenceUpdate));
     _watchPresence();
-    _presenceTimer = Timer.periodic(const Duration(seconds: 25), (_) => _watchPresence());
+    _presenceTimer = Timer.periodic(const Duration(seconds: 25), (_) {
+      _watchPresence();
+      if (mounted) setState(() {});
+    });
     _scroll.addListener(_onScroll);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       unawaited(_initE2ee());
@@ -756,19 +762,16 @@ class _DmChatPageState extends State<DmChatPage> with WidgetsBindingObserver {
         _peerLastSeen = DateTime.fromMillisecondsSinceEpoch(ms);
       } else if (online) {
         _peerLastSeen = DateTime.now();
+      } else {
+        // Explicit `online: false, lastSeenAt: 0` means peer hides online status -> clear stale cache!
+        _peerLastSeen = null;
       }
     });
   }
 
   String _presenceLabel() {
-    if (_peerOnline) return 'Đang hoạt động';
-    final at = _peerLastSeen;
-    if (at == null) return 'Ngoại tuyến';
-    final diff = DateTime.now().difference(at);
-    if (diff.inMinutes < 1) return 'Vừa hoạt động';
-    if (diff.inMinutes < 60) return 'Hoạt động ${diff.inMinutes} phút trước';
-    if (diff.inHours < 24) return 'Hoạt động ${diff.inHours} giờ trước';
-    return 'Hoạt động ${diff.inDays} ngày trước';
+    final label = formatExactLastActive(_peerLastSeen, isOnline: _peerOnline);
+    return label.isNotEmpty ? label : 'Ngoại tuyến';
   }
 
   void _signalTyping() {

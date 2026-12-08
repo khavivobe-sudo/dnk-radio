@@ -7,7 +7,11 @@ import { flag, type UserRow } from '../lib/shapes.ts';
 import { verifyAccessToken } from '../lib/jwt.ts';
 import { attachClaims, attachUser } from '../lib/http.ts';
 import { isGhostUser } from '../lib/roles.ts';
-import { detectClientPlatform, touchHttpUserPresence } from '../realtime/userPresence.ts';
+import {
+  detectClientPlatform,
+  shouldFlushLastSeenDb,
+  touchHttpUserPresence,
+} from '../realtime/userPresence.ts';
 import { isAccessJtiRevoked } from '../services/tokenRevocation.ts';
 
 function extractBearer(req: Request): string | null {
@@ -93,6 +97,27 @@ export async function loadUserForToken(db: Db, token: string): Promise<{ user: U
   return { user, claims };
 }
 
+function isLogoutPath(req: Request): boolean {
+  const url = req.originalUrl || req.url || '';
+  return url.includes('/auth/logout');
+}
+
+function recordHttpActivity(db: Db, req: Request, user: UserRow): void {
+  if (isLogoutPath(req)) return;
+  touchHttpUserPresence(user.id, {
+    platform: detectClientPlatform({
+      headerPlatform: req.headers['x-client-platform'],
+      userAgent: req.headers['user-agent'],
+      origin: req.headers.origin,
+    }),
+    isGhost: isGhostUser(user),
+  });
+  const now = nowMs();
+  if (shouldFlushLastSeenDb(user.id, now)) {
+    void db.run('UPDATE users SET last_seen_at = ? WHERE id = ?', [now, user.id]).catch(() => undefined);
+  }
+}
+
 export function requireAuth(db: Db) {
   return async (req: Request, _res: Response, next: NextFunction): Promise<void> => {
     try {
@@ -101,14 +126,7 @@ export function requireAuth(db: Db) {
       const { user, claims } = await loadUserForToken(db, token);
       attachUser(req, user);
       attachClaims(req, claims);
-      touchHttpUserPresence(user.id, {
-        platform: detectClientPlatform({
-          headerPlatform: req.headers['x-client-platform'],
-          userAgent: req.headers['user-agent'],
-          origin: req.headers.origin,
-        }),
-        isGhost: isGhostUser(user),
-      });
+      recordHttpActivity(db, req, user);
       next();
     } catch (err) {
       next(err);
@@ -125,14 +143,7 @@ export function optionalAuth(db: Db) {
         const { user, claims } = await loadUserForToken(db, token);
         attachUser(req, user);
         attachClaims(req, claims);
-        touchHttpUserPresence(user.id, {
-          platform: detectClientPlatform({
-            headerPlatform: req.headers['x-client-platform'],
-            userAgent: req.headers['user-agent'],
-            origin: req.headers.origin,
-          }),
-          isGhost: isGhostUser(user),
-        });
+        recordHttpActivity(db, req, user);
       }
     } catch {
       // ignore invalid tokens on public endpoints

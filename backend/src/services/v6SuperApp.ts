@@ -28,7 +28,6 @@ import {
   enqueueRoomPriority,
   removeUserSocketsFromTeam,
 } from '../realtime/broadcast.ts';
-import { isUserOnline } from '../realtime/userPresence.ts';
 import { publishGlobalVipGiftBroadcast } from './liveAnnouncements.ts';
 import { actorOf, createNotification } from './notifications.ts';
 import { assertRoomOnAir, getRoomRowOrThrow } from './rooms.ts';
@@ -1384,12 +1383,16 @@ export async function joinTeam(
   user: UserRow,
   teamId: string,
 ): Promise<{ joined: true; teamId: string }> {
-  const team = await db.one<TeamRow>('SELECT * FROM teams WHERE id = ?', [teamId]);
-  if (!team) throw notFound('Không tìm thấy Gia tộc');
   const now = nowMs();
 
   let newlyJoined = false;
   await db.tx(async (tx) => {
+    const team = await tx.one<TeamRow>(
+      tx.driver === 'postgres' ? 'SELECT * FROM teams WHERE id = ? FOR UPDATE' : 'SELECT * FROM teams WHERE id = ?',
+      [teamId],
+    );
+    if (!team) throw notFound('Không tìm thấy Gia tộc');
+
     const existing = await tx.one<{ team_id: string; role: string }>(
       'SELECT team_id, role FROM team_members WHERE user_id = ? LIMIT 1',
       [user.id],
@@ -1434,11 +1437,15 @@ export async function leaveTeam(
   user: UserRow,
   teamId: string,
 ): Promise<{ left: true; teamId: string }> {
-  const team = await db.one<TeamRow>('SELECT * FROM teams WHERE id = ?', [teamId]);
-  if (!team) throw notFound('Không tìm thấy Gia tộc');
   const now = nowMs();
 
   await db.tx(async (tx) => {
+    const team = await tx.one<TeamRow>(
+      tx.driver === 'postgres' ? 'SELECT * FROM teams WHERE id = ? FOR UPDATE' : 'SELECT * FROM teams WHERE id = ?',
+      [teamId],
+    );
+    if (!team) throw notFound('Không tìm thấy Gia tộc');
+
     const member = await tx.one<{ role: string }>(
       'SELECT role FROM team_members WHERE team_id = ? AND user_id = ?',
       [teamId, user.id],
@@ -1464,12 +1471,18 @@ export async function deleteTeam(
   actor: UserRow,
   teamId: string,
 ): Promise<{ deleted: true; teamId: string }> {
-  const team = await db.one<TeamRow>('SELECT * FROM teams WHERE id = ?', [teamId]);
-  if (!team) throw notFound('Không tìm thấy Gia tộc');
   const now = nowMs();
-
+  let deletedTeamName = '';
   const memberIds: string[] = [];
+
   await db.tx(async (tx) => {
+    const team = await tx.one<TeamRow>(
+      tx.driver === 'postgres' ? 'SELECT * FROM teams WHERE id = ? FOR UPDATE' : 'SELECT * FROM teams WHERE id = ?',
+      [teamId],
+    );
+    if (!team) throw notFound('Không tìm thấy Gia tộc');
+    deletedTeamName = team.name;
+
     const membership = await tx.one<{ role: string }>(
       'SELECT role FROM team_members WHERE team_id = ? AND user_id = ?',
       [teamId, actor.id],
@@ -1489,11 +1502,11 @@ export async function deleteTeam(
     await tx.run('DELETE FROM teams WHERE id = ?', [teamId]);
   }, { immediate: true });
 
-  emitTeam(teamId, 'team:deleted', { teamId, name: team.name });
+  emitTeam(teamId, 'team:deleted', { teamId, name: deletedTeamName });
   clearTeamChannel(teamId);
   for (const uid of memberIds) {
     if (uid !== actor.id) {
-      emitUser(uid, 'team:deleted', { teamId, name: team.name });
+      emitUser(uid, 'team:deleted', { teamId, name: deletedTeamName });
     }
   }
   return { deleted: true, teamId };
@@ -1505,32 +1518,46 @@ export async function updateTeamInfo(
   teamId: string,
   input: { name?: string; emblemId?: string; motto?: string },
 ): Promise<Record<string, unknown>> {
-  const team = await db.one<TeamRow>('SELECT * FROM teams WHERE id = ?', [teamId]);
-  if (!team) throw notFound('Không tìm thấy Gia tộc');
-
-  const membership = await db.one<{ role: string }>(
-    'SELECT role FROM team_members WHERE team_id = ? AND user_id = ?',
-    [teamId, actor.id],
-  );
-  if (team.founder_id !== actor.id && membership?.role !== 'leader') {
-    throw forbidden('Chỉ Chủ Gia tộc mới có quyền chỉnh sửa thông tin Gia tộc');
-  }
-
-  const nextName = input.name !== undefined ? input.name.trim() : team.name;
-  if (nextName.length < 2 || nextName.length > 48) {
-    throw badRequest('Tên Gia tộc cần từ 2–48 ký tự');
-  }
-  let nextEmblem = (team.emblem_id && isValidFamilyEmblem(team.emblem_id)) ? team.emblem_id : 'phoenix_gold';
-  if (input.emblemId !== undefined) {
-    if (!isValidFamilyEmblem(input.emblemId)) {
-      throw badRequest('Ấn ký hiệu gia tộc không hợp lệ');
-    }
-    nextEmblem = input.emblemId;
-  }
-  const nextMotto = input.motto !== undefined ? input.motto.trim().slice(0, 200) : (team.motto ?? '');
   const now = nowMs();
+  let updated: { id: string; name: string; badgeLabel: string; emblemId: string; motto: string; updatedAt: number } = {
+    id: teamId,
+    name: '',
+    badgeLabel: 'GIATOC',
+    emblemId: 'phoenix_gold',
+    motto: '',
+    updatedAt: now,
+  };
 
   await db.tx(async (tx) => {
+    const team = await tx.one<TeamRow>(
+      tx.driver === 'postgres' ? 'SELECT * FROM teams WHERE id = ? FOR UPDATE' : 'SELECT * FROM teams WHERE id = ?',
+      [teamId],
+    );
+    if (!team) throw notFound('Không tìm thấy Gia tộc');
+
+    const membership = await tx.one<{ role: string }>(
+      'SELECT role FROM team_members WHERE team_id = ? AND user_id = ?',
+      [teamId, actor.id],
+    );
+    if (team.founder_id !== actor.id && membership?.role !== 'leader') {
+      throw forbidden('Chỉ Chủ Gia tộc mới có quyền chỉnh sửa thông tin Gia tộc');
+    }
+
+    const nextName = input.name !== undefined ? input.name.trim() : team.name;
+    if (nextName.length < 2 || nextName.length > 48) {
+      throw badRequest('Tên Gia tộc cần từ 2–48 ký tự');
+    }
+    let nextEmblem = (team.emblem_id && isValidFamilyEmblem(team.emblem_id)) ? team.emblem_id : 'phoenix_gold';
+    if (input.emblemId !== undefined) {
+      if (!isValidFamilyEmblem(input.emblemId)) {
+        throw badRequest('Ấn ký hiệu gia tộc không hợp lệ');
+      }
+      nextEmblem = input.emblemId;
+    }
+    const nextMotto = input.motto !== undefined ? input.motto.trim().slice(0, 200) : (team.motto ?? '');
+    const nextBadgeLabel =
+      input.name !== undefined ? (nextName.slice(0, 8).trim().slice(0, 10) || 'GIATOC') : team.badge_label;
+
     if (nextName.toLowerCase() !== team.name.toLowerCase()) {
       const dup = await tx.one<{ id: string }>(
         'SELECT id FROM teams WHERE LOWER(name) = LOWER(?) AND id <> ?',
@@ -1539,18 +1566,19 @@ export async function updateTeamInfo(
       if (dup) throw conflict('Tên Gia tộc này đã tồn tại');
     }
     await tx.run(
-      'UPDATE teams SET name = ?, emblem_id = ?, motto = ?, updated_at = ? WHERE id = ?',
-      [nextName, nextEmblem, nextMotto, now, teamId],
+      'UPDATE teams SET name = ?, badge_label = ?, emblem_id = ?, motto = ?, updated_at = ? WHERE id = ?',
+      [nextName, nextBadgeLabel, nextEmblem, nextMotto, now, teamId],
     );
+    updated = {
+      id: teamId,
+      name: nextName,
+      badgeLabel: nextBadgeLabel,
+      emblemId: nextEmblem,
+      motto: nextMotto,
+      updatedAt: now,
+    };
   }, { immediate: true });
 
-  const updated = {
-    id: teamId,
-    name: nextName,
-    emblemId: nextEmblem,
-    motto: nextMotto,
-    updatedAt: now,
-  };
   emitTeam(teamId, 'team:updated', updated);
   return updated;
 }
@@ -1562,14 +1590,22 @@ export async function setTeamMemberRole(
   targetUserId: string,
   role: 'manager' | 'member',
 ): Promise<{ ok: true; teamId: string; userId: string; role: 'manager' | 'member'; managerCount: number }> {
-  const team = await db.one<TeamRow>('SELECT * FROM teams WHERE id = ?', [teamId]);
-  if (!team) throw notFound('Không tìm thấy Gia tộc');
   if (targetUserId === actor.id) {
     throw badRequest('Không thể tự thay đổi chức vụ của chính mình');
   }
 
   let managerCount = 0;
+  let teamName = '';
   await db.tx(async (tx) => {
+    // Row-level `FOR UPDATE` lock on Postgres (paired with SQLite `BEGIN IMMEDIATE`)
+    // serializes concurrent promotions so managerCount can NEVER exceed 10.
+    const team = await tx.one<TeamRow>(
+      tx.driver === 'postgres' ? 'SELECT * FROM teams WHERE id = ? FOR UPDATE' : 'SELECT * FROM teams WHERE id = ?',
+      [teamId],
+    );
+    if (!team) throw notFound('Không tìm thấy Gia tộc');
+    teamName = team.name;
+
     const actorMem = await tx.one<{ role: string }>(
       'SELECT role FROM team_members WHERE team_id = ? AND user_id = ?',
       [teamId, actor.id],
@@ -1586,7 +1622,6 @@ export async function setTeamMemberRole(
     if (targetMem.role === 'leader') throw badRequest('Không thể thay đổi chức vụ của Chủ Gia tộc');
 
     if (role === 'manager' && targetMem.role !== 'manager') {
-      // Atomic check inside write transaction prevents concurrent over-promotion beyond 10 managers.
       const cntRow = await tx.one<{ c: number }>(
         "SELECT COUNT(*) AS c FROM team_members WHERE team_id = ? AND role = 'manager'",
         [teamId],
@@ -1616,7 +1651,7 @@ export async function setTeamMemberRole(
   await createNotification(db, {
     userId: targetUserId,
     type: 'team_role',
-    title: role === 'manager' ? `Bạn được phong làm Quản lý Gia tộc ${team.name}` : `Cập nhật chức vụ tại Gia tộc ${team.name}`,
+    title: role === 'manager' ? `Bạn được phong làm Quản lý Gia tộc ${teamName}` : `Cập nhật chức vụ tại Gia tộc ${teamName}`,
     body: role === 'manager' ? 'Bạn hiện có quyền mời thành viên mới và quản lý thành viên.' : 'Chức vụ của bạn đã chuyển về Thành viên.',
     data: { teamId, role },
     actor: actorOf(actor),
@@ -1631,12 +1666,18 @@ export async function kickTeamMember(
   teamId: string,
   targetUserId: string,
 ): Promise<{ ok: true; teamId: string; kickedUserId: string }> {
-  const team = await db.one<TeamRow>('SELECT * FROM teams WHERE id = ?', [teamId]);
-  if (!team) throw notFound('Không tìm thấy Gia tộc');
   if (targetUserId === actor.id) throw badRequest('Không thể tự mời mình rời khỏi Gia tộc');
 
   const now = nowMs();
+  let teamName = '';
   await db.tx(async (tx) => {
+    const team = await tx.one<TeamRow>(
+      tx.driver === 'postgres' ? 'SELECT * FROM teams WHERE id = ? FOR UPDATE' : 'SELECT * FROM teams WHERE id = ?',
+      [teamId],
+    );
+    if (!team) throw notFound('Không tìm thấy Gia tộc');
+    teamName = team.name;
+
     const actorMem = await tx.one<{ role: string }>(
       'SELECT role FROM team_members WHERE team_id = ? AND user_id = ?',
       [teamId, actor.id],
@@ -1675,11 +1716,11 @@ export async function kickTeamMember(
     `${targetUser?.displayName || 'Thành viên'} đã bị mời rời khỏi Gia tộc`,
   );
   emitTeam(teamId, 'team:member_kicked', { teamId, userId: targetUserId });
-  emitUser(targetUserId, 'team:member_kicked', { teamId, userId: targetUserId, teamName: team.name });
+  emitUser(targetUserId, 'team:member_kicked', { teamId, userId: targetUserId, teamName });
   await createNotification(db, {
     userId: targetUserId,
     type: 'team_kicked',
-    title: `Bạn đã rời khỏi Gia tộc ${team.name}`,
+    title: `Bạn đã rời khỏi Gia tộc ${teamName}`,
     body: 'Ban quản lý Gia tộc đã gỡ bạn khỏi danh sách thành viên.',
     data: { teamId },
     actor: actorOf(actor),
@@ -1846,6 +1887,7 @@ export async function listTeams(
 ): Promise<{
   myTeamId: string | null;
   myRole: string | null;
+  myTeam: Record<string, unknown> | null;
   pendingInvitesCount: number;
   items: Array<Record<string, unknown>>;
 }> {
@@ -1887,29 +1929,43 @@ export async function listTeams(
     );
   }
 
-  const founders = await loadUserPublics(db, rows.map((r) => r.founder_id));
+  let myTeamRow: TeamRow | null = myTeamId ? (rows.find((r) => r.id === myTeamId) ?? null) : null;
+  if (myTeamId && !myTeamRow) {
+    myTeamRow = await db.one<TeamRow>(
+      `SELECT id, code, name, badge_label, emblem_id, motto, founder_id, member_count, bonus_star_bps, created_at
+         FROM teams WHERE id = ?`,
+      [myTeamId],
+    );
+  }
+
+  const founderIds = [...rows.map((r) => r.founder_id), ...(myTeamRow ? [myTeamRow.founder_id] : [])];
+  const founders = await loadUserPublics(db, founderIds, viewerId);
+
+  const mapRow = (r: TeamRow): Record<string, unknown> => {
+    const founder = founders.get(r.founder_id);
+    return {
+      id: r.id,
+      code: r.code,
+      name: r.name,
+      badgeLabel: r.badge_label,
+      emblemId: r.emblem_id ?? 'phoenix_gold',
+      motto: r.motto ?? '',
+      founderId: r.founder_id,
+      founderName: founder?.displayName ?? '',
+      memberCount: Number(r.member_count ?? 1),
+      bonusStarPct: Math.round(Number(r.bonus_star_bps ?? 500) / 100),
+      isMember: myTeamId === r.id,
+      myRole: myTeamId === r.id ? myRole : null,
+      createdAt: Number(r.created_at),
+    };
+  };
+
   return {
     myTeamId,
     myRole,
+    myTeam: myTeamRow ? mapRow(myTeamRow) : null,
     pendingInvitesCount,
-    items: rows.map((r) => {
-      const founder = founders.get(r.founder_id);
-      return {
-        id: r.id,
-        code: r.code,
-        name: r.name,
-        badgeLabel: r.badge_label,
-        emblemId: r.emblem_id ?? 'phoenix_gold',
-        motto: r.motto ?? '',
-        founderId: r.founder_id,
-        founderName: founder?.displayName ?? '',
-        memberCount: Number(r.member_count ?? 1),
-        bonusStarPct: Math.round(Number(r.bonus_star_bps ?? 500) / 100),
-        isMember: myTeamId === r.id,
-        myRole: myTeamId === r.id ? myRole : null,
-        createdAt: Number(r.created_at),
-      };
-    }),
+    items: rows.map(mapRow),
   };
 }
 
@@ -1917,6 +1973,7 @@ export async function getTeamDetail(
   db: Db,
   viewerId: string,
   teamId: string,
+  viewerRole?: string | null,
 ): Promise<Record<string, unknown>> {
   const team = await db.one<TeamRow>('SELECT * FROM teams WHERE id = ?', [teamId]);
   if (!team) throw notFound('Không tìm thấy Gia tộc');
@@ -1929,7 +1986,8 @@ export async function getTeamDetail(
       LIMIT 300`,
     [teamId],
   );
-  const users = await loadUserPublics(db, memberRows.map((m) => m.user_id), viewerId);
+  // `loadUserPublics` automatically respects `hideOnlineStatus` + `ghostMode` privacy!
+  const users = await loadUserPublics(db, memberRows.map((m) => m.user_id), viewerId, viewerRole);
 
   let myRole: string | null = null;
   let managerCount = 0;
@@ -1947,7 +2005,9 @@ export async function getTeamDetail(
       vipTier: Number(u.vipTier ?? 0),
       role: m.role,
       joinedAt: Number(m.joined_at),
-      online: isUserOnline(m.user_id),
+      online: Boolean(u.isOnline),
+      lastSeenAt: u.lastSeenAt,
+      lastLogoutAt: u.lastLogoutAt ?? null,
     });
   }
 

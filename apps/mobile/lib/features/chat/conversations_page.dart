@@ -478,9 +478,23 @@ class _ConversationsPageState extends State<ConversationsPage> {
                                         typing: inbox.isTyping(conversation.id),
                                         online: !conversation.isGroup &&
                                             conversation.otherUser != null &&
-                                            LivePresence.instance.isUserOnline(
-                                              conversation.otherUser!.id,
-                                            ),
+                                            (LivePresence.instance.hasPeerPresence(
+                                                  conversation.otherUser!.id,
+                                                )
+                                                ? LivePresence.instance.isUserOnline(
+                                                    conversation.otherUser!.id,
+                                                  )
+                                                : conversation.otherUser!.isOnline),
+                                        lastSeenAt: !conversation.isGroup &&
+                                                conversation.otherUser != null
+                                            ? (LivePresence.instance.hasPeerPresence(
+                                                    conversation.otherUser!.id,
+                                                  )
+                                                  ? LivePresence.instance.userLastSeenAt(
+                                                      conversation.otherUser!.id,
+                                                    )
+                                                  : conversation.otherUser!.lastSeenAt)
+                                            : null,
                                         onTap: () =>
                                             _openConversation(conversation),
                                         onManageGroup: conversation.isGroup
@@ -688,6 +702,7 @@ class _ConversationRow extends StatelessWidget {
     this.pinned = false,
     this.typing = false,
     this.online = false,
+    this.lastSeenAt,
     this.onManageGroup,
   });
 
@@ -696,6 +711,7 @@ class _ConversationRow extends StatelessWidget {
   final bool pinned;
   final bool typing;
   final bool online;
+  final DateTime? lastSeenAt;
   final VoidCallback? onManageGroup;
 
   @override
@@ -789,6 +805,27 @@ class _ConversationRow extends StatelessWidget {
                         ),
                       ),
                     ),
+                    if (!isGroup && !online && other?.isLive != true) ...[
+                      Builder(
+                        builder: (_) {
+                          final activeText = formatCompactLastActive(lastSeenAt);
+                          if (activeText.isEmpty) return const SizedBox.shrink();
+                          return Padding(
+                            padding: const EdgeInsets.only(left: 6),
+                            child: Text(
+                              '· $activeText',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontFamily: 'BeVietnamPro',
+                                fontSize: 10,
+                                color: DnkColors.textTertiary,
+                              ),
+                            ),
+                          );
+                        },
+                      ),
+                    ],
                     if (isGroup && conversation.memberCount > 0) ...[
                       const SizedBox(width: 6),
                       Text(

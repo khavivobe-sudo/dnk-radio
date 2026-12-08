@@ -9,9 +9,11 @@ import '../../core/app_services.dart';
 import '../../core/models/models.dart';
 import '../../core/router/routes.dart';
 import '../../core/state/auth_state.dart';
+import '../../core/state/live_presence_state.dart';
 import '../../core/state/social_events.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/theme/day_phase.dart';
+import '../../core/utils/formatters.dart';
 import '../../core/widgets/brand.dart';
 import '../../core/widgets/common.dart';
 import '../../core/widgets/premium_list.dart';
@@ -98,6 +100,8 @@ class _UserProfilePageState extends State<UserProfilePage>
   bool _loading = true;
   bool _loadingMore = false;
   Object? _error;
+  Timer? _activityTick;
+  bool _watchingPresence = false;
 
   bool get _isMe => context.read<AuthState>().user?.id == widget.userId;
 
@@ -106,7 +110,17 @@ class _UserProfilePageState extends State<UserProfilePage>
     super.initState();
     _scroll.addListener(_onScroll);
     _tabs.addListener(_onTabChanged);
-    WidgetsBinding.instance.addPostFrameCallback((_) => _load());
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      if (!_isMe && widget.userId.isNotEmpty) {
+        _watchingPresence = true;
+        LivePresence.instance.watchUsers([widget.userId]);
+        _activityTick = Timer.periodic(const Duration(seconds: 30), (_) {
+          if (mounted) setState(() {});
+        });
+      }
+      _load();
+    });
   }
 
   void _onTabChanged() {
@@ -119,6 +133,10 @@ class _UserProfilePageState extends State<UserProfilePage>
 
   @override
   void dispose() {
+    _activityTick?.cancel();
+    if (_watchingPresence) {
+      LivePresence.instance.unwatchUsers([widget.userId]);
+    }
     _tabs
       ..removeListener(_onTabChanged)
       ..dispose();
@@ -665,25 +683,102 @@ class _UserProfilePageState extends State<UserProfilePage>
             ],
           ),
           const SizedBox(height: 3),
-          Row(
-            children: [
-              Text(
-                '@${user.username}',
-                style: const TextStyle(
-                  fontSize: 12.5,
-                  color: DnkColors.textTertiary,
-                ),
-              ),
-              if (user.isLive) ...[
-                const SizedBox(width: 8),
-                const LiveDot(size: 6),
-                const SizedBox(width: 4),
-                const Text(
-                  'Đang live',
-                  style: TextStyle(fontSize: 10.5, color: DnkColors.live),
-                ),
-              ],
-            ],
+          AnimatedBuilder(
+            animation: LivePresence.instance,
+            builder: (context, _) {
+              final hasLivePresence = LivePresence.instance.hasPeerPresence(user.id);
+              final isOnline = hasLivePresence
+                  ? LivePresence.instance.isUserOnline(user.id)
+                  : user.isOnline;
+              final lastSeen = hasLivePresence
+                  ? (LivePresence.instance.userLastSeenAt(user.id) ??
+                      (isOnline ? DateTime.now() : user.lastSeenAt))
+                  : user.lastSeenAt;
+              // Preserve privacy: if the server hid `lastSeenAt` & user is offline, show nothing.
+              final activityLabel = (!_isMe && !user.isLive)
+                  ? formatExactLastActive(lastSeen, isOnline: isOnline)
+                  : '';
+
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Text(
+                        '@${user.username}',
+                        style: const TextStyle(
+                          fontSize: 12.5,
+                          color: DnkColors.textTertiary,
+                        ),
+                      ),
+                      if (user.isLive) ...[
+                        const SizedBox(width: 8),
+                        const LiveDot(size: 6),
+                        const SizedBox(width: 4),
+                        const Text(
+                          'Đang live',
+                          style: TextStyle(fontSize: 10.5, color: DnkColors.live),
+                        ),
+                      ],
+                    ],
+                  ),
+                  if (activityLabel.isNotEmpty) ...[
+                    const SizedBox(height: 5),
+                    Container(
+                      key: ValueKey<String>('profile-activity-status-${user.id}'),
+                      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3.5),
+                      decoration: BoxDecoration(
+                        color: isOnline
+                            ? DnkColors.jade.withValues(alpha: 0.14)
+                            : DnkColors.surface2.withValues(alpha: 0.85),
+                        borderRadius: BorderRadius.circular(999),
+                        border: Border.all(
+                          color: isOnline
+                              ? DnkColors.jade.withValues(alpha: 0.45)
+                              : DnkColors.borderSoft,
+                        ),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          if (isOnline)
+                            Container(
+                              width: 7,
+                              height: 7,
+                              decoration: const BoxDecoration(
+                                shape: BoxShape.circle,
+                                color: DnkColors.jade,
+                              ),
+                            )
+                          else
+                            const Icon(
+                              Icons.schedule_rounded,
+                              size: 12,
+                              color: DnkColors.textTertiary,
+                            ),
+                          const SizedBox(width: 5),
+                          Flexible(
+                            child: Text(
+                              activityLabel,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontFamily: 'BeVietnamPro',
+                                fontSize: 11,
+                                fontWeight: isOnline ? FontWeight.w700 : FontWeight.w600,
+                                color: isOnline
+                                    ? DnkColors.jade
+                                    : DnkColors.textSecondary,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ],
+              );
+            },
           ),
           if ((user.bio ?? '').trim().isNotEmpty) ...[
             const SizedBox(height: 9),

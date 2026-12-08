@@ -218,28 +218,36 @@ class _ReactionBarState extends State<ReactionBar>
             behavior: HitTestBehavior.opaque,
             onTap: _tapMain,
             onLongPress: _togglePicker,
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                _EmojiButton(
-                  active: active,
-                  mine: mine,
-                  pop: _pop,
-                  idleColor: _ink,
-                  size: widget.compact ? 20 : 22,
-                  reduced: _reduced,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 2),
+              child: _EmojiButton(
+                active: active,
+                mine: mine,
+                pop: _pop,
+                idleColor: _ink,
+                size: widget.compact ? 20 : 22,
+                reduced: _reduced,
+              ),
+            ),
+          ),
+          const SizedBox(width: 6),
+          GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: (total > 0 && widget.onOpenReactions != null)
+                ? widget.onOpenReactions
+                : _tapMain,
+            onLongPress: _togglePicker,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 2, horizontal: 2),
+              child: Text(
+                total > 0 ? formatCount(total) : 'Thích',
+                style: TextStyle(
+                  fontFamily: 'BeVietnamPro',
+                  fontSize: widget.compact ? 11.5 : 12,
+                  fontWeight: FontWeight.w700,
+                  color: color,
                 ),
-                const SizedBox(width: 6),
-                Text(
-                  total > 0 ? formatCount(total) : 'Thích',
-                  style: TextStyle(
-                    fontFamily: 'BeVietnamPro',
-                    fontSize: widget.compact ? 11.5 : 12,
-                    fontWeight: FontWeight.w700,
-                    color: color,
-                  ),
-                ),
-              ],
+              ),
             ),
           ),
           if (widget.showAvatars && _state.avatars.isNotEmpty) ...[

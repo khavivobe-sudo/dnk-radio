@@ -32,6 +32,66 @@ String timeAgo(DateTime? dt) {
   return DateFormat('dd/MM/yyyy').format(dt);
 }
 
+/// Exact Vietnamese user activity label counting accurately since logout / last active:
+///  - Online: `"Đang hoạt động"`
+///  - `< 1 phút`: `"Hoạt động vừa xong"`
+///  - `< 60 phút`: `"Hoạt động X phút trước"`
+///  - `< 24 giờ`: `"Hoạt động X giờ Y phút trước"` (or `"Hoạt động X giờ trước"` when Y == 0)
+///  - `< 7 ngày`: `"Hoạt động X ngày Y giờ trước"` (or `"Hoạt động X ngày trước"` when Y == 0)
+///  - `>= 7 ngày`: `"Hoạt động X ngày trước (dd/MM/yyyy)"`
+/// Returns `''` when offline and [lastSeenAt] is null (e.g. hidden by user privacy).
+String formatExactLastActive(
+  DateTime? lastSeenAt, {
+  bool isOnline = false,
+  DateTime? now,
+}) {
+  if (isOnline) return 'Đang hoạt động';
+  if (lastSeenAt == null) return '';
+  final ref = now ?? DateTime.now();
+  var diff = ref.difference(lastSeenAt);
+  if (diff.isNegative) diff = Duration.zero;
+  if (diff.inMinutes < 1) return 'Hoạt động vừa xong';
+  if (diff.inMinutes < 60) return 'Hoạt động ${diff.inMinutes} phút trước';
+  if (diff.inHours < 24) {
+    final h = diff.inHours;
+    final m = diff.inMinutes.remainder(60);
+    return m > 0 ? 'Hoạt động $h giờ $m phút trước' : 'Hoạt động $h giờ trước';
+  }
+  final d = diff.inDays;
+  if (d < 7) {
+    final h = diff.inHours.remainder(24);
+    return h > 0 ? 'Hoạt động $d ngày $h giờ trước' : 'Hoạt động $d ngày trước';
+  }
+  return 'Hoạt động $d ngày trước (${DateFormat('dd/MM/yyyy').format(lastSeenAt.toLocal())})';
+}
+
+/// Compact activity label for tight rows (DM inbox, member lists):
+/// `"Đang hoạt động"`, `"Vừa hoạt động"`, `"15p trước"`, `"2g 15p trước"`, `"3 ngày trước"`.
+String formatCompactLastActive(
+  DateTime? lastSeenAt, {
+  bool isOnline = false,
+  DateTime? now,
+}) {
+  if (isOnline) return 'Đang hoạt động';
+  if (lastSeenAt == null) return '';
+  final ref = now ?? DateTime.now();
+  var diff = ref.difference(lastSeenAt);
+  if (diff.isNegative) diff = Duration.zero;
+  if (diff.inMinutes < 1) return 'Vừa hoạt động';
+  if (diff.inMinutes < 60) return 'Hoạt động ${diff.inMinutes}p trước';
+  if (diff.inHours < 24) {
+    final h = diff.inHours;
+    final m = diff.inMinutes.remainder(60);
+    return m > 0 ? 'Hoạt động ${h}g ${m}p trước' : 'Hoạt động ${h}g trước';
+  }
+  final d = diff.inDays;
+  if (d < 7) {
+    final h = diff.inHours.remainder(24);
+    return h > 0 ? 'Hoạt động $d ngày ${h}g trước' : 'Hoạt động $d ngày trước';
+  }
+  return 'Hoạt động $d ngày trước';
+}
+
 String formatClock(DateTime dt) => DateFormat('HH:mm').format(dt);
 
 /// Duration of a live room: `01:23:45` or `23:45`.

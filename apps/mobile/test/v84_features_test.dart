@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:dnk_radio/core/api/api_client.dart';
 import 'package:dnk_radio/core/api/socket_client.dart';
 import 'package:dnk_radio/core/app_services.dart';
@@ -6,20 +8,27 @@ import 'package:dnk_radio/core/models/models.dart';
 import 'package:dnk_radio/core/state/app_settings.dart';
 import 'package:dnk_radio/core/state/auth_state.dart';
 import 'package:dnk_radio/core/state/connectivity_state.dart';
+import 'package:dnk_radio/core/state/live_presence_state.dart';
 import 'package:dnk_radio/core/state/mini_player.dart';
 import 'package:dnk_radio/core/state/notifications_state.dart';
 import 'package:dnk_radio/core/storage/local_store.dart';
 import 'package:dnk_radio/core/theme/app_theme.dart';
+import 'package:dnk_radio/core/utils/formatters.dart';
 import 'package:dnk_radio/features/common/motion.dart';
 import 'package:dnk_radio/features/common/profile_header.dart';
 import 'package:dnk_radio/features/live/widgets/chat_overlay.dart';
 import 'package:dnk_radio/features/notifications/notifications_page.dart';
+import 'package:dnk_radio/features/profile/user_profile_page.dart';
+import 'package:dnk_radio/features/social/community_models.dart';
 import 'package:dnk_radio/features/social/family_emblems.dart';
 import 'package:dnk_radio/features/social/family_hub_page.dart';
 import 'package:dnk_radio/features/social/ig_post_card.dart';
+import 'package:dnk_radio/features/social/reaction_bar.dart';
 import 'package:dnk_radio/features/vip/vip_badge.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -113,9 +122,28 @@ void main() {
     expect(find.byType(InteractiveViewer), findsOneWidget);
     expect(tester.takeException(), isNull);
 
-    // Close lightbox
+    // Close lightbox (allow 300ms PageRouteBuilder reverse transition + unmount frame)
+    await tester.pump(const Duration(milliseconds: 100));
     await tester.tap(find.byIcon(Icons.close_rounded));
-    await tester.pump(const Duration(milliseconds: 260));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.byType(InteractiveViewer), findsNothing);
+
+    // 1b. Tapping the dedicated 'Xem ảnh' pill opens lightbox immediately (0ms double-tap delay)
+    final viewPhotoBtn = find.byKey(const ValueKey('ig-view-photo-btn-p1'));
+    expect(viewPhotoBtn, findsOneWidget);
+    await tester.ensureVisible(viewPhotoBtn);
+    await tester.pump(const Duration(milliseconds: 80));
+    await tester.tap(viewPhotoBtn);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(find.byType(InteractiveViewer), findsOneWidget);
+    // Let the 300ms PageRouteBuilder transition complete before tapping close
+    await tester.pump(const Duration(milliseconds: 350));
+    await tester.tap(find.byIcon(Icons.close_rounded));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.byType(InteractiveViewer), findsNothing);
 
     // 2. Tap '12 lượt thích' -> opens 'Người đã thích (12)' sheet cleanly
     final likesFinder = find.textContaining('12 lượt thích');
@@ -257,5 +285,149 @@ void main() {
     expect(picked, 'music_lyre');
     expect(find.text('Thiên Âm Radio'), findsOneWidget);
     expect(tester.takeException(), isNull);
+  });
+
+  test('formatExactLastActive & formatCompactLastActive compute exact Vietnamese hours/minutes since logout', () {
+    final now = DateTime(2026, 12, 8, 22, 30, 0);
+    expect(formatExactLastActive(null, isOnline: true, now: now), 'Đang hoạt động');
+    expect(formatExactLastActive(null, isOnline: false, now: now), '');
+    expect(
+      formatExactLastActive(now.subtract(const Duration(seconds: 25)), now: now),
+      'Hoạt động vừa xong',
+    );
+    expect(
+      formatExactLastActive(now.subtract(const Duration(minutes: 17)), now: now),
+      'Hoạt động 17 phút trước',
+    );
+    expect(
+      formatExactLastActive(now.subtract(const Duration(hours: 2, minutes: 15)), now: now),
+      'Hoạt động 2 giờ 15 phút trước',
+    );
+    expect(
+      formatExactLastActive(now.subtract(const Duration(hours: 4)), now: now),
+      'Hoạt động 4 giờ trước',
+    );
+    expect(
+      formatExactLastActive(now.subtract(const Duration(days: 2, hours: 5)), now: now),
+      'Hoạt động 2 ngày 5 giờ trước',
+    );
+    expect(
+      formatCompactLastActive(now.subtract(const Duration(hours: 2, minutes: 15)), now: now),
+      'Hoạt động 2g 15p trước',
+    );
+    expect(formatCompactLastActive(null, isOnline: false, now: now), '');
+  });
+
+  testWidgets('ReactionBar: tapping like count opens likers sheet instead of toggling like', (tester) async {
+    final h = await _makeHarness();
+    var opened = false;
+    await tester.pumpWidget(
+      _wrap(
+        ReactionBar(
+          postId: 'p-rx',
+          state: const ReactionState(
+            counts: {ReactionKind.like: 9},
+            total: 9,
+            mine: ReactionKind.like,
+          ),
+          onOpenReactions: () => opened = true,
+        ),
+        services: h.services,
+        auth: h.auth,
+        notifs: h.notifs,
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 80));
+    await tester.tap(find.text('9'));
+    await tester.pump(const Duration(milliseconds: 80));
+    expect(opened, isTrue);
+  });
+
+  testWidgets('UserProfilePage shows exact last-active hours/minutes and respects hidden privacy (lastSeenAt=null)', (tester) async {
+    LivePresence.instance.reset();
+    SharedPreferences.setMockInitialValues(<String, Object>{});
+    final store = LocalStore(await SharedPreferences.getInstance());
+    final twoHoursFifteenAgo = DateTime.now().subtract(const Duration(hours: 2, minutes: 15));
+    var hideTarget = false;
+
+    final api = ApiClient(
+      baseUrl: 'https://api.dnkradio.test',
+      store: store,
+      httpClient: MockClient((req) async {
+        if (req.url.path == '/api/v1/users/u-peer') {
+          return http.Response(
+            jsonEncode(<String, dynamic>{
+              'user': <String, dynamic>{
+                'id': 'u-peer',
+                'username': 'minh_anh',
+                'displayName': 'Minh Anh',
+                'role': 'user',
+                'level': 12,
+                'vipTier': 5,
+                'isOnline': false,
+                'lastSeenAt': hideTarget ? null : twoHoursFifteenAgo.toIso8601String(),
+                'isLive': false,
+              },
+              'isFollowing': false,
+              'followerCount': 10,
+              'followingCount': 5,
+              'postsCount': 0,
+            }),
+            200,
+          );
+        }
+        return http.Response(jsonEncode(<String, dynamic>{'items': const []}), 200);
+      }),
+    );
+    final settings = AppSettings(store);
+    await settings.load();
+    final socket = SocketClient(clock: api.clock);
+    final services = AppServices(
+      api: api,
+      socket: socket,
+      store: store,
+      settings: settings,
+      miniPlayer: MiniPlayerState(),
+      flags: FeatureFlags(),
+      connectivity: ConnectivityState(),
+    );
+    final auth = AuthState(api: api, socket: socket, store: store, settings: settings);
+    await auth.applyUser(const User(id: 'u-viewer', username: 'viewer', displayName: 'Viewer'));
+    final notifs = NotificationsState.ensure(api: api, socket: socket);
+
+    // 1. Visible privacy -> displays exact 'Hoạt động 2 giờ 15 phút trước'
+    await tester.pumpWidget(
+      _wrap(
+        const UserProfilePage(userId: 'u-peer'),
+        services: services,
+        auth: auth,
+        notifs: notifs,
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 250));
+    await tester.pump(const Duration(milliseconds: 250));
+
+    expect(find.byKey(const ValueKey<String>('profile-activity-status-u-peer')), findsOneWidget);
+    expect(find.textContaining('Hoạt động 2 giờ'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+
+    // 2. Hidden privacy (`lastSeenAt: null, isOnline: false`) -> hides pill cleanly!
+    hideTarget = true;
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump();
+    await tester.pumpWidget(
+      _wrap(
+        const UserProfilePage(userId: 'u-peer'),
+        services: services,
+        auth: auth,
+        notifs: notifs,
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 250));
+    await tester.pump(const Duration(milliseconds: 250));
+
+    expect(find.byKey(const ValueKey<String>('profile-activity-status-u-peer')), findsNothing);
+    expect(tester.takeException(), isNull);
+    LivePresence.instance.reset();
   });
 }

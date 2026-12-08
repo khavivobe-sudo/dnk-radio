@@ -36,7 +36,7 @@ function isAdminViewer(viewer: ViewerLike): boolean {
   return viewer.role === 'admin' || viewer.role === 'superadmin';
 }
 
-/** Null out `lastSeenAt` for users who hide their online status. */
+/** Null out online/last-active fields for users who hide their online status. */
 function applyOnlinePrivacy(
   items: UserPublicDto[],
   privacy: Map<string, PrivacyDto>,
@@ -44,7 +44,11 @@ function applyOnlinePrivacy(
 ): UserPublicDto[] {
   for (const item of items) {
     const settings = privacy.get(item.id);
-    if (!onlineStatusVisible(settings, viewer.id, item.id, viewer.role)) item.lastSeenAt = null as unknown as string;
+    if (!onlineStatusVisible(settings, viewer.id, item.id, viewer.role)) {
+      item.isOnline = false;
+      item.lastSeenAt = null;
+      item.lastLogoutAt = null;
+    }
   }
   return items;
 }
@@ -169,7 +173,7 @@ export async function searchUsers(
      ORDER BY CASE WHEN LOWER(username) = ? THEN 0 ELSE 1 END, username LIMIT ?`,
     [like, like, `${id8(q.toLowerCase())}%`, q.toLowerCase(), limit],
   );
-  const publics = await loadUserPublics(db, rows.map((r) => r.id), viewer.id);
+  const publics = await loadUserPublics(db, rows.map((r) => r.id), viewer.id, viewer.role);
   const privacy = await privacyMap(db, rows.map((r) => r.id));
   const items: UserPublicDto[] = [];
   for (const row of rows) {
@@ -189,14 +193,16 @@ export async function getProfile(db: Db, viewer: ViewerLike, targetId: string) {
   const targetRow = await db.one<UserRow>('SELECT * FROM users WHERE id = ?', [targetId]);
   if (!targetRow || targetRow.deleted_at) throw notFound('Không tìm thấy người dùng');
   await assertCanViewProfile(db, viewer, targetId);
-  const user = await loadUserPublic(db, targetId, viewer.id);
+  const user = await loadUserPublic(db, targetId, viewer.id, viewer.role);
   if (!user) throw notFound('Không tìm thấy người dùng');
   const [postsCount, privacy] = await Promise.all([
     db.one<{ c: number }>('SELECT COUNT(*) AS c FROM posts WHERE author_id = ? AND deleted = 0', [targetId]),
     getPrivacy(db, targetId),
   ]);
   if (!onlineStatusVisible(privacy, viewer.id, targetId, viewer.role)) {
-    user.lastSeenAt = null as unknown as string;
+    user.isOnline = false;
+    user.lastSeenAt = null;
+    user.lastLogoutAt = null;
   }
   return {
     user,
@@ -303,7 +309,7 @@ export async function listFollowers(
   );
   const ids = rows.map((row) => row.follower_id);
   const [publics, privacy] = await Promise.all([
-    loadUserPublics(db, ids, viewer.id),
+    loadUserPublics(db, ids, viewer.id, viewer.role),
     privacyMap(db, ids),
   ]);
   const items = rows.map((row) => publics.get(row.follower_id)!).filter(Boolean);
@@ -323,7 +329,7 @@ export async function listFollowing(
   );
   const ids = rows.map((row) => row.following_id);
   const [publics, privacy] = await Promise.all([
-    loadUserPublics(db, ids, viewer.id),
+    loadUserPublics(db, ids, viewer.id, viewer.role),
     privacyMap(db, ids),
   ]);
   const items = rows.map((row) => publics.get(row.following_id)!).filter(Boolean);
@@ -370,7 +376,11 @@ export async function followingLive(
     items: roomRows.map((row) => {
       const user = publics.get(row.dj_id)!;
       const settings = privacy.get(row.dj_id);
-      if (!onlineStatusVisible(settings, viewerId, row.dj_id)) user.lastSeenAt = null as unknown as string;
+      if (!onlineStatusVisible(settings, viewerId, row.dj_id)) {
+        user.isOnline = false;
+        user.lastSeenAt = null;
+        user.lastLogoutAt = null;
+      }
       return {
         user,
         roomId: row.id,

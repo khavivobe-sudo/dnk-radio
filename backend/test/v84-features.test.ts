@@ -533,3 +533,211 @@ test('Gia tộc complete overhaul: 30 emblems, owner-only edit, max 10 managers,
   wsMember.socket.disconnect();
   wsOutsider.socket.disconnect();
 });
+
+// ---------------------------------------------------------------------------
+// 5. Exact Last-Active & Post-Logout Duration Tracking + Privacy Enforcement
+//    + Family Search `myTeam` + Reactions Pagination
+// ---------------------------------------------------------------------------
+test('Exact last-active & post-logout timestamps, hideOnlineStatus/ghostMode privacy across profile/DM/family, & Admin Portal telemetry', async () => {
+  const alice = await server.devLogin(uniqueEmail('v84.alice.active'), { displayName: 'Alice Active' });
+  const bob = await server.devLogin(uniqueEmail('v84.bob.watcher'), { displayName: 'Bob Watcher' });
+  const hiddenUser = await server.devLogin(uniqueEmail('v84.hidden.user'), { displayName: 'Hidden User' });
+
+  // Enable hideOnlineStatus on hiddenUser
+  expectOk(
+    await server.api('PATCH', '/api/v1/me/privacy', {
+      token: hiddenUser.accessToken,
+      body: { hideOnlineStatus: true },
+    }),
+    'enable hideOnlineStatus',
+  );
+
+  // Put alice, bob, hiddenUser in one Family so we test Family privacy too
+  const fam = expectOk(
+    await server.api('POST', '/api/v1/v6/teams', {
+      token: alice.accessToken,
+      body: { name: 'Gia Tộc Minh Nguyệt', emblemId: 'moon_palace' },
+    }),
+    'create family for presence test',
+  );
+  const teamId = String(fam.id);
+  expectOk(await server.api('POST', `/api/v1/v6/teams/${teamId}/join`, { token: bob.accessToken }), 'bob joins');
+  expectOk(await server.api('POST', `/api/v1/v6/teams/${teamId}/join`, { token: hiddenUser.accessToken }), 'hidden joins');
+
+  // Verify search query filtering out own team still returns `myTeam`
+  const searchList = expectOk(
+    await server.api('GET', '/api/v1/v6/teams?q=khong_khop_gi_ca', { token: bob.accessToken }),
+    'search teams with non-matching query',
+  );
+  assert.equal((searchList.items as unknown[]).length, 0);
+  assert.equal(searchList.myTeamId, teamId);
+  assert.equal((searchList.myTeam as { id?: string; name?: string })?.id, teamId);
+  assert.equal((searchList.myTeam as { name?: string })?.name, 'Gia Tộc Minh Nguyệt');
+
+  // Connect sockets for alice, bob, hiddenUser
+  const wsAlice = await connectSocket(alice.accessToken, 'android');
+  const wsBob = await connectSocket(bob.accessToken, 'web');
+  const wsHidden = await connectSocket(hiddenUser.accessToken, 'android');
+  await Promise.all([wsAlice.ready, wsBob.ready, wsHidden.ready]);
+
+  // While Alice & HiddenUser are online:
+  // - Bob sees Alice online + valid lastSeenAt on Profile & Family Detail
+  // - Bob MUST NOT see HiddenUser online or lastSeenAt on Profile, Family Detail, OR DM!
+  const aliceProfOnline = expectOk(
+    await server.api('GET', `/api/v1/users/${alice.user.id}`, { token: bob.accessToken }),
+    'bob views online alice profile',
+  );
+  assert.equal((aliceProfOnline.user as { isOnline?: boolean }).isOnline, true);
+  assert.ok(typeof (aliceProfOnline.user as { lastSeenAt?: string }).lastSeenAt === 'string');
+
+  const hiddenProf = expectOk(
+    await server.api('GET', `/api/v1/users/${hiddenUser.user.id}`, { token: bob.accessToken }),
+    'bob views hiddenUser profile',
+  );
+  assert.equal((hiddenProf.user as { isOnline?: boolean }).isOnline, false, 'hideOnlineStatus MUST hide isOnline on profile');
+  assert.equal((hiddenProf.user as { lastSeenAt?: unknown }).lastSeenAt, null, 'hideOnlineStatus MUST null lastSeenAt on profile');
+
+  const teamDetail = expectOk(
+    await server.api('GET', `/api/v1/v6/teams/${teamId}`, { token: bob.accessToken }),
+    'bob views team detail',
+  );
+  const teamMembers = teamDetail.members as Array<{ userId: string; online: boolean; lastSeenAt: string | null }>;
+  const aliceMember = teamMembers.find((m) => m.userId === alice.user.id);
+  const hiddenMember = teamMembers.find((m) => m.userId === hiddenUser.user.id);
+  assert.equal(aliceMember?.online, true);
+  assert.ok(typeof aliceMember?.lastSeenAt === 'string');
+  assert.equal(hiddenMember?.online, false, 'hideOnlineStatus MUST NOT leak online in Gia toc roster');
+  assert.equal(hiddenMember?.lastSeenAt, null, 'hideOnlineStatus MUST NOT leak lastSeenAt in Gia toc roster');
+
+  // DM conversation with hiddenUser must also mask otherUser online & lastSeenAt
+  const convoWithHidden = expectOk(
+    await server.api('POST', '/api/v1/conversations', {
+      token: bob.accessToken,
+      body: { userId: hiddenUser.user.id },
+    }),
+    'dm convo with hidden user',
+  );
+  const hiddenDmPeer = (convoWithHidden.conversation as { otherUser?: { isOnline?: boolean; lastSeenAt?: unknown } })?.otherUser
+    ?? (convoWithHidden.otherUser as { isOnline?: boolean; lastSeenAt?: unknown } | undefined);
+  assert.equal(hiddenDmPeer?.isOnline, false, 'hideOnlineStatus MUST hide isOnline in DM conversation');
+  assert.equal(hiddenDmPeer?.lastSeenAt, null, 'hideOnlineStatus MUST null lastSeenAt in DM conversation');
+
+  // Bob subscribes to Alice's live presence via Socket.IO
+  await new Promise<void>((resolve) => {
+    wsBob.socket.emit('presence:watch', { userIds: [alice.user.id, hiddenUser.user.id] }, () => resolve());
+  });
+
+  // Backdate Alice's DB last_seen_at by 3 hours to prove logout stamps exact fresh time!
+  const threeHoursAgo = nowMs() - 3 * 3600 * 1000;
+  await server.runtime.db.run('UPDATE users SET last_seen_at = ? WHERE id = ?', [threeHoursAgo, alice.user.id]);
+
+  // Listen for immediate offline broadcast when Alice logs out
+  const offlineBroadcast = waitEvent<Record<string, unknown>>(
+    wsBob.socket,
+    'user:presence',
+    (p) => p.userId === alice.user.id && p.online === false,
+  );
+
+  const beforeLogout = nowMs() - 500;
+  const logoutRes = expectOk(
+    await server.api('POST', '/api/v1/auth/logout', {
+      token: alice.accessToken,
+      body: { refreshToken: alice.refreshToken },
+    }),
+    'alice logs out explicitly',
+  );
+  assert.equal(logoutRes.ok, true);
+  assert.ok(typeof logoutRes.loggedOutAt === 'string');
+
+  const broadcastPayload = await offlineBroadcast;
+  assert.equal(broadcastPayload.online, false);
+  assert.ok(Number(broadcastPayload.lastSeenAt) >= beforeLogout, 'offline broadcast carries fresh exact logout timestamp');
+
+  // Immediately after logout: Alice MUST be offline (`isOnline: false`) with exact logout `lastSeenAt`!
+  const aliceProfAfterLogout = expectOk(
+    await server.api('GET', `/api/v1/users/${alice.user.id}`, { token: bob.accessToken }),
+    'bob views alice after logout',
+  );
+  const aliceAfter = aliceProfAfterLogout.user as { isOnline?: boolean; lastSeenAt?: string; lastLogoutAt?: string };
+  assert.equal(aliceAfter.isOnline, false, 'logged-out user MUST immediately report isOnline=false');
+  assert.ok(aliceAfter.lastSeenAt && Date.parse(aliceAfter.lastSeenAt) >= beforeLogout, 'lastSeenAt stamped accurately at logout');
+  assert.ok(aliceAfter.lastLogoutAt && Date.parse(aliceAfter.lastLogoutAt) >= beforeLogout, 'lastLogoutAt stamped accurately at logout');
+
+  // Admin Portal member list & detail MUST see exact lastSeenAt, lastLogoutAt, isOnline, inactiveSeconds!
+  const adminIp = '203.0.113.88';
+  const portalSession = expectOk(
+    await server.api('POST', '/api/v1/admin-portal/auth/login', {
+      headers: { 'x-forwarded-for': adminIp },
+      body: {
+        username: 'thuyduy',
+        password: ADMIN_PW,
+        totpCode: generateNodeTotp(TOTP_SECRET),
+      },
+    }),
+    'portal login for last-active test',
+  );
+  const membersRes = expectOk(
+    await server.api('GET', `/api/v1/admin-portal/members?q=${encodeURIComponent(alice.user.username)}`, {
+      token: portalSession.accessToken,
+      headers: { 'x-forwarded-for': adminIp },
+    }),
+    'admin lists members',
+  );
+  const aliceRow = (membersRes.items as Array<Record<string, unknown>>).find((u) => u.id === alice.user.id);
+  assert.ok(aliceRow, 'alice present in admin members list');
+  assert.equal(aliceRow?.isOnline, false);
+  assert.ok(Number(aliceRow?.lastLogoutAt ?? 0) >= beforeLogout, 'admin sees exact lastLogoutAt');
+  assert.ok(typeof aliceRow?.inactiveSeconds === 'number');
+
+  const memberDetailRes = expectOk(
+    await server.api('GET', `/api/v1/admin-portal/members/${alice.user.id}`, {
+      token: portalSession.accessToken,
+      headers: { 'x-forwarded-for': adminIp },
+    }),
+    'admin inspects member detail',
+  );
+  const detailMember = memberDetailRes.member as Record<string, unknown>;
+  assert.equal(detailMember.isOnline, false);
+  assert.ok(Number(detailMember.lastLogoutAt ?? 0) >= beforeLogout);
+  assert.ok(typeof detailMember.inactiveSeconds === 'number');
+
+  // Also check hiddenUser in Admin Portal -> admin ALWAYS sees real online status even if hideOnlineStatus is on!
+  const hiddenDetailRes = expectOk(
+    await server.api('GET', `/api/v1/admin-portal/members/${hiddenUser.user.id}`, {
+      token: portalSession.accessToken,
+      headers: { 'x-forwarded-for': adminIp },
+    }),
+    'admin inspects hiddenUser detail',
+  );
+  assert.equal((hiddenDetailRes.member as Record<string, unknown>).isOnline, true, 'admin sees real online status');
+
+  // Verify postReactions offset pagination + hasMore
+  const post = expectOk(
+    await server.api('POST', '/api/v1/posts', {
+      token: bob.accessToken,
+      body: { content: 'Test pagination reactions' },
+    }),
+    'create post for reaction pagination',
+  );
+  const postId = String((post.post as { id?: string })?.id ?? post.id);
+  expectOk(await server.api('POST', `/api/v1/social/posts/${postId}/react`, { token: bob.accessToken, body: { reaction: 'like' } }), 'bob reacts');
+  expectOk(await server.api('POST', `/api/v1/social/posts/${postId}/react`, { token: hiddenUser.accessToken, body: { reaction: 'love' } }), 'hidden reacts');
+
+  const page1 = expectOk(
+    await server.api('GET', `/api/v1/social/posts/${postId}/reactions?limit=1&offset=0`, { token: bob.accessToken }),
+    'reactions page 1',
+  );
+  assert.equal((page1.avatars as unknown[]).length, 1);
+  assert.equal(page1.hasMore, true);
+
+  const page2 = expectOk(
+    await server.api('GET', `/api/v1/social/posts/${postId}/reactions?limit=1&offset=1`, { token: bob.accessToken }),
+    'reactions page 2',
+  );
+  assert.equal((page2.avatars as unknown[]).length, 1);
+  assert.equal(page2.hasMore, false);
+
+  wsAlice.socket.disconnect();
+  wsBob.socket.disconnect();
+  wsHidden.socket.disconnect();
+});

@@ -18,10 +18,12 @@ import { registerAudioLevelHandler } from './audioLevel.ts';
 import { sanitiseRequestId, trackSocketConnection } from '../middleware/observability.ts';
 import { uuid } from '../lib/ids.ts';
 import {
+  clearHttpUserPresence,
   detectClientPlatform,
   isUserOnline,
   markUserOffline,
   markUserOnline,
+  noteLastSeenDbWritten,
   presenceChannel,
   touchSocketActivity,
 } from './userPresence.ts';
@@ -249,13 +251,15 @@ export function registerRealtimeHandlers(io: Server, deps: { db: Db; config: Con
       platform: clientPlatform,
       isGhost: isGhostUser(user),
     });
-    void db.run('UPDATE users SET last_seen_at = ? WHERE id = ?', [nowMs(), user.id]).catch(() => undefined);
+    const connectAt = nowMs();
+    noteLastSeenDbWritten(user.id, connectAt);
+    void db.run('UPDATE users SET last_seen_at = ? WHERE id = ?', [connectAt, user.id]).catch(() => undefined);
     if (firstConnection && !isGhostUser(user)) {
       io.to(presenceChannel(user.id)).emit('user:presence', {
         userId: user.id,
         online: true,
-        lastSeenAt: nowMs(),
-        serverTimeMs: nowMs(),
+        lastSeenAt: connectAt,
+        serverTimeMs: connectAt,
       });
     }
 
@@ -975,8 +979,8 @@ export function registerRealtimeHandlers(io: Server, deps: { db: Db; config: Con
             return;
           }
           const placeholders = ids.map(() => '?').join(',');
-          const rows = await db.all<{ id: string; last_seen_at: number; role: string; ghost_mode: number }>(
-            `SELECT id, last_seen_at, role, ghost_mode FROM users WHERE id IN (${placeholders})`,
+          const rows = await db.all<{ id: string; last_seen_at: number; last_logout_at: number | null; role: string; ghost_mode: number }>(
+            `SELECT id, last_seen_at, last_logout_at, role, ghost_mode FROM users WHERE id IN (${placeholders})`,
             ids,
           );
           const privacy = await privacyMap(db, ids);
@@ -995,6 +999,7 @@ export function registerRealtimeHandlers(io: Server, deps: { db: Db; config: Con
               userId: targetId,
               online: visible ? isUserOnline(targetId) : false,
               lastSeenAt: visible ? Number(target?.last_seen_at ?? 0) : 0,
+              lastLogoutAt: visible && target?.last_logout_at ? Number(target.last_logout_at) : null,
             };
           });
           if (typeof ack === 'function') ack({ states, serverTimeMs: nowMs() });
@@ -1112,6 +1117,10 @@ export function registerRealtimeHandlers(io: Server, deps: { db: Db; config: Con
       logger.debug('socket_disconnected', { userId: user.id });
       if (markUserOffline(user.id, socket.id)) {
         const at = nowMs();
+        // Clear any trailing HTTP active-window marker when the user's last live socket drops
+        // so peers & Admin Portal immediately observe offline status with exact `lastSeenAt`.
+        clearHttpUserPresence(user.id);
+        noteLastSeenDbWritten(user.id, at);
         void db.run('UPDATE users SET last_seen_at = ? WHERE id = ?', [at, user.id]).catch(() => undefined);
         if (!isGhostUser(user)) {
           io.to(presenceChannel(user.id)).emit('user:presence', {

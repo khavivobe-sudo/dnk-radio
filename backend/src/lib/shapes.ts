@@ -5,9 +5,10 @@
 import type { Db, SqlParam, SqlParams } from '../db/types.ts';
 import { ROOM_MAX_DURATION_MS, DJ_OFFLINE_AFTER_MS } from '../jobs/roomReaper.ts';
 import { iso, nowMs } from './clock.ts';
-import { isAdminRole } from './roles.ts';
+import { isAdminRole, isGhostUser } from './roles.ts';
 import { presence } from '../realtime/presence.ts';
 import { isRoomKnownEnded } from '../realtime/liveLifecycle.ts';
+import { isUserOnline } from '../realtime/userPresence.ts';
 
 // ---------------------------------------------------------------------------
 // helpers
@@ -69,6 +70,7 @@ export interface UserRow {
   vip_since?: number | null;
   created_at: number;
   last_seen_at: number;
+  last_logout_at?: number | null;
   updated_at: number;
 }
 
@@ -96,7 +98,9 @@ export interface UserPublicDto {
   followingCount: number;
   isFollowing: boolean;
   createdAt: string;
-  lastSeenAt: string;
+  lastSeenAt: string | null;
+  lastLogoutAt?: string | null;
+  isOnline: boolean;
   isLive: boolean;
   liveRoomId: string | null;
 }
@@ -128,6 +132,7 @@ export interface UserPrivateDto {
   isFollowing: boolean;
   createdAt: string;
   lastSeenAt: string;
+  lastLogoutAt?: string | null;
 }
 
 export function emptyStats(): UserStats {
@@ -189,7 +194,12 @@ export async function userStats(db: Db, ids: string[], viewerId?: string | null)
   return out;
 }
 
-export function mapUserPublic(row: UserRow, stats: UserStats = emptyStats()): UserPublicDto {
+export function mapUserPublic(
+  row: UserRow,
+  stats: UserStats = emptyStats(),
+  opts: { hideOnline?: boolean } = {},
+): UserPublicDto {
+  const hide = Boolean(opts.hideOnline);
   return {
     id: row.id,
     username: row.username,
@@ -207,7 +217,9 @@ export function mapUserPublic(row: UserRow, stats: UserStats = emptyStats()): Us
     followingCount: stats.followingCount,
     isFollowing: stats.isFollowing,
     createdAt: iso(row.created_at) as string,
-    lastSeenAt: iso(row.last_seen_at) as string,
+    lastSeenAt: hide ? null : (iso(row.last_seen_at) as string),
+    lastLogoutAt: hide ? null : iso(row.last_logout_at ?? null),
+    isOnline: hide ? false : isUserOnline(row.id),
     isLive: Boolean(stats.liveRoomId),
     liveRoomId: stats.liveRoomId,
   };
@@ -241,6 +253,7 @@ export function mapUserPrivate(row: UserRow, stats: UserStats = emptyStats()): U
     isFollowing: stats.isFollowing,
     createdAt: iso(row.created_at) as string,
     lastSeenAt: iso(row.last_seen_at) as string,
+    lastLogoutAt: iso(row.last_logout_at ?? null),
   };
 }
 
@@ -258,16 +271,45 @@ export async function loadUserPublics(
   db: Db,
   ids: string[],
   viewerId?: string | null,
+  viewerRole?: string | null,
 ): Promise<Map<string, UserPublicDto>> {
   const rows = await loadUserRows(db, ids);
-  const stats = await userStats(db, [...rows.keys()], viewerId);
+  const keys = [...rows.keys()];
+  const [stats, privacyRows] = await Promise.all([
+    userStats(db, keys, viewerId),
+    keys.length > 0
+      ? (() => {
+          const inIds = inClause(keys);
+          return db
+            .all<{ user_id: string; hide_online_status: number }>(
+              `SELECT user_id, hide_online_status FROM privacy_settings WHERE user_id IN (${inIds.sql})`,
+              inIds.params,
+            )
+            .catch(() => [] as Array<{ user_id: string; hide_online_status: number }>);
+        })()
+      : Promise.resolve([] as Array<{ user_id: string; hide_online_status: number }>),
+  ]);
+  const hiddenSet = new Set<string>();
+  for (const p of privacyRows) {
+    if (flag(p.hide_online_status)) hiddenSet.add(p.user_id);
+  }
+  const viewerIsAdmin = isAdminRole(viewerRole);
   const out = new Map<string, UserPublicDto>();
-  for (const [id, row] of rows) out.set(id, mapUserPublic(row, stats.get(id)));
+  for (const [id, row] of rows) {
+    const isSelf = Boolean(viewerId && viewerId === id);
+    const hideOnline = !isSelf && !viewerIsAdmin && (hiddenSet.has(id) || isGhostUser(row));
+    out.set(id, mapUserPublic(row, stats.get(id), { hideOnline }));
+  }
   return out;
 }
 
-export async function loadUserPublic(db: Db, id: string, viewerId?: string | null): Promise<UserPublicDto | null> {
-  return (await loadUserPublics(db, [id], viewerId)).get(id) ?? null;
+export async function loadUserPublic(
+  db: Db,
+  id: string,
+  viewerId?: string | null,
+  viewerRole?: string | null,
+): Promise<UserPublicDto | null> {
+  return (await loadUserPublics(db, [id], viewerId, viewerRole)).get(id) ?? null;
 }
 
 export async function loadUserPrivate(db: Db, id: string, viewerId?: string | null): Promise<UserPrivateDto | null> {

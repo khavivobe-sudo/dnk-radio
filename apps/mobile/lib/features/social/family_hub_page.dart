@@ -1299,6 +1299,14 @@ class _FamilyHubPageState extends State<FamilyHubPage>
     final vipTier = (m['vipTier'] as num?)?.toInt() ?? 0;
     final role = '${m['role'] ?? 'member'}';
     final online = m['online'] == true;
+    final rawLastSeen = m['lastSeenAt'];
+    DateTime? lastSeenAt;
+    if (rawLastSeen is String && rawLastSeen.trim().isNotEmpty) {
+      lastSeenAt = DateTime.tryParse(rawLastSeen.trim());
+    } else if (rawLastSeen is num && rawLastSeen.toInt() > 0) {
+      lastSeenAt = DateTime.fromMillisecondsSinceEpoch(rawLastSeen.toInt());
+    }
+    final activityLabel = formatExactLastActive(lastSeenAt, isOnline: online);
     final isSelf = uid == _myUserId;
 
     final canPromote = _canPromoteManagers && !isSelf && role == 'member';
@@ -1366,22 +1374,67 @@ class _FamilyHubPageState extends State<FamilyHubPage>
         ),
         subtitle: Padding(
           padding: const EdgeInsets.only(top: 3),
-          child: Row(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
             children: [
-              _RolePill(role: role),
-              if (username.isNotEmpty) ...[
-                const SizedBox(width: 6),
-                Flexible(
-                  child: Text(
-                    '@$username',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      fontFamily: 'BeVietnamPro',
-                      fontSize: 11.5,
-                      color: DnkColors.textTertiary,
+              Row(
+                children: [
+                  _RolePill(role: role),
+                  if (username.isNotEmpty) ...[
+                    const SizedBox(width: 6),
+                    Flexible(
+                      child: Text(
+                        '@$username',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontFamily: 'BeVietnamPro',
+                          fontSize: 11.5,
+                          color: DnkColors.textTertiary,
+                        ),
+                      ),
                     ),
-                  ),
+                  ],
+                ],
+              ),
+              if (activityLabel.isNotEmpty) ...[
+                const SizedBox(height: 3),
+                Row(
+                  children: [
+                    if (online)
+                      Container(
+                        width: 6,
+                        height: 6,
+                        margin: const EdgeInsets.only(right: 5),
+                        decoration: const BoxDecoration(
+                          shape: BoxShape.circle,
+                          color: DnkColors.jade,
+                        ),
+                      )
+                    else
+                      const Padding(
+                        padding: EdgeInsets.only(right: 4),
+                        child: Icon(
+                          Icons.schedule_rounded,
+                          size: 11,
+                          color: DnkColors.textTertiary,
+                        ),
+                      ),
+                    Flexible(
+                      child: Text(
+                        activityLabel,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontFamily: 'BeVietnamPro',
+                          fontSize: 10.8,
+                          fontWeight: online ? FontWeight.w600 : FontWeight.w500,
+                          color: online ? DnkColors.jade : DnkColors.textTertiary,
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
               ],
             ],

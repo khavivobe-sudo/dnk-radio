@@ -16,6 +16,7 @@ import {
   fetchWithTimeout,
   formatDurationHms,
   formatDurationHoursMin,
+  formatExactActivityAgo,
   formatKycStatusMeta,
   formatOnlinePlatformSummary,
   IAP_UNIT_ECONOMICS_TABLE,
@@ -511,4 +512,16 @@ test('Admin Portal: online Web App vs Mobile App connection breakdown formats ac
   assert.ok(html.includes('id="online-mobile-pill"'));
   const js = readFileSync(path.join(PORTAL_ROOT, 'src', 'portal-app.js'), 'utf8');
   assert.ok(!/\.\s*innerHTML\s*=/.test(js), 'Admin Portal JS must remain strictly zero-innerHTML');
+});
+
+test('Admin Portal: formatExactActivityAgo renders exact online/hours/minutes/days since logout', () => {
+  const now = 1_760_000_000_000;
+  assert.equal(formatExactActivityAgo(now, { isOnline: true, platforms: ['web', 'android'] }), 'Đang hoạt động (Web App · Android)');
+  assert.equal(formatExactActivityAgo(now - 25_000, { nowMs: now }), 'Hoạt động vừa xong');
+  assert.equal(formatExactActivityAgo(now - 18 * 60_000, { nowMs: now }), 'Hoạt động 18 phút trước');
+  assert.equal(formatExactActivityAgo(now - (2 * 3600 + 15 * 60) * 1000, { nowMs: now }), 'Hoạt động 2 giờ 15 phút trước');
+  assert.equal(formatExactActivityAgo(now - 3 * 3600 * 1000, { nowMs: now }), 'Hoạt động 3 giờ trước');
+  assert.equal(formatExactActivityAgo(now - (2 * 86400 + 5 * 3600) * 1000, { nowMs: now }), 'Hoạt động 2 ngày 5 giờ trước');
+  assert.equal(formatExactActivityAgo(now - 10 * 86400 * 1000, { nowMs: now }), 'Hoạt động 10 ngày trước');
+  assert.equal(formatExactActivityAgo(0, { nowMs: now }), 'Chưa có dữ liệu hoạt động');
 });

@@ -18,7 +18,7 @@ import { logger } from '../lib/logger.ts';
 import { decryptPii } from '../lib/piiVault.ts';
 import { flag, type UserRow } from '../lib/shapes.ts';
 import { presence } from '../realtime/presence.ts';
-import { getOnlinePlatformBreakdown } from '../realtime/userPresence.ts';
+import { getOnlinePlatformBreakdown, getUserLivePresenceMeta } from '../realtime/userPresence.ts';
 import { emitUser } from '../realtime/broadcast.ts';
 import { banUser, grantDiamonds, unbanUser } from './admin.ts';
 import { diamondBuybackLines, recordLedgerTxn } from './ledger.ts';
@@ -1128,12 +1128,13 @@ export async function listPortalMembers(
     ban_expires_at: number | null;
     created_at: number;
     last_seen_at: number;
+    last_logout_at?: number | null;
   }>(
     `SELECT u.id, u.username, u.display_name, u.email, u.avatar_url, u.role, u.provider,
             u.phone_e164, u.phone_verified_at, u.is_minor_under_16, u.guardian_verified_at,
             u.kyc_status, u.diamonds, u.stars, u.is_unlimited_diamonds, u.is_vfx_test_account,
             u.level, u.vip_tier, u.vip_recharged_diamonds,
-            u.is_banned, u.ban_reason, u.ban_expires_at, u.created_at, u.last_seen_at
+            u.is_banned, u.ban_reason, u.ban_expires_at, u.created_at, u.last_seen_at, u.last_logout_at
        FROM users u
       WHERE ${whereSql}
       ORDER BY ${orderSql}
@@ -1142,7 +1143,7 @@ export async function listPortalMembers(
   );
 
   if (rows.length === 0) {
-    return { total: Number(totalRow?.c ?? 0), items: [] };
+    return { total: Number(totalRow?.c ?? 0), serverTimeMs: now, items: [] };
   }
 
   const ids = rows.map((r) => r.id);
@@ -1202,6 +1203,10 @@ export async function listPortalMembers(
   const items = rows.map((u) => {
     const rs = roomStats.get(u.id) ?? { roomsCount: 0, liveSeconds: 0, isLiveNow: false };
     const pr = prMap.get(u.id);
+    const liveMeta = getUserLivePresenceMeta(u.id, now);
+    const lastSeenMs = Number(u.last_seen_at ?? 0);
+    const lastLogoutMs = u.last_logout_at !== null && u.last_logout_at !== undefined ? Number(u.last_logout_at) : null;
+    const inactiveSeconds = liveMeta.isOnline || lastSeenMs <= 0 ? 0 : Math.max(0, Math.floor((now - lastSeenMs) / 1000));
     return {
       id: u.id,
       username: u.username,
@@ -1229,7 +1234,11 @@ export async function listPortalMembers(
       banReason: u.ban_reason,
       banExpiresAt: u.ban_expires_at !== null && u.ban_expires_at !== undefined ? Number(u.ban_expires_at) : null,
       createdAt: Number(u.created_at),
-      lastSeenAt: Number(u.last_seen_at),
+      lastSeenAt: lastSeenMs,
+      lastLogoutAt: lastLogoutMs,
+      isOnline: liveMeta.isOnline,
+      onlinePlatforms: liveMeta.platforms,
+      inactiveSeconds,
       postsCount: postMap.get(u.id) ?? 0,
       followersCount: folMap.get(u.id) ?? 0,
       totalRoomsCount: rs.roomsCount,
@@ -1248,7 +1257,7 @@ export async function listPortalMembers(
     items.sort((a, b) => b.totalLiveSeconds - a.totalLiveSeconds);
   }
 
-  return { total: Number(totalRow?.c ?? 0), items };
+  return { total: Number(totalRow?.c ?? 0), serverTimeMs: now, items };
 }
 
 export async function getPortalMemberDetail(
@@ -1340,7 +1349,13 @@ export async function getPortalMemberDetail(
     };
   });
 
+  const liveMeta = getUserLivePresenceMeta(userId, now);
+  const lastSeenMs = Number(u.last_seen_at ?? 0);
+  const lastLogoutMs = u.last_logout_at !== null && u.last_logout_at !== undefined ? Number(u.last_logout_at) : null;
+  const inactiveSeconds = liveMeta.isOnline || lastSeenMs <= 0 ? 0 : Math.max(0, Math.floor((now - lastSeenMs) / 1000));
+
   return {
+    serverTimeMs: now,
     member: {
       id: u.id,
       username: u.username,
@@ -1384,7 +1399,11 @@ export async function getPortalMemberDetail(
       banExpiresAt: u.ban_expires_at !== null && u.ban_expires_at !== undefined ? Number(u.ban_expires_at) : null,
       createdAt: Number(u.created_at),
       updatedAt: u.updated_at !== null && u.updated_at !== undefined ? Number(u.updated_at) : null,
-      lastSeenAt: Number(u.last_seen_at),
+      lastSeenAt: lastSeenMs,
+      lastLogoutAt: lastLogoutMs,
+      isOnline: liveMeta.isOnline,
+      onlinePlatforms: liveMeta.platforms,
+      inactiveSeconds,
       postsCount: Number(counts[0]?.c ?? 0),
       followersCount: Number(counts[1]?.c ?? 0),
       followingCount: Number(counts[2]?.c ?? 0),
