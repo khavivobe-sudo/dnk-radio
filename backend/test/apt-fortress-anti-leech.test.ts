@@ -593,23 +593,44 @@ test('11. Red-Team: Admin Portal OPTIONS/GET CORS isolation, HTTPS-only Anti-Hot
     assert.equal(adminOptFromConsumer.status, 403, 'consumer Origin OPTIONS to /admin-portal must return 403');
     assert.equal(adminOptFromConsumer.headers.get('access-control-allow-origin'), null);
 
-    const adminGetFromConsumer = await fetch(`${prodBase}/api/v1/admin-portal/overview`, {
-      headers: { Origin: 'https://app.dunukha.store' },
-    });
-    assert.equal(adminGetFromConsumer.status, 403);
-    assert.equal(adminGetFromConsumer.headers.get('access-control-allow-origin'), null);
-
     const adminOptFromAdmin = await fetch(`${prodBase}/api/v1/admin-portal/overview`, {
       method: 'OPTIONS',
       headers: { Origin: 'https://admin.dunukha.store', 'Access-Control-Request-Method': 'GET' },
     });
     assert.equal(adminOptFromAdmin.status, 204);
     assert.equal(adminOptFromAdmin.headers.get('access-control-allow-origin'), 'https://admin.dunukha.store');
+
+    const adminGetFromConsumer = await fetch(`${prodBase}/api/v1/admin-portal/overview`, {
+      headers: { Origin: 'https://app.dunukha.store' },
+    });
+    assert.equal(adminGetFromConsumer.status, 403);
+    assert.equal(adminGetFromConsumer.headers.get('access-control-allow-origin'), null);
+
+    // Case-sensitivity & percent-encoding bypass attempts on Admin Portal CORS MUST also fail closed with zero ACAO
+    for (const [bypassPath, expectedGetStatus] of [
+      ['/api/v1/ADMIN-PORTAL/overview', 403],
+      ['/api/v1/%61dmin-portal/overview', 404],
+    ] as const) {
+      resetIntrusionGuardState();
+      const optBypass = await fetch(`${prodBase}${bypassPath}`, {
+        method: 'OPTIONS',
+        headers: { Origin: 'https://app.dunukha.store', 'Access-Control-Request-Method': 'GET' },
+      });
+      assert.equal(optBypass.status, 403, `consumer OPTIONS to ${bypassPath} must return 403`);
+      assert.equal(optBypass.headers.get('access-control-allow-origin'), null);
+
+      const getBypass = await fetch(`${prodBase}${bypassPath}`, {
+        headers: { Origin: 'https://app.dunukha.store' },
+      });
+      assert.equal(getBypass.status, expectedGetStatus, `consumer GET to ${bypassPath} must return ${expectedGetStatus}`);
+      assert.equal(getBypass.headers.get('access-control-allow-origin'), null);
+    }
+    resetIntrusionGuardState();
   } finally {
     await new Promise<void>((resolve) => prodHttp.close(() => resolve()));
   }
 
-  // B. Anti-Hotlink in production rejects cleartext http:// and custom ports even on trusted hostnames
+  // B. Anti-Hotlink in production rejects cleartext http://, custom ports, and opaque Origin: null
   const prodHotlink = createAntiHotlinkGuard({
     ...server.runtime.config,
     isProd: true,
@@ -649,6 +670,8 @@ test('11. Red-Team: Admin Portal OPTIONS/GET CORS isolation, HTTPS-only Anti-Hot
 
   assert.equal(invokeHotlink({ referer: 'http://app.dunukha.store/page' }).statusCode, 403);
   assert.equal(invokeHotlink({ origin: 'http://app.dunukha.store' }).statusCode, 403);
+  assert.equal(invokeHotlink({ origin: 'null' }).statusCode, 403);
+  assert.equal(invokeHotlink({ referer: 'null' }).statusCode, 403);
   assert.equal(invokeHotlink({ referer: 'https://app.dunukha.store:8443/page' }).statusCode, 403);
   assert.equal(invokeHotlink({ referer: 'https://app.dunukha.store/page' }).passed, true);
 

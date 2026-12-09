@@ -30,7 +30,11 @@ import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.view.Window
+import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
+import android.webkit.RenderProcessGoneDetail
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
@@ -900,9 +904,10 @@ class MainActivity : AudioServiceActivity() {
         val hPad = (12 * density).toInt()
         val vPad = (16 * density).toInt()
         val maxDialogWidth = (resources.displayMetrics.widthPixels * 0.94f).toInt()
-        val dialogWidth = minOf((344 * density).toInt(), maxDialogWidth).coerceAtLeast((280 * density).toInt())
+        val dialogWidth = minOf((352 * density).toInt(), maxDialogWidth).coerceAtLeast((288 * density).toInt())
         val container = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
+            minimumWidth = dialogWidth
             setPadding(hPad, vPad, hPad, (14 * density).toInt())
             setBackgroundColor(Color.parseColor("#14101D"))
             layoutParams = ViewGroup.LayoutParams(
@@ -926,20 +931,26 @@ class MainActivity : AudioServiceActivity() {
             setPadding(0, 0, 0, (12 * density).toInt())
         }
 
+        lateinit var retryBtn: Button
+        var loadTurnstilePage: (() -> Unit)? = null
+
         val webView = WebView(this).apply {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                (148 * density).toInt(),
+                (172 * density).toInt(),
             )
             setBackgroundColor(Color.parseColor("#14101D"))
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
+            settings.databaseEnabled = false
+            settings.setGeolocationEnabled(false)
             settings.allowFileAccess = false
             settings.allowContentAccess = false
             settings.javaScriptCanOpenWindowsAutomatically = false
             settings.setSupportMultipleWindows(false)
             settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
             settings.cacheMode = WebSettings.LOAD_NO_CACHE
+            webChromeClient = WebChromeClient()
             webViewClient = object : WebViewClient() {
                 override fun shouldOverrideUrlLoading(
                     view: WebView?,
@@ -955,7 +966,37 @@ class MainActivity : AudioServiceActivity() {
                         )
                     return !allowed
                 }
+
+                override fun onReceivedError(
+                    view: WebView?,
+                    request: WebResourceRequest?,
+                    error: WebResourceError?,
+                ) {
+                    if (request?.isForMainFrame == true) {
+                        mainHandler.post {
+                            subtitleView.text = "Không tải được xác minh Turnstile. Chạm Thử lại."
+                            retryBtn.visibility = View.VISIBLE
+                        }
+                    }
+                }
+
+                override fun onRenderProcessGone(
+                    view: WebView?,
+                    detail: RenderProcessGoneDetail?,
+                ): Boolean {
+                    finishChallenge("")
+                    return true
+                }
             }
+        }
+
+        // Cloudflare Turnstile loads a third-party iframe from challenges.cloudflare.com inside
+        // base URL https://app.dunukha.store/; Android WebView disables 3rd-party cookies by default.
+        try {
+            val cm = CookieManager.getInstance()
+            cm.setAcceptCookie(true)
+            cm.setAcceptThirdPartyCookies(webView, true)
+        } catch (_: Exception) {
         }
 
         webView.addJavascriptInterface(
@@ -963,12 +1004,26 @@ class MainActivity : AudioServiceActivity() {
                 onTokenCallback = { clean -> finishChallenge(clean) },
                 onErrorCallback = { _ ->
                     mainHandler.post {
-                        subtitleView.text = "Không tải được xác minh Turnstile. Vui lòng thử lại."
+                        subtitleView.text = "Không tải được xác minh Turnstile. Chạm Thử lại."
+                        retryBtn.visibility = View.VISIBLE
                     }
                 },
             ),
             "DnkTurnstileNative",
         )
+
+        retryBtn = Button(this).apply {
+            text = "Thử lại"
+            isAllCaps = false
+            visibility = View.GONE
+            setTextColor(Color.parseColor("#F0CE8E"))
+            setBackgroundColor(Color.TRANSPARENT)
+            setOnClickListener {
+                visibility = View.GONE
+                subtitleView.text = "Đang tải lại xác minh bảo mật Cloudflare Turnstile…"
+                loadTurnstilePage?.invoke()
+            }
+        }
 
         val cancelBtn = Button(this).apply {
             text = "Hủy"
@@ -978,14 +1033,24 @@ class MainActivity : AudioServiceActivity() {
             setOnClickListener { finishChallenge("") }
         }
 
+        val actionRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            addView(retryBtn)
+            addView(cancelBtn)
+        }
+
         container.addView(titleView)
         container.addView(subtitleView)
         container.addView(webView)
-        container.addView(cancelBtn)
+        container.addView(actionRow)
 
         val dialog = Dialog(this).apply {
             requestWindowFeature(Window.FEATURE_NO_TITLE)
-            setContentView(container)
+            setContentView(
+                container,
+                ViewGroup.LayoutParams(dialogWidth, ViewGroup.LayoutParams.WRAP_CONTENT),
+            )
             setCancelable(true)
             setCanceledOnTouchOutside(false)
             window?.setBackgroundDrawable(ColorDrawable(Color.parseColor("#14101D")))
@@ -1011,8 +1076,8 @@ class MainActivity : AudioServiceActivity() {
               <meta charset="utf-8" />
               <meta name="viewport" content="width=device-width, initial-scale=1.0" />
               <style>
-                html, body { margin: 0; padding: 0; background: #14101D; display: flex; align-items: center; justify-content: center; min-height: 100%; overflow: hidden; }
-                #ts-box { display: flex; align-items: center; justify-content: center; }
+                html, body { margin: 0; padding: 0; background: #14101D; display: flex; align-items: center; justify-content: center; min-height: 100%; overflow: auto; }
+                #ts-box { display: flex; align-items: center; justify-content: center; width: 100%; }
               </style>
               <script src="https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit" async defer></script>
             </head>
@@ -1023,10 +1088,12 @@ class MainActivity : AudioServiceActivity() {
                   var tries = 0;
                   function mount() {
                     if (window.turnstile && typeof window.turnstile.render === 'function') {
+                      var widgetSize = (window.innerWidth && window.innerWidth < 310) ? 'compact' : 'normal';
                       window.turnstile.render('#ts-box', {
                         sitekey: '$siteKey',
                         action: '$action',
                         theme: 'dark',
+                        size: widgetSize,
                         callback: function(tok) {
                           if (window.DnkTurnstileNative) window.DnkTurnstileNative.onToken(String(tok || ''));
                         },
@@ -1050,13 +1117,23 @@ class MainActivity : AudioServiceActivity() {
             </html>
         """.trimIndent()
 
+        loadTurnstilePage = {
+            try {
+                webView.loadDataWithBaseURL("$safeOrigin/", html, "text/html", "UTF-8", null)
+            } catch (_: Exception) {
+                finishChallenge("")
+            }
+        }
+
         val timeout = Runnable { finishChallenge("") }
         timeoutRunnable = timeout
         mainHandler.postDelayed(timeout, 60_000L)
 
         try {
             dialog.show()
-            webView.loadDataWithBaseURL("$safeOrigin/", html, "text/html", "UTF-8", null)
+            // Pin explicit width after show() so PhoneWindow does not collapse WebView inside WRAP_CONTENT.
+            dialog.window?.setLayout(dialogWidth, ViewGroup.LayoutParams.WRAP_CONTENT)
+            loadTurnstilePage.invoke()
         } catch (_: Exception) {
             finishChallenge("")
         }

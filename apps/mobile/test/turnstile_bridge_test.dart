@@ -92,6 +92,10 @@ void main() {
     expect(mainActivity, contains('challenges.cloudflare.com'));
     expect(mainActivity, contains('TRUSTED_TURNSTILE_HOSTS'));
     expect(mainActivity, contains('TurnstileJsInterface'));
+    expect(mainActivity, contains('setAcceptThirdPartyCookies'));
+    expect(mainActivity, contains('window?.setLayout'));
+    expect(mainActivity, contains('onRenderProcessGone'));
+    expect(mainActivity, contains('Thử lại'));
 
     final proguard = File('android/app/proguard-rules.pro').readAsStringSync();
     expect(proguard, contains('@android.webkit.JavascriptInterface'));

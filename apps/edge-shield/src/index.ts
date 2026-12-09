@@ -25,7 +25,7 @@ interface EdgeCache {
 }
 
 const DEFAULT_ORIGIN_BASE_URL = 'https://dnk-api-production.up.railway.app';
-const DEFAULT_CACHE_EPOCH = 'v852-b89-fortress';
+const DEFAULT_CACHE_EPOCH = 'v852-b90-fortress';
 const SHIELD_HEADER_VALUE = 'cloudflare-fortress-v85';
 const MAX_UPLOAD_BODY_BYTES = 22 * 1024 * 1024; // 22 MB safety ceiling (covers 15 MB music + multipart framing)
 
@@ -173,7 +173,8 @@ export function evaluateTrustedOriginHeader(
 ): { state: 'absent' } | { state: 'untrusted' } | { state: 'trusted'; origin: string } {
   if (!rawHeader) return { state: 'absent' };
   const trimmed = rawHeader.trim();
-  if (!trimmed || trimmed === 'null') return { state: 'absent' };
+  if (!trimmed) return { state: 'absent' };
+  if (trimmed.toLowerCase() === 'null') return { state: 'untrusted' };
   let parsed: URL;
   try {
     parsed = new URL(trimmed);
@@ -362,11 +363,18 @@ export function applyFortressHeaders(
 ): Headers {
   const headers = new Headers(sourceHeaders);
 
-  // Strip origin fingerprinting headers
+  // Strip origin fingerprinting headers (including Railway Hikari edge headers)
   headers.delete('server');
   headers.delete('x-powered-by');
   headers.delete('x-railway-edge');
   headers.delete('x-railway-request-id');
+  headers.delete('x-hikari-trace');
+  for (const key of [...headers.keys()]) {
+    const lowerKey = key.toLowerCase();
+    if (lowerKey.startsWith('x-railway-') || lowerKey.startsWith('x-hikari-')) {
+      headers.delete(key);
+    }
+  }
 
   // Never allow wildcard, insecure http://, or untrusted CORS through the Fortress Edge.
   // Never invent Access-Control-Allow-Origin on upstream MISS/BYPASS responses (origin CORS
@@ -558,21 +566,33 @@ export async function handleEdgeShieldRequest(
 
     // Layer 3: WebSocket (`/rt`) transparent pass-through (never touch caches.default or wrap 101!)
     if ((request.headers.get('upgrade') ?? '').toLowerCase() === 'websocket') {
-      const lowerCanonical = canonicalPath.toLowerCase();
-      if (lowerCanonical !== '/rt' && !lowerCanonical.startsWith('/rt/')) {
+      if (canonicalPath !== '/rt' && !canonicalPath.startsWith('/rt/')) {
         return jsonErrorResponse(400, 'INVALID_WEBSOCKET_PATH', 'WebSocket upgrades are only permitted on /rt');
       }
       const wsOriginEval = evaluateTrustedOriginHeader(request.headers.get('origin'), requestHost);
       if (wsOriginEval.state === 'untrusted') {
         return jsonErrorResponse(403, 'FORBIDDEN_ORIGIN', 'Untrusted WebSocket origin');
       }
-      return await fetchImpl(
+      const wsRes = await fetchImpl(
         new Request(upstreamUrl.toString(), {
           method: request.method,
           headers: originHeaders,
           redirect: 'manual',
         }),
       );
+      if (wsRes.status === 101) {
+        return wsRes;
+      }
+      const wsHeaders = applyFortressHeaders(wsRes.headers, {
+        clientOrigin: request.headers.get('origin'),
+        requestHost,
+        cacheStatus: 'BYPASS',
+      });
+      return new Response(wsRes.body, {
+        status: wsRes.status,
+        statusText: wsRes.statusText,
+        headers: wsHeaders,
+      });
     }
 
     // Layer 4: Zero-Egress Edge Cache (`caches.default`) for immutable & versioned static assets

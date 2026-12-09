@@ -475,6 +475,64 @@ test('Red-Team: Percent-encoded static paths, insecure http:// Origin/Referer, A
   );
   assert.equal(wsEvilOrigin.status, 403);
 
+  // Opaque sandboxed iframe Origin: null MUST be blocked at Edge on both WebSocket /rt and hotlink paths (0 origin hits)
+  const callsBeforeNull = originCalls;
+  const wsNullOrigin = await handleEdgeShieldRequest(
+    new Request('https://app.dunukha.store/rt/?EIO=4&transport=websocket', {
+      headers: { Upgrade: 'websocket', Connection: 'Upgrade', Origin: 'null' },
+    }),
+    {},
+    undefined,
+    { fetchImpl: mockFetch, cache },
+  );
+  assert.equal(wsNullOrigin.status, 403);
+
+  const wsUpperPath = await handleEdgeShieldRequest(
+    new Request('https://app.dunukha.store/RT/?EIO=4&transport=websocket', {
+      headers: { Upgrade: 'websocket', Connection: 'Upgrade', Origin: 'https://app.dunukha.store' },
+    }),
+    {},
+    undefined,
+    { fetchImpl: mockFetch, cache },
+  );
+  assert.equal(wsUpperPath.status, 400);
+
+  const hotlinkNullOrigin = await handleEdgeShieldRequest(
+    new Request('https://app.dunukha.store/main.dart.js', {
+      headers: { Origin: 'null' },
+    }),
+    {},
+    undefined,
+    { fetchImpl: mockFetch, cache },
+  );
+  assert.equal(hotlinkNullOrigin.status, 403);
+  assert.equal(originCalls, callsBeforeNull, 'Origin: null and /RT/ probes must cost ZERO origin requests');
+
+  // Non-101 WebSocket error responses and normal HTTP responses MUST strip x-hikari-trace and x-railway-* headers
+  const hikariMockFetch = async () =>
+    new Response('bad handshake', {
+      status: 400,
+      headers: {
+        Server: 'railway-hikari',
+        'X-Railway-Edge': 'hnd1',
+        'X-Railway-Request-Id': 'req-123',
+        'X-Hikari-Trace': 'hnd1.leak',
+      },
+    });
+  const wsNon101 = await handleEdgeShieldRequest(
+    new Request('https://app.dunukha.store/rt/?EIO=4&transport=websocket', {
+      headers: { Upgrade: 'websocket', Connection: 'Upgrade', Origin: 'https://app.dunukha.store' },
+    }),
+    {},
+    undefined,
+    { fetchImpl: hikariMockFetch, cache },
+  );
+  assert.equal(wsNon101.status, 400);
+  assert.equal(wsNon101.headers.get('x-hikari-trace'), null);
+  assert.equal(wsNon101.headers.get('x-railway-edge'), null);
+  assert.equal(wsNon101.headers.get('x-railway-request-id'), null);
+  assert.equal(wsNon101.headers.get('server'), null);
+
   // 6. Config/build artifacts blocked at Edge Sinkhole (404)
   for (const cfgPath of ['/package.json', '/tsconfig.json', '/Dockerfile', '/wrangler.jsonc', '/_headers']) {
     const res = await handleEdgeShieldRequest(

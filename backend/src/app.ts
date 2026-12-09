@@ -210,11 +210,12 @@ export function createApp(deps: CreateAppDeps): Express {
 
   app.use((req: Request, res: Response, next: NextFunction) => {
     const requestOrigin = typeof req.headers.origin === 'string' ? req.headers.origin.trim() : '';
+    const normalizedCorsPath = (normalizeStaticReqPath(req.path || '') ?? req.path ?? '').toLowerCase();
     const isAdminPortalPath =
-      req.path === '/api/v1/admin-portal' ||
-      req.path.startsWith('/api/v1/admin-portal/') ||
-      req.path === '/admin-portal' ||
-      req.path.startsWith('/admin-portal/');
+      normalizedCorsPath === '/api/v1/admin-portal' ||
+      normalizedCorsPath.startsWith('/api/v1/admin-portal/') ||
+      normalizedCorsPath === '/admin-portal' ||
+      normalizedCorsPath.startsWith('/admin-portal/');
     const effectiveOriginSet =
       isAdminPortalPath && config.isProd && adminAllowedOriginSet ? adminAllowedOriginSet : allowedOriginSet;
 
@@ -272,7 +273,8 @@ export function createApp(deps: CreateAppDeps): Express {
   const defaultJsonParser = express.json({ limit: '512kb' });
   const mediaJsonParser = express.json({ limit: `${mediaJsonLimitMb}mb` });
   app.use((req: Request, res: Response, next: NextFunction) => {
-    if (req.path === '/api/v1/media' || req.path.startsWith('/api/v1/media/')) {
+    const normalizedBodyPath = (normalizeStaticReqPath(req.path || '') ?? req.path ?? '').toLowerCase();
+    if (normalizedBodyPath === '/api/v1/media' || normalizedBodyPath.startsWith('/api/v1/media/')) {
       mediaJsonParser(req, res, next);
       return;
     }

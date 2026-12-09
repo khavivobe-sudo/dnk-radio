@@ -42,7 +42,8 @@ function isAllowedOriginOrReferer(
 ): 'absent' | 'allowed' | 'blocked' {
   if (!raw) return 'absent';
   const trimmed = raw.trim();
-  if (!trimmed || trimmed === 'null') return 'absent';
+  if (!trimmed) return 'absent';
+  if (trimmed.toLowerCase() === 'null') return 'blocked';
   let parsed: URL;
   try {
     parsed = new URL(trimmed);

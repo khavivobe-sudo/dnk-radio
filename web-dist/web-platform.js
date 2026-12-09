@@ -28,6 +28,7 @@
   var turnstileWidgetId = null;
   var turnstileToken = '';
   var turnstileHostEl = null;
+  var turnstileRenderSeq = 0;
 
   function sanitizeDisplayText(raw, fallback, maxLen) {
     var clean = String(raw === null || raw === undefined ? '' : raw)
@@ -244,34 +245,69 @@
     }
     if (turnstileScriptPromise) return turnstileScriptPromise;
     turnstileScriptPromise = new Promise(function (resolve) {
+      var settled = false;
+      var timerId = null;
+      function finish(ok, scriptNode) {
+        if (settled) return;
+        settled = true;
+        if (timerId !== null) {
+          clearTimeout(timerId);
+          timerId = null;
+        }
+        if (!ok) {
+          turnstileScriptPromise = null;
+          if (scriptNode && scriptNode.parentNode) {
+            try {
+              scriptNode.parentNode.removeChild(scriptNode);
+            } catch (_remErr) {
+              // ignore
+            }
+          }
+        }
+        resolve(ok);
+      }
       try {
         if (!document || typeof document.createElement !== 'function' || !document.head) {
-          resolve(false);
+          finish(false, null);
           return;
         }
         var existing = document.querySelector('script[data-dnk-turnstile="1"]');
         if (existing) {
-          existing.addEventListener('load', function () { resolve(true); }, { once: true });
-          existing.addEventListener('error', function () { turnstileScriptPromise = null; resolve(false); }, { once: true });
-          return;
+          // Remove stale/failed script tags so retries never hang waiting for an already-settled load event.
+          if (existing.parentNode) {
+            try {
+              existing.parentNode.removeChild(existing);
+            } catch (_rmExistingErr) {
+              // ignore
+            }
+          }
         }
         var s = document.createElement('script');
         s.src = TURNSTILE_SCRIPT_SRC;
         s.async = true;
         s.defer = true;
         s.setAttribute('data-dnk-turnstile', '1');
-        s.onload = function () { resolve(true); };
-        s.onerror = function () { turnstileScriptPromise = null; resolve(false); };
+        s.onload = function () {
+          finish(Boolean(window.turnstile && typeof window.turnstile.render === 'function'), s);
+        };
+        s.onerror = function () {
+          finish(false, s);
+        };
+        if (typeof setTimeout === 'function') {
+          timerId = setTimeout(function () {
+            finish(Boolean(window.turnstile && typeof window.turnstile.render === 'function'), s);
+          }, 12000);
+        }
         document.head.appendChild(s);
       } catch (_e) {
-        turnstileScriptPromise = null;
-        resolve(false);
+        finish(false, null);
       }
     });
     return turnstileScriptPromise;
   }
 
   function destroyTurnstileHost() {
+    turnstileRenderSeq += 1;
     turnstileToken = '';
     try {
       if (turnstileWidgetId !== null && window.turnstile && typeof window.turnstile.remove === 'function') {
@@ -499,13 +535,19 @@
       var cleanAction = typeof action === 'string' ? action.trim().toLowerCase() : 'login';
       if (!TURNSTILE_SITEKEY_RE.test(cleanKey)) return Promise.resolve(false);
       if (!TURNSTILE_ACTION_RE.test(cleanAction)) cleanAction = 'login';
+      var seq = ++turnstileRenderSeq;
       return loadTurnstileScriptOnce().then(function (ok) {
+        // Abort if destroyTurnstile() or a newer renderTurnstile() superseded this call while loading.
+        if (seq !== turnstileRenderSeq) {
+          return false;
+        }
         if (!ok || !window.turnstile || typeof window.turnstile.render !== 'function') {
           dispatchTurnstileEvent('', 'error');
           return false;
         }
         try {
           destroyTurnstileHost();
+          turnstileRenderSeq = seq;
           var host = ensureTurnstileHost();
           if (!host) return false;
           turnstileWidgetId = window.turnstile.render(host, {
@@ -513,14 +555,17 @@
             action: cleanAction,
             theme: 'dark',
             callback: function (tok) {
+              if (seq !== turnstileRenderSeq) return;
               turnstileToken = typeof tok === 'string' ? tok : '';
               dispatchTurnstileEvent(turnstileToken, turnstileToken ? 'verified' : 'idle');
             },
             'expired-callback': function () {
+              if (seq !== turnstileRenderSeq) return;
               turnstileToken = '';
               dispatchTurnstileEvent('', 'expired');
             },
             'error-callback': function () {
+              if (seq !== turnstileRenderSeq) return;
               turnstileToken = '';
               dispatchTurnstileEvent('', 'error');
             },

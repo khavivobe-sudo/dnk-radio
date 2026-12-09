@@ -135,6 +135,115 @@ test('web-platform.js openTrustedExternal rejects path traversal, javascript:, a
   assert.equal(opened.length, 3);
 });
 
+test('web-platform.js Turnstile loader cleans failed script tags on error and cancels stale renders after destroy', async () => {
+  const res = await fetch(`${server.baseUrl}/web-platform.js`);
+  assert.equal(res.status, 200);
+  const src = await res.text();
+
+  const headChildren: Array<Record<string, unknown>> = [];
+  const bodyChildren: Array<Record<string, unknown>> = [];
+  const headObj = {
+    appendChild(node: Record<string, unknown>) {
+      node.parentNode = headObj;
+      headChildren.push(node);
+      return node;
+    },
+    removeChild(node: Record<string, unknown>) {
+      const idx = headChildren.indexOf(node);
+      if (idx >= 0) headChildren.splice(idx, 1);
+      node.parentNode = null;
+      return node;
+    },
+  };
+  const bodyObj = {
+    appendChild(node: Record<string, unknown>) {
+      node.parentNode = bodyObj;
+      bodyChildren.push(node);
+      return node;
+    },
+    removeChild(node: Record<string, unknown>) {
+      const idx = bodyChildren.indexOf(node);
+      if (idx >= 0) bodyChildren.splice(idx, 1);
+      node.parentNode = null;
+      return node;
+    },
+  };
+
+  const win: Record<string, unknown> = {
+    location: { search: '', href: 'https://app.dunukha.store/', origin: 'https://app.dunukha.store' },
+    history: { replaceState() {} },
+    addEventListener() {},
+    dispatchEvent() {},
+    open() { return null; },
+  };
+  const ctx = vm.createContext({
+    window: win,
+    document: {
+      head: headObj,
+      body: bodyObj,
+      addEventListener() {},
+      createElement(tag: string) {
+        const attrs = new Map<string, string>();
+        return {
+          tagName: tag.toUpperCase(),
+          style: {},
+          setAttribute(k: string, v: string) { attrs.set(k, v); },
+          getAttribute(k: string) { return attrs.get(k) ?? null; },
+        };
+      },
+      querySelector(sel: string) {
+        if (sel === 'script[data-dnk-turnstile="1"]') {
+          return headChildren.find((n) => typeof n.getAttribute === 'function' && (n.getAttribute as (k: string) => string | null)('data-dnk-turnstile') === '1') ?? null;
+        }
+        return null;
+      },
+      fullscreenElement: null,
+      documentElement: {},
+    },
+    navigator: {},
+    URL,
+    URLSearchParams,
+    CustomEvent: class {
+      type: string;
+      init?: unknown;
+      constructor(type: string, init?: unknown) {
+        this.type = type;
+        this.init = init;
+      }
+    },
+    Promise,
+    setTimeout,
+    clearTimeout,
+  });
+  vm.runInContext(src, ctx);
+
+  const bridge = win.__dnkWebBridge as {
+    renderTurnstile(siteKey: string, action: string): Promise<boolean>;
+    destroyTurnstile(): void;
+  };
+
+  // 1. Transient script error must remove the failed <script> tag and allow clean retry
+  const firstAttempt = bridge.renderTurnstile('0x4AAAAAAGnaO2AjqL0GizQG', 'login');
+  assert.equal(headChildren.length, 1);
+  (headChildren[0].onerror as () => void)();
+  assert.equal(await firstAttempt, false);
+  assert.equal(headChildren.length, 0, 'failed turnstile <script> must be removed so retry never hangs');
+
+  // 2. destroyTurnstile() during pending script load must cancel stale mount (no ghost #dnk-turnstile-host)
+  const secondAttempt = bridge.renderTurnstile('0x4AAAAAAGnaO2AjqL0GizQG', 'login');
+  assert.equal(headChildren.length, 1);
+  bridge.destroyTurnstile();
+  win.turnstile = { render: () => 'w1', remove() {}, reset() {} };
+  (headChildren[0].onload as () => void)();
+  assert.equal(await secondAttempt, false);
+  assert.equal(bodyChildren.length, 0, 'destroyed turnstile call must not mount ghost host element');
+
+  // 3. Subsequent clean render succeeds now that window.turnstile is loaded
+  const thirdAttempt = await bridge.renderTurnstile('0x4AAAAAAGnaO2AjqL0GizQG', 'register');
+  assert.equal(thirdAttempt, true);
+  assert.equal(bodyChildren.length, 1);
+});
+
 test('Compiled web-dist uses clean single-column layout (zero sidebars/toolbar), zero room enter/exit/footstep SFX, and zero admin leaks', async () => {
   const indexHtml = fs.readFileSync(path.join(WEB_DIST_DIR, 'index.html'), 'utf8');
   const mainJs = fs.readFileSync(path.join(WEB_DIST_DIR, 'main.dart.js'), 'utf8');

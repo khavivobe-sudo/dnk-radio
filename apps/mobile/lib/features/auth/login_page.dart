@@ -71,12 +71,14 @@ class _LoginPageState extends State<LoginPage> with SingleTickerProviderStateMix
   Map<String, String> _fieldErrors = const <String, String>{};
   Timer? _versionHold;
 
-  // Cloudflare Turnstile (lazy-loaded on Web ONLY when server enables it)
+  // Cloudflare Turnstile (lazy-loaded on Web & Android ONLY when server enables it)
   bool _turnstileEnabled = false;
+  bool _turnstileConfigResolved = false;
   String _turnstileSiteKey = '';
   String _turnstileToken = '';
   String _turnstileStatus = 'idle';
   StreamSubscription<TurnstileState>? _turnstileSub;
+  Future<void>? _turnstileInitFuture;
 
   @override
   void initState() {
@@ -88,7 +90,7 @@ class _LoginPageState extends State<LoginPage> with SingleTickerProviderStateMix
         return;
       }
       if (kIsWeb || TurnstileBridge.supportsInteractiveChallenge) {
-        unawaited(_initTurnstileIfEnabled());
+        _turnstileInitFuture = _initTurnstileIfEnabled();
       }
     });
   }
@@ -99,6 +101,7 @@ class _LoginPageState extends State<LoginPage> with SingleTickerProviderStateMix
           .authSecurityConfig()
           .timeout(const Duration(seconds: 4));
       if (!mounted) return;
+      _turnstileConfigResolved = true;
       final enabled = cfg['turnstileEnabled'] == true;
       final siteKey = (cfg['turnstileSiteKey'] ?? '').toString().trim();
       if (!enabled || siteKey.isEmpty) return;
@@ -121,7 +124,9 @@ class _LoginPageState extends State<LoginPage> with SingleTickerProviderStateMix
         );
       }
     } catch (_) {
-      // Offline or backend without Turnstile configured — keep clean login flow.
+      // Offline or cold-start timeout — keep clean login flow and re-probe on submit.
+    } finally {
+      _turnstileInitFuture = null;
     }
   }
 
@@ -221,24 +226,38 @@ class _LoginPageState extends State<LoginPage> with SingleTickerProviderStateMix
       return;
     }
 
-    var turnstileToken = _turnstileEnabled
-        ? (_turnstileToken.isNotEmpty ? _turnstileToken : TurnstileBridge.currentToken)
-        : '';
-    if (_turnstileEnabled && turnstileToken.isEmpty && !TurnstileBridge.supportsInteractiveChallenge) {
-      Haptics.impact();
-      setState(() {
-        _formError = 'Vui lòng hoàn tất xác minh bảo mật Cloudflare Turnstile bên dưới.';
-        _fieldErrors = const <String, String>{};
-      });
-      return;
-    }
-
     Haptics.impact();
     setState(() {
       _submitting = true;
       _formError = null;
       _fieldErrors = const <String, String>{};
     });
+
+    // Avoid fast-tap or cold-start race where /auth/security-config was still in flight
+    // or timed out before submit (prevents premature 403 TURNSTILE_REQUIRED & false strikes).
+    if (!_turnstileEnabled && (kIsWeb || TurnstileBridge.supportsInteractiveChallenge)) {
+      final pending = _turnstileInitFuture;
+      if (pending != null) {
+        await pending;
+      } else if (!_turnstileConfigResolved) {
+        _turnstileInitFuture = _initTurnstileIfEnabled();
+        await _turnstileInitFuture;
+      }
+      if (!mounted) return;
+    }
+
+    var turnstileToken = _turnstileEnabled
+        ? (_turnstileToken.isNotEmpty ? _turnstileToken : TurnstileBridge.currentToken)
+        : '';
+    if (_turnstileEnabled && turnstileToken.isEmpty && !TurnstileBridge.supportsInteractiveChallenge) {
+      Haptics.impact();
+      setState(() {
+        _submitting = false;
+        _formError = 'Vui lòng hoàn tất xác minh bảo mật Cloudflare Turnstile bên dưới.';
+        _fieldErrors = const <String, String>{};
+      });
+      return;
+    }
 
     if (_turnstileEnabled && turnstileToken.isEmpty && TurnstileBridge.supportsInteractiveChallenge) {
       turnstileToken = await TurnstileBridge.requestInteractiveToken(
@@ -314,9 +333,12 @@ class _LoginPageState extends State<LoginPage> with SingleTickerProviderStateMix
       if (!_turnstileEnabled &&
           (e.code == 'TURNSTILE_REQUIRED' ||
               e.code == 'TURNSTILE_FAILED' ||
-              e.code == 'TURNSTILE_REPLAY') &&
+              e.code == 'TURNSTILE_REPLAY' ||
+              e.code == 'TURNSTILE_HOSTNAME_MISMATCH' ||
+              e.code == 'TURNSTILE_ACTION_MISMATCH') &&
           (kIsWeb || TurnstileBridge.supportsInteractiveChallenge)) {
-        unawaited(_initTurnstileIfEnabled());
+        _turnstileConfigResolved = false;
+        _turnstileInitFuture ??= _initTurnstileIfEnabled();
       }
       showSnack(context, _friendlyAuthError(e), isError: true);
     } catch (e) {

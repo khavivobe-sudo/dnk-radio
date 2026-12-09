@@ -23,7 +23,7 @@ if(m==null)m=d.h(0,"scheduleId")
 if(!(typeof m=="string"))m=m==null?"":A.m(m)
 v=d.h(0,"title")
 if(!(typeof v=="string"))v=v==null?"Ph\xf2ng Live":A.m(v)
-u=x==null?new A.bd(Date.now(),0,!1).u8(36e8):x
+u=x==null?new A.bd(Date.now(),0,!1).u9(36e8):x
 t=d.h(0,"topic")
 if(t==null)t=n
 else t=typeof t=="string"?t:A.m(t)
@@ -529,4 +529,4 @@ w.jt(0,0,-1,0)
 w.jt(0,0,0,-1)
 w.aH()
 return w})})()};
-(a=>{a["GPjPWzVeL5HrDexodN45J4y4+lo="]=a.current})($__dart_deferred_initializers__);
+(a=>{a["qdSavEc8CVsYx9LH2FCudBLnGf4="]=a.current})($__dart_deferred_initializers__);

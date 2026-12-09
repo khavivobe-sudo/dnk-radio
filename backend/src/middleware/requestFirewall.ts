@@ -138,11 +138,12 @@ export function createPrototypePollutionGuard(quarantineThreshold = 8) {
 export function createIntrusionFirewall(quarantineThreshold = 8) {
   return (req: Request, res: Response, next: NextFunction): void => {
     const ip = clientIp(req);
+    const lowerPath = (req.path || '').toLowerCase();
     const isHealthOrPortal =
-      req.path === '/health/live' ||
-      req.path === '/health/ready' ||
-      req.path === '/api/v1/health' ||
-      req.path.startsWith('/api/v1/admin-portal/security-fortress');
+      lowerPath === '/health/live' ||
+      lowerPath === '/health/ready' ||
+      lowerPath === '/api/v1/health' ||
+      lowerPath.startsWith('/api/v1/admin-portal/security-fortress');
 
     if (!isHealthOrPortal) {
       const q = checkIpQuarantine(ip);
@@ -216,7 +217,8 @@ export function createJsonContentTypeGuard() {
       next();
       return;
     }
-    if (req.path === '/media' || req.path.startsWith('/media/')) {
+    const lowerPath = (req.path || '').toLowerCase();
+    if (lowerPath === '/media' || lowerPath.startsWith('/media/')) {
       next();
       return;
     }
