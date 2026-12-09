@@ -5,11 +5,7 @@ import '../../features/splash/splash_page.dart';
 import '../theme/app_colors.dart';
 import '../theme/arch_page_transitions.dart';
 import '../widgets/deferred_loader.dart';
-import 'pillars/pillar_community.dart' deferred as deferred_community;
-import 'pillars/pillar_family.dart' deferred as deferred_family;
-import 'pillars/pillar_live.dart' deferred as deferred_live;
-import 'pillars/pillar_shell.dart' deferred as deferred_shell;
-import 'pillars/pillar_wallet_vip.dart' deferred as deferred_wallet_vip;
+import 'deferred_pillars.dart';
 import 'routes.dart';
 
 /// Central route table with true coarse-grained Dart `deferred as` code splitting.
@@ -50,10 +46,10 @@ abstract final class AppRouter {
         break;
       case Routes.shell:
         page = DeferredModuleLoader(
-          moduleId: 'shell',
+          moduleId: DeferredPillars.shellId,
           label: 'Đang mở DNK Radio…',
-          loadLibrary: deferred_shell.loadLibrary,
-          builder: (_) => deferred_shell.MainShell(),
+          loadLibrary: DeferredPillars.loadShell,
+          builder: (_) => DeferredPillars.buildMainShell(),
         );
         break;
 
@@ -62,18 +58,18 @@ abstract final class AppRouter {
         final liveArgs =
             args is LiveRoomArgs ? args : const LiveRoomArgs(roomId: '');
         page = DeferredModuleLoader(
-          moduleId: 'live',
+          moduleId: DeferredPillars.liveId,
           label: 'Đang mở phòng Live…',
-          loadLibrary: deferred_live.loadLibrary,
-          builder: (_) => deferred_live.LiveRoomPage(args: liveArgs),
+          loadLibrary: DeferredPillars.loadLive,
+          builder: (_) => DeferredPillars.buildLiveRoomPage(liveArgs),
         );
         break;
       case Routes.createRoom:
         page = DeferredModuleLoader(
-          moduleId: 'live',
+          moduleId: DeferredPillars.liveId,
           label: 'Đang mở phòng phát sóng…',
-          loadLibrary: deferred_live.loadLibrary,
-          builder: (_) => deferred_live.CreateRoomPage(),
+          loadLibrary: DeferredPillars.loadLive,
+          builder: (_) => DeferredPillars.buildCreateRoomPage(),
         );
         break;
 
@@ -81,10 +77,10 @@ abstract final class AppRouter {
       case Routes.userFollowers:
         final userId = args is String ? args : '';
         page = DeferredModuleLoader(
-          moduleId: 'community',
+          moduleId: DeferredPillars.communityId,
           label: 'Đang tải danh sách…',
-          loadLibrary: deferred_community.loadLibrary,
-          builder: (_) => deferred_community.ConnectionsPage(
+          loadLibrary: DeferredPillars.loadCommunity,
+          builder: (_) => DeferredPillars.buildConnectionsPage(
             userId: userId,
             followers: true,
           ),
@@ -93,10 +89,10 @@ abstract final class AppRouter {
       case Routes.userFollowing:
         final userId = args is String ? args : '';
         page = DeferredModuleLoader(
-          moduleId: 'community',
+          moduleId: DeferredPillars.communityId,
           label: 'Đang tải danh sách…',
-          loadLibrary: deferred_community.loadLibrary,
-          builder: (_) => deferred_community.ConnectionsPage(
+          loadLibrary: DeferredPillars.loadCommunity,
+          builder: (_) => DeferredPillars.buildConnectionsPage(
             userId: userId,
             followers: false,
           ),
@@ -105,46 +101,46 @@ abstract final class AppRouter {
       case Routes.postDetail:
         final postId = args is String ? args : '';
         page = DeferredModuleLoader(
-          moduleId: 'community',
+          moduleId: DeferredPillars.communityId,
           label: 'Đang mở bài viết…',
-          loadLibrary: deferred_community.loadLibrary,
-          builder: (_) => deferred_community.PostDetailPage(postId: postId),
+          loadLibrary: DeferredPillars.loadCommunity,
+          builder: (_) => DeferredPillars.buildPostDetailPage(postId),
         );
         break;
       case Routes.createPost:
         page = DeferredModuleLoader(
-          moduleId: 'community',
+          moduleId: DeferredPillars.communityId,
           label: 'Đang mở trình đăng bài…',
-          loadLibrary: deferred_community.loadLibrary,
-          builder: (_) => deferred_community.CreatePostPage(),
+          loadLibrary: DeferredPillars.loadCommunity,
+          builder: (_) => DeferredPillars.buildCreatePostPage(),
         );
         break;
       case Routes.search:
         final initialQuery = args is String ? args : null;
         page = DeferredModuleLoader(
-          moduleId: 'community',
+          moduleId: DeferredPillars.communityId,
           label: 'Đang mở tìm kiếm…',
-          loadLibrary: deferred_community.loadLibrary,
+          loadLibrary: DeferredPillars.loadCommunity,
           builder: (_) =>
-              deferred_community.SearchPage(initialQuery: initialQuery),
+              DeferredPillars.buildSearchPage(initialQuery: initialQuery),
         );
         break;
       case Routes.notifications:
         page = DeferredModuleLoader(
-          moduleId: 'community',
+          moduleId: DeferredPillars.communityId,
           label: 'Đang mở thông báo…',
-          loadLibrary: deferred_community.loadLibrary,
-          builder: (_) => deferred_community.NotificationsPage(),
+          loadLibrary: DeferredPillars.loadCommunity,
+          builder: (_) => DeferredPillars.buildNotificationsPage(),
         );
         break;
 
       // ---- Pillar 3: Gia tộc + Family Hub + 30 Vector Emblems
       case Routes.teams:
         page = DeferredModuleLoader(
-          moduleId: 'family',
+          moduleId: DeferredPillars.familyId,
           label: 'Đang mở Gia tộc…',
-          loadLibrary: deferred_family.loadLibrary,
-          builder: (_) => deferred_family.TeamsPage(),
+          loadLibrary: DeferredPillars.loadFamily,
+          builder: (_) => DeferredPillars.buildTeamsPage(),
         );
         break;
 
@@ -152,68 +148,68 @@ abstract final class AppRouter {
       case Routes.userProfile:
         final userId = args is String ? args : '';
         page = DeferredModuleLoader(
-          moduleId: 'wallet_vip',
+          moduleId: DeferredPillars.walletVipId,
           label: 'Đang mở hồ sơ…',
-          loadLibrary: deferred_wallet_vip.loadLibrary,
-          builder: (_) => deferred_wallet_vip.UserProfilePage(userId: userId),
+          loadLibrary: DeferredPillars.loadWalletVip,
+          builder: (_) => DeferredPillars.buildUserProfilePage(userId),
         );
         break;
       case Routes.editProfile:
         page = DeferredModuleLoader(
-          moduleId: 'wallet_vip',
+          moduleId: DeferredPillars.walletVipId,
           label: 'Đang mở chỉnh sửa hồ sơ…',
-          loadLibrary: deferred_wallet_vip.loadLibrary,
-          builder: (_) => deferred_wallet_vip.EditProfilePage(),
+          loadLibrary: DeferredPillars.loadWalletVip,
+          builder: (_) => DeferredPillars.buildEditProfilePage(),
         );
         break;
       case Routes.vip:
         page = DeferredModuleLoader(
-          moduleId: 'wallet_vip',
+          moduleId: DeferredPillars.walletVipId,
           label: 'Đang mở Đặc quyền VIP…',
-          loadLibrary: deferred_wallet_vip.loadLibrary,
-          builder: (_) => deferred_wallet_vip.VipPage(),
+          loadLibrary: DeferredPillars.loadWalletVip,
+          builder: (_) => DeferredPillars.buildVipPage(),
         );
         break;
       case Routes.realtimeDiagnostics:
         page = DeferredModuleLoader(
-          moduleId: 'wallet_vip',
+          moduleId: DeferredPillars.walletVipId,
           label: 'Đang mở chẩn đoán…',
-          loadLibrary: deferred_wallet_vip.loadLibrary,
-          builder: (_) => deferred_wallet_vip.RealtimeDiagnosticsPage(),
+          loadLibrary: DeferredPillars.loadWalletVip,
+          builder: (_) => DeferredPillars.buildRealtimeDiagnosticsPage(),
         );
         break;
       case Routes.wallet:
       case Routes.transactions:
         page = DeferredModuleLoader(
-          moduleId: 'wallet_vip',
+          moduleId: DeferredPillars.walletVipId,
           label: 'Đang mở Ví xu…',
-          loadLibrary: deferred_wallet_vip.loadLibrary,
-          builder: (_) => deferred_wallet_vip.WalletPage(),
+          loadLibrary: DeferredPillars.loadWalletVip,
+          builder: (_) => DeferredPillars.buildWalletPage(),
         );
         break;
       case Routes.topup:
         final packageId = args is String ? args : null;
         page = DeferredModuleLoader(
-          moduleId: 'wallet_vip',
+          moduleId: DeferredPillars.walletVipId,
           label: 'Đang mở Nạp xu…',
-          loadLibrary: deferred_wallet_vip.loadLibrary,
-          builder: (_) => deferred_wallet_vip.TopupPage(packageId: packageId),
+          loadLibrary: DeferredPillars.loadWalletVip,
+          builder: (_) => DeferredPillars.buildTopupPage(packageId: packageId),
         );
         break;
       case Routes.settings:
         page = DeferredModuleLoader(
-          moduleId: 'wallet_vip',
+          moduleId: DeferredPillars.walletVipId,
           label: 'Đang mở Cài đặt…',
-          loadLibrary: deferred_wallet_vip.loadLibrary,
-          builder: (_) => deferred_wallet_vip.SettingsPage(),
+          loadLibrary: DeferredPillars.loadWalletVip,
+          builder: (_) => DeferredPillars.buildSettingsPage(),
         );
         break;
       case Routes.blockedUsers:
         page = DeferredModuleLoader(
-          moduleId: 'wallet_vip',
+          moduleId: DeferredPillars.walletVipId,
           label: 'Đang tải danh sách chặn…',
-          loadLibrary: deferred_wallet_vip.loadLibrary,
-          builder: (_) => deferred_wallet_vip.BlockedUsersPage(),
+          loadLibrary: DeferredPillars.loadWalletVip,
+          builder: (_) => DeferredPillars.buildBlockedUsersPage(),
         );
         break;
       case Routes.report:
@@ -221,26 +217,26 @@ abstract final class AppRouter {
             ? args
             : const ReportArgs(targetType: 'user', targetId: '');
         page = DeferredModuleLoader(
-          moduleId: 'wallet_vip',
+          moduleId: DeferredPillars.walletVipId,
           label: 'Đang mở báo cáo…',
-          loadLibrary: deferred_wallet_vip.loadLibrary,
-          builder: (_) => deferred_wallet_vip.ReportPage(args: reportArgs),
+          loadLibrary: DeferredPillars.loadWalletVip,
+          builder: (_) => DeferredPillars.buildReportPage(reportArgs),
         );
         break;
       case Routes.feedback:
         page = DeferredModuleLoader(
-          moduleId: 'wallet_vip',
+          moduleId: DeferredPillars.walletVipId,
           label: 'Đang mở góp ý…',
-          loadLibrary: deferred_wallet_vip.loadLibrary,
-          builder: (_) => deferred_wallet_vip.FeedbackPage(),
+          loadLibrary: DeferredPillars.loadWalletVip,
+          builder: (_) => DeferredPillars.buildFeedbackPage(),
         );
         break;
       case Routes.disclaimer:
         page = DeferredModuleLoader(
-          moduleId: 'wallet_vip',
+          moduleId: DeferredPillars.walletVipId,
           label: 'Đang mở điều khoản…',
-          loadLibrary: deferred_wallet_vip.loadLibrary,
-          builder: (_) => deferred_wallet_vip.DisclaimerPage(),
+          loadLibrary: DeferredPillars.loadWalletVip,
+          builder: (_) => DeferredPillars.buildDisclaimerPage(),
         );
         break;
 
@@ -276,10 +272,10 @@ abstract final class AppRouter {
     transitionDuration: const Duration(milliseconds: 400),
     reverseTransitionDuration: const Duration(milliseconds: 320),
     pageBuilder: (_, _, _) => DeferredModuleLoader(
-      moduleId: 'live',
+      moduleId: DeferredPillars.liveId,
       label: 'Đang mở phòng Live…',
-      loadLibrary: deferred_live.loadLibrary,
-      builder: (_) => deferred_live.LiveRoomPage(args: args),
+      loadLibrary: DeferredPillars.loadLive,
+      builder: (_) => DeferredPillars.buildLiveRoomPage(args),
     ),
     transitionsBuilder: (context, animation, _, child) {
       final reduced = MediaQuery.maybeOf(context)?.disableAnimations ?? false;

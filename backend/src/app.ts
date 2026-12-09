@@ -680,6 +680,7 @@ export function createApp(deps: CreateAppDeps): Express {
             filePath.endsWith('flutter_bootstrap.js') ||
             filePath.endsWith('flutter_service_worker.js') ||
             filePath.endsWith('main.dart.js') ||
+            filePath.endsWith('.part.js') ||
             filePath.endsWith('boot-config.js') ||
             filePath.endsWith('web-platform.js') ||
             filePath.endsWith('splash-hide.js') ||

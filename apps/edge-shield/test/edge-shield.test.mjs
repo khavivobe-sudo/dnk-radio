@@ -146,6 +146,8 @@ test('Zero-Egress Edge Cache caches static assets & split chunks, serves HIT wit
   );
   assert.equal(r1.status, 200);
   assert.equal(r1.headers.get('x-dnk-edge-cache'), 'MISS');
+  assert.equal(r1.headers.get('cache-control'), 'public, max-age=0, s-maxage=86400, must-revalidate');
+  assert.doesNotMatch(r1.headers.get('cache-control') || '', /immutable|31536000/);
   assert.equal(r1.headers.get('server'), null);
   assert.equal(r1.headers.get('x-powered-by'), null);
   assert.equal(r1.headers.get('cross-origin-resource-policy'), 'same-site');
@@ -153,7 +155,7 @@ test('Zero-Egress Edge Cache caches static assets & split chunks, serves HIT wit
   assert.match(r1.headers.get('strict-transport-security') || '', /max-age=63072000/);
   assert.equal(await r1.text(), 'payload:/main.dart.js_2.part.js:1');
 
-  // Second GET -> HIT (0 new origin hits!)
+  // Second GET -> HIT (0 new origin hits!) with safe browser revalidation Cache-Control
   const r2 = await handleEdgeShieldRequest(
     new Request('https://app.dunukha.store/main.dart.js_2.part.js'),
     { ASSET_CACHE_EPOCH: 'v850-test' },
@@ -163,8 +165,39 @@ test('Zero-Egress Edge Cache caches static assets & split chunks, serves HIT wit
   assert.equal(r2.status, 200);
   assert.equal(r2.headers.get('x-dnk-edge-cache'), 'HIT');
   assert.equal(r2.headers.get('cf-cache-status'), 'HIT');
+  assert.equal(r2.headers.get('cache-control'), 'public, max-age=0, s-maxage=86400, must-revalidate');
   assert.equal(await r2.text(), 'payload:/main.dart.js_2.part.js:1');
   assert.equal(originCalls, 1, 'second static fetch must be served entirely from Cloudflare Edge cache');
+
+  // ETag conditional revalidation on cached chunk returns 304 Not Modified at Edge (0 origin hits, 0 body bytes)
+  const etagCache = createMemoryCache();
+  let etagOriginCalls = 0;
+  const etagFetch = async () => {
+    etagOriginCalls += 1;
+    return new Response('chunk-bytes', {
+      status: 200,
+      headers: { 'Content-Type': 'application/javascript', ETag: 'W/"abc123"' },
+    });
+  };
+  const e1 = await handleEdgeShieldRequest(
+    new Request('https://app.dunukha.store/main.dart.js_3.part.js'),
+    { ASSET_CACHE_EPOCH: 'v853-test' },
+    undefined,
+    { fetchImpl: etagFetch, cache: etagCache },
+  );
+  assert.equal(e1.status, 200);
+  assert.equal(e1.headers.get('x-dnk-edge-cache'), 'MISS');
+  const e2 = await handleEdgeShieldRequest(
+    new Request('https://app.dunukha.store/main.dart.js_3.part.js', {
+      headers: { 'If-None-Match': 'W/"abc123"' },
+    }),
+    { ASSET_CACHE_EPOCH: 'v853-test' },
+    undefined,
+    { fetchImpl: etagFetch, cache: etagCache },
+  );
+  assert.equal(e2.status, 304);
+  assert.equal(e2.headers.get('x-dnk-edge-cache'), 'HIT');
+  assert.equal(etagOriginCalls, 1);
 
   // /api/v1/health and /index.html MUST NEVER be cached
   assert.equal(classifyEdgeCachePolicy(new Request('https://app.dunukha.store/api/v1/health'), '/api/v1/health').cacheable, false);

@@ -31,3 +31,5 @@ bool copyText(String text) => false;
 String? consumeInitialRoomId() => null;
 
 bool openTrustedExternal(String url) => false;
+
+void reloadPage() {}

@@ -15,6 +15,7 @@ import 'core/config/app_config.dart';
 import 'core/config/server_config.dart';
 import 'core/platform/app_links.dart';
 import 'core/platform/device_profile.dart';
+import 'core/platform/web_platform_bridge.dart';
 import 'core/api/socket_client.dart';
 import 'core/app_services.dart';
 import 'core/state/app_settings.dart';
@@ -207,34 +208,51 @@ Future<void> main() async {
 class _SafeErrorPane extends StatelessWidget {
   const _SafeErrorPane();
 
+  void _handleRecover() {
+    if (kIsWeb) {
+      WebPlatformBridge.reloadPage();
+      return;
+    }
+    final nav = AppNav.navigatorKey.currentState;
+    if (nav != null && nav.canPop()) {
+      nav.pop();
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     return Directionality(
       textDirection: TextDirection.ltr,
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-        decoration: const BoxDecoration(
-          color: Color(0xFF14101C),
-          borderRadius: BorderRadius.all(Radius.circular(14)),
-        ),
-        child: const Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(Icons.wifi_tethering_error_rounded,
-                size: 18, color: Color(0xFFE8C069)),
-            SizedBox(width: 8),
-            Flexible(
-              child: Text(
-                'Phần này chưa tải được — chạm để thử lại.',
-                style: TextStyle(
-                  fontSize: 12,
-                  height: 1.3,
-                  color: Color(0xFFEFE7DA),
-                  decoration: TextDecoration.none,
-                ),
-              ),
+      child: Center(
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: _handleRecover,
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+            decoration: const BoxDecoration(
+              color: Color(0xFF14101C),
+              borderRadius: BorderRadius.all(Radius.circular(14)),
             ),
-          ],
+            child: const Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(Icons.wifi_tethering_error_rounded,
+                    size: 18, color: Color(0xFFE8C069)),
+                SizedBox(width: 8),
+                Flexible(
+                  child: Text(
+                    'Phần này chưa tải được — chạm để thử lại.',
+                    style: TextStyle(
+                      fontSize: 12,
+                      height: 1.3,
+                      color: Color(0xFFEFE7DA),
+                      decoration: TextDecoration.none,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
         ),
       ),
     );

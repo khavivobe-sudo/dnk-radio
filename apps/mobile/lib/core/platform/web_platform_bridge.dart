@@ -47,4 +47,6 @@ abstract final class WebPlatformBridge {
   static String? consumeInitialRoomId() => impl.consumeInitialRoomId();
 
   static bool openTrustedExternal(String url) => impl.openTrustedExternal(url);
+
+  static void reloadPage() => impl.reloadPage();
 }

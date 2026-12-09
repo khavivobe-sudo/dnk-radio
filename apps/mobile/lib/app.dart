@@ -9,8 +9,8 @@ import 'core/api/api_client.dart';
 import 'core/app_services.dart';
 import 'core/audio/ambient_sound.dart';
 import 'core/router/app_router.dart';
+import 'core/router/deferred_pillars.dart';
 import 'core/router/routes.dart';
-import 'core/router/pillars/pillar_shell.dart' deferred as deferred_shell;
 import 'core/state/app_settings.dart';
 import 'core/state/auth_state.dart';
 import 'core/state/mini_player.dart';
@@ -211,7 +211,7 @@ class _DeferredRealtimeBannerGate extends StatefulWidget {
 
 class _DeferredRealtimeBannerGateState
     extends State<_DeferredRealtimeBannerGate> {
-  bool _loaded = DeferredModuleRegistry.isLoaded('shell');
+  bool _loaded = DeferredModuleRegistry.isLoaded(DeferredPillars.shellId);
   bool _loading = false;
 
   @override
@@ -244,8 +244,8 @@ class _DeferredRealtimeBannerGateState
     _loading = true;
     unawaited(
       DeferredModuleRegistry.ensureLoaded(
-        'shell',
-        deferred_shell.loadLibrary,
+        DeferredPillars.shellId,
+        DeferredPillars.loadShell,
       ).then((_) {
         if (!mounted) return;
         setState(() {
@@ -261,6 +261,8 @@ class _DeferredRealtimeBannerGateState
   @override
   Widget build(BuildContext context) {
     if (!_loaded) return widget.child;
-    return deferred_shell.RealtimeNotificationBannerHost(child: widget.child);
+    return DeferredPillars.buildRealtimeNotificationBannerHost(
+      child: widget.child,
+    );
   }
 }

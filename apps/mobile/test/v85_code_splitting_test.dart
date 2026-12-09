@@ -129,40 +129,49 @@ void main() {
     expect(attempt, 2);
   });
 
-  test('Static architecture guard: all heavy feature pillars use coarse-grained Dart deferred imports', () {
-    final routerSrc = File('lib/core/router/app_router.dart').readAsStringSync();
+  test('Static architecture guard: all 6 deferred pillars live exclusively in deferred_pillars.dart with ZERO duplicate deferred prefixes across lib/', () {
+    final hubPath = 'lib/core/router/deferred_pillars.dart';
+    final hubSrc = File(hubPath).readAsStringSync();
     for (final pillar in const [
       'pillar_shell.dart',
       'pillar_live.dart',
       'pillar_community.dart',
       'pillar_family.dart',
-      'pillar_wallet_vip.dart',
-    ]) {
-      expect(
-        RegExp("import\\s+'[^']*$pillar'\\s+deferred\\s+as\\s+\\w+;").hasMatch(routerSrc),
-        isTrue,
-        reason: '$pillar must be imported with `deferred as` in app_router.dart',
-      );
-    }
-
-    final shellSrc = File('lib/features/shell/main_shell.dart').readAsStringSync();
-    for (final pillar in const [
-      'pillar_community.dart',
       'pillar_dm.dart',
       'pillar_wallet_vip.dart',
     ]) {
+      final matches = RegExp("import\\s+'[^']*$pillar'\\s+deferred\\s+as\\s+\\w+;").allMatches(hubSrc).length;
       expect(
-        RegExp("import\\s+'[^']*$pillar'\\s+deferred\\s+as\\s+\\w+;").hasMatch(shellSrc),
-        isTrue,
-        reason: '$pillar must be imported with `deferred as` in main_shell.dart',
+        matches,
+        1,
+        reason: '$pillar must be imported exactly once via `deferred as` in $hubPath',
+      );
+    }
+
+    // Dart2JS critical guard: NO other file under lib/ may declare `deferred as`.
+    // Duplicate cross-file `deferred as` prefixes sharing a moduleId cause
+    // synchronous DeferredLoadException inside build() on compiled Flutter Web!
+    final deferredImportRe = RegExp(r'''import\s+['"][^'"]+['"]\s+deferred\s+as\s+\w+;''');
+    final allDartFiles = Directory('lib')
+        .listSync(recursive: true)
+        .whereType<File>()
+        .where((f) => f.path.endsWith('.dart'));
+    for (final file in allDartFiles) {
+      final norm = file.path.replaceAll('\\', '/');
+      if (norm == hubPath) continue;
+      final content = file.readAsStringSync();
+      expect(
+        deferredImportRe.hasMatch(content),
+        isFalse,
+        reason: '$norm must NOT declare its own `deferred as` import; route through DeferredPillars instead',
       );
     }
 
     final appSrc = File('lib/app.dart').readAsStringSync();
     expect(
-      RegExp(r"import\s+'core/router/pillars/pillar_shell\.dart'\s+deferred\s+as\s+\w+;").hasMatch(appSrc),
+      appSrc.contains('deferred_pillars.dart'),
       isTrue,
-      reason: 'pillar_shell.dart must be deferred in app.dart so post-login features stay out of Login boot chunk',
+      reason: 'app.dart must load shell pillar through DeferredPillars',
     );
     expect(
       appSrc.contains('reading_girl_scene.dart'),

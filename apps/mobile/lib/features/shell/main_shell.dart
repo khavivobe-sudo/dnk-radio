@@ -6,11 +6,7 @@ import 'package:provider/provider.dart';
 import '../../core/app_services.dart';
 import '../../core/audio/ambient_sound.dart';
 import '../../core/platform/app_links.dart';
-import '../../core/router/pillars/pillar_community.dart'
-    deferred as deferred_community;
-import '../../core/router/pillars/pillar_dm.dart' deferred as deferred_dm;
-import '../../core/router/pillars/pillar_wallet_vip.dart'
-    deferred as deferred_wallet_vip;
+import '../../core/router/deferred_pillars.dart';
 import '../../core/router/routes.dart';
 import '../../core/services/realtime_notification_service.dart';
 import '../../core/state/auth_state.dart';
@@ -188,11 +184,11 @@ class _MainShellState extends State<MainShell>
   Future<void> _openDmInboxDeferred() async {
     try {
       await DeferredModuleRegistry.ensureLoaded(
-        'dm',
-        deferred_dm.loadLibrary,
+        DeferredPillars.dmId,
+        DeferredPillars.loadDm,
       );
       if (!mounted) return;
-      await deferred_dm.openDmInbox(context);
+      await DeferredPillars.openDmInbox(context);
     } catch (_) {}
   }
 
@@ -323,11 +319,11 @@ class _MainShellState extends State<MainShell>
       backgroundColor: palette.ink,
       extendBody: true,
       drawer: DeferredModuleLoader(
-        moduleId: 'wallet_vip',
+        moduleId: DeferredPillars.walletVipId,
         label: 'Đang mở trình đơn…',
         compact: true,
-        loadLibrary: deferred_wallet_vip.loadLibrary,
-        builder: (_) => deferred_wallet_vip.DnkDrawer(),
+        loadLibrary: DeferredPillars.loadWalletVip,
+        builder: (_) => DeferredPillars.buildDnkDrawer(),
       ),
       body: Stack(
         children: [
@@ -368,11 +364,11 @@ class _MainShellState extends State<MainShell>
                       child: RepaintBoundary(
                         child: _activatedTabs.contains(Routes.tabFeed)
                             ? DeferredModuleLoader(
-                                moduleId: 'community',
+                                moduleId: DeferredPillars.communityId,
                                 label: 'Đang tải Bảng tin…',
                                 compact: true,
-                                loadLibrary: deferred_community.loadLibrary,
-                                builder: (_) => deferred_community.FeedPage(
+                                loadLibrary: DeferredPillars.loadCommunity,
+                                builder: (_) => DeferredPillars.buildFeedPage(
                                   scrollToTopSignal: _feedScrollTop,
                                 ),
                               )
@@ -384,12 +380,12 @@ class _MainShellState extends State<MainShell>
                       child: RepaintBoundary(
                         child: _activatedTabs.contains(Routes.tabCommunity)
                             ? DeferredModuleLoader(
-                                moduleId: 'community',
+                                moduleId: DeferredPillars.communityId,
                                 label: 'Đang tải Cộng đồng…',
                                 compact: true,
-                                loadLibrary: deferred_community.loadLibrary,
+                                loadLibrary: DeferredPillars.loadCommunity,
                                 builder: (_) =>
-                                    deferred_community.CommunityTabPage(),
+                                    DeferredPillars.buildCommunityTabPage(),
                               )
                             : const SizedBox.shrink(),
                       ),
@@ -399,12 +395,12 @@ class _MainShellState extends State<MainShell>
                       child: RepaintBoundary(
                         child: _activatedTabs.contains(Routes.tabRanking)
                             ? DeferredModuleLoader(
-                                moduleId: 'wallet_vip',
+                                moduleId: DeferredPillars.walletVipId,
                                 label: 'Đang tải Bảng xếp hạng…',
                                 compact: true,
-                                loadLibrary: deferred_wallet_vip.loadLibrary,
+                                loadLibrary: DeferredPillars.loadWalletVip,
                                 builder: (_) =>
-                                    deferred_wallet_vip.RankingPage(),
+                                    DeferredPillars.buildRankingPage(),
                               )
                             : const SizedBox.shrink(),
                       ),
@@ -414,12 +410,12 @@ class _MainShellState extends State<MainShell>
                       child: RepaintBoundary(
                         child: _activatedTabs.contains(Routes.tabProfile)
                             ? DeferredModuleLoader(
-                                moduleId: 'wallet_vip',
+                                moduleId: DeferredPillars.walletVipId,
                                 label: 'Đang tải Hồ sơ…',
                                 compact: true,
-                                loadLibrary: deferred_wallet_vip.loadLibrary,
+                                loadLibrary: DeferredPillars.loadWalletVip,
                                 builder: (_) =>
-                                    deferred_wallet_vip.ProfilePage(),
+                                    DeferredPillars.buildProfilePage(),
                               )
                             : const SizedBox.shrink(),
                       ),

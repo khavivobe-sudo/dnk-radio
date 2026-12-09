@@ -7,6 +7,9 @@ external _DnkJsBridge? get _jsBridge;
 @JS('window.addEventListener')
 external void _windowAddEventListener(String type, JSFunction listener);
 
+@JS('window.location.reload')
+external void _windowLocationReload();
+
 extension type _DnkJsBridge(JSObject _) implements JSObject {
   external void setDocumentMeta(String title, String themeColorHex);
   external void setMediaSession(
@@ -207,4 +210,10 @@ bool openTrustedExternal(String url) {
   } catch (_) {
     return false;
   }
+}
+
+void reloadPage() {
+  try {
+    _windowLocationReload();
+  } catch (_) {}
 }

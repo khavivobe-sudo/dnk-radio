@@ -25,7 +25,7 @@ interface EdgeCache {
 }
 
 const DEFAULT_ORIGIN_BASE_URL = 'https://dnk-api-production.up.railway.app';
-const DEFAULT_CACHE_EPOCH = 'v852-b90-fortress';
+const DEFAULT_CACHE_EPOCH = 'v853-fortress';
 const SHIELD_HEADER_VALUE = 'cloudflare-fortress-v85';
 const MAX_UPLOAD_BODY_BYTES = 22 * 1024 * 1024; // 22 MB safety ceiling (covers 15 MB music + multipart framing)
 
@@ -244,7 +244,9 @@ export function isHotlinkBlocked(request: Request, pathname: string, requestHost
 export function classifyEdgeCachePolicy(
   request: Request,
   pathname: string,
-): { cacheable: false } | { cacheable: true; cacheControl: string; versionedKey: boolean } {
+):
+  | { cacheable: false }
+  | { cacheable: true; cacheControl: string; edgeCacheControl: string; versionedKey: boolean } {
   if (request.method !== 'GET' && request.method !== 'HEAD') {
     return { cacheable: false };
   }
@@ -291,42 +293,50 @@ export function classifyEdgeCachePolicy(
     return { cacheable: false };
   }
 
-  // Immutable uploaded UUID media -> long-lived edge cache (no epoch bust needed)
+  // Immutable uploaded UUID media -> long-lived edge + browser cache (no epoch bust needed)
   if (lower.startsWith('/uploads/')) {
     return {
       cacheable: true,
       cacheControl: 'public, max-age=31536000, s-maxage=31536000, immutable',
+      edgeCacheControl: 'public, max-age=31536000, s-maxage=31536000, immutable',
       versionedKey: false,
     };
   }
 
-  // Split Dart chunks, CanvasKit, app assets, icons -> long-lived edge cache with release epoch key
+  // Unhashed Flutter Web JS bundles & deferred `.part.js` chunks:
+  // CRITICAL: `.part.js` filenames (`main.dart.js_3.part.js`) are NOT content-hashed!
+  // Never send `max-age=31536000, immutable` to browsers or a new deploy will collide with
+  // stale chunks in Chrome's disk cache and throw `DeferredLoadException`.
+  // Instead: browsers always revalidate quickly (`max-age=0, must-revalidate` -> 304 HIT at Edge)
+  // while Cloudflare Edge caches for 24h keyed by `ASSET_CACHE_EPOCH` (0 Railway origin egress!).
   if (
+    lower === '/main.dart.js' ||
     /^\/main\.dart\.js_\d+\.part\.js$/i.test(lower) ||
     /\.part\.js$/i.test(lower) ||
+    lower === '/flutter.js' ||
+    lower === '/flutter_bootstrap.js'
+  ) {
+    return {
+      cacheable: true,
+      cacheControl: 'public, max-age=0, s-maxage=86400, must-revalidate',
+      edgeCacheControl: 'public, max-age=86400, s-maxage=86400',
+      versionedKey: true,
+    };
+  }
+
+  // CanvasKit, app assets, icons & gift media -> 1h browser cache + 24h epoch-versioned Edge cache
+  if (
     lower.startsWith('/canvaskit/') ||
     lower.startsWith('/assets/') ||
     lower.startsWith('/icons/') ||
+    lower.startsWith('/gift-assets/') ||
     lower === '/favicon.png' ||
     lower === '/favicon.ico'
   ) {
     return {
       cacheable: true,
-      cacheControl: 'public, max-age=31536000, s-maxage=31536000, immutable',
-      versionedKey: true,
-    };
-  }
-
-  // Core entry JS & gift assets -> strong edge cache (busted cleanly on deploy via ASSET_CACHE_EPOCH)
-  if (
-    lower === '/main.dart.js' ||
-    lower === '/flutter.js' ||
-    lower === '/flutter_bootstrap.js' ||
-    lower.startsWith('/gift-assets/')
-  ) {
-    return {
-      cacheable: true,
-      cacheControl: 'public, max-age=300, s-maxage=86400, stale-while-revalidate=60',
+      cacheControl: 'public, max-age=3600, s-maxage=86400, stale-while-revalidate=300',
+      edgeCacheControl: 'public, max-age=86400, s-maxage=86400',
       versionedKey: true,
     };
   }
@@ -369,11 +379,15 @@ export function applyFortressHeaders(
   headers.delete('x-railway-edge');
   headers.delete('x-railway-request-id');
   headers.delete('x-hikari-trace');
-  for (const key of [...headers.keys()]) {
+  const stripKeys: string[] = [];
+  headers.forEach((_value, key) => {
     const lowerKey = key.toLowerCase();
     if (lowerKey.startsWith('x-railway-') || lowerKey.startsWith('x-hikari-')) {
-      headers.delete(key);
+      stripKeys.push(key);
     }
+  });
+  for (const key of stripKeys) {
+    headers.delete(key);
   }
 
   // Never allow wildcard, insecure http://, or untrusted CORS through the Fortress Edge.
@@ -609,7 +623,16 @@ export async function handleEdgeShieldRequest(
           clientOrigin: request.headers.get('origin'),
           requestHost,
           cacheStatus: 'HIT',
+          overrideCacheControl: cachePolicy.cacheControl,
         });
+        const inm = request.headers.get('if-none-match');
+        const cachedEtag = cached.headers.get('etag');
+        if (request.method === 'GET' && inm && cachedEtag && inm.trim() === cachedEtag.trim()) {
+          return new Response(null, {
+            status: 304,
+            headers: hitHeaders,
+          });
+        }
         return new Response(request.method === 'HEAD' ? null : cached.body, {
           status: cached.status,
           statusText: cached.statusText,
@@ -649,9 +672,11 @@ export async function handleEdgeShieldRequest(
 
     if (shouldStoreInEdgeCache && cache !== null && cacheKey !== null) {
       const [clientStream, cacheStream] = upstreamRes.body ? upstreamRes.body.tee() : [null, null];
-      // Strip per-caller CORS header before storing in shared edge cache to prevent cross-origin cache poisoning.
+      // Strip per-caller CORS header before storing in shared edge cache to prevent cross-origin cache poisoning,
+      // and store with edgeCacheControl so Cloudflare Edge keeps full 24h HIT TTL while browsers revalidate cleanly.
       const cacheHeaders = new Headers(responseHeaders);
       cacheHeaders.delete('access-control-allow-origin');
+      cacheHeaders.set('Cache-Control', cachePolicy.edgeCacheControl);
       const cacheResponse = new Response(cacheStream, {
         status: upstreamRes.status,
         statusText: upstreamRes.statusText,

@@ -1,7 +1,9 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 
+import '../platform/web_platform_bridge.dart';
 import '../theme/app_colors.dart';
 import '../theme/day_phase.dart';
 
@@ -37,6 +39,13 @@ abstract final class DeferredModuleRegistry {
     });
     _inFlight[moduleId] = future;
     return future;
+  }
+
+  /// Clears cached load status for [moduleId] so a subsequent retry re-runs
+  /// `loadLibrary()`.
+  static void invalidate(String moduleId) {
+    _loaded.remove(moduleId);
+    _inFlight.remove(moduleId);
   }
 
   @visibleForTesting
@@ -78,6 +87,7 @@ class DeferredModuleLoader extends StatefulWidget {
 
 class _DeferredModuleLoaderState extends State<DeferredModuleLoader> {
   late bool _ready;
+  bool _reloadingAfterMiss = false;
   Object? _error;
 
   @override
@@ -94,6 +104,7 @@ class _DeferredModuleLoaderState extends State<DeferredModuleLoader> {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.moduleId != widget.moduleId) {
       _error = null;
+      _reloadingAfterMiss = false;
       _ready = DeferredModuleRegistry.isLoaded(widget.moduleId);
       if (!_ready) {
         unawaited(_load());
@@ -111,12 +122,14 @@ class _DeferredModuleLoaderState extends State<DeferredModuleLoader> {
       if (!mounted || widget.moduleId != targetId) return;
       setState(() {
         _ready = true;
+        _reloadingAfterMiss = false;
         _error = null;
       });
     } catch (err) {
       if (!mounted || widget.moduleId != targetId) return;
       setState(() {
         _ready = false;
+        _reloadingAfterMiss = false;
         _error = err;
       });
     }
@@ -125,7 +138,23 @@ class _DeferredModuleLoaderState extends State<DeferredModuleLoader> {
   @override
   Widget build(BuildContext context) {
     if (_ready) {
-      return widget.builder(context);
+      try {
+        return widget.builder(context);
+      } on DeferredLoadException {
+        // Defense-in-depth: if dart2js ever reports an unloaded deferred prefix
+        // (e.g. stale chunk mismatch across deploy), invalidate and reload
+        // cleanly instead of tripping Flutter's global ErrorWidget fallback.
+        DeferredModuleRegistry.invalidate(widget.moduleId);
+        if (!_reloadingAfterMiss) {
+          _reloadingAfterMiss = true;
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted) {
+              setState(() => _ready = false);
+              unawaited(_load());
+            }
+          });
+        }
+      }
     }
 
     final palette = DayPhaseScope.paletteOf(context);
@@ -267,6 +296,16 @@ class _DeferredErrorPane extends StatelessWidget {
                 icon: const Icon(Icons.refresh_rounded, size: 18),
                 label: const Text('Thử lại'),
               ),
+              if (kIsWeb) ...[
+                const SizedBox(height: 8),
+                TextButton(
+                  onPressed: WebPlatformBridge.reloadPage,
+                  child: const Text(
+                    'Tải lại phiên bản mới nhất',
+                    style: TextStyle(color: DnkColors.gold, fontSize: 12.5),
+                  ),
+                ),
+              ],
             ],
           ),
         ),
