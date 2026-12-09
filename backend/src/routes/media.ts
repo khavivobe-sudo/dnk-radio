@@ -2,9 +2,10 @@
 import { Router } from 'express';
 import express from 'express';
 import { z } from 'zod';
-import { badRequest } from '../lib/errors.ts';
-import { currentUser } from '../lib/http.ts';
+import { ApiError, badRequest } from '../lib/errors.ts';
+import { clientIp, currentUser } from '../lib/http.ts';
 import { parse } from '../lib/validate.ts';
+import { recordSecurityStrike } from '../services/intrusionGuard.ts';
 import {
   decodeBase64,
   saveAndModerateUpload,
@@ -62,34 +63,43 @@ export function createMediaRouter(deps: RouteDeps): Router {
       const user = currentUser(req);
       const contentType = String(req.headers['content-type'] ?? '');
       const testOverrides = deps.config.env === 'test' && !deps.config.isProd ? readTestModerationOverrides(req) : undefined;
-      if (contentType.startsWith('multipart/form-data')) {
-        const part = readMultipartFile(req);
-        if (!part) throw badRequest('Thiếu trường tệp "file" trong multipart');
-        const rawPurpose = (req.query?.purpose ?? '') as unknown;
-        const purpose = rawPurpose === '' ? null : validatePurpose(rawPurpose);
+      try {
+        if (contentType.startsWith('multipart/form-data')) {
+          const part = readMultipartFile(req);
+          if (!part) throw badRequest('Thiếu trường tệp "file" trong multipart');
+          const rawPurpose = (req.query?.purpose ?? '') as unknown;
+          const purpose = rawPurpose === '' ? null : validatePurpose(rawPurpose);
+          const saved = await saveAndModerateUpload(deps.db, deps.config, {
+            buffer: part.buffer,
+            mimeType: part.mimeType,
+            filename: part.filename,
+            purpose,
+            authorId: user.id,
+            testOverrides,
+          });
+          res.json(saved);
+          return;
+        }
+        const body = parse(mediaJsonSchema, bodyOf(req));
+        const purpose = body.purpose ?? null;
+        const { buffer, mime } = decodeBase64(body.dataBase64, body.mimeType);
         const saved = await saveAndModerateUpload(deps.db, deps.config, {
-          buffer: part.buffer,
-          mimeType: part.mimeType,
-          filename: part.filename,
+          buffer,
+          mimeType: mime,
+          filename: body.filename ?? null,
           purpose,
           authorId: user.id,
           testOverrides,
         });
         res.json(saved);
-        return;
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 415) {
+          recordSecurityStrike(clientIp(req), 'webshell_upload', req.path, {
+            threshold: deps.config.intrusionQuarantineThreshold,
+          });
+        }
+        throw err;
       }
-      const body = parse(mediaJsonSchema, bodyOf(req));
-      const purpose = body.purpose ?? null;
-      const { buffer, mime } = decodeBase64(body.dataBase64, body.mimeType);
-      const saved = await saveAndModerateUpload(deps.db, deps.config, {
-        buffer,
-        mimeType: mime,
-        filename: body.filename ?? null,
-        purpose,
-        authorId: user.id,
-        testOverrides,
-      });
-      res.json(saved);
     }),
   );
 

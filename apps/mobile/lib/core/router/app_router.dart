@@ -1,38 +1,26 @@
 import 'package:flutter/material.dart';
 
 import '../../features/auth/login_page.dart';
-import '../../features/home/create_room_page.dart';
-import '../../features/legal/disclaimer_page.dart';
-import '../../features/live/live_room_page.dart';
-import '../../features/notifications/notifications_page.dart';
-import '../../features/profile/edit_profile_page.dart';
-import '../../features/profile/user_profile_page.dart';
-import '../../features/search/search_page.dart';
-import '../../features/settings/blocked_users_page.dart';
-import '../../features/settings/feedback_page.dart';
-import '../../features/settings/report_page.dart';
-import '../../features/settings/settings_page.dart';
-import '../../features/settings/realtime_diagnostics_page.dart';
-import '../../features/vip/vip_page.dart';
-import '../../features/social/create_post_page.dart';
-import '../../features/social/connections_page.dart';
-import '../../features/social/post_detail_page.dart';
-import '../../features/social/teams_page.dart';
 import '../../features/splash/splash_page.dart';
-import '../../features/wallet/topup_page.dart';
-import '../../features/wallet/wallet_page.dart';
 import '../theme/app_colors.dart';
 import '../theme/arch_page_transitions.dart';
+import '../widgets/deferred_loader.dart';
+import 'pillars/pillar_community.dart' deferred as deferred_community;
+import 'pillars/pillar_family.dart' deferred as deferred_family;
+import 'pillars/pillar_live.dart' deferred as deferred_live;
+import 'pillars/pillar_shell.dart' deferred as deferred_shell;
+import 'pillars/pillar_wallet_vip.dart' deferred as deferred_wallet_vip;
 import 'routes.dart';
-import '../../features/shell/main_shell.dart';
 
-/// Central route table. Keeps transitions consistent and gives non-widget code a
-/// single place to reason about navigation.
+/// Central route table with true coarse-grained Dart `deferred as` code splitting.
+///
+/// Only [SplashPage] and [LoginPage] ship in the initial Web bundle (`main.dart.js`).
+/// All 6 heavy application pillars (`shell`, `live`, `community`, `family`, `dm`,
+/// `wallet_vip`) compile into separate cacheable `.part.js` chunks fetched lazily.
 abstract final class AppRouter {
   static Route<dynamic>? onGenerateRoute(RouteSettings settings) {
-    // A QA deep-link carries a query string (`/#/path?key=value`).
-    // The route table is keyed by path only, so strip the query and hand it to
-    // the page as its argument.
+    // A deep-link may carry a query string (`/#/path?key=value`).
+    // The route table is keyed by path only, so strip the query first.
     var name = settings.name ?? Routes.splash;
     final qIndex = name.indexOf('?');
     if (qIndex >= 0) {
@@ -42,8 +30,12 @@ abstract final class AppRouter {
 
     // Deep-links such as `/rooms/<id>` or `/live/<id>` open the live room directly.
     if (name.startsWith('/rooms/') || name.startsWith('/live/')) {
-      final rest = name.startsWith('/rooms/') ? name.substring(7) : name.substring(6);
-      if (rest.isNotEmpty && rest != 'room' && rest != 'create' && !rest.contains('/')) {
+      final rest =
+          name.startsWith('/rooms/') ? name.substring(7) : name.substring(6);
+      if (rest.isNotEmpty &&
+          rest != 'room' &&
+          rest != 'create' &&
+          !rest.contains('/')) {
         return liveRoomRoute(LiveRoomArgs(roomId: rest));
       }
     }
@@ -57,89 +49,199 @@ abstract final class AppRouter {
         page = const LoginPage();
         break;
       case Routes.shell:
-        page = const MainShell();
+        page = DeferredModuleLoader(
+          moduleId: 'shell',
+          label: 'Đang mở DNK Radio…',
+          loadLibrary: deferred_shell.loadLibrary,
+          builder: (_) => deferred_shell.MainShell(),
+        );
         break;
 
-
-      // ---- live
+      // ---- Pillar 1: Live Room + Gift VFX + Cover Editor
       case Routes.liveRoom:
-        page = LiveRoomPage(
-          args: args is LiveRoomArgs ? args : const LiveRoomArgs(roomId: ''),
+        final liveArgs =
+            args is LiveRoomArgs ? args : const LiveRoomArgs(roomId: '');
+        page = DeferredModuleLoader(
+          moduleId: 'live',
+          label: 'Đang mở phòng Live…',
+          loadLibrary: deferred_live.loadLibrary,
+          builder: (_) => deferred_live.LiveRoomPage(args: liveArgs),
         );
         break;
       case Routes.createRoom:
-        page = const CreateRoomPage();
+        page = DeferredModuleLoader(
+          moduleId: 'live',
+          label: 'Đang mở phòng phát sóng…',
+          loadLibrary: deferred_live.loadLibrary,
+          builder: (_) => deferred_live.CreateRoomPage(),
+        );
         break;
 
-      // ---- social / people
-      case Routes.userProfile:
-        page = UserProfilePage(userId: args is String ? args : '');
-        break;
+      // ---- Pillar 2: Social Feed, Community, Search & Notifications
       case Routes.userFollowers:
-        page = ConnectionsPage(
-          userId: args is String ? args : '',
-          followers: true,
+        final userId = args is String ? args : '';
+        page = DeferredModuleLoader(
+          moduleId: 'community',
+          label: 'Đang tải danh sách…',
+          loadLibrary: deferred_community.loadLibrary,
+          builder: (_) => deferred_community.ConnectionsPage(
+            userId: userId,
+            followers: true,
+          ),
         );
         break;
       case Routes.userFollowing:
-        page = ConnectionsPage(
-          userId: args is String ? args : '',
-          followers: false,
+        final userId = args is String ? args : '';
+        page = DeferredModuleLoader(
+          moduleId: 'community',
+          label: 'Đang tải danh sách…',
+          loadLibrary: deferred_community.loadLibrary,
+          builder: (_) => deferred_community.ConnectionsPage(
+            userId: userId,
+            followers: false,
+          ),
         );
         break;
       case Routes.postDetail:
-        page = PostDetailPage(postId: args is String ? args : '');
+        final postId = args is String ? args : '';
+        page = DeferredModuleLoader(
+          moduleId: 'community',
+          label: 'Đang mở bài viết…',
+          loadLibrary: deferred_community.loadLibrary,
+          builder: (_) => deferred_community.PostDetailPage(postId: postId),
+        );
         break;
       case Routes.createPost:
-        page = const CreatePostPage();
-        break;
-      case Routes.teams:
-        page = const TeamsPage();
+        page = DeferredModuleLoader(
+          moduleId: 'community',
+          label: 'Đang mở trình đăng bài…',
+          loadLibrary: deferred_community.loadLibrary,
+          builder: (_) => deferred_community.CreatePostPage(),
+        );
         break;
       case Routes.search:
-        page = SearchPage(initialQuery: args is String ? args : null);
+        final initialQuery = args is String ? args : null;
+        page = DeferredModuleLoader(
+          moduleId: 'community',
+          label: 'Đang mở tìm kiếm…',
+          loadLibrary: deferred_community.loadLibrary,
+          builder: (_) =>
+              deferred_community.SearchPage(initialQuery: initialQuery),
+        );
         break;
       case Routes.notifications:
-        page = const NotificationsPage();
+        page = DeferredModuleLoader(
+          moduleId: 'community',
+          label: 'Đang mở thông báo…',
+          loadLibrary: deferred_community.loadLibrary,
+          builder: (_) => deferred_community.NotificationsPage(),
+        );
         break;
 
-      // ---- profile / wallet
+      // ---- Pillar 3: Gia tộc + Family Hub + 30 Vector Emblems
+      case Routes.teams:
+        page = DeferredModuleLoader(
+          moduleId: 'family',
+          label: 'Đang mở Gia tộc…',
+          loadLibrary: deferred_family.loadLibrary,
+          builder: (_) => deferred_family.TeamsPage(),
+        );
+        break;
+
+      // ---- Pillar 5: Wallet, VIP, Profile, Ranking & Settings
+      case Routes.userProfile:
+        final userId = args is String ? args : '';
+        page = DeferredModuleLoader(
+          moduleId: 'wallet_vip',
+          label: 'Đang mở hồ sơ…',
+          loadLibrary: deferred_wallet_vip.loadLibrary,
+          builder: (_) => deferred_wallet_vip.UserProfilePage(userId: userId),
+        );
+        break;
       case Routes.editProfile:
-        page = const EditProfilePage();
+        page = DeferredModuleLoader(
+          moduleId: 'wallet_vip',
+          label: 'Đang mở chỉnh sửa hồ sơ…',
+          loadLibrary: deferred_wallet_vip.loadLibrary,
+          builder: (_) => deferred_wallet_vip.EditProfilePage(),
+        );
         break;
       case Routes.vip:
-        page = const VipPage();
+        page = DeferredModuleLoader(
+          moduleId: 'wallet_vip',
+          label: 'Đang mở Đặc quyền VIP…',
+          loadLibrary: deferred_wallet_vip.loadLibrary,
+          builder: (_) => deferred_wallet_vip.VipPage(),
+        );
         break;
       case Routes.realtimeDiagnostics:
-        page = const RealtimeDiagnosticsPage();
+        page = DeferredModuleLoader(
+          moduleId: 'wallet_vip',
+          label: 'Đang mở chẩn đoán…',
+          loadLibrary: deferred_wallet_vip.loadLibrary,
+          builder: (_) => deferred_wallet_vip.RealtimeDiagnosticsPage(),
+        );
         break;
       case Routes.wallet:
       case Routes.transactions:
-        page = const WalletPage();
+        page = DeferredModuleLoader(
+          moduleId: 'wallet_vip',
+          label: 'Đang mở Ví xu…',
+          loadLibrary: deferred_wallet_vip.loadLibrary,
+          builder: (_) => deferred_wallet_vip.WalletPage(),
+        );
         break;
       case Routes.topup:
-        page = TopupPage(packageId: args is String ? args : null);
+        final packageId = args is String ? args : null;
+        page = DeferredModuleLoader(
+          moduleId: 'wallet_vip',
+          label: 'Đang mở Nạp xu…',
+          loadLibrary: deferred_wallet_vip.loadLibrary,
+          builder: (_) => deferred_wallet_vip.TopupPage(packageId: packageId),
+        );
         break;
-
-      // ---- settings / legal
       case Routes.settings:
-        page = const SettingsPage();
+        page = DeferredModuleLoader(
+          moduleId: 'wallet_vip',
+          label: 'Đang mở Cài đặt…',
+          loadLibrary: deferred_wallet_vip.loadLibrary,
+          builder: (_) => deferred_wallet_vip.SettingsPage(),
+        );
         break;
       case Routes.blockedUsers:
-        page = const BlockedUsersPage();
+        page = DeferredModuleLoader(
+          moduleId: 'wallet_vip',
+          label: 'Đang tải danh sách chặn…',
+          loadLibrary: deferred_wallet_vip.loadLibrary,
+          builder: (_) => deferred_wallet_vip.BlockedUsersPage(),
+        );
         break;
       case Routes.report:
-        page = ReportPage(
-          args: args is ReportArgs
-              ? args
-              : const ReportArgs(targetType: 'user', targetId: ''),
+        final reportArgs = args is ReportArgs
+            ? args
+            : const ReportArgs(targetType: 'user', targetId: '');
+        page = DeferredModuleLoader(
+          moduleId: 'wallet_vip',
+          label: 'Đang mở báo cáo…',
+          loadLibrary: deferred_wallet_vip.loadLibrary,
+          builder: (_) => deferred_wallet_vip.ReportPage(args: reportArgs),
         );
         break;
       case Routes.feedback:
-        page = const FeedbackPage();
+        page = DeferredModuleLoader(
+          moduleId: 'wallet_vip',
+          label: 'Đang mở góp ý…',
+          loadLibrary: deferred_wallet_vip.loadLibrary,
+          builder: (_) => deferred_wallet_vip.FeedbackPage(),
+        );
         break;
       case Routes.disclaimer:
-        page = const DisclaimerPage();
+        page = DeferredModuleLoader(
+          moduleId: 'wallet_vip',
+          label: 'Đang mở điều khoản…',
+          loadLibrary: deferred_wallet_vip.loadLibrary,
+          builder: (_) => deferred_wallet_vip.DisclaimerPage(),
+        );
         break;
 
       default:
@@ -159,7 +261,12 @@ abstract final class AppRouter {
       reverseTransitionDuration: const Duration(milliseconds: 360),
       pageBuilder: (_, _, _) => page,
       transitionsBuilder: (context, animation, secondaryAnimation, child) =>
-          buildArchCurtainTransition(context, animation, secondaryAnimation, child),
+          buildArchCurtainTransition(
+            context,
+            animation,
+            secondaryAnimation,
+            child,
+          ),
     );
   }
 
@@ -168,7 +275,12 @@ abstract final class AppRouter {
     settings: const RouteSettings(name: Routes.liveRoom),
     transitionDuration: const Duration(milliseconds: 400),
     reverseTransitionDuration: const Duration(milliseconds: 320),
-    pageBuilder: (_, _, _) => LiveRoomPage(args: args),
+    pageBuilder: (_, _, _) => DeferredModuleLoader(
+      moduleId: 'live',
+      label: 'Đang mở phòng Live…',
+      loadLibrary: deferred_live.loadLibrary,
+      builder: (_) => deferred_live.LiveRoomPage(args: args),
+    ),
     transitionsBuilder: (context, animation, _, child) {
       final reduced = MediaQuery.maybeOf(context)?.disableAnimations ?? false;
       if (reduced) return ColoredBox(color: DnkColors.ink, child: child);

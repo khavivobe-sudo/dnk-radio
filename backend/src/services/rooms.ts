@@ -814,7 +814,9 @@ export async function createRoom(db: Db, user: UserRow, input: CreateRoomInput, 
   const now = nowMs();
   const roomId = uuid();
 
-  // One live room per DJ: creating a new room ends the previous one.
+  // One live room per DJ: end any previously live room cleanly, then atomically re-close
+  // any concurrent race rows inside the immediate write transaction so parallel requests
+  // from the same DJ can never keep >1 live room open simultaneously.
   const previous = await db.all<RoomRow>("SELECT * FROM rooms WHERE dj_id = ? AND status = 'live'", [user.id]);
   for (const old of previous) {
     await endRoomInternal(db, old, 'dj_ended', false, 'DJ đã mở phòng mới');
@@ -827,6 +829,12 @@ export async function createRoom(db: Db, user: UserRow, input: CreateRoomInput, 
 
   await db.tx(async (tx) => {
     await tx.run(
+      `UPDATE rooms
+          SET status = 'ended', ended_at = ?, end_reason = 'dj_ended'
+        WHERE dj_id = ? AND status = 'live'`,
+      [now, user.id],
+    );
+    await tx.run(
       `INSERT INTO rooms (id, dj_id, title, topic, cover_url, cover_scale, status, max_listeners, like_total, gift_diamond_total,
         score, tags, guest_seat_count, audio_mode, started_at, ended_at, end_reason, created_at, dj_heartbeat_at)
        VALUES (?, ?, ?, ?, ?, ?, 'live', ?, 0, 0, 0, ?, ?, ?, ?, NULL, NULL, ?, ?)`,
@@ -838,7 +846,7 @@ export async function createRoom(db: Db, user: UserRow, input: CreateRoomInput, 
         [roomId, index, now],
       );
     }
-  });
+  }, { immediate: true });
 
   const row = await getRoomRowOrThrow(db, roomId);
   const room = await loadRoomDto(db, row, user.id);

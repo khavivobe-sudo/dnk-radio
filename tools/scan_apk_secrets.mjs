@@ -40,6 +40,8 @@ const NEEDLES = [
 ];
 
 const PRODUCTION = [
+  'https://app.dunukha.store',
+  'wss://app.dunukha.store/rt',
   'https://dnk-api-production.up.railway.app',
   'wss://dnk-api-production.up.railway.app/rt',
   'https://backend-production-7a865091.up.railway.app',

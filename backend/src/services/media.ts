@@ -7,8 +7,9 @@ import path from 'node:path';
 import { getConfig, type Config } from '../config.ts';
 import type { Db } from '../db/types.ts';
 import { nowMs } from '../lib/clock.ts';
-import { ApiError, badRequest, ErrorCodes, rateLimited } from '../lib/errors.ts';
+import { ApiError, badRequest, ErrorCodes } from '../lib/errors.ts';
 import { uuid } from '../lib/ids.ts';
+import { assertPersistentUploadQuota, recordUploadQuotaEvent } from './uploadQuota.ts';
 
 export const ALLOWED_MIME: Record<string, string> = {
   'image/jpeg': 'jpg',
@@ -611,29 +612,9 @@ export interface SaveAndModerateUploadInput extends SaveUploadInput {
   testOverrides?: TestModerationOverrides;
 }
 
-const DAILY_UPLOAD_WINDOW_MS = 24 * 60 * 60 * 1000;
-const userDailyUploadBytes = new Map<string, { bytes: number; resetAt: number }>();
-
-function assertUserDailyUploadQuota(authorId: string, incomingBytes: number, maxDailyBytes: number): void {
-  const now = nowMs();
-  const rec = userDailyUploadBytes.get(authorId);
-  const current = rec && rec.resetAt > now ? rec : { bytes: 0, resetAt: now + DAILY_UPLOAD_WINDOW_MS };
-  if (current.bytes + incomingBytes > maxDailyBytes) {
-    const retryAfterSec = Math.max(60, Math.ceil((current.resetAt - now) / 1000));
-    throw rateLimited(retryAfterSec);
-  }
-  current.bytes += incomingBytes;
-  userDailyUploadBytes.set(authorId, current);
-  if (userDailyUploadBytes.size > 20_000) {
-    for (const [k, v] of userDailyUploadBytes) {
-      if (v.resetAt <= now) userDailyUploadBytes.delete(k);
-    }
-    if (userDailyUploadBytes.size > 20_000) userDailyUploadBytes.clear();
-  }
-}
-
 /**
- * v7.2 — Save upload to disk, moderate every image upload (Decree 147),
+ * v7.2 + v8.5 — Enforce persistent 24h per-user upload quota (`upload_quota_events`),
+ * save upload to disk, moderate every image upload (Decree 147),
  * write a durable `moderation_logs` record, and remove + 422 on rejection.
  */
 export async function saveAndModerateUpload(
@@ -641,7 +622,8 @@ export async function saveAndModerateUpload(
   config: Config,
   input: SaveAndModerateUploadInput,
 ): Promise<SavedUpload> {
-  assertUserDailyUploadQuota(input.authorId, input.buffer?.length ?? 0, config.maxDailyUploadBytesPerUser);
+  const incomingBytes = input.buffer?.length ?? 0;
+  await assertPersistentUploadQuota(db, config, input.authorId, incomingBytes);
   const written = writeUploadFile(config, input);
   if (written.mime.startsWith('image/')) {
     const decision = await runImageModeration(config, input.buffer, input.testOverrides);
@@ -710,6 +692,7 @@ export async function saveAndModerateUpload(
     );
   }
 
+  await recordUploadQuotaEvent(db, input.authorId, input.buffer.length, written.purpose);
   return written.saved;
 }
 

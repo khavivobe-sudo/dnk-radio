@@ -61,7 +61,7 @@
         <span class="chip chip-muted">aud: dnk-admin-portal</span>
         <span class="chip chip-muted">Token chỉ lưu trên RAM</span>
         <span class="chip chip-muted">SHA-256 Audit Chain</span>
-        <span class="chip chip-muted">v8.4.0</span>
+        <span class="chip chip-muted">v8.5.0</span>
       </div>
     </div>
   </div>
@@ -76,7 +76,7 @@
         <div>
           <div class="brand-title-row">
             <h1>DNK Radio</h1>
-            <span class="chip chip-gold">Founder Console · v8.4.0</span>
+            <span class="chip chip-gold">Founder Console · v8.5.0</span>
           </div>
           <p class="subtitle">Zero-Trust Operations · Live Attendance &amp; Compliance</p>
         </div>
@@ -709,6 +709,49 @@
             <div>
               <strong>Chính sách tự động khóa IP:</strong>
               <span id="firewall-policy-text">Nhập sai quá 5 lần trong 5 phút sẽ tự động CHẶN VĨNH VIỄN địa chỉ IP trên cả giao diện và API cổng quản trị.</span>
+            </div>
+          </div>
+
+          <div class="card" id="fortress-telemetry-card">
+            <div class="card-head">
+              <div>
+                <h3>Operation Fortress · Bảo Mật APT &amp; Chống Dùng Băng Thông Chùa</h3>
+                <p class="hint">Giám sát Cloudflare Edge Shield (app.dunukha.store), Edge Origin Lock, Turnstile, Anti-Hotlink, Upload Quota 24h &amp; IP Quarantine.</p>
+              </div>
+              <button type="button" id="fortress-reload-btn" class="btn btn-ghost btn-sm">Cập nhật Fortress</button>
+            </div>
+            <div class="kpi-grid kpi-grid-4" id="fortress-kpi-grid"></div>
+            <div class="chip-row" id="fortress-shields-row"></div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>IP Đang Cách Ly APT</th>
+                    <th>Cấp Độ</th>
+                    <th>Điểm Strike</th>
+                    <th>Vector Cuối</th>
+                    <th>Đường Dẫn</th>
+                    <th>Còn Lại</th>
+                    <th>Hành Động</th>
+                  </tr>
+                </thead>
+                <tbody id="fortress-quarantine-tbody"></tbody>
+              </table>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Thời Gian</th>
+                    <th>IP</th>
+                    <th>Vector Tấn Công</th>
+                    <th>Điểm (+ / Tổng)</th>
+                    <th>Đường Dẫn</th>
+                    <th>Trạng Thái</th>
+                  </tr>
+                </thead>
+                <tbody id="fortress-events-tbody"></tbody>
+              </table>
             </div>
           </div>
 

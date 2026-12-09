@@ -6,26 +6,26 @@ import 'package:provider/provider.dart';
 import '../../core/app_services.dart';
 import '../../core/audio/ambient_sound.dart';
 import '../../core/platform/app_links.dart';
+import '../../core/router/pillars/pillar_community.dart'
+    deferred as deferred_community;
+import '../../core/router/pillars/pillar_dm.dart' deferred as deferred_dm;
+import '../../core/router/pillars/pillar_wallet_vip.dart'
+    deferred as deferred_wallet_vip;
 import '../../core/router/routes.dart';
 import '../../core/services/realtime_notification_service.dart';
 import '../../core/state/auth_state.dart';
 import '../../core/state/mini_player.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/theme/day_phase.dart';
+import '../../core/widgets/deferred_loader.dart';
 import '../../core/widgets/offline_banner.dart';
 import '../chat/dm_e2ee.dart';
-import '../chat/dm_entry.dart';
 import '../chat/dm_inbox_state.dart';
 import '../common/welcome_treasure_scroll.dart';
 import '../home/home_page.dart';
-import '../home/ranking_page.dart';
 import '../live/live_room_controller.dart';
 import '../live/widgets/mini_player_bar.dart';
 import '../live/widgets/petal_fairy_banner.dart';
-import '../profile/profile_page.dart';
-import '../settings/dnk_drawer.dart';
-import '../social/community_tab_page.dart';
-import '../social/feed_page.dart';
 import 'app_nav_bar.dart';
 
 /// The persistent app shell.
@@ -47,6 +47,7 @@ class MainShell extends StatefulWidget {
 class _MainShellState extends State<MainShell>
     with SingleTickerProviderStateMixin {
   late int _index = _normalise(widget.initialIndex);
+  late final Set<int> _activatedTabs = <int>{_index};
   int _tabDirection = 1;
   int _goLiveNonce = 0;
 
@@ -180,8 +181,19 @@ class _MainShellState extends State<MainShell>
     });
     _inboxLinkSub = AppLinks.instance.inboxLinkStream.listen((_) {
       AppLinks.instance.consumeInbox();
-      if (mounted) unawaited(openDmInbox(context));
+      if (mounted) unawaited(_openDmInboxDeferred());
     });
+  }
+
+  Future<void> _openDmInboxDeferred() async {
+    try {
+      await DeferredModuleRegistry.ensureLoaded(
+        'dm',
+        deferred_dm.loadLibrary,
+      );
+      if (!mounted) return;
+      await deferred_dm.openDmInbox(context);
+    } catch (_) {}
   }
 
   @override
@@ -218,7 +230,7 @@ class _MainShellState extends State<MainShell>
         unawaited(RealtimeNotificationService.instance.openDmByConversationId(dmId));
       } else if (inbox) {
         AppLinks.instance.consumeInbox();
-        unawaited(openDmInbox(context));
+        unawaited(_openDmInboxDeferred());
       }
     });
   }
@@ -287,7 +299,10 @@ class _MainShellState extends State<MainShell>
     _tabDirection = nextSlot >= prevSlot ? 1 : -1;
     final reduced = MediaQuery.maybeOf(context)?.disableAnimations ?? false;
     if (!reduced) _switchFx.forward(from: 0);
-    setState(() => _index = i);
+    setState(() {
+      _index = i;
+      _activatedTabs.add(i);
+    });
     if (i == Routes.tabHome) _homeResume.value++;
   }
 
@@ -307,7 +322,13 @@ class _MainShellState extends State<MainShell>
     return Scaffold(
       backgroundColor: palette.ink,
       extendBody: true,
-      drawer: const DnkDrawer(),
+      drawer: DeferredModuleLoader(
+        moduleId: 'wallet_vip',
+        label: 'Đang mở trình đơn…',
+        compact: true,
+        loadLibrary: deferred_wallet_vip.loadLibrary,
+        builder: (_) => deferred_wallet_vip.DnkDrawer(),
+      ),
       body: Stack(
         children: [
           // ---- tab pages (kept alive so scroll positions + audio survive)
@@ -337,31 +358,70 @@ class _MainShellState extends State<MainShell>
                     TickerMode(
                       enabled: _index == Routes.tabHome,
                       child: RepaintBoundary(
-                        child: HomePage(resumeSignal: _homeResume),
+                        child: _activatedTabs.contains(Routes.tabHome)
+                            ? HomePage(resumeSignal: _homeResume)
+                            : const SizedBox.shrink(),
                       ),
                     ),
                     TickerMode(
                       enabled: _index == Routes.tabFeed,
                       child: RepaintBoundary(
-                        child: FeedPage(scrollToTopSignal: _feedScrollTop),
+                        child: _activatedTabs.contains(Routes.tabFeed)
+                            ? DeferredModuleLoader(
+                                moduleId: 'community',
+                                label: 'Đang tải Bảng tin…',
+                                compact: true,
+                                loadLibrary: deferred_community.loadLibrary,
+                                builder: (_) => deferred_community.FeedPage(
+                                  scrollToTopSignal: _feedScrollTop,
+                                ),
+                              )
+                            : const SizedBox.shrink(),
                       ),
                     ),
                     TickerMode(
                       enabled: _index == Routes.tabCommunity,
-                      child: const RepaintBoundary(
-                        child: CommunityTabPage(),
+                      child: RepaintBoundary(
+                        child: _activatedTabs.contains(Routes.tabCommunity)
+                            ? DeferredModuleLoader(
+                                moduleId: 'community',
+                                label: 'Đang tải Cộng đồng…',
+                                compact: true,
+                                loadLibrary: deferred_community.loadLibrary,
+                                builder: (_) =>
+                                    deferred_community.CommunityTabPage(),
+                              )
+                            : const SizedBox.shrink(),
                       ),
                     ),
                     TickerMode(
                       enabled: _index == Routes.tabRanking,
-                      child: const RepaintBoundary(
-                        child: RankingPage(),
+                      child: RepaintBoundary(
+                        child: _activatedTabs.contains(Routes.tabRanking)
+                            ? DeferredModuleLoader(
+                                moduleId: 'wallet_vip',
+                                label: 'Đang tải Bảng xếp hạng…',
+                                compact: true,
+                                loadLibrary: deferred_wallet_vip.loadLibrary,
+                                builder: (_) =>
+                                    deferred_wallet_vip.RankingPage(),
+                              )
+                            : const SizedBox.shrink(),
                       ),
                     ),
                     TickerMode(
                       enabled: _index == Routes.tabProfile,
-                      child: const RepaintBoundary(
-                        child: ProfilePage(),
+                      child: RepaintBoundary(
+                        child: _activatedTabs.contains(Routes.tabProfile)
+                            ? DeferredModuleLoader(
+                                moduleId: 'wallet_vip',
+                                label: 'Đang tải Hồ sơ…',
+                                compact: true,
+                                loadLibrary: deferred_wallet_vip.loadLibrary,
+                                builder: (_) =>
+                                    deferred_wallet_vip.ProfilePage(),
+                              )
+                            : const SizedBox.shrink(),
                       ),
                     ),
                   ],

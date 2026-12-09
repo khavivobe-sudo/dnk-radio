@@ -17,6 +17,7 @@ import {
   formatDurationHms,
   formatDurationHoursMin,
   formatExactActivityAgo,
+  formatFortressTelemetrySummary,
   formatKycStatusMeta,
   formatOnlinePlatformSummary,
   IAP_UNIT_ECONOMICS_TABLE,
@@ -524,4 +525,30 @@ test('Admin Portal: formatExactActivityAgo renders exact online/hours/minutes/da
   assert.equal(formatExactActivityAgo(now - (2 * 86400 + 5 * 3600) * 1000, { nowMs: now }), 'Hoạt động 2 ngày 5 giờ trước');
   assert.equal(formatExactActivityAgo(now - 10 * 86400 * 1000, { nowMs: now }), 'Hoạt động 10 ngày trước');
   assert.equal(formatExactActivityAgo(0, { nowMs: now }), 'Chưa có dữ liệu hoạt động');
+});
+
+test('Admin Portal: Operation Fortress security & anti-leech telemetry renders cleanly with zero innerHTML', () => {
+  assert.ok(TRUSTED_PRODUCTION_API_ORIGINS.includes('https://app.dunukha.store'));
+  const summary = formatFortressTelemetrySummary({
+    shields: {
+      edgeOriginLockArmed: true,
+      turnstileArmed: true,
+      antiHotlinkActive: true,
+      deepJsonAndHppGuardActive: true,
+    },
+    intrusion: { activeQuarantinedCount: 2, totalStrikesRecorded: 19 },
+    antiLeech24h: { uploadsCount: 14, uploadsBytes: 12 * 1024 * 1024, signupsCount: 5, uniqueSignupIps: 4 },
+  });
+  assert.equal(summary.activeQuarantined, 2);
+  assert.equal(summary.totalStrikes, 19);
+  assert.equal(summary.uploadsCount24h, 14);
+  assert.equal(summary.uploadsMb24h, '12.00 MB');
+  assert.equal(summary.signupsCount24h, 5);
+  assert.equal(summary.edgeOriginLockArmed, true);
+  assert.equal(summary.turnstileArmed, true);
+
+  const html = readFileSync(path.join(PORTAL_ROOT, 'index.html'), 'utf8');
+  assert.ok(html.includes('id="fortress-telemetry-card"'));
+  assert.ok(html.includes('id="fortress-quarantine-tbody"'));
+  assert.ok(html.includes('id="fortress-events-tbody"'));
 });

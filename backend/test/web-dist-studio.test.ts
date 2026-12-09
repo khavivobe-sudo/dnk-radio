@@ -125,20 +125,32 @@ test('web-platform.js openTrustedExternal rejects path traversal, javascript:, a
   assert.ok(bridge && Object.isFrozen(bridge));
   assert.equal(bridge.consumeInitialRoomId(), 'valid_room_8899');
   assert.equal(bridge.openTrustedExternal('https://dunukha.store/'), true);
-  assert.equal(bridge.openTrustedExternal('https://github.com/khavivobe-sudo/dnk-radio/releases/tag/v8.3.0'), true);
+  assert.equal(bridge.openTrustedExternal('https://app.dunukha.store/'), true);
+  assert.equal(bridge.openTrustedExternal('https://github.com/khavivobe-sudo/dnk-radio/releases/tag/v8.5.0'), true);
   assert.equal(bridge.openTrustedExternal('https://github.com/khavivobe-sudo/dnk-radio/../../attacker/evil'), false);
   assert.equal(bridge.openTrustedExternal('https://dunukha.store/..%2f@evil.com'), false);
   assert.equal(bridge.openTrustedExternal('http://dunukha.store/'), false);
   assert.equal(bridge.openTrustedExternal('https://evil.com/phish'), false);
   assert.equal(bridge.openTrustedExternal('javascript:alert(1)'), false);
-  assert.equal(opened.length, 2);
+  assert.equal(opened.length, 3);
 });
 
 test('Compiled web-dist uses clean single-column layout (zero sidebars/toolbar), zero room enter/exit/footstep SFX, and zero admin leaks', async () => {
   const indexHtml = fs.readFileSync(path.join(WEB_DIST_DIR, 'index.html'), 'utf8');
   const mainJs = fs.readFileSync(path.join(WEB_DIST_DIR, 'main.dart.js'), 'utf8');
   const webPlatformJs = fs.readFileSync(path.join(WEB_DIST_DIR, 'web-platform.js'), 'utf8');
-  const combined = `${indexHtml}\n${webPlatformJs}\n${mainJs}`;
+  const partFiles = fs
+    .readdirSync(WEB_DIST_DIR)
+    .filter((f) => /^main\.dart\.js_\d+\.part\.js$/.test(f))
+    .sort();
+  assert.ok(
+    partFiles.length >= 4,
+    `Expected true Dart deferred code splitting (>=4 main.dart.js_*.part.js chunks), found ${partFiles.length}`,
+  );
+  const partsCombined = partFiles
+    .map((f) => fs.readFileSync(path.join(WEB_DIST_DIR, f), 'utf8'))
+    .join('\n');
+  const combined = `${indexHtml}\n${webPlatformJs}\n${mainJs}\n${partsCombined}`;
 
   // 1. Legacy 3-column desktop sidebars & studio toolbar must be 100% gone
   for (const removedUi of [
@@ -158,11 +170,11 @@ test('Compiled web-dist uses clean single-column layout (zero sidebars/toolbar),
     );
   }
 
-  // 2. Clean centered desktop stage key & v8.3.0 release label compiled into bundle
+  // 2. Clean centered desktop stage key & v8.5.0 release label compiled into bundle
   assert.equal(
-    indexHtml.includes('v8.3.0'),
+    indexHtml.includes('v8.5.0'),
     true,
-    'Expected v8.3.0 release label in web-dist/index.html',
+    'Expected v8.5.0 release label in web-dist/index.html',
   );
   assert.equal(
     mainJs.includes('web-clean-stage-frame'),
@@ -180,6 +192,23 @@ test('Compiled web-dist uses clean single-column layout (zero sidebars/toolbar),
     return out;
   };
   assert.deepEqual(walkMaps(WEB_DIST_DIR), [], 'Source map (.map) files must not ship in web-dist/');
+
+  // 2b. Round 8 11x Gift Audio Compression: 6 studio .m4a (<1 MB total), ZERO legacy .wav bloat
+  const giftAudioDir = path.join(WEB_DIST_DIR, 'assets', 'assets', 'gifts', 'audio');
+  assert.equal(fs.existsSync(giftAudioDir), true, 'Expected gifts/audio directory in web-dist');
+  const giftAudioEntries = fs.readdirSync(giftAudioDir);
+  const legacyWavs = giftAudioEntries.filter((f) => f.toLowerCase().endsWith('.wav'));
+  assert.deepEqual(legacyWavs, [], `Legacy .wav bloat must not ship in web-dist: ${legacyWavs.join(', ')}`);
+  const m4aFiles = giftAudioEntries.filter((f) => f.toLowerCase().endsWith('.m4a'));
+  assert.equal(m4aFiles.length, 6, `Expected exactly 6 compressed .m4a gift audio files, found ${m4aFiles.length}`);
+  const m4aTotalBytes = m4aFiles.reduce(
+    (sum, f) => sum + fs.statSync(path.join(giftAudioDir, f)).size,
+    0,
+  );
+  assert.ok(
+    m4aTotalBytes > 100_000 && m4aTotalBytes < 1_000_000,
+    `Expected compressed 6x .m4a total between 100KB and 1MB, got ${m4aTotalBytes}`,
+  );
 
   // 3. Zero room enter/exit/footstep/door audio assets or JS triggers in web-dist
   for (const forbiddenSfx of [

@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  DNK Radio v8.5 Operation Fortress — Strict Android Anti-MITM Network Security Config
+
+  - Cleartext HTTP is unconditionally forbidden in release builds.
+  - Only system-trusted root CAs are accepted (`<certificates src="system" />`).
+    User-installed MITM proxy CAs (Charles, Burp Suite, mitmproxy, Fiddler)
+    are explicitly rejected on Android 7.0+ release devices.
+  - `<debug-overrides>` is strictly ignored by Android on release builds.
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+
+    <domain-config cleartextTrafficPermitted="false">
+        <domain includeSubdomains="true">dunukha.store</domain>
+        <domain includeSubdomains="false">dnk-api-production.up.railway.app</domain>
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </domain-config>
+
+    <debug-overrides>
+        <trust-anchors>
+            <certificates src="system" />
+            <certificates src="user" />
+        </trust-anchors>
+    </debug-overrides>
+</network-security-config>

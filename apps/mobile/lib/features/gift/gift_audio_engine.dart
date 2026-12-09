@@ -1,9 +1,9 @@
 /// GiftAudioEngine — ultra-low-overhead, WebRTC-safe gift SFX player.
 ///
-/// Performance architecture (v8.2):
-/// - All 6 gift WAV assets ship with silky 250 ms fade-in + 500 ms fade-out
-///   baked directly into the PCM waveform, eliminating periodic `Timer`
-///   MethodChannel `setVolume()` spam during 60 FPS gift VFX playback on phones.
+/// Performance architecture (v8.5):
+/// - All 6 gift AAC-LC `.m4a` assets (`+faststart`, ~620 KB total vs 5.4 MB WAV)
+///   ship with silky fade-in/out baked directly into the waveform, eliminating
+///   periodic `Timer` MethodChannel `setVolume()` spam during 60 FPS gift VFX.
 /// - Mobile uses a lean 2-slot reusable player pool (`toast` for `gift_flower`
 ///   combos + `vfx` for sequential fullscreen/mini gifts) instead of 6 concurrent
 ///   native `MediaPlayer` decoders competing with WebRTC.
@@ -29,7 +29,7 @@ const int kGiftRampStepMs = 120;
 /// stalled native MediaPlayer can never hang the Flutter UI thread.
 const Duration _kAudioOpTimeout = Duration(milliseconds: 1200);
 
-/// Load timeout for `setSource` (WAV gift SFX are fetched over HTTP on Web).
+/// Load timeout for `setSource` (compressed AAC-LC `.m4a` tracks are 40–175 KB).
 Duration get _kAudioLoadTimeout =>
     kIsWeb ? const Duration(seconds: 6) : const Duration(milliseconds: 2200);
 
@@ -240,7 +240,7 @@ class GiftAudioEngine {
   /// On Flutter Web (`audioplayers_web`), every `AudioPlayer` allocates its own
   /// browser `web.AudioContext` (Chrome caps active contexts per tab and WebRTC
   /// already owns one). Using a single shared player + lazy loading on Web keeps
-  /// browser `AudioContext` usage at <= 1 and avoids eager WAV downloads on join.
+  /// browser `AudioContext` usage at <= 1 and avoids eager audio fetches on join.
   final bool _singleSharedPlayer;
 
   /// True while a guest/host is speaking in the room.
@@ -255,7 +255,7 @@ class GiftAudioEngine {
   bool _disposed = false;
   bool muted = false;
 
-  static String assetPathFor(String giftId) => 'gifts/audio/$giftId.wav';
+  static String assetPathFor(String giftId) => giftAudioAssetPath(giftId);
 
   String _slotKeyFor(String giftId) {
     if (_singleSharedPlayer) return _kSlotShared;

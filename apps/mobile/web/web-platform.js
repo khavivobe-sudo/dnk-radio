@@ -14,12 +14,20 @@
   var TRUSTED_EXTERNAL_PREFIXES = Object.freeze([
     'https://dunukha.store',
     'https://www.dunukha.store',
+    'https://app.dunukha.store',
     'https://github.com/khavivobe-sudo/dnk-radio',
   ]);
   var ALLOWED_MEDIA_ACTIONS = Object.freeze({ play: true, pause: true, stop: true });
+  var TURNSTILE_SITEKEY_RE = /^[0-9a-zA-Z_-]{8,128}$/;
+  var TURNSTILE_ACTION_RE = /^[a-z0-9_-]{2,32}$/;
+  var TURNSTILE_SCRIPT_SRC = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
 
   var deferredInstallPrompt = null;
   var initialRoomId = null;
+  var turnstileScriptPromise = null;
+  var turnstileWidgetId = null;
+  var turnstileToken = '';
+  var turnstileHostEl = null;
 
   function sanitizeDisplayText(raw, fallback, maxLen) {
     var clean = String(raw === null || raw === undefined ? '' : raw)
@@ -218,6 +226,92 @@
     return null;
   }
 
+  function dispatchTurnstileEvent(token, status) {
+    try {
+      window.dispatchEvent(
+        new CustomEvent('dnk:turnstile-state', {
+          detail: { token: String(token || ''), status: String(status || 'idle') },
+        }),
+      );
+    } catch (_e) {
+      // ignore
+    }
+  }
+
+  function loadTurnstileScriptOnce() {
+    if (window.turnstile && typeof window.turnstile.render === 'function') {
+      return Promise.resolve(true);
+    }
+    if (turnstileScriptPromise) return turnstileScriptPromise;
+    turnstileScriptPromise = new Promise(function (resolve) {
+      try {
+        if (!document || typeof document.createElement !== 'function' || !document.head) {
+          resolve(false);
+          return;
+        }
+        var existing = document.querySelector('script[data-dnk-turnstile="1"]');
+        if (existing) {
+          existing.addEventListener('load', function () { resolve(true); }, { once: true });
+          existing.addEventListener('error', function () { turnstileScriptPromise = null; resolve(false); }, { once: true });
+          return;
+        }
+        var s = document.createElement('script');
+        s.src = TURNSTILE_SCRIPT_SRC;
+        s.async = true;
+        s.defer = true;
+        s.setAttribute('data-dnk-turnstile', '1');
+        s.onload = function () { resolve(true); };
+        s.onerror = function () { turnstileScriptPromise = null; resolve(false); };
+        document.head.appendChild(s);
+      } catch (_e) {
+        turnstileScriptPromise = null;
+        resolve(false);
+      }
+    });
+    return turnstileScriptPromise;
+  }
+
+  function destroyTurnstileHost() {
+    turnstileToken = '';
+    try {
+      if (turnstileWidgetId !== null && window.turnstile && typeof window.turnstile.remove === 'function') {
+        window.turnstile.remove(turnstileWidgetId);
+      }
+    } catch (_e) {
+      // ignore
+    }
+    turnstileWidgetId = null;
+    try {
+      if (turnstileHostEl && turnstileHostEl.parentNode) {
+        turnstileHostEl.parentNode.removeChild(turnstileHostEl);
+      }
+    } catch (_e) {
+      // ignore
+    }
+    turnstileHostEl = null;
+    dispatchTurnstileEvent('', 'destroyed');
+  }
+
+  function ensureTurnstileHost() {
+    if (turnstileHostEl && turnstileHostEl.parentNode) return turnstileHostEl;
+    if (!document || typeof document.createElement !== 'function' || !document.body) return null;
+    var wrap = document.createElement('div');
+    wrap.id = 'dnk-turnstile-host';
+    wrap.style.position = 'fixed';
+    wrap.style.left = '50%';
+    wrap.style.bottom = '16px';
+    wrap.style.transform = 'translateX(-50%)';
+    wrap.style.zIndex = '9500';
+    wrap.style.padding = '8px 10px';
+    wrap.style.borderRadius = '14px';
+    wrap.style.background = 'rgba(13, 11, 20, 0.94)';
+    wrap.style.border = '1px solid rgba(212, 162, 76, 0.42)';
+    wrap.style.boxShadow = '0 10px 30px rgba(0, 0, 0, 0.55)';
+    document.body.appendChild(wrap);
+    turnstileHostEl = wrap;
+    return wrap;
+  }
+
   var bridge = Object.freeze({
     setDocumentMeta: function (title, themeColorHex) {
       try {
@@ -398,6 +492,65 @@
       } catch (_e) {
         return false;
       }
+    },
+
+    renderTurnstile: function (siteKey, action) {
+      var cleanKey = typeof siteKey === 'string' ? siteKey.trim() : '';
+      var cleanAction = typeof action === 'string' ? action.trim().toLowerCase() : 'login';
+      if (!TURNSTILE_SITEKEY_RE.test(cleanKey)) return Promise.resolve(false);
+      if (!TURNSTILE_ACTION_RE.test(cleanAction)) cleanAction = 'login';
+      return loadTurnstileScriptOnce().then(function (ok) {
+        if (!ok || !window.turnstile || typeof window.turnstile.render !== 'function') {
+          dispatchTurnstileEvent('', 'error');
+          return false;
+        }
+        try {
+          destroyTurnstileHost();
+          var host = ensureTurnstileHost();
+          if (!host) return false;
+          turnstileWidgetId = window.turnstile.render(host, {
+            sitekey: cleanKey,
+            action: cleanAction,
+            theme: 'dark',
+            callback: function (tok) {
+              turnstileToken = typeof tok === 'string' ? tok : '';
+              dispatchTurnstileEvent(turnstileToken, turnstileToken ? 'verified' : 'idle');
+            },
+            'expired-callback': function () {
+              turnstileToken = '';
+              dispatchTurnstileEvent('', 'expired');
+            },
+            'error-callback': function () {
+              turnstileToken = '';
+              dispatchTurnstileEvent('', 'error');
+            },
+          });
+          return true;
+        } catch (_e) {
+          dispatchTurnstileEvent('', 'error');
+          return false;
+        }
+      });
+    },
+
+    getTurnstileToken: function () {
+      return turnstileToken || '';
+    },
+
+    resetTurnstile: function () {
+      turnstileToken = '';
+      try {
+        if (turnstileWidgetId !== null && window.turnstile && typeof window.turnstile.reset === 'function') {
+          window.turnstile.reset(turnstileWidgetId);
+        }
+      } catch (_e) {
+        // ignore
+      }
+      dispatchTurnstileEvent('', 'reset');
+    },
+
+    destroyTurnstile: function () {
+      destroyTurnstileHost();
     },
   });
 

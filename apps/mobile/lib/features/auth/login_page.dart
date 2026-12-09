@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'dart:math' as math;
 
-import 'package:flutter/foundation.dart' show kDebugMode;
+import 'package:flutter/foundation.dart' show kDebugMode, kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
@@ -20,6 +20,7 @@ import '../../core/widgets/common.dart';
 import '../../core/widgets/delight.dart';
 import '../../core/widgets/server_settings_sheet.dart';
 import '../common/motion.dart';
+import 'turnstile_bridge.dart';
 
 final RegExp _kEmailPattern = RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$');
 
@@ -70,13 +71,56 @@ class _LoginPageState extends State<LoginPage> with SingleTickerProviderStateMix
   Map<String, String> _fieldErrors = const <String, String>{};
   Timer? _versionHold;
 
+  // Cloudflare Turnstile (lazy-loaded on Web ONLY when server enables it)
+  bool _turnstileEnabled = false;
+  String _turnstileSiteKey = '';
+  String _turnstileToken = '';
+  String _turnstileStatus = 'idle';
+  StreamSubscription<TurnstileState>? _turnstileSub;
+
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
-      if (context.read<AuthState>().isLoggedIn) AppNav.root(Routes.shell);
+      if (context.read<AuthState>().isLoggedIn) {
+        AppNav.root(Routes.shell);
+        return;
+      }
+      if (kIsWeb) {
+        unawaited(_initTurnstileIfEnabled());
+      }
     });
+  }
+
+  Future<void> _initTurnstileIfEnabled() async {
+    try {
+      final cfg = await context.api
+          .authSecurityConfig()
+          .timeout(const Duration(seconds: 4));
+      if (!mounted) return;
+      final enabled = cfg['turnstileEnabled'] == true;
+      final siteKey = (cfg['turnstileSiteKey'] ?? '').toString().trim();
+      if (!enabled || siteKey.isEmpty) return;
+      _turnstileSub ??= TurnstileBridge.stateStream.listen((state) {
+        if (!mounted) return;
+        setState(() {
+          _turnstileToken = state.token;
+          _turnstileStatus = state.status;
+        });
+      });
+      setState(() {
+        _turnstileEnabled = true;
+        _turnstileSiteKey = siteKey;
+        _turnstileStatus = 'loading';
+      });
+      await TurnstileBridge.render(
+        siteKey: siteKey,
+        action: _mode == _AuthMode.register ? 'register' : 'login',
+      );
+    } catch (_) {
+      // Offline or backend without Turnstile configured — keep clean login flow.
+    }
   }
 
   @override
@@ -93,6 +137,10 @@ class _LoginPageState extends State<LoginPage> with SingleTickerProviderStateMix
   void dispose() {
     _versionHold?.cancel();
     _otpCountdown?.cancel();
+    unawaited(_turnstileSub?.cancel());
+    if (_turnstileEnabled) {
+      TurnstileBridge.destroy();
+    }
     _portal.dispose();
     _identifier.dispose();
     _displayName.dispose();
@@ -116,7 +164,19 @@ class _LoginPageState extends State<LoginPage> with SingleTickerProviderStateMix
       _mode = mode;
       _formError = null;
       _fieldErrors = const <String, String>{};
+      if (_turnstileEnabled) {
+        _turnstileToken = '';
+        _turnstileStatus = 'loading';
+      }
     });
+    if (_turnstileEnabled && _turnstileSiteKey.isNotEmpty) {
+      unawaited(
+        TurnstileBridge.render(
+          siteKey: _turnstileSiteKey,
+          action: mode == _AuthMode.register ? 'register' : 'login',
+        ),
+      );
+    }
   }
 
   Future<void> _submit() async {
@@ -159,6 +219,18 @@ class _LoginPageState extends State<LoginPage> with SingleTickerProviderStateMix
       return;
     }
 
+    final turnstileToken = _turnstileEnabled
+        ? (_turnstileToken.isNotEmpty ? _turnstileToken : TurnstileBridge.currentToken)
+        : '';
+    if (_turnstileEnabled && turnstileToken.isEmpty) {
+      Haptics.impact();
+      setState(() {
+        _formError = 'Vui lòng hoàn tất xác minh bảo mật Cloudflare Turnstile bên dưới.';
+        _fieldErrors = const <String, String>{};
+      });
+      return;
+    }
+
     Haptics.impact();
     setState(() {
       _submitting = true;
@@ -167,6 +239,7 @@ class _LoginPageState extends State<LoginPage> with SingleTickerProviderStateMix
     });
 
     final auth = context.read<AuthState>();
+    var authSucceeded = false;
     try {
       if (register) {
         final name = _displayName.text.trim();
@@ -174,9 +247,18 @@ class _LoginPageState extends State<LoginPage> with SingleTickerProviderStateMix
           email: identifier,
           password: password,
           displayName: name.isEmpty ? null : name,
+          cfTurnstileToken: turnstileToken.isEmpty ? null : turnstileToken,
         );
       } else {
-        await auth.loginWithPassword(identifier: identifier, password: password);
+        await auth.loginWithPassword(
+          identifier: identifier,
+          password: password,
+          cfTurnstileToken: turnstileToken.isEmpty ? null : turnstileToken,
+        );
+      }
+      authSucceeded = true;
+      if (_turnstileEnabled) {
+        TurnstileBridge.destroy();
       }
       if (!mounted) return;
       TextInput.finishAutofillContext();
@@ -188,6 +270,10 @@ class _LoginPageState extends State<LoginPage> with SingleTickerProviderStateMix
       );
       AppNav.root(Routes.shell);
     } on TwoFactorRequiredException catch (e) {
+      authSucceeded = true;
+      if (_turnstileEnabled) {
+        TurnstileBridge.destroy();
+      }
       if (!mounted) return;
       _enter2faStep(e.challenge);
     } on ApiException catch (e) {
@@ -217,6 +303,15 @@ class _LoginPageState extends State<LoginPage> with SingleTickerProviderStateMix
       showSnack(context, message, isError: true);
       debugPrint('email/password auth failed: $e');
     } finally {
+      if (_turnstileEnabled && !authSucceeded) {
+        TurnstileBridge.reset();
+        if (mounted) {
+          setState(() {
+            _turnstileToken = '';
+            _turnstileStatus = 'reset';
+          });
+        }
+      }
       if (mounted && _submitting) setState(() => _submitting = false);
     }
   }
@@ -775,6 +870,55 @@ class _LoginPageState extends State<LoginPage> with SingleTickerProviderStateMix
                       child: _ErrorBanner(message: _formError!),
                     ),
             ),
+            if (_turnstileEnabled) ...[
+              const SizedBox(height: 12),
+              Container(
+                key: const ValueKey<String>('login-turnstile-status'),
+                padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 8),
+                decoration: BoxDecoration(
+                  color: (_turnstileToken.isNotEmpty
+                          ? const Color(0xFF2ED573)
+                          : DnkColors.gold)
+                      .withValues(alpha: 0.10),
+                  borderRadius: BorderRadius.circular(DnkRadius.sm),
+                  border: Border.all(
+                    color: (_turnstileToken.isNotEmpty
+                            ? const Color(0xFF2ED573)
+                            : DnkColors.gold)
+                        .withValues(alpha: 0.35),
+                  ),
+                ),
+                child: Row(
+                  children: [
+                    Icon(
+                      _turnstileToken.isNotEmpty
+                          ? Icons.verified_user_rounded
+                          : Icons.shield_outlined,
+                      size: 16,
+                      color: _turnstileToken.isNotEmpty
+                          ? const Color(0xFF4CE88E)
+                          : DnkColors.goldBright,
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        _turnstileToken.isNotEmpty
+                            ? 'Cloudflare Turnstile đã xác minh an toàn.'
+                            : (_turnstileStatus == 'error'
+                                ? 'Không tải được xác minh Turnstile — hãy thử lại.'
+                                : 'Đang xác minh chống bot Cloudflare Turnstile…'),
+                        style: const TextStyle(
+                          fontFamily: 'BeVietnamPro',
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w500,
+                          color: DnkColors.textSecondary,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
             const SizedBox(height: 16),
             BreathingCta(
               enabled: !busy,

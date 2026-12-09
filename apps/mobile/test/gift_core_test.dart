@@ -1,9 +1,9 @@
 import 'dart:io';
-import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:dnk_radio/core/api/api_exception.dart';
 import 'package:dnk_radio/core/models/models.dart';
+import 'package:dnk_radio/core/security/app_integrity.dart';
 import 'package:dnk_radio/features/gift/gift_audio_engine.dart';
 import 'package:dnk_radio/features/gift/gift_combo.dart';
 import 'package:dnk_radio/features/gift/gift_config.dart';
@@ -450,64 +450,172 @@ void main() {
       expect(e.activeRampCount, 0);
     });
 
-    test('all 6 studio gift WAV assets exist, decode as 32kHz stereo 16-bit PCM, have lush RMS and clean < -0.5 dBFS headroom', () {
+    test('all 6 studio gift M4A AAC-LC assets exist (< 1 MB total, 0 legacy WAV bloat), stream faststart, and match exact durations', () {
+      final audioDir = Directory('assets/gifts/audio');
+      expect(audioDir.existsSync(), isTrue);
+      // Zero legacy uncompressed WAV bloat may remain in the bundle.
+      final leftoverWavs = audioDir
+          .listSync()
+          .whereType<File>()
+          .where((f) => f.path.toLowerCase().endsWith('.wav'))
+          .toList();
+      expect(leftoverWavs, isEmpty, reason: 'Legacy .wav files must be removed after AAC-LC M4A compression');
+
+      const expectedDurationsSec = <String, double>{
+        kGiftFlower: 2.8,
+        kGiftBicycle: 5.0,
+        kGiftForeverTogether: 7.8,
+        kGiftFireworks: 8.5,
+        kGiftCountryside: 8.0,
+        kGiftMeteorVip: 12.0,
+      };
+
+      var totalBytes = 0;
       for (final gift in kGiftCatalog) {
-        final file = File('assets/${GiftAudioEngine.assetPathFor(gift.code)}');
-        expect(file.existsSync(), isTrue, reason: 'Missing audio asset for ${gift.code}');
+        final relPath = GiftAudioEngine.assetPathFor(gift.code);
+        expect(relPath, endsWith('.m4a'));
+        final file = File('assets/$relPath');
+        expect(file.existsSync(), isTrue, reason: 'Missing M4A audio asset for ${gift.code}');
         final bytes = file.readAsBytesSync();
-        expect(bytes.length, greaterThan(44));
-        // Verify RIFF / WAVE header
-        expect(String.fromCharCodes(bytes.sublist(0, 4)), 'RIFF');
-        expect(String.fromCharCodes(bytes.sublist(8, 12)), 'WAVE');
+        totalBytes += bytes.length;
+        expect(bytes.length, greaterThan(20 * 1024), reason: '${gift.code} M4A unexpectedly tiny');
+        expect(bytes.length, lessThan(250 * 1024), reason: '${gift.code} M4A unexpectedly large');
+
+        // Verify ISO BMFF MP4/M4A top-level atoms: `ftyp` first, `moov` BEFORE `mdat` (+faststart!).
         final bd = ByteData.sublistView(bytes);
-        final channels = bd.getUint16(22, Endian.little);
-        final sampleRate = bd.getUint32(24, Endian.little);
-        final bitsPerSample = bd.getUint16(34, Endian.little);
-        expect(channels, 2, reason: '${gift.code} must be stereo');
-        expect(sampleRate, 32000, reason: '${gift.code} sample rate');
-        expect(bitsPerSample, 16, reason: '${gift.code} 16-bit PCM');
+        expect(String.fromCharCodes(bytes.sublist(4, 8)), 'ftyp', reason: '${gift.code} must start with ftyp atom');
+        final brand = String.fromCharCodes(bytes.sublist(8, 12));
+        expect(['M4A ', 'isom', 'mp42'], contains(brand), reason: '${gift.code} unexpected brand $brand');
 
-        // Scan PCM samples for peak & RMS & zero-click edges
-        var dataOffset = 12;
-        var dataLen = 0;
-        while (dataOffset + 8 <= bytes.length) {
-          final id = String.fromCharCodes(bytes.sublist(dataOffset, dataOffset + 4));
-          final len = bd.getUint32(dataOffset + 4, Endian.little);
-          if (id == 'data') {
-            dataOffset += 8;
-            dataLen = len;
-            break;
+        var offset = 0;
+        var moovOffset = -1;
+        var moovEnd = -1;
+        var mdatOffset = -1;
+        while (offset + 8 <= bytes.length) {
+          final size = bd.getUint32(offset, Endian.big);
+          final type = String.fromCharCodes(bytes.sublist(offset + 4, offset + 8));
+          if (size < 8 || offset + size > bytes.length) break;
+          if (type == 'moov') {
+            moovOffset = offset;
+            moovEnd = offset + size;
+          } else if (type == 'mdat') {
+            mdatOffset = offset;
           }
-          dataOffset += 8 + len;
+          offset += size;
         }
-        expect(dataLen, greaterThan(0), reason: '${gift.code} missing data chunk');
-        final sampleCount = dataLen ~/ 2;
-        var maxAbs = 0;
-        var sumSq = 0.0;
-        for (var i = 0; i < sampleCount; i++) {
-          final s = bd.getInt16(dataOffset + i * 2, Endian.little);
-          final a = s.abs();
-          if (a > maxAbs) maxAbs = a;
-          final norm = s / 32767.0;
-          sumSq += norm * norm;
-        }
-        final peakDb = 20.0 * math.log(math.max(maxAbs / 32767.0, 1e-9)) / math.ln10;
-        final rmsDb = 20.0 * math.log(math.max(math.sqrt(sumSq / sampleCount), 1e-9)) / math.ln10;
-        expect(peakDb, lessThan(-0.5), reason: '${gift.code} peak must stay < -0.5 dBFS (got $peakDb)');
-        expect(peakDb, greaterThan(-4.0), reason: '${gift.code} peak too quiet (got $peakDb)');
-        expect(rmsDb, greaterThan(-24.0), reason: '${gift.code} RMS too quiet (got $rmsDb)');
+        expect(moovOffset, greaterThan(0), reason: '${gift.code} missing moov atom');
+        expect(mdatOffset, greaterThan(0), reason: '${gift.code} missing mdat atom');
+        expect(moovOffset, lessThan(mdatOffset), reason: '${gift.code} must use -movflags +faststart (moov before mdat)');
 
-        // Baked fade-in & fade-out edges must start & end smoothly at ~0 (zero clicks)
-        final firstSample = bd.getInt16(dataOffset, Endian.little).abs();
-        final lastSample = bd.getInt16(dataOffset + (sampleCount - 1) * 2, Endian.little).abs();
-        expect(firstSample, lessThan(32), reason: '${gift.code} fade-in click');
-        expect(lastSample, lessThan(32), reason: '${gift.code} fade-out click');
-
-        if (gift.code == kGiftFireworks) {
-          final durationSec = (sampleCount / 2) / sampleRate;
-          expect(durationSec, closeTo(8.5, 0.05), reason: 'gift_fireworks.wav must sync 8.50s Saigon countdown');
-        }
+        // Verify AAC (`mp4a`) codec box and `mvhd` duration inside `moov`.
+        final moovLatin1 = String.fromCharCodes(bytes.sublist(moovOffset, moovEnd));
+        expect(moovLatin1, contains('mp4a'), reason: '${gift.code} must contain AAC-LC mp4a stream');
+        final mvhdIdx = moovLatin1.indexOf('mvhd');
+        expect(mvhdIdx, greaterThanOrEqualTo(4));
+        final mvhdAbs = moovOffset + mvhdIdx - 4;
+        final version = bytes[mvhdAbs + 8];
+        final timescale = version == 1
+            ? bd.getUint32(mvhdAbs + 28, Endian.big)
+            : bd.getUint32(mvhdAbs + 20, Endian.big);
+        final durationTicks = version == 1
+            ? bd.getUint64(mvhdAbs + 32, Endian.big)
+            : bd.getUint32(mvhdAbs + 24, Endian.big);
+        final durationSec = durationTicks / timescale;
+        expect(
+          durationSec,
+          closeTo(expectedDurationsSec[gift.code]!, 0.08),
+          reason: '${gift.code} M4A duration mismatch (got ${durationSec.toStringAsFixed(2)}s)',
+        );
       }
+      // All 6 studio AAC-LC tracks combined must stay well under 1 MB (target ~620 KB vs 5.4 MB WAV).
+      expect(totalBytes, lessThan(800 * 1024));
+    });
+  });
+
+  group('AppIntegrity & Android Anti-MITM Fortress (v8.5)', () {
+    test('enforces HTTPS-only API URLs in release while permitting localhost in debug', () {
+      expect(AppIntegrity.isAllowedApiBaseUrl('https://app.dunukha.store', isRelease: true, isWeb: false), isTrue);
+      expect(AppIntegrity.isAllowedApiBaseUrl('https://dnk-api-production.up.railway.app', isRelease: true, isWeb: false), isTrue);
+      expect(AppIntegrity.isAllowedApiBaseUrl('same-origin', isRelease: true, isWeb: true), isTrue);
+      expect(AppIntegrity.isAllowedApiBaseUrl('same-origin', isRelease: true, isWeb: false), isFalse);
+      expect(AppIntegrity.isAllowedApiBaseUrl('http://app.dunukha.store', isRelease: true, isWeb: false), isFalse);
+      expect(AppIntegrity.isAllowedApiBaseUrl('http://127.0.0.1:8080', isRelease: true, isWeb: false), isFalse);
+      expect(AppIntegrity.isAllowedApiBaseUrl('https://169.254.169.254', isRelease: true, isWeb: false), isFalse);
+      expect(AppIntegrity.isAllowedApiBaseUrl('http://127.0.0.1:8080', isRelease: false, isWeb: false), isTrue);
+      expect(
+        () => AppIntegrity.enforceSecureBaseUrl('http://evil.example', isRelease: true, isWeb: false),
+        throwsStateError,
+      );
+    });
+
+    test('zero false positives for clean or sideloaded official release installs; blocks active release tampering', () {
+      final cleanOfficial = AppIntegrity.evaluateNativeSignals(
+        const <String, Object?>{
+          'isDebuggable': false,
+          'debuggerAttached': false,
+          'fridaDetected': false,
+          'suspiciousHookFramework': false,
+          'packageName': 'app.dnkradio',
+          'installerPackage': null, // Official dunukha.store APK direct install
+        },
+        isRelease: true,
+      );
+      expect(cleanOfficial.compromised, isFalse);
+      expect(cleanOfficial.blockSensitiveActions, isFalse);
+
+      final fridaInRelease = AppIntegrity.evaluateNativeSignals(
+        const <String, Object?>{
+          'isDebuggable': false,
+          'debuggerAttached': false,
+          'fridaDetected': true,
+          'suspiciousHookFramework': false,
+          'packageName': 'app.dnkradio',
+        },
+        isRelease: true,
+      );
+      expect(fridaInRelease.compromised, isTrue);
+      expect(fridaInRelease.blockSensitiveActions, isTrue);
+      expect(fridaInRelease.reasons, contains('frida_instrumentation'));
+
+      final repackagedDebuggable = AppIntegrity.evaluateNativeSignals(
+        const <String, Object?>{
+          'isDebuggable': true,
+          'debuggerAttached': true,
+          'fridaDetected': false,
+          'suspiciousHookFramework': false,
+          'packageName': 'app.dnkradio.clone',
+        },
+        isRelease: true,
+      );
+      expect(repackagedDebuggable.compromised, isTrue);
+      expect(repackagedDebuggable.reasons, containsAll(['release_flag_debuggable', 'debugger_attached', 'package_id_mismatch']));
+
+      // Debug builds must NEVER block developers or tests.
+      final devDebug = AppIntegrity.evaluateNativeSignals(
+        const <String, Object?>{
+          'isDebuggable': true,
+          'debuggerAttached': true,
+          'fridaDetected': false,
+          'suspiciousHookFramework': false,
+          'packageName': 'app.dnkradio',
+        },
+        isRelease: false,
+      );
+      expect(devDebug.compromised, isFalse);
+      expect(devDebug.blockSensitiveActions, isFalse);
+    });
+
+    test('Android network_security_config.xml strictly blocks cleartext and user MITM proxy CAs in release', () {
+      final cfg = File('android/app/src/main/res/xml/network_security_config.xml');
+      expect(cfg.existsSync(), isTrue);
+      final xml = cfg.readAsStringSync();
+      expect(xml, contains('cleartextTrafficPermitted="false"'));
+      expect(xml, contains('<certificates src="system"'));
+      expect(xml, contains('dunukha.store'));
+      // Verify `<base-config>` block itself does NOT trust user-installed CAs.
+      final baseMatch = RegExp(r'<base-config[\s\S]*?</base-config>').firstMatch(xml);
+      expect(baseMatch, isNotNull);
+      expect(baseMatch!.group(0), isNot(contains('src="user"')));
     });
   });
 }

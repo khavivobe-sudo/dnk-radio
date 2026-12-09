@@ -13,6 +13,11 @@ const double kShaderLumaThreshold = 0.07;
 const double kShaderSoftness = 0.20;
 const double kShaderVignetteRadius = 0.76;
 const double kMaxAudioGainDuringVoice = 0.65;
+const String kGiftAudioExtension = 'm4a';
+
+/// Relative asset path (inside `assets/`) for a gift's compressed AAC-LC track.
+String giftAudioAssetPath(String giftId) =>
+    'gifts/audio/$giftId.$kGiftAudioExtension';
 
 /// Render types.
 const String kRenderComboToast = 'COMBO_TOAST';

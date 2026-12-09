@@ -134,6 +134,24 @@ export interface Config {
   maxDbMediaBlobBytes: number;
   /** Per-user rolling 24h media upload quota (bytes) to prevent disk/DB exhaustion. */
   maxDailyUploadBytesPerUser: number;
+  /** Shared secret injected by Cloudflare Edge Shield (`X-DNK-Edge-Origin-Proof`) to lock direct origin bypass. */
+  edgeOriginSecret: string;
+  /** Cloudflare Turnstile secret key (enables fail-closed server-side verification when non-empty). */
+  turnstileSecret: string;
+  /** Cloudflare Turnstile public sitekey returned by GET /api/v1/auth/security-config. */
+  turnstileSiteKey: string;
+  /** HMAC-SHA256 key for expiring signed media URLs. */
+  mediaSigningSecret: string;
+  /** Max new account registrations per IP per rolling 24h window. */
+  signupIpDailyLimit: number;
+  /** Regular user 24h rolling upload limits (MB & count). */
+  uploadQuotaRegularMb: number;
+  uploadQuotaRegularCount: number;
+  /** VIP 3+ / DJ 24h rolling upload limits (MB & count). */
+  uploadQuotaVipMb: number;
+  uploadQuotaVipCount: number;
+  /** Weighted intrusion strike threshold before progressive IP quarantine. */
+  intrusionQuarantineThreshold: number;
 }
 
 const LOG_LEVELS: LogLevel[] = ['debug', 'info', 'warn', 'error', 'silent'];
@@ -392,6 +410,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     corsOrigin: (() => {
       const defaultOrigins = new Set<string>([
         publicBaseUrl,
+        'https://app.dunukha.store',
+        'https://api.dunukha.store',
         'https://dnk-api-production.up.railway.app',
         'https://dunukha.store',
         'https://www.dunukha.store',
@@ -472,6 +492,24 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       const serveAdminPortal = e.bool('SERVE_ADMIN_PORTAL', true);
       const maxDbMediaBlobBytes = e.int('MAX_DB_MEDIA_BLOB_MB', 12, 0, 20) * 1024 * 1024;
       const maxDailyUploadBytesPerUser = e.int('MAX_DAILY_UPLOAD_MB_PER_USER', 50, 5, 500) * 1024 * 1024;
+      const edgeOriginSecret = e.str('EDGE_ORIGIN_SECRET', '').trim();
+      const turnstileSecret = e.str('TURNSTILE_SECRET', '').trim();
+      const turnstileSiteKey = e.str('TURNSTILE_SITE_KEY', '0x4AAAAAAGnaO2AjqL0GizQG').trim();
+      const mediaSigningSecretRaw = e.str('MEDIA_SIGNING_SECRET', '').trim();
+      const mediaSigningSecret =
+        mediaSigningSecretRaw ||
+        createHash('sha256').update(`dnk-media-sig-v1:${jwtAccessSecret}`).digest('hex');
+      const signupIpDailyLimit = e.int(
+        'SIGNUP_IP_DAILY_LIMIT',
+        isProd ? 3 : nodeEnv === 'test' ? 1000 : 3,
+        0,
+        10_000,
+      );
+      const uploadQuotaRegularMb = e.int('UPLOAD_QUOTA_REGULAR_MB', 30, 1, 1000);
+      const uploadQuotaRegularCount = e.int('UPLOAD_QUOTA_REGULAR_COUNT', 20, 1, 10_000);
+      const uploadQuotaVipMb = e.int('UPLOAD_QUOTA_VIP_MB', 80, 1, 5000);
+      const uploadQuotaVipCount = e.int('UPLOAD_QUOTA_VIP_COUNT', 60, 1, 10_000);
+      const intrusionQuarantineThreshold = e.int('INTRUSION_QUARANTINE_THRESHOLD', 8, 2, 100);
       return {
         smsProvider,
         moderationProvider,
@@ -482,6 +520,16 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
         serveAdminPortal,
         maxDbMediaBlobBytes,
         maxDailyUploadBytesPerUser,
+        edgeOriginSecret,
+        turnstileSecret,
+        turnstileSiteKey,
+        mediaSigningSecret,
+        signupIpDailyLimit,
+        uploadQuotaRegularMb,
+        uploadQuotaRegularCount,
+        uploadQuotaVipMb,
+        uploadQuotaVipCount,
+        intrusionQuarantineThreshold,
       };
     })(),
     serveWebDir: (() => {

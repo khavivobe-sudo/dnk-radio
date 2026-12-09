@@ -10,7 +10,7 @@ import 'core/app_services.dart';
 import 'core/audio/ambient_sound.dart';
 import 'core/router/app_router.dart';
 import 'core/router/routes.dart';
-import 'core/services/realtime_notification_service.dart';
+import 'core/router/pillars/pillar_shell.dart' deferred as deferred_shell;
 import 'core/state/app_settings.dart';
 import 'core/state/auth_state.dart';
 import 'core/state/mini_player.dart';
@@ -19,8 +19,8 @@ import 'core/theme/app_theme.dart';
 import 'core/theme/day_phase.dart';
 import 'core/widgets/ambient_light.dart';
 import 'core/widgets/app_feedback.dart';
+import 'core/widgets/deferred_loader.dart';
 import 'core/widgets/web_studio_shell.dart';
-import 'features/profile/reading_girl_scene.dart' show ReadingGirlArtworkCache;
 
 /// Root widget: owns the DI graph, the navigation shell and the ambient
 /// sensory layer (time-of-day palette + looping space sound).
@@ -51,9 +51,6 @@ class _DnkRadioAppState extends State<DnkRadioApp> {
     DayPhaseState.instance.start();
     AmbientSound.instance.attach(widget.settings);
     AmbientSound.instance.setDaylight(DayPhaseState.instance.phase.isDaylight);
-    // Pre-decode the high-res Reading Girl cover artwork asynchronously on app
-    // boot so the Profile header renders crisp on frame 0 with zero flash.
-    unawaited(ReadingGirlArtworkCache.ensureLoaded());
   }
 
   @override
@@ -124,7 +121,8 @@ class _DnkRadioAppState extends State<DnkRadioApp> {
                 // message fired by a controller (not a widget) still appears.
                 // The host renders nothing on its own — it only publishes the
                 // queue sink — so wrapping here costs no layout.
-                final body = RealtimeNotificationBannerHost(
+                final body = _DeferredRealtimeBannerGate(
+                  auth: widget.auth,
                   child: AppFeedbackHost(
                     child: _withSensoryLayer(
                       child: ScrollConfiguration(
@@ -191,5 +189,78 @@ class _NoGlowScrollBehavior extends MaterialScrollBehavior {
       decelerationRate: ScrollDecelerationRate.normal,
       parent: AlwaysScrollableScrollPhysics(),
     );
+  }
+}
+
+/// Defers loading `realtime_notification_service` (and its DM/social graph)
+/// until the user actually signs in, keeping the unauthenticated Splash/Login
+/// initial Web bundle lean and free of post-login feature chunks.
+class _DeferredRealtimeBannerGate extends StatefulWidget {
+  const _DeferredRealtimeBannerGate({
+    required this.auth,
+    required this.child,
+  });
+
+  final AuthState auth;
+  final Widget child;
+
+  @override
+  State<_DeferredRealtimeBannerGate> createState() =>
+      _DeferredRealtimeBannerGateState();
+}
+
+class _DeferredRealtimeBannerGateState
+    extends State<_DeferredRealtimeBannerGate> {
+  bool _loaded = DeferredModuleRegistry.isLoaded('shell');
+  bool _loading = false;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.auth.addListener(_onAuthChanged);
+    _maybeLoad();
+  }
+
+  @override
+  void didUpdateWidget(covariant _DeferredRealtimeBannerGate oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.auth != widget.auth) {
+      oldWidget.auth.removeListener(_onAuthChanged);
+      widget.auth.addListener(_onAuthChanged);
+      _maybeLoad();
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.auth.removeListener(_onAuthChanged);
+    super.dispose();
+  }
+
+  void _onAuthChanged() => _maybeLoad();
+
+  void _maybeLoad() {
+    if (_loaded || _loading || !widget.auth.isLoggedIn) return;
+    _loading = true;
+    unawaited(
+      DeferredModuleRegistry.ensureLoaded(
+        'shell',
+        deferred_shell.loadLibrary,
+      ).then((_) {
+        if (!mounted) return;
+        setState(() {
+          _loaded = true;
+          _loading = false;
+        });
+      }).catchError((Object _) {
+        _loading = false;
+      }),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!_loaded) return widget.child;
+    return deferred_shell.RealtimeNotificationBannerHost(child: widget.child);
   }
 }

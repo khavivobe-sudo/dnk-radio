@@ -72,7 +72,7 @@ console.log('');
 console.log('URLs compiled in:');
 for (const u of urls) console.log(`  ${u}`);
 
-const prod = urls.filter((u) => u.includes('railway.app'));
+const prod = urls.filter((u) => u.includes('app.dunukha.store') || u.includes('railway.app'));
 const local = urls.filter((u) => /localhost|127\.0\.0\.1/.test(u));
 
 console.log('');

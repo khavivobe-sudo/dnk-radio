@@ -22,6 +22,7 @@ import { verifyPassword } from '../lib/password.ts';
 import { decryptPii } from '../lib/piiVault.ts';
 import { parse } from '../lib/validate.ts';
 import { createScopedRateLimit } from '../middleware/rateLimit.ts';
+import { getFortressTelemetrySnapshot, recordSecurityStrike, unquarantineIp } from '../services/intrusionGuard.ts';
 import {
   ADMIN_LOGIN_MAX_FAILURES,
   appendHashChainedAdminAudit,
@@ -406,7 +407,15 @@ export function createAdminPortalRouter(deps: RouteDeps): Router {
     try {
       const hdr = req.headers.authorization ?? '';
       if (!hdr.toLowerCase().startsWith('bearer ')) throw unauthorized();
-      const claims = verifyAdminPortalJwt(hdr.slice(7).trim(), deps.config.adminPortalJwtSecret);
+      let claims: AdminPortalJwtPayload;
+      try {
+        claims = verifyAdminPortalJwt(hdr.slice(7).trim(), deps.config.adminPortalJwtSecret);
+      } catch (verifyErr) {
+        recordSecurityStrike(clientIp(req), 'forged_jwt_or_admin_probe', req.path, {
+          threshold: deps.config.intrusionQuarantineThreshold,
+        });
+        throw verifyErr;
+      }
       if (claims.jti && (await isAccessJtiRevoked(deps.db, claims.jti))) {
         throw unauthorized('Phiên quản trị đã đăng xuất');
       }
@@ -477,6 +486,36 @@ export function createAdminPortalRouter(deps: RouteDeps): Router {
     requirePortalMfa,
     h(async (_req, res) => {
       res.json(await getOnlineConnectionsSnapshot(deps.db));
+    }),
+  );
+
+  // ---- 1C. Operation Fortress Security & Anti-Leech Telemetry ----
+  router.get(
+    '/admin-portal/security-fortress',
+    requirePortalMfa,
+    h(async (_req, res) => {
+      res.json(await getFortressTelemetrySnapshot(deps.db, deps.config));
+    }),
+  );
+
+  router.post(
+    '/admin-portal/security-fortress/unquarantine',
+    requirePortalMfa,
+    h(async (req, res) => {
+      const body = parse(manualIpBanSchema, bodyOf(req));
+      const admin = staffOf(req);
+      const targetIp = normalizeIp(body.ip);
+      const removed = unquarantineIp(targetIp);
+      await appendHashChainedAdminAudit(deps.db, {
+        adminId: admin.sub,
+        adminUsername: admin.username,
+        action: 'fortress_unquarantine_ip',
+        targetType: 'ip_address',
+        targetId: targetIp,
+        reason: body.reason,
+        ipAddress: normalizeIp(clientIp(req)),
+      });
+      res.json({ ok: true, ip: targetIp, removed });
     }),
   );
 

@@ -264,6 +264,7 @@ class AuthState extends ChangeNotifier {
   Future<void> loginWithPassword({
     required String identifier,
     required String password,
+    String? cfTurnstileToken,
   }) async {
     await _run(() async {
       // Drop any leftover expired tokens before starting a fresh sign-in.
@@ -271,6 +272,7 @@ class AuthState extends ChangeNotifier {
       final cleanId = identifier.trim();
       AuthResult res;
       try {
+        api.stageTurnstileToken(cfTurnstileToken);
         res = await api.loginWithPassword(
           identifier: cleanId,
           password: password,
@@ -353,8 +355,10 @@ class AuthState extends ChangeNotifier {
     required String email,
     required String password,
     String? displayName,
+    String? cfTurnstileToken,
   }) async {
     await _run(() async {
+      api.stageTurnstileToken(cfTurnstileToken);
       final res = await api.registerWithPassword(
         email: email.trim(),
         password: password,

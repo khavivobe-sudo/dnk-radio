@@ -27,7 +27,7 @@ const entry = (
 ): GiftCatalogEntry => ({
   ...e,
   iconAsset: `assets/gifts/icons/${e.id}.png`,
-  audioAsset: `assets/gifts/audio/${e.id}.wav`,
+  audioAsset: `assets/gifts/audio/${e.id}.m4a`,
 });
 
 export const GIFT_CATALOG: readonly GiftCatalogEntry[] = Object.freeze([

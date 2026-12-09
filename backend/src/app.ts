@@ -22,6 +22,8 @@ import { cacheInvalidationMiddleware } from './middleware/cacheInvalidation.ts';
 import { cacheKeys, cacheTtl } from './lib/cache.ts';
 import { errorHandler, notFoundHandler } from './middleware/errorHandler.ts';
 import { createSecurityHeaders } from './middleware/securityHeaders.ts';
+import { createAntiHotlinkGuard } from './middleware/antiHotlink.ts';
+import { createEdgeOriginGuard } from './middleware/edgeOriginGuard.ts';
 import { createAdminOriginGuard, createIntrusionFirewall, createJsonContentTypeGuard, createPrototypePollutionGuard } from './middleware/requestFirewall.ts';
 import { createIo, closeIo } from './realtime/io.ts';
 import { registerRealtimeHandlers, stopRealtimeTickers } from './realtime/handlers.ts';
@@ -93,7 +95,7 @@ const DEFAULT_BOOT_STATE: BootState = {
   seedCompleted: true,
   ready: true,
   dataDir: null,
-  version: '8.4.0',
+  version: '8.5.0',
 };
 
 const DEFAULT_JSON_LIMIT_MB = 2;
@@ -220,8 +222,11 @@ export function createApp(deps: CreateAppDeps): Express {
   // image (`maxMusicUploadMb`). Without including it here a legitimate 15 MB
   // track would be rejected by `express.json` with a 413 before the media route
   // ever got to enforce the real, per-purpose limit.
+  // ---- Cloudflare Edge Origin Lock (armed when EDGE_ORIGIN_SECRET is set) ----
+  app.use(createEdgeOriginGuard(config));
+
   // ---- active intrusion firewall & exploit probe shield ----
-  app.use(createIntrusionFirewall());
+  app.use(createIntrusionFirewall(config.intrusionQuarantineThreshold));
 
   // Tight 512kb global JSON cap stops OOM DoS across all regular endpoints;
   // only /api/v1/media receives the larger base64 upload ceiling.
@@ -240,7 +245,7 @@ export function createApp(deps: CreateAppDeps): Express {
     }
     defaultJsonParser(req, res, next);
   });
-  app.use(createPrototypePollutionGuard());
+  app.use(createPrototypePollutionGuard(config.intrusionQuarantineThreshold));
   // ---- response compression (gzip / brotli, node:zlib, no dependency) -----
   // Mounted right after CORS so it wraps EVERY response that follows, including
   // the static handlers further down.
@@ -259,8 +264,11 @@ export function createApp(deps: CreateAppDeps): Express {
   }
 
 
-  // ---- uploaded files: read-only + immutable cache ----
+  const antiHotlink = createAntiHotlinkGuard(config);
+
+  // ---- uploaded files: anti-hotlink + read-only + immutable cache ----
   if (deps.serveUploads !== false) {
+    app.use('/uploads', antiHotlink);
     app.use('/uploads', (req: Request, res: Response, next: NextFunction) => {
       const p = req.path || '';
       if (p.includes('..') || p.includes('\\') || p.includes('\0') || p.includes('/.')) {
@@ -321,6 +329,7 @@ export function createApp(deps: CreateAppDeps): Express {
   // Range requests are enabled by express.static, which video players need.
   const giftAssetsDir = resolveGiftAssetsDir();
   const ALLOWED_GIFT_ASSET_EXT = /\.(mp4|m4a|webp|png|pag|svga|json)$/i;
+  app.use('/gift-assets', antiHotlink);
   app.use('/gift-assets', (req: Request, res: Response, next: NextFunction) => {
     const p = req.path || '';
     if (p.includes('..') || p.includes('\\') || p.includes('\0') || p.includes('/.') || !ALLOWED_GIFT_ASSET_EXT.test(p)) {
@@ -341,6 +350,7 @@ export function createApp(deps: CreateAppDeps): Express {
         // delivers a new cut under the same file name.
         res.setHeader('Cache-Control', 'public, max-age=604800');
         res.setHeader('X-Content-Type-Options', 'nosniff');
+        res.setHeader('Cross-Origin-Resource-Policy', 'same-site');
         if (filePath.endsWith('.mp4')) res.setHeader('Content-Type', 'video/mp4');
         else if (filePath.endsWith('.m4a')) res.setHeader('Content-Type', 'audio/mp4');
       },

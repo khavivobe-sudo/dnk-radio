@@ -60,6 +60,7 @@ class ApiClient {
 
   String? _access;
   String? _refresh;
+  String? _pendingTurnstileToken;
   int _sessionEpoch = 0;
   Future<_RefreshOutcome>? _refreshInFlight;
 
@@ -658,12 +659,38 @@ class ApiClient {
     return AuthResult.fromJson(_asJson(r));
   }
 
+  /// Stages a single-use Cloudflare Turnstile token consumed by the next
+  /// `registerWithPassword` or `loginWithPassword` call (and immediately wiped).
+  void stageTurnstileToken(String? token) {
+    final clean = (token ?? '').trim();
+    _pendingTurnstileToken = clean.isEmpty ? null : clean;
+  }
+
+  String? _consumeTurnstileToken() {
+    final tok = _pendingTurnstileToken;
+    _pendingTurnstileToken = null;
+    return tok;
+  }
+
+  /// Public auth security configuration (e.g. Cloudflare Turnstile enablement
+  /// and public site key — zero secrets). Gracefully falls back when absent.
+  Future<Json> authSecurityConfig() async {
+    final r = await _send(
+      'GET',
+      '/api/v1/auth/security-config',
+      auth: false,
+      retryOnAuth: false,
+    );
+    return _asJson(r);
+  }
+
   /// Public email + password registration (works without a Google Cloud project).
   Future<AuthResult> registerWithPassword({
     required String email,
     required String password,
     String? displayName,
   }) async {
+    final turnstile = _consumeTurnstileToken();
     final r = await _send(
       'POST',
       '/api/v1/auth/register',
@@ -673,6 +700,8 @@ class ApiClient {
         'password': password,
         if (displayName != null && displayName.trim().isNotEmpty)
           'displayName': displayName.trim(),
+        if (turnstile != null && turnstile.isNotEmpty)
+          'cfTurnstileToken': turnstile,
         'deviceId': store.deviceId,
         'fingerprint': store.deviceId,
         'platform': platformName,
@@ -686,6 +715,7 @@ class ApiClient {
     required String identifier,
     required String password,
   }) async {
+    final turnstile = _consumeTurnstileToken();
     final r = await _send(
       'POST',
       '/api/v1/auth/login',
@@ -693,6 +723,8 @@ class ApiClient {
       body: {
         'identifier': identifier,
         'password': password,
+        if (turnstile != null && turnstile.isNotEmpty)
+          'cfTurnstileToken': turnstile,
         'deviceId': store.deviceId,
         'fingerprint': store.deviceId,
         'platform': platformName,

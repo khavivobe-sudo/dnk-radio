@@ -837,6 +837,23 @@ export function ddlStatements(driver: DbDriver): string[] {
     )`,
     `CREATE INDEX IF NOT EXISTS idx_revoked_access_tokens_exp ON revoked_access_tokens (expires_at)`,
 
+    `CREATE TABLE IF NOT EXISTS upload_quota_events (
+      id          TEXT PRIMARY KEY,
+      user_id     TEXT NOT NULL,
+      bytes       ${BIG} NOT NULL,
+      purpose     TEXT NOT NULL,
+      created_at  ${BIG} NOT NULL
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_upload_quota_user_created ON upload_quota_events (user_id, created_at)`,
+
+    `CREATE TABLE IF NOT EXISTS signup_ip_events (
+      id          TEXT PRIMARY KEY,
+      ip          TEXT NOT NULL,
+      user_id     TEXT NOT NULL,
+      created_at  ${BIG} NOT NULL
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_signup_ip_created ON signup_ip_events (ip, created_at)`,
+
     ...(driver === 'sqlite'
       ? [
           `CREATE TRIGGER IF NOT EXISTS trg_admin_audit_no_update

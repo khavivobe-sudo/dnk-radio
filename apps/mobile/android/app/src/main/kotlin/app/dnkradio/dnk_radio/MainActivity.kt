@@ -9,6 +9,7 @@ import android.app.PendingIntent
 import android.app.PictureInPictureParams
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Color
@@ -17,6 +18,7 @@ import android.media.AudioManager
 import android.media.MediaRecorder
 import android.net.Uri
 import android.os.Build
+import android.os.Debug
 import android.os.Handler
 import android.os.PowerManager
 import android.provider.Settings
@@ -45,6 +47,7 @@ class MainActivity : AudioServiceActivity() {
     private var foregroundGuardChannel: MethodChannel? = null
     private var systemNotifChannel: MethodChannel? = null
     private var voiceRecorderChannel: MethodChannel? = null
+    private var integrityChannel: MethodChannel? = null
     private var activeVoiceRecorder: MediaRecorder? = null
     private var activeVoicePath: String? = null
     private var pendingNotifPermResult: MethodChannel.Result? = null
@@ -86,6 +89,7 @@ class MainActivity : AudioServiceActivity() {
         setupForegroundGuard(flutterEngine)
         setupSystemNotifications(flutterEngine)
         setupVoiceRecorder(flutterEngine)
+        setupIntegrityGuard(flutterEngine)
     }
 
     override fun onCreate(savedInstanceState: android.os.Bundle?) {
@@ -749,8 +753,109 @@ class MainActivity : AudioServiceActivity() {
         releaseVoiceRecorder(deleteFile = true)
         voiceRecorderChannel?.setMethodCallHandler(null)
         voiceRecorderChannel = null
+        integrityChannel?.setMethodCallHandler(null)
+        integrityChannel = null
         pendingNotifPermResult = null
         super.onDestroy()
+    }
+
+    /**
+     * Lightweight, zero-false-positive runtime integrity check (`app.dnkradio/integrity`).
+     * Reports active debuggability, attached debugger, in-process Frida/Xposed
+     * library injection, and package identity without crashing unrooted devices.
+     */
+    private fun setupIntegrityGuard(flutterEngine: FlutterEngine) {
+        val ch = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, INTEGRITY_CHANNEL)
+        integrityChannel = ch
+        ch.setMethodCallHandler { call, result ->
+            when (call.method) {
+                "checkRuntimeIntegrity" -> result.success(collectRuntimeIntegrity())
+                else -> result.notImplemented()
+            }
+        }
+    }
+
+    private fun collectRuntimeIntegrity(): Map<String, Any?> {
+        val isDebuggable = (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
+        val debuggerAttached = Debug.isDebuggerConnected() || Debug.waitingForDebugger()
+        val fridaDetected = detectFridaArtifacts()
+        val hookDetected = detectHookFramework()
+        val installer = readInstallerPackage()
+        return mapOf(
+            "isDebuggable" to isDebuggable,
+            "debuggerAttached" to debuggerAttached,
+            "fridaDetected" to fridaDetected,
+            "suspiciousHookFramework" to hookDetected,
+            "packageName" to applicationContext.packageName,
+            "installerPackage" to installer,
+            "sdkInt" to Build.VERSION.SDK_INT,
+        )
+    }
+
+    private fun detectFridaArtifacts(): Boolean {
+        // 1. Check active process memory maps for injected Frida/gadget libraries.
+        try {
+            val maps = File("/proc/self/maps")
+            if (maps.canRead()) {
+                maps.useLines { lines ->
+                    for (line in lines) {
+                        val lower = line.lowercase()
+                        if (lower.contains("frida-agent") ||
+                            lower.contains("frida-gadget") ||
+                            lower.contains("libfrida")
+                        ) {
+                            return true
+                        }
+                    }
+                }
+            }
+        } catch (_: Exception) {
+            // Restricted SELinux contexts may deny /proc/self/maps; never crash.
+        }
+        // 2. Check well-known Frida daemon binary staging paths.
+        val artifacts = arrayOf(
+            "/data/local/tmp/frida-server",
+            "/data/local/tmp/re.frida.server",
+        )
+        for (path in artifacts) {
+            try {
+                if (File(path).exists()) return true
+            } catch (_: Exception) {
+                // Ignore permission-denied checks cleanly.
+            }
+        }
+        return false
+    }
+
+    private fun detectHookFramework(): Boolean {
+        val hookClasses = arrayOf(
+            "de.robv.android.xposed.XposedBridge",
+            "de.robv.android.xposed.XC_MethodHook",
+        )
+        for (cls in hookClasses) {
+            try {
+                Class.forName(cls)
+                return true
+            } catch (_: ClassNotFoundException) {
+                // Expected on clean devices.
+            } catch (_: Throwable) {
+                // Ignore any ClassLoader security exceptions cleanly.
+            }
+        }
+        return false
+    }
+
+    private fun readInstallerPackage(): String? {
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                packageManager.getInstallSourceInfo(packageName).installingPackageName
+            } else {
+                @Suppress("DEPRECATION")
+                packageManager.getInstallerPackageName(packageName)
+            }
+        } catch (_: Exception) {
+            null
+        }
     }
 
     private fun setupVoiceRecorder(flutterEngine: FlutterEngine) {
@@ -915,6 +1020,7 @@ class MainActivity : AudioServiceActivity() {
         private const val FOREGROUND_GUARD_CHANNEL = "app.dnkradio/foreground_guard"
         private const val SYSTEM_NOTIF_CHANNEL = "app.dnkradio/system_notifications"
         private const val VOICE_RECORDER_CHANNEL = "app.dnkradio/voice_recorder"
+        private const val INTEGRITY_CHANNEL = "app.dnkradio/integrity"
 
         private const val CH_DM = "dnk_dm_messages"
         private const val CH_LIVE = "dnk_live_alerts"

@@ -6,6 +6,7 @@
 export const PRODUCTION_API_ORIGIN = 'https://dnk-api-production.up.railway.app';
 export const TRUSTED_PRODUCTION_API_ORIGINS = Object.freeze([
   PRODUCTION_API_ORIGIN,
+  'https://app.dunukha.store',
   'https://api.dnkradio.app',
 ]);
 export const PORTAL_FETCH_TIMEOUT_MS = 15_000;
@@ -14,6 +15,25 @@ export const PORTAL_LOGOUT_TIMEOUT_MS = 5_000;
 export const ADMIN_MAX_SINGLE_DIAMOND_GRANT = 500_000;
 export const ADMIN_MAX_24H_DIAMOND_GRANT_TOTAL = 2_000_000;
 export const ADMIN_MAX_SINGLE_DIAMOND_DEDUCT = 1_000_000;
+
+export function formatFortressTelemetrySummary(snapshot) {
+  const shields = snapshot?.shields || {};
+  const intrusion = snapshot?.intrusion || {};
+  const antiLeech = snapshot?.antiLeech24h || {};
+  const uploadMb = Number(antiLeech.uploadsBytes || 0) / (1024 * 1024);
+  return {
+    activeQuarantined: Number(intrusion.activeQuarantinedCount || 0),
+    totalStrikes: Number(intrusion.totalStrikesRecorded || 0),
+    uploadsCount24h: Number(antiLeech.uploadsCount || 0),
+    uploadsMb24h: `${uploadMb.toFixed(2)} MB`,
+    signupsCount24h: Number(antiLeech.signupsCount || 0),
+    uniqueSignupIps24h: Number(antiLeech.uniqueSignupIps || 0),
+    edgeOriginLockArmed: Boolean(shields.edgeOriginLockArmed),
+    turnstileArmed: Boolean(shields.turnstileArmed),
+    antiHotlinkActive: Boolean(shields.antiHotlinkActive),
+    deepJsonGuardActive: Boolean(shields.deepJsonAndHppGuardActive),
+  };
+}
 
 export function isDecoupledProductionHost(hostname) {
   return /(?:^|\.)dunukha\.store$|\.workers\.dev$|\.pages\.dev$/i.test(String(hostname || '').trim());
@@ -3703,9 +3723,141 @@ if (typeof document !== 'undefined') {
     }
   }
 
+  function openUnquarantineIpModal(ip) {
+    openActionModal({
+      title: `Gỡ cách ly APT cho IP ${ip}`,
+      subtitle: 'Hành động được ghi nhận vào sổ cái SHA-256 admin_audit_logs.',
+      submitLabel: 'Gỡ cách ly IP',
+      submitVariant: 'gold',
+      fields: [
+        {
+          name: 'reason',
+          label: 'Lý do gỡ cách ly',
+          type: 'textarea',
+          required: true,
+          minLength: 3,
+          placeholder: 'Ví dụ: Đã xác minh IP hợp lệ của đối tác/người dùng...',
+        },
+      ],
+      onSubmit: async (values) => {
+        await apiFetch('/api/v1/admin-portal/security-fortress/unquarantine', {
+          method: 'POST',
+          body: JSON.stringify({ ip, reason: values.reason.trim() }),
+        });
+        showToast(`Đã gỡ cách ly IP ${ip}`, 'Trạng thái APT Fortress đã được cập nhật.');
+        await loadFirewall();
+      },
+    });
+  }
+
+  function renderFortressTelemetry(snapshot) {
+    const summary = formatFortressTelemetrySummary(snapshot);
+    const shields = snapshot?.shields || {};
+    const intrusion = snapshot?.intrusion || {};
+    const kpiGrid = document.getElementById('fortress-kpi-grid');
+    if (kpiGrid) {
+      kpiGrid.replaceChildren(
+        makeKpiCard('IP Đang Cách Ly APT', String(summary.activeQuarantined), 'Tự động cách ly lũy tiến (15m → 60m → 24h)', summary.activeQuarantined > 0 ? 'rose' : 'emerald'),
+        makeKpiCard('Tổng Đòn Tấn Công Bị Chặn', String(summary.totalStrikes), `Ngưỡng cách ly: ${Number(shields.intrusionQuarantineThreshold || 8)} điểm`, summary.totalStrikes > 0 ? 'amber' : 'emerald'),
+        makeKpiCard('Tải Lên 24h (Anti-Leech)', `${summary.uploadsCount24h} tệp`, `${summary.uploadsMb24h} · Giới hạn ${Number(shields.uploadQuotaRegularMb24h || 30)}/${Number(shields.uploadQuotaVipMb24h || 80)} MB`, 'sky'),
+        makeKpiCard('Đăng Ký 24h (IP Cap)', `${summary.signupsCount24h} TK`, `${summary.uniqueSignupIps24h} IP · Tối đa ${Number(shields.signupIpDailyLimit || 3)} TK/IP/24h`, 'gold'),
+      );
+    }
+
+    const shieldsRow = document.getElementById('fortress-shields-row');
+    if (shieldsRow) {
+      shieldsRow.replaceChildren(
+        el('span', { className: 'badge badge-emerald', text: `Cloudflare Edge: ${String(shields.cloudflareEdgeShieldHost || 'https://app.dunukha.store')}` }),
+        el('span', {
+          className: summary.edgeOriginLockArmed ? 'badge badge-emerald' : 'badge badge-amber',
+          text: summary.edgeOriginLockArmed ? 'Edge Origin Lock: ARMED' : 'Edge Origin Lock: STANDBY (EDGE_ORIGIN_SECRET)',
+        }),
+        el('span', {
+          className: summary.turnstileArmed ? 'badge badge-emerald' : 'badge badge-amber',
+          text: summary.turnstileArmed ? 'Cloudflare Turnstile: ARMED' : 'Cloudflare Turnstile: STANDBY (TURNSTILE_SECRET)',
+        }),
+        el('span', {
+          className: summary.antiHotlinkActive ? 'badge badge-emerald' : 'badge badge-rose',
+          text: summary.antiHotlinkActive ? 'Anti-Hotlink CORP: ACTIVE' : 'Anti-Hotlink: OFF',
+        }),
+        el('span', {
+          className: summary.deepJsonGuardActive ? 'badge badge-emerald' : 'badge badge-rose',
+          text: 'Deep-JSON / Proto-Pollution / HPP: ACTIVE',
+        }),
+      );
+    }
+
+    const qBody = document.getElementById('fortress-quarantine-tbody');
+    const qList = Array.isArray(intrusion.quarantinedIps) ? intrusion.quarantinedIps : [];
+    if (qBody) {
+      if (qList.length === 0) {
+        qBody.replaceChildren(makeEmptyRow(7, 'Không có địa chỉ IP nào đang bị cách ly bởi APT Fortress.'));
+      } else {
+        qBody.replaceChildren(
+          ...qList.map((item) =>
+            el(
+              'tr',
+              {},
+              el('td', {}, el('code', { text: String(item.ip || '') })),
+              el('td', {}, el('span', { className: 'badge badge-rose', text: `Tier ${Number(item.tier || 1)}` })),
+              el('td', { className: 'mono', text: `${Number(item.points || 0)} pts (${Number(item.strikes || 0)})` }),
+              el('td', { className: 'mono cell-secondary', text: String(item.lastVector || '') }),
+              el('td', { className: 'mono cell-secondary', text: String(item.lastPath || '/') }),
+              el('td', { className: 'mono', text: `${Number(item.remainingSec || 0)}s` }),
+              el(
+                'td',
+                {},
+                el('button', {
+                  type: 'button',
+                  className: 'btn btn-ghost btn-xs',
+                  text: 'Gỡ cách ly',
+                  onClick: () => openUnquarantineIpModal(String(item.ip || '')),
+                }),
+              ),
+            ),
+          ),
+        );
+      }
+    }
+
+    const eBody = document.getElementById('fortress-events-tbody');
+    const evList = Array.isArray(intrusion.recentEvents) ? intrusion.recentEvents : [];
+    if (eBody) {
+      if (evList.length === 0) {
+        eBody.replaceChildren(makeEmptyRow(6, 'Chưa ghi nhận sự kiện tấn công nào trong phiên hiện tại.'));
+      } else {
+        eBody.replaceChildren(
+          ...evList.slice(0, 20).map((ev) =>
+            el(
+              'tr',
+              {},
+              el('td', { className: 'mono cell-secondary', text: formatVnDateTime(ev.at, true) }),
+              el('td', {}, el('code', { text: String(ev.ip || '') })),
+              el('td', { className: 'mono', text: String(ev.vector || '') }),
+              el('td', { className: 'mono', text: `+${Number(ev.points || 0)} / ${Number(ev.totalPoints || 0)}` }),
+              el('td', { className: 'mono cell-secondary', text: String(ev.path || '/') }),
+              el(
+                'td',
+                {},
+                el('span', {
+                  className: ev.quarantined ? 'badge badge-rose' : 'badge badge-amber',
+                  text: ev.quarantined ? 'QUARANTINED' : 'STRIKE',
+                }),
+              ),
+            ),
+          ),
+        );
+      }
+    }
+  }
+
   async function loadFirewall() {
-    const data = await apiFetch('/api/v1/admin-portal/ip-bans');
+    const [data, fortress] = await Promise.all([
+      apiFetch('/api/v1/admin-portal/ip-bans'),
+      apiFetch('/api/v1/admin-portal/security-fortress').catch(() => null),
+    ]);
     renderFirewall(data);
+    if (fortress) renderFortressTelemetry(fortress);
   }
 
   // =========================================================================
@@ -4548,6 +4700,7 @@ if (typeof document !== 'undefined') {
 
   // Tab 6 controls
   document.getElementById('firewall-reload-btn')?.addEventListener('click', () => void loadFirewall());
+  document.getElementById('fortress-reload-btn')?.addEventListener('click', () => void loadFirewall());
   document.getElementById('manual-ip-ban-form')?.addEventListener('submit', async (ev) => {
     ev.preventDefault();
     const form = ev.currentTarget;

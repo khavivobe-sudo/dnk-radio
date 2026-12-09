@@ -158,6 +158,19 @@ export async function startTestServer(options: StartTestServerOptions = {}): Pro
   process.env.SMS_PROVIDER = 'none';
   process.env.MODERATION_PROVIDER = 'none';
   process.env.R2_PUBLIC_BASE_URL = '';
+  process.env.EDGE_ORIGIN_SECRET = '';
+  process.env.TURNSTILE_SECRET = '';
+  process.env.SIGNUP_IP_DAILY_LIMIT = '1000';
+  process.env.UPLOAD_QUOTA_REGULAR_MB = '30';
+  process.env.UPLOAD_QUOTA_REGULAR_COUNT = '20';
+  process.env.UPLOAD_QUOTA_VIP_MB = '80';
+  process.env.UPLOAD_QUOTA_VIP_COUNT = '60';
+  process.env.INTRUSION_QUARANTINE_THRESHOLD = '100';
+
+  const { resetIntrusionGuardState } = await import('../src/services/intrusionGuard.ts');
+  const { resetTurnstileReplayCache } = await import('../src/services/turnstile.ts');
+  resetIntrusionGuardState();
+  resetTurnstileReplayCache();
 
   // Per-suite overrides last, so a CORS-allow-list test wins over the `'*'` pin.
   for (const [key, value] of Object.entries(options.env ?? {})) process.env[key] = value;

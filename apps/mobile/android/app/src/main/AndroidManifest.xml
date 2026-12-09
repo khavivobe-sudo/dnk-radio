@@ -49,6 +49,7 @@
         android:allowBackup="false"
         android:fullBackupContent="false"
         android:usesCleartextTraffic="false"
+        android:networkSecurityConfig="@xml/network_security_config"
         android:largeHeap="true">
         <!-- RENDERER: the live room paints large blurred backdrops and animated
              gradients. Impeller's Vulkan backend aborts the process on a number

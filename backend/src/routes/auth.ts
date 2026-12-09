@@ -28,6 +28,7 @@ import {
   type OtpPurpose,
 } from '../services/twoFactor.ts';
 import { writeAudit } from '../services/audit.ts';
+import { assertSignupIpQuota, recordSignupIpEvent, verifyTurnstileToken } from '../services/turnstile.ts';
 import { getMe } from '../services/users.ts';
 import { bodyOf, h, param, type RouteDeps } from './helpers.ts';
 import { requireAuth } from '../middleware/auth.ts';
@@ -68,6 +69,7 @@ const registerSchema = z.object({
   email: z.string().min(5).max(200),
   password: z.string().min(8).max(200),
   displayName: z.string().max(40).optional(),
+  cfTurnstileToken: z.string().max(4096).optional(),
   ...deviceFields,
 });
 
@@ -75,6 +77,7 @@ const registerSchema = z.object({
 const passwordLoginSchema = z.object({
   identifier: z.string().min(1).max(200),
   password: z.string().min(1).max(200),
+  cfTurnstileToken: z.string().max(4096).optional(),
   ...deviceFields,
 });
 
@@ -137,13 +140,32 @@ export function createAuthRouter(deps: RouteDeps): Router {
     }),
   );
 
+  // Public non-secret auth security configuration (Cloudflare Turnstile widget state)
+  router.get('/auth/security-config', (_req, res) => {
+    const turnstileEnabled = Boolean(deps.config.turnstileSecret && deps.config.turnstileSiteKey);
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      turnstileEnabled,
+      turnstileSiteKey: deps.config.turnstileSiteKey,
+    });
+  });
+
   // ---- email + password (the public, Google-less path) --------------------
   router.post(
     '/auth/register',
     loginLimit,
     h(async (req, res) => {
       const body = parse(registerSchema, bodyOf(req));
-      res.json(await registerWithPassword(deps.db, deps.config, { ...body, ...requestMeta(req) }));
+      const meta = requestMeta(req);
+      await verifyTurnstileToken(deps.config, {
+        token: body.cfTurnstileToken,
+        ip: meta.ip,
+        expectedAction: 'register',
+      });
+      await assertSignupIpQuota(deps.db, deps.config, meta.ip);
+      const session = await registerWithPassword(deps.db, deps.config, { ...body, ...meta });
+      await recordSignupIpEvent(deps.db, meta.ip, session.user.id);
+      res.json(session);
     }),
   );
 
@@ -152,8 +174,14 @@ export function createAuthRouter(deps: RouteDeps): Router {
     loginLimit,
     h(async (req, res) => {
       const body = parse(passwordLoginSchema, bodyOf(req));
+      const meta = requestMeta(req);
+      await verifyTurnstileToken(deps.config, {
+        token: body.cfTurnstileToken,
+        ip: meta.ip,
+        expectedAction: 'login',
+      });
       // May return {requires2fa:true, challengeId,…} when 2FA is enabled.
-      res.json(await loginWithPassword(deps.db, deps.config, { ...body, ...requestMeta(req) }));
+      res.json(await loginWithPassword(deps.db, deps.config, { ...body, ...meta }));
     }),
   );
 
