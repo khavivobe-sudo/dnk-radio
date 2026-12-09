@@ -841,11 +841,30 @@ class MainActivity : AudioServiceActivity() {
             activeTurnstileWebView?.apply {
                 stopLoading()
                 removeJavascriptInterface("DnkTurnstileNative")
+                (parent as? ViewGroup)?.removeView(this)
                 destroy()
             }
         } catch (_: Exception) {
         }
         activeTurnstileWebView = null
+    }
+
+    private class TurnstileJsInterface(
+        private val onTokenCallback: (String) -> Unit,
+        private val onErrorCallback: (String) -> Unit,
+    ) {
+        @JavascriptInterface
+        fun onToken(token: String?) {
+            val clean = (token ?: "").trim()
+            if (clean.isNotEmpty() && clean.length <= 2048) {
+                onTokenCallback(clean)
+            }
+        }
+
+        @JavascriptInterface
+        fun onError(code: String?) {
+            onErrorCallback((code ?: "error").trim())
+        }
     }
 
     @android.annotation.SuppressLint("SetJavaScriptEnabled")
@@ -878,13 +897,16 @@ class MainActivity : AudioServiceActivity() {
         }
 
         val density = resources.displayMetrics.density
-        val pad = (18 * density).toInt()
+        val hPad = (12 * density).toInt()
+        val vPad = (16 * density).toInt()
+        val maxDialogWidth = (resources.displayMetrics.widthPixels * 0.94f).toInt()
+        val dialogWidth = minOf((344 * density).toInt(), maxDialogWidth).coerceAtLeast((280 * density).toInt())
         val container = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(pad, pad, pad, (14 * density).toInt())
+            setPadding(hPad, vPad, hPad, (14 * density).toInt())
             setBackgroundColor(Color.parseColor("#14101D"))
             layoutParams = ViewGroup.LayoutParams(
-                (340 * density).toInt(),
+                dialogWidth,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
             )
         }
@@ -937,22 +959,14 @@ class MainActivity : AudioServiceActivity() {
         }
 
         webView.addJavascriptInterface(
-            object {
-                @JavascriptInterface
-                fun onToken(token: String?) {
-                    val clean = (token ?: "").trim()
-                    if (clean.isNotEmpty() && clean.length <= 2048) {
-                        finishChallenge(clean)
-                    }
-                }
-
-                @JavascriptInterface
-                fun onError(code: String?) {
+            TurnstileJsInterface(
+                onTokenCallback = { clean -> finishChallenge(clean) },
+                onErrorCallback = { _ ->
                     mainHandler.post {
                         subtitleView.text = "Không tải được xác minh Turnstile. Vui lòng thử lại."
                     }
-                }
-            },
+                },
+            ),
             "DnkTurnstileNative",
         )
 
@@ -1016,6 +1030,9 @@ class MainActivity : AudioServiceActivity() {
                         callback: function(tok) {
                           if (window.DnkTurnstileNative) window.DnkTurnstileNative.onToken(String(tok || ''));
                         },
+                        'expired-callback': function() {
+                          try { if (window.turnstile) window.turnstile.reset(); } catch (_e) {}
+                        },
                         'error-callback': function(err) {
                           if (window.DnkTurnstileNative) window.DnkTurnstileNative.onError(String(err || 'error'));
                         }
@@ -1037,8 +1054,12 @@ class MainActivity : AudioServiceActivity() {
         timeoutRunnable = timeout
         mainHandler.postDelayed(timeout, 60_000L)
 
-        dialog.show()
-        webView.loadDataWithBaseURL("$safeOrigin/", html, "text/html", "UTF-8", null)
+        try {
+            dialog.show()
+            webView.loadDataWithBaseURL("$safeOrigin/", html, "text/html", "UTF-8", null)
+        } catch (_: Exception) {
+            finishChallenge("")
+        }
     }
 
     /**

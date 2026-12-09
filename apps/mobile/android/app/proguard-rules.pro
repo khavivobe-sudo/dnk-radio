@@ -15,6 +15,13 @@
 # ---- App entry activity referenced from AndroidManifest.xml ----
 -keep class app.dnkradio.dnk_radio.MainActivity { *; }
 
+# ---- Android WebView JavascriptInterface (Cloudflare Turnstile native bridge) ----
+-keepattributes JavascriptInterface
+-keepclassmembers class * {
+    @android.webkit.JavascriptInterface <methods>;
+}
+-keep class app.dnkradio.dnk_radio.MainActivity$TurnstileJsInterface { *; }
+
 # ---- Flutter engine and generated plugin registrant ----
 -keep class io.flutter.** { *; }
 -keep class io.flutter.plugin.** { *; }

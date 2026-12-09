@@ -91,5 +91,10 @@ void main() {
     expect(mainActivity, contains('MIXED_CONTENT_NEVER_ALLOW'));
     expect(mainActivity, contains('challenges.cloudflare.com'));
     expect(mainActivity, contains('TRUSTED_TURNSTILE_HOSTS'));
+    expect(mainActivity, contains('TurnstileJsInterface'));
+
+    final proguard = File('android/app/proguard-rules.pro').readAsStringSync();
+    expect(proguard, contains('@android.webkit.JavascriptInterface'));
+    expect(proguard, contains('TurnstileJsInterface'));
   });
 }

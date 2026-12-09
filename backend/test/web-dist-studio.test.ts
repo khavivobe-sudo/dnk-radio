@@ -170,11 +170,11 @@ test('Compiled web-dist uses clean single-column layout (zero sidebars/toolbar),
     );
   }
 
-  // 2. Clean centered desktop stage key & v8.5.0 release label compiled into bundle
+  // 2. Clean centered desktop stage key & v8.5.2 release label compiled into bundle
   assert.equal(
-    indexHtml.includes('v8.5.0'),
+    indexHtml.includes('v8.5.2'),
     true,
-    'Expected v8.5.0 release label in web-dist/index.html',
+    'Expected v8.5.2 release label in web-dist/index.html',
   );
   assert.equal(
     mainJs.includes('web-clean-stage-frame'),

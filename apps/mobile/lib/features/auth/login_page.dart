@@ -311,6 +311,13 @@ class _LoginPageState extends State<LoginPage> with SingleTickerProviderStateMix
         _fieldErrors = mapped;
         _formError = _friendlyAuthError(e);
       });
+      if (!_turnstileEnabled &&
+          (e.code == 'TURNSTILE_REQUIRED' ||
+              e.code == 'TURNSTILE_FAILED' ||
+              e.code == 'TURNSTILE_REPLAY') &&
+          (kIsWeb || TurnstileBridge.supportsInteractiveChallenge)) {
+        unawaited(_initTurnstileIfEnabled());
+      }
       showSnack(context, _friendlyAuthError(e), isError: true);
     } catch (e) {
       if (!mounted) return;
@@ -937,7 +944,11 @@ class _LoginPageState extends State<LoginPage> with SingleTickerProviderStateMix
                             ? 'Cloudflare Turnstile đã xác minh an toàn.'
                             : (_turnstileStatus == 'error'
                                 ? 'Không tải được xác minh Turnstile — hãy thử lại.'
-                                : (!kIsWeb && _turnstileStatus == 'ready'
+                                : (!kIsWeb &&
+                                        (_turnstileStatus == 'ready' ||
+                                            _turnstileStatus == 'reset' ||
+                                            _turnstileStatus == 'cancelled' ||
+                                            _turnstileStatus == 'expired')
                                     ? 'Bảo vệ bởi Cloudflare Turnstile — sẽ xác minh khi đăng nhập.'
                                     : 'Đang xác minh chống bot Cloudflare Turnstile…')),
                         style: const TextStyle(
