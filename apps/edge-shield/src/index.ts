@@ -37,8 +37,6 @@ export const TRUSTED_DNK_HOSTS = new Set([
   'dunukha.store',
   'www.dunukha.store',
   'admin.dunukha.store',
-  'dnk-api-production.up.railway.app',
-  'dnk-radio.pages.dev',
 ]);
 
 const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
@@ -50,24 +48,34 @@ const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
 export function inspectSinkholeProbe(rawPathname: string): { status: 403 | 404; code: string } | null {
   const lowerRaw = rawPathname.toLowerCase();
 
-  // Path traversal, null byte, backslash, or encoded traversal probes
+  // Path traversal, null byte, backslash, or single/double encoded traversal probes
   if (
     lowerRaw.includes('..') ||
     lowerRaw.includes('\\') ||
     lowerRaw.includes('\0') ||
-    /%(?:2e|5c|00)/i.test(rawPathname) ||
+    /%(?:2e|5c|00|252e|255c|2500)/i.test(rawPathname) ||
     /%2f.*%2e/i.test(rawPathname)
   ) {
     return { status: 403, code: 'EDGE_TRAVERSAL_BLOCKED' };
   }
 
-  let decoded: string;
-  try {
-    decoded = decodeURIComponent(rawPathname);
-  } catch {
-    return { status: 403, code: 'EDGE_MALFORMED_PATH' };
+  let decoded = rawPathname;
+  for (let pass = 0; pass < 3; pass += 1) {
+    let next: string;
+    try {
+      next = decodeURIComponent(decoded);
+    } catch {
+      return { status: 403, code: 'EDGE_MALFORMED_PATH' };
+    }
+    if (next === decoded) break;
+    decoded = next;
+    if (decoded.includes('..') || decoded.includes('\\') || decoded.includes('\0')) {
+      return { status: 403, code: 'EDGE_TRAVERSAL_BLOCKED' };
+    }
   }
-  const lower = decoded.toLowerCase();
+  const collapsed = decoded.replace(/\/{2,}/g, '/');
+  const lower = collapsed.toLowerCase();
+  const trimmedTrailing = lower.length > 1 ? lower.replace(/\/+$/, '') : lower;
 
   if (decoded.includes('..') || decoded.includes('\\') || decoded.includes('\0')) {
     return { status: 403, code: 'EDGE_TRAVERSAL_BLOCKED' };
@@ -75,9 +83,9 @@ export function inspectSinkholeProbe(rawPathname: string): { status: 403 | 404; 
 
   // Source maps & hidden admin/config artifacts -> 404
   if (
-    lower.endsWith('.map') ||
+    trimmedTrailing.endsWith('.map') ||
     lower.startsWith('/admin-portal/') ||
-    lower === '/admin-portal' ||
+    trimmedTrailing === '/admin-portal' ||
     /^\/(?:\.git|\.env|\.svn|\.hg|\.aws|\.docker|\.npmrc|\.htaccess|\.htpasswd|\.ds_store)(?:\/|$|\.)/i.test(lower)
   ) {
     return { status: 404, code: 'NOT_FOUND' };
@@ -94,7 +102,7 @@ export function inspectSinkholeProbe(rawPathname: string): { status: 403 | 404; 
       lower,
     ) ||
     /\.(?:php|phtml|phar|jsp|jspx|asp|aspx|ashx|cgi|pl|py|rb|sh|bash|sql|sqlite|db|bak|orig|old|swp|swo|log|ini|yml|yaml|toml|pem|key|crt|jks|keystore)$/i.test(
-      lower,
+      trimmedTrailing,
     )
   ) {
     return { status: 403, code: 'EDGE_SINKHOLE_BLOCKED' };
@@ -188,10 +196,23 @@ export function classifyEdgeCachePolicy(
   if (request.method !== 'GET' && request.method !== 'HEAD') {
     return { cacheable: false };
   }
-  if (request.headers.has('authorization') || request.headers.has('cookie')) {
+  if (request.headers.has('authorization') || request.headers.has('cookie') || request.headers.has('range')) {
     return { cacheable: false };
   }
   if ((request.headers.get('upgrade') ?? '').toLowerCase() === 'websocket') {
+    return { cacheable: false };
+  }
+  try {
+    const parsed = new URL(request.url);
+    if (
+      parsed.searchParams.has('sig') ||
+      parsed.searchParams.has('exp') ||
+      parsed.searchParams.has('uid')
+    ) {
+      // Signed media URLs MUST always reach origin for constant-time HMAC & expiry verification.
+      return { cacheable: false };
+    }
+  } catch {
     return { cacheable: false };
   }
 
@@ -294,7 +315,12 @@ export function applyFortressHeaders(
   if (upstreamAcao === '*') {
     headers.delete('access-control-allow-origin');
   } else if (opts.reflectSameOriginCors && opts.clientOrigin) {
-    headers.set('Access-Control-Allow-Origin', opts.clientOrigin);
+    const originHost = parseHostname(opts.clientOrigin);
+    if (originHost !== null && isTrustedHost(originHost, opts.requestHost)) {
+      headers.set('Access-Control-Allow-Origin', opts.clientOrigin);
+    } else {
+      headers.delete('access-control-allow-origin');
+    }
     const existingVary = headers.get('vary');
     if (!existingVary) {
       headers.set('Vary', 'Origin');
@@ -305,7 +331,17 @@ export function applyFortressHeaders(
     const originHost = parseHostname(opts.clientOrigin);
     if (originHost === null || !isTrustedHost(originHost, opts.requestHost)) {
       headers.delete('access-control-allow-origin');
+    } else if (opts.cacheStatus === 'HIT') {
+      headers.set('Access-Control-Allow-Origin', opts.clientOrigin);
+      const existingVary = headers.get('vary');
+      if (!existingVary) {
+        headers.set('Vary', 'Origin');
+      } else if (!existingVary.toLowerCase().includes('origin')) {
+        headers.set('Vary', `${existingVary}, Origin`);
+      }
     }
+  } else {
+    headers.delete('access-control-allow-origin');
   }
 
   // APT-grade response hardening headers
@@ -357,21 +393,22 @@ function jsonErrorResponse(
 function buildOriginHeaders(
   request: Request,
   url: URL,
-  originBaseUrl: URL,
+  _originBaseUrl: URL,
   env: EdgeShieldEnv,
 ): { headers: Headers; translatedSameOrigin: boolean } {
   const headers = new Headers(request.headers);
 
-  // Strip spoofable internal headers before setting trusted edge values
+  // Strip spoofable internal & forwarding headers before setting trusted edge values
   headers.delete('x-dnk-edge-origin-proof');
   headers.delete('x-dnk-edge-forwarded');
+  headers.delete('x-forwarded-for');
+  headers.delete('x-real-ip');
   headers.delete('host');
 
-  const cfIp = request.headers.get('cf-connecting-ip');
-  const existingXff = request.headers.get('x-forwarded-for');
+  const cfIp = request.headers.get('cf-connecting-ip')?.trim();
   if (cfIp) {
     headers.set('CF-Connecting-IP', cfIp);
-    headers.set('X-Forwarded-For', existingXff ? `${existingXff}, ${cfIp}` : cfIp);
+    headers.set('X-Forwarded-For', cfIp);
   }
   headers.set('X-Forwarded-Host', url.host);
   headers.set('X-Forwarded-Proto', 'https');
@@ -381,15 +418,12 @@ function buildOriginHeaders(
     headers.set('X-DNK-Edge-Origin-Proof', env.EDGE_ORIGIN_SECRET.trim());
   }
 
-  // First-party same-origin bridge: when a browser on `https://app.dunukha.store` makes a same-origin
-  // POST or WebSocket `/rt` upgrade, rewrite the upstream `Origin` to the Railway origin so Socket.IO
-  // and Express CORS always recognize the verified first-party edge domain seamlessly.
+  // Preserve the true verified browser Origin (e.g. `https://app.dunukha.store` or
+  // `https://admin.dunukha.store`) so origin CORS & Admin Origin Guard enforce strict isolation.
   const incomingOrigin = request.headers.get('origin');
-  let translatedSameOrigin = false;
-  if (incomingOrigin && incomingOrigin.toLowerCase() === url.origin.toLowerCase()) {
-    headers.set('Origin', originBaseUrl.origin);
-    translatedSameOrigin = true;
-  }
+  const translatedSameOrigin = Boolean(
+    incomingOrigin && incomingOrigin.toLowerCase() === url.origin.toLowerCase(),
+  );
 
   return { headers, translatedSameOrigin };
 }
@@ -517,10 +551,13 @@ export async function handleEdgeShieldRequest(
 
     if (shouldStoreInEdgeCache && cache !== null && cacheKey !== null) {
       const [clientStream, cacheStream] = upstreamRes.body ? upstreamRes.body.tee() : [null, null];
+      // Strip per-caller CORS header before storing in shared edge cache to prevent cross-origin cache poisoning.
+      const cacheHeaders = new Headers(responseHeaders);
+      cacheHeaders.delete('access-control-allow-origin');
       const cacheResponse = new Response(cacheStream, {
         status: upstreamRes.status,
         statusText: upstreamRes.statusText,
-        headers: responseHeaders,
+        headers: cacheHeaders,
       });
       const putPromise = cache.put(cacheKey, cacheResponse);
       if (ctx) {

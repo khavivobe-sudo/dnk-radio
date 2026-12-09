@@ -9,4 +9,4 @@
   Cross-Origin-Resource-Policy: same-origin
   X-Permitted-Cross-Domain-Policies: none
   Cache-Control: no-store, no-cache, must-revalidate, max-age=0
-  Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: https://dnk-api-production.up.railway.app https://app.dunukha.store https://api.dnkradio.app; connect-src 'self' https://dnk-api-production.up.railway.app https://app.dunukha.store https://api.dnkradio.app; object-src 'none'; frame-src 'none'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; upgrade-insecure-requests
+  Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: https://app.dunukha.store https://api.dnkradio.app; connect-src 'self' https://app.dunukha.store https://api.dnkradio.app; object-src 'none'; frame-src 'none'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; upgrade-insecure-requests

@@ -11,7 +11,7 @@ app Flutter (Android + web), và portal quản trị.
 
 | | |
 |---|---|
-| **App (bản chạy được ngay)** | https://dnk-api-production.up.railway.app |
+| **App (bản chạy được ngay)** | https://app.dunukha.store |
 | **Mã nguồn** | https://github.com/khavivobe-sudo/dnk-radio |
 | **Tài khoản admin** | xem `ADMIN-CREDENTIALS.txt` |
 | **APK** | `builds/v7.1.2-2026-12-03/dnk-radio-7.1.2-universal.apk` |
@@ -158,8 +158,8 @@ APK được build với URL server nhúng sẵn lúc compile:
 
 ```powershell
 flutter build apk --release \
-  --dart-define=BASE_API_URL=https://dnk-api-production.up.railway.app \
-  --dart-define=WS_URL=wss://dnk-api-production.up.railway.app/rt
+  --dart-define=BASE_API_URL=https://app.dunukha.store \
+  --dart-define=WS_URL=wss://app.dunukha.store/rt
 ```
 
 **Nếu quên hai `--dart-define` này**, APK sẽ dùng mặc định `http://localhost:8080`

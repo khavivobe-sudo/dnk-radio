@@ -16,7 +16,9 @@ import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
 import { after, before, test } from 'node:test';
 import { signMediaPath } from '../src/lib/mediaSignature.ts';
-import { setTurnstileFetchForTest } from '../src/services/turnstile.ts';
+import { rewriteLegacyMediaUrlsDeep, rewriteLegacyMediaUrlString } from '../src/lib/legacyOriginRewrite.ts';
+import { setTurnstileFetchForTest, verifyTurnstileToken } from '../src/services/turnstile.ts';
+import { createAdminOriginGuard } from '../src/middleware/requestFirewall.ts';
 import { resetIntrusionGuardState } from '../src/services/intrusionGuard.ts';
 import { expectOk, startTestServer, uniqueEmail, type TestServer } from './helpers.ts';
 
@@ -274,6 +276,52 @@ test('5. Cloudflare Turnstile canonical siteverify: fail-closed, hostname valida
     });
     assert.equal(replay.status, 403);
     assert.equal(replay.body.error.code, 'TURNSTILE_REPLAY');
+
+    // Missing or mismatched Turnstile action MUST fail closed (403 TURNSTILE_ACTION_MISMATCH)
+    setTurnstileFetchForTest(async () =>
+      new Response(JSON.stringify({ success: true, hostname: 'app.dunukha.store', action: '' }), { status: 200 }),
+    );
+    const missingAction = await tsServer.api<{ error: { code: string } }>('POST', '/api/v1/auth/register', {
+      body: { email: uniqueEmail('ts.noact'), password: 'StrongPassword!2026', deviceId: 'dev-ts-6', cfTurnstileToken: 'empty-action-tok-1' },
+    });
+    assert.equal(missingAction.status, 403);
+    assert.equal(missingAction.body.error.code, 'TURNSTILE_ACTION_MISMATCH');
+
+    setTurnstileFetchForTest(async () =>
+      new Response(JSON.stringify({ success: true, hostname: 'app.dunukha.store', action: 'login' }), { status: 200 }),
+    );
+    const wrongAction = await tsServer.api<{ error: { code: string } }>('POST', '/api/v1/auth/register', {
+      body: { email: uniqueEmail('ts.wrongact'), password: 'StrongPassword!2026', deviceId: 'dev-ts-7', cfTurnstileToken: 'wrong-action-tok-1' },
+    });
+    assert.equal(wrongAction.status, 403);
+    assert.equal(wrongAction.body.error.code, 'TURNSTILE_ACTION_MISMATCH');
+
+    // Legacy /auth/admin/login also enforces Turnstile when armed
+    const adminNoTs = await tsServer.api<{ error: { code: string } }>('POST', '/api/v1/auth/admin/login', {
+      body: { username: 'thuyduy', password: 'wrong', deviceId: 'dev-ts-admin' },
+    });
+    assert.equal(adminNoTs.status, 403);
+    assert.equal(adminNoTs.body.error.code, 'TURNSTILE_REQUIRED');
+
+    // CSP on API/Web responses MUST allow Cloudflare Turnstile widget strictly from challenges.cloudflare.com
+    const csp = cfgRes.headers.get('content-security-policy') || '';
+    assert.match(csp, /script-src[^;]*https:\/\/challenges\.cloudflare\.com/);
+    assert.match(csp, /connect-src[^;]*https:\/\/challenges\.cloudflare\.com/);
+    assert.match(csp, /frame-src[^;]*https:\/\/challenges\.cloudflare\.com/);
+
+    // Production Turnstile config MUST reject localhost / 127.0.0.1 hostnames
+    const prodLikeCfg = { ...tsServer.runtime.config, isProd: true };
+    const prevFetch = globalThis.fetch;
+    globalThis.fetch = async () =>
+      new Response(JSON.stringify({ success: true, hostname: 'localhost', action: 'login' }), { status: 200 });
+    try {
+      await assert.rejects(
+        () => verifyTurnstileToken(prodLikeCfg, { token: 'prod-localhost-tok', ip: '203.0.113.9', expectedAction: 'login' }),
+        (err: { code?: string }) => err.code === 'TURNSTILE_HOSTNAME_MISMATCH',
+      );
+    } finally {
+      globalThis.fetch = prevFetch;
+    }
   } finally {
     setTurnstileFetchForTest(null);
     await tsServer.close();
@@ -309,9 +357,91 @@ test('6. Cloudflare Edge Origin Lock blocks direct Railway origin bypass (403) w
       headers: { 'X-DNK-Edge-Origin-Proof': lockSecret },
     });
     assert.equal(validProof.status, 200);
+
+    // Socket.IO `/rt` MUST also enforce Edge Origin Lock (cannot bypass via Engine.IO direct upgrade/polling!)
+    const rtNoProof = await lockServer.fetchRaw('/rt/?EIO=4&transport=polling');
+    assert.ok(rtNoProof.status === 400 || rtNoProof.status === 403, `expected direct /rt blocked, got ${rtNoProof.status}`);
+    const rtBadProof = await lockServer.fetchRaw('/rt/?EIO=4&transport=polling', {
+      headers: { 'X-DNK-Edge-Origin-Proof': 'forged-rt-proof' },
+    });
+    assert.ok(rtBadProof.status === 400 || rtBadProof.status === 403, `expected forged /rt blocked, got ${rtBadProof.status}`);
+    const rtValidProof = await lockServer.fetchRaw('/rt/?EIO=4&transport=polling', {
+      headers: { 'X-DNK-Edge-Origin-Proof': lockSecret, 'CF-Connecting-IP': '198.51.100.25' },
+    });
+    assert.equal(rtValidProof.status, 200, 'valid Edge proof on /rt polling must succeed');
+
+    // Verified CF-Connecting-IP isolates per-user rate/quarantine buckets behind Cloudflare Edge
+    const strikeProbe = await lockServer.fetchRaw('/wp-login.php', {
+      headers: { 'X-DNK-Edge-Origin-Proof': lockSecret, 'CF-Connecting-IP': '203.0.113.200' },
+    });
+    assert.equal(strikeProbe.status, 404);
+    const otherUserOk = await lockServer.api('GET', '/api/v1/gifts', {
+      headers: { 'X-DNK-Edge-Origin-Proof': lockSecret, 'CF-Connecting-IP': '203.0.113.201' },
+    });
+    assert.equal(otherUserOk.status, 200);
   } finally {
     await lockServer.close();
   }
+});
+
+test('10. Admin Origin Guard blocks untrusted/consumer Origins even without Sec-Fetch-Site: cross-site, and legacy Railway media URLs rewrite cleanly', () => {
+  // Admin Origin Guard rejects consumer Origin `https://app.dunukha.store` even with `same-site` or omitted Sec-Fetch-Site
+  const guard = createAdminOriginGuard(['https://admin.dunukha.store']);
+  const runGuard = (headers: Record<string, string>) => {
+    let passed = false;
+    let statusCode = 200;
+    let payload: { error?: { code?: string } } | null = null;
+    const req = { headers, path: '/admin-portal/overview', ip: '198.51.100.7', socket: { remoteAddress: '198.51.100.7' } } as unknown as Parameters<typeof guard>[0];
+    const res = {
+      status(code: number) {
+        statusCode = code;
+        return this;
+      },
+      json(body: { error?: { code?: string } }) {
+        payload = body;
+        return this;
+      },
+    } as unknown as Parameters<typeof guard>[1];
+    guard(req, res, () => {
+      passed = true;
+    });
+    return { passed, statusCode, payload };
+  };
+
+  const adminOk = runGuard({ origin: 'https://admin.dunukha.store', 'sec-fetch-site': 'same-site' });
+  assert.equal(adminOk.passed, true);
+
+  const consumerSameSite = runGuard({ origin: 'https://app.dunukha.store', 'sec-fetch-site': 'same-site' });
+  assert.equal(consumerSameSite.passed, false);
+  assert.equal(consumerSameSite.statusCode, 403);
+  assert.equal(consumerSameSite.payload?.error?.code, 'FORBIDDEN_ORIGIN');
+
+  const evilNoFetchSite = runGuard({ origin: 'https://evil.example' });
+  assert.equal(evilNoFetchSite.passed, false);
+  assert.equal(evilNoFetchSite.statusCode, 403);
+
+  // Legacy Railway media URL rewrite preserves external URLs and rewrites only exact /uploads/ & /gift-assets/
+  assert.equal(
+    rewriteLegacyMediaUrlString('https://dnk-api-production.up.railway.app/uploads/2026/12/a.png', 'https://app.dunukha.store'),
+    'https://app.dunukha.store/uploads/2026/12/a.png',
+  );
+  assert.equal(
+    rewriteLegacyMediaUrlString('https://dnk-api-production.up.railway.app/gift-assets/fireworks.m4a', 'https://app.dunukha.store'),
+    'https://app.dunukha.store/gift-assets/fireworks.m4a',
+  );
+  assert.equal(
+    rewriteLegacyMediaUrlString('https://evil.example/uploads/x.png', 'https://app.dunukha.store'),
+    'https://evil.example/uploads/x.png',
+  );
+  const rewrittenObj = rewriteLegacyMediaUrlsDeep(
+    {
+      user: { avatarUrl: 'https://dnk-api-production.up.railway.app/uploads/2026/12/u.webp' },
+      items: [{ coverUrl: 'https://dnk-api-production.up.railway.app/uploads/2026/12/r.jpg' }],
+    },
+    'https://app.dunukha.store',
+  );
+  assert.equal(rewrittenObj.user.avatarUrl, 'https://app.dunukha.store/uploads/2026/12/u.webp');
+  assert.equal(rewrittenObj.items[0]!.coverUrl, 'https://app.dunukha.store/uploads/2026/12/r.jpg');
 });
 
 test('7. Deep JSON nesting (>16), Prototype Pollution & HTTP Parameter Pollution (HPP) are rejected with 400', async () => {

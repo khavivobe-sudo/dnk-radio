@@ -61,6 +61,7 @@ const devLoginSchema = z.object({
 const adminLoginSchema = z.object({
   username: z.string().min(1).max(100),
   password: z.string().min(1).max(200),
+  cfTurnstileToken: z.string().max(2048).optional(),
   ...deviceFields,
 });
 
@@ -69,7 +70,7 @@ const registerSchema = z.object({
   email: z.string().min(5).max(200),
   password: z.string().min(8).max(200),
   displayName: z.string().max(40).optional(),
-  cfTurnstileToken: z.string().max(4096).optional(),
+  cfTurnstileToken: z.string().max(2048).optional(),
   ...deviceFields,
 });
 
@@ -77,7 +78,7 @@ const registerSchema = z.object({
 const passwordLoginSchema = z.object({
   identifier: z.string().min(1).max(200),
   password: z.string().min(1).max(200),
-  cfTurnstileToken: z.string().max(4096).optional(),
+  cfTurnstileToken: z.string().max(2048).optional(),
   ...deviceFields,
 });
 
@@ -135,8 +136,14 @@ export function createAuthRouter(deps: RouteDeps): Router {
     authLimit,
     h(async (req, res) => {
       const body = parse(adminLoginSchema, bodyOf(req));
+      const meta = requestMeta(req);
+      await verifyTurnstileToken(deps.config, {
+        token: body.cfTurnstileToken,
+        ip: meta.ip,
+        expectedAction: 'admin_login',
+      });
       // May return {requires2fa:true, challengeId,…} when the admin has 2FA on.
-      res.json(await loginAdmin(deps.db, deps.config, { ...body, ...requestMeta(req) }));
+      res.json(await loginAdmin(deps.db, deps.config, { ...body, ...meta }));
     }),
   );
 

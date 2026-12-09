@@ -81,7 +81,7 @@ test('Admin Portal: zero innerHTML/outerHTML/unsafe sinks and strict CSP complia
   // Required UI elements: IP-ban warning, Railway default API base, all 9 tab panes, new security endpoints, and DOM IDs
   assert.match(htmlSource, /5 lần trong 5 phút/);
   assert.match(htmlSource, /CHẶN VĨNH VIỄN/);
-  assert.match(htmlSource, /https:\/\/dnk-api-production\.up\.railway\.app/);
+  assert.match(htmlSource, /https:\/\/app\.dunukha\.store/);
   assert.match(jsSource, /\/api\/v1\/admin-portal\/members\/\$\{encodeURIComponent\([^)]+\)\}\/kyc\/review/);
   assert.match(jsSource, /\/api\/v1\/admin-portal\/audit-logs\/verify/);
   assert.match(jsSource, /\/api\/v1\/admin-portal\/auth\/logout/);
@@ -358,20 +358,21 @@ test('Admin Portal: API base origin allowlist blocks credential-phishing third-p
   assert.equal(isDecoupledProductionHost('localhost'), false);
   assert.ok(TRUSTED_PRODUCTION_API_ORIGINS.includes(PRODUCTION_API_ORIGIN));
 
-  // Production host MUST ONLY accept official DNK API origins
-  assert.equal(validatePortalApiBase('https://dnk-api-production.up.railway.app', prodLoc), PRODUCTION_API_ORIGIN);
+  // Production host MUST ONLY accept official Cloudflare Edge Fortress DNK API origins (never raw Railway origin)
+  assert.equal(validatePortalApiBase('https://app.dunukha.store', prodLoc), PRODUCTION_API_ORIGIN);
   assert.equal(validatePortalApiBase('https://api.dnkradio.app/', prodLoc), 'https://api.dnkradio.app');
+  assert.equal(validatePortalApiBase('https://dnk-api-production.up.railway.app', prodLoc), null);
   assert.equal(validatePortalApiBase('https://evil.example.com', prodLoc), null);
-  assert.equal(validatePortalApiBase('https://dnk-api-production.up.railway.app.evil.com', prodLoc), null);
-  assert.equal(validatePortalApiBase('https://user:pass@dnk-api-production.up.railway.app', prodLoc), null);
-  assert.equal(validatePortalApiBase('https://dnk-api-production.up.railway.app/phish', prodLoc), null);
+  assert.equal(validatePortalApiBase('https://app.dunukha.store.evil.com', prodLoc), null);
+  assert.equal(validatePortalApiBase('https://user:pass@app.dunukha.store', prodLoc), null);
+  assert.equal(validatePortalApiBase('https://app.dunukha.store/phish', prodLoc), null);
   assert.equal(validatePortalApiBase('http://127.0.0.1:8080', prodLoc), null);
   assert.equal(validatePortalApiBase('javascript:alert(1)', prodLoc), null);
 
   // Local dev host allows loopback + official API origins, but STILL rejects untrusted external hosts / metadata IP
   assert.equal(validatePortalApiBase('http://127.0.0.1:8080', localLoc), 'http://127.0.0.1:8080');
   assert.equal(validatePortalApiBase('http://localhost:8080', localLoc), 'http://localhost:8080');
-  assert.equal(validatePortalApiBase('https://dnk-api-production.up.railway.app', localLoc), PRODUCTION_API_ORIGIN);
+  assert.equal(validatePortalApiBase('https://app.dunukha.store', localLoc), PRODUCTION_API_ORIGIN);
   assert.equal(validatePortalApiBase('https://evil.example.com', localLoc), null);
   assert.equal(validatePortalApiBase('http://169.254.169.254', localLoc), null);
 });
@@ -380,7 +381,7 @@ test('Admin Portal: fetchWithTimeout aborts stalled requests and sanitizes error
   await assert.rejects(
     () =>
       fetchWithTimeout(
-        'https://dnk-api-production.up.railway.app/api/v1/admin-portal/overview',
+        'https://app.dunukha.store/api/v1/admin-portal/overview',
         {},
         1000,
         (_url, { signal }) =>
@@ -397,7 +398,7 @@ test('Admin Portal: fetchWithTimeout aborts stalled requests and sanitizes error
   await assert.rejects(
     () =>
       fetchWithTimeout(
-        'https://dnk-api-production.up.railway.app/api/v1/admin-portal/overview',
+        'https://app.dunukha.store/api/v1/admin-portal/overview',
         {},
         1000,
         async () => {

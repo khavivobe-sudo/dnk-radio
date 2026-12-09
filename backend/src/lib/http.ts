@@ -6,6 +6,7 @@ import { unauthorized } from './errors.ts';
 interface AugmentedRequest extends Request {
   user?: UserRow;
   requestId?: string;
+  dnkClientIp?: string;
   auth?: { sub: string; role: string; deviceId?: string; sid?: string; exp: number };
 }
 
@@ -32,7 +33,12 @@ export function requestId(req: Request): string {
 }
 
 export function clientIp(req: Request): string {
-  return req.ip ?? req.socket.remoteAddress ?? 'unknown';
+  return (req as AugmentedRequest).dnkClientIp ?? req.ip ?? req.socket.remoteAddress ?? 'unknown';
+}
+
+/** Attach a cryptographically authenticated client IP (e.g. Cloudflare Edge CF-Connecting-IP). */
+export function attachClientIp(req: Request, ip: string): void {
+  (req as AugmentedRequest).dnkClientIp = ip;
 }
 
 /** Attach to the augmented request (used by middleware). */

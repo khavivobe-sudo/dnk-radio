@@ -1,4 +1,4 @@
-import { defineConfig } from 'cf/config';
+import { bindings, defineConfig } from 'cf/config';
 
 export default defineConfig({
   accountId: 'd1671bfae58af3cbdb5f5fc352d5b0ad',
@@ -19,6 +19,11 @@ export default defineConfig({
         enabled: true,
         persist: true,
       },
+    },
+    env: {
+      ORIGIN_BASE_URL: bindings.text('https://dnk-api-production.up.railway.app'),
+      ASSET_CACHE_EPOCH: bindings.text('v851-fortress'),
+      EDGE_ORIGIN_SECRET: bindings.secret(),
     },
     domains: ['app.dunukha.store'],
   },

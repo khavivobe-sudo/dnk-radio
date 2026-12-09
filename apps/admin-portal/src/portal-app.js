@@ -3,10 +3,9 @@
  * DNK Radio Standalone Zero-Trust Admin Portal
  */
 
-export const PRODUCTION_API_ORIGIN = 'https://dnk-api-production.up.railway.app';
+export const PRODUCTION_API_ORIGIN = 'https://app.dunukha.store';
 export const TRUSTED_PRODUCTION_API_ORIGINS = Object.freeze([
   PRODUCTION_API_ORIGIN,
-  'https://app.dunukha.store',
   'https://api.dnkradio.app',
 ]);
 export const PORTAL_FETCH_TIMEOUT_MS = 15_000;

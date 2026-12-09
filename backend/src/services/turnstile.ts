@@ -19,15 +19,21 @@ import { recordSecurityStrike } from './intrusionGuard.ts';
 const WINDOW_24H_MS = 24 * 60 * 60 * 1000;
 const TURNSTILE_VERIFY_URL = 'https://challenges.cloudflare.com/turnstile/v0/siteverify';
 const REPLAY_TTL_MS = 10 * 60 * 1000;
+const MAX_TURNSTILE_TOKEN_LENGTH = 2048;
 
-const APPROVED_TURNSTILE_HOSTS = new Set([
+// Production hostname allowlist MUST NEVER include localhost or 127.0.0.1.
+const PROD_APPROVED_TURNSTILE_HOSTS = new Set([
   'app.dunukha.store',
   'dunukha.store',
   'www.dunukha.store',
   'admin.dunukha.store',
-  'dnk-api-production.up.railway.app',
+]);
+
+const DEV_APPROVED_TURNSTILE_HOSTS = new Set([
   'localhost',
   '127.0.0.1',
+  'example.com',
+  'dummy.siteverify.local',
 ]);
 
 const consumedTokenHashes = new Map<string, number>();
@@ -37,8 +43,10 @@ function pruneConsumedTokens(now: number): void {
   for (const [hash, exp] of consumedTokenHashes) {
     if (exp <= now) consumedTokenHashes.delete(hash);
   }
-  if (consumedTokenHashes.size > 20_000) {
-    consumedTokenHashes.clear();
+  while (consumedTokenHashes.size > 20_000) {
+    const oldest = consumedTokenHashes.keys().next().value;
+    if (oldest === undefined) break;
+    consumedTokenHashes.delete(oldest);
   }
 }
 
@@ -80,7 +88,7 @@ export async function verifyTurnstileToken(
   }
 
   const token = typeof input.token === 'string' ? input.token.trim() : '';
-  if (!token || token.length > 4096) {
+  if (!token || token.length > MAX_TURNSTILE_TOKEN_LENGTH) {
     recordSecurityStrike(input.ip, 'turnstile_fail', `/auth/${input.expectedAction ?? 'verify'}`, {
       threshold: config.intrusionQuarantineThreshold,
     });
@@ -143,8 +151,8 @@ export async function verifyTurnstileToken(
 
   const host = typeof data.hostname === 'string' ? data.hostname.trim().toLowerCase() : '';
   const hostAllowed =
-    APPROVED_TURNSTILE_HOSTS.has(host) ||
-    (!config.isProd && (host === 'example.com' || host === 'dummy.siteverify.local'));
+    PROD_APPROVED_TURNSTILE_HOSTS.has(host) ||
+    (!config.isProd && DEV_APPROVED_TURNSTILE_HOSTS.has(host));
   if (!hostAllowed) {
     recordSecurityStrike(input.ip, 'turnstile_fail', `/auth/${input.expectedAction ?? 'verify'}`, {
       threshold: config.intrusionQuarantineThreshold,
@@ -152,8 +160,9 @@ export async function verifyTurnstileToken(
     throw new ApiError(403, 'TURNSTILE_HOSTNAME_MISMATCH', 'Tên miền xác minh Turnstile không hợp lệ');
   }
 
-  if (input.expectedAction && typeof data.action === 'string' && data.action.trim().length > 0) {
-    if (data.action.trim() !== input.expectedAction) {
+  if (input.expectedAction) {
+    const actualAction = typeof data.action === 'string' ? data.action.trim() : '';
+    if (actualAction !== input.expectedAction) {
       recordSecurityStrike(input.ip, 'turnstile_fail', `/auth/${input.expectedAction}`, {
         threshold: config.intrusionQuarantineThreshold,
       });

@@ -39,10 +39,10 @@ const dryRun = args.includes('--dry-run');
 const targetArg = args.find((a) => a.startsWith('--target='))?.split('=')[1] ?? 'apk';
 const apiUrl =
   args.find((a) => a.startsWith('--api='))?.split('=')[1] ??
-  'https://backend-production-7a865091.up.railway.app';
+  'https://app.dunukha.store';
 const wsUrl =
   args.find((a) => a.startsWith('--ws='))?.split('=')[1] ??
-  'wss://backend-production-7a865091.up.railway.app/rt';
+  'wss://app.dunukha.store/rt';
 const edgeUrl =
   args.find((a) => a.startsWith('--edge='))?.split('=')[1] ?? 'https://edge.dnkradio.app';
 const googleClientId =

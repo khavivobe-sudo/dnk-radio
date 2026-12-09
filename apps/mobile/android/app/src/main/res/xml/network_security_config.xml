@@ -17,7 +17,6 @@
 
     <domain-config cleartextTrafficPermitted="false">
         <domain includeSubdomains="true">dunukha.store</domain>
-        <domain includeSubdomains="false">dnk-api-production.up.railway.app</domain>
         <trust-anchors>
             <certificates src="system" />
         </trust-anchors>

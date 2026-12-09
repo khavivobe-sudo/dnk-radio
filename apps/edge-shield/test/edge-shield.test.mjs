@@ -34,13 +34,19 @@ test('Edge Sinkhole blocks scanners, dotfiles, source maps, webshells & traversa
 
   const probes = [
     ['/.git/config', 404],
+    ['//.git/config', 404],
     ['/.env', 404],
+    ['//.env', 404],
     ['/main.dart.js.map', 404],
+    ['/main.dart.js.map/', 404],
     ['/admin-portal/package.json', 404],
+    ['//admin-portal/', 404],
     ['/wp-login.php', 403],
     ['/shell.php', 403],
+    ['/shell.php/', 403],
     ['/backup.sql', 403],
     ['/uploads/..%2f..%2fpackage.json', 403],
+    ['/uploads/%252e%252e/etc/passwd', 403],
     ['/uploads/../../etc/passwd', 403],
   ];
 
@@ -195,11 +201,12 @@ test('Edge Origin Proof secret injection strips spoofed client proof and forward
     });
   };
 
-  // Spoofed incoming proof must be replaced with true Worker secret; wildcard CORS must be stripped for untrusted Origin
+  // Spoofed incoming proof & spoofed X-Forwarded-For must be replaced with true Worker secret & CF-Connecting-IP; wildcard CORS stripped
   const res = await handleEdgeShieldRequest(
     new Request('https://app.dunukha.store/api/v1/gifts', {
       headers: {
         'X-DNK-Edge-Origin-Proof': 'attacker-spoofed',
+        'X-Forwarded-For': '1.2.3.4, 5.6.7.8',
         Origin: 'https://evil.attacker.example',
         'CF-Connecting-IP': '203.0.113.42',
       },
@@ -211,9 +218,10 @@ test('Edge Origin Proof secret injection strips spoofed client proof and forward
   assert.equal(res.status, 200);
   assert.equal(capturedReq.headers.get('x-dnk-edge-origin-proof'), 'real-edge-secret-999');
   assert.equal(capturedReq.headers.get('cf-connecting-ip'), '203.0.113.42');
+  assert.equal(capturedReq.headers.get('x-forwarded-for'), '203.0.113.42', 'spoofed client XFF must be discarded');
   assert.equal(res.headers.get('access-control-allow-origin'), null, 'Edge must never allow wildcard * or untrusted origin');
 
-  // WebSocket upgrade passes directly to Railway origin with translated first-party same-origin
+  // WebSocket upgrade passes directly to Railway origin preserving true first-party Origin
   const wsRes = await handleEdgeShieldRequest(
     new Request('https://app.dunukha.store/rt/?EIO=4&transport=websocket', {
       headers: {
@@ -228,8 +236,74 @@ test('Edge Origin Proof secret injection strips spoofed client proof and forward
   );
   assert.equal(wsRes.status, 200);
   assert.equal(capturedReq.url, 'https://dnk-api-production.up.railway.app/rt/?EIO=4&transport=websocket');
-  assert.equal(capturedReq.headers.get('origin'), 'https://dnk-api-production.up.railway.app');
+  assert.equal(capturedReq.headers.get('origin'), 'https://app.dunukha.store');
   assert.equal(capturedReq.headers.get('x-dnk-edge-origin-proof'), 'real-edge-secret-999');
+});
+
+test('Edge Cache bypasses signed media (?exp=&sig=) and Range requests, and prevents CORS cache poisoning', async () => {
+  let originCalls = 0;
+  const cache = createMemoryCache();
+  const mockFetch = async (req) => {
+    originCalls += 1;
+    const u = new URL(req.url);
+    if (u.searchParams.get('sig') === 'invalid') {
+      return new Response(JSON.stringify({ error: { code: 'INVALID_MEDIA_SIGNATURE' } }), { status: 403 });
+    }
+    return new Response('media-bytes', {
+      status: 200,
+      headers: {
+        'Content-Type': 'image/png',
+        'Access-Control-Allow-Origin': req.headers.get('origin') || '',
+      },
+    });
+  };
+
+  // Populate edge cache with unsigned /uploads/a.png from admin.dunukha.store
+  const first = await handleEdgeShieldRequest(
+    new Request('https://app.dunukha.store/uploads/a.png', {
+      headers: { Origin: 'https://admin.dunukha.store', 'Sec-Fetch-Site': 'same-site' },
+    }),
+    {},
+    undefined,
+    { fetchImpl: mockFetch, cache },
+  );
+  assert.equal(first.status, 200);
+  assert.equal(first.headers.get('x-dnk-edge-cache'), 'MISS');
+  assert.equal(first.headers.get('access-control-allow-origin'), 'https://admin.dunukha.store');
+
+  // Cached hit for app.dunukha.store MUST NOT receive admin.dunukha.store ACAO
+  const second = await handleEdgeShieldRequest(
+    new Request('https://app.dunukha.store/uploads/a.png', {
+      headers: { Origin: 'https://app.dunukha.store', 'Sec-Fetch-Site': 'same-origin' },
+    }),
+    {},
+    undefined,
+    { fetchImpl: mockFetch, cache },
+  );
+  assert.equal(second.status, 200);
+  assert.equal(second.headers.get('x-dnk-edge-cache'), 'HIT');
+  assert.equal(second.headers.get('access-control-allow-origin'), 'https://app.dunukha.store');
+  assert.equal(originCalls, 1);
+
+  // Tampered signed URL MUST bypass cache and hit origin -> 403
+  const badSig = await handleEdgeShieldRequest(
+    new Request('https://app.dunukha.store/uploads/a.png?exp=9999999999&sig=invalid'),
+    {},
+    undefined,
+    { fetchImpl: mockFetch, cache },
+  );
+  assert.equal(badSig.status, 403);
+  assert.equal(badSig.headers.get('x-dnk-edge-cache'), 'BYPASS');
+  assert.equal(originCalls, 2);
+
+  // Range request MUST bypass edge cache
+  assert.equal(
+    classifyEdgeCachePolicy(
+      new Request('https://app.dunukha.store/uploads/song.m4a', { headers: { Range: 'bytes=0-1023' } }),
+      '/uploads/song.m4a',
+    ).cacheable,
+    false,
+  );
 });
 
 test('Upstream failure returns sanitized 502 BAD_GATEWAY with zero internal URL/stack leakage', async () => {

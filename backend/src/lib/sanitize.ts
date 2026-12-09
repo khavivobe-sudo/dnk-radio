@@ -7,6 +7,7 @@
  * `textContent` / escaping as a second layer.
  */
 import { badRequest } from './errors.ts';
+import { rewriteLegacyMediaUrlString } from './legacyOriginRewrite.ts';
 
 // Control chars, zero-width + bidi override characters (used for spoofing).
 // eslint-disable-next-line no-control-regex
@@ -53,8 +54,9 @@ export interface UrlPolicy {
  */
 export function sanitizeImageUrl(raw: string | null, policy: UrlPolicy, field = 'url'): string | null {
   if (raw === null) return null;
-  const value = String(raw).replace(INVISIBLE_RE, '').trim();
-  if (value === '') return null;
+  const rawTrimmed = String(raw).replace(INVISIBLE_RE, '').trim();
+  if (rawTrimmed === '') return null;
+  const value = rewriteLegacyMediaUrlString(rawTrimmed, policy.publicBaseUrl);
   const reject = () =>
     badRequest('Đường dẫn ảnh không hợp lệ', { fields: { [field]: 'Chỉ cho phép ảnh tải lên từ DNK Radio qua https' } });
 

@@ -1,8 +1,13 @@
 /** Socket.IO server factory + process-wide handle. */
-import type { Server as HttpServer } from 'node:http';
+import type { IncomingMessage, Server as HttpServer } from 'node:http';
 import { Server } from 'socket.io';
 import type { Config } from '../config.ts';
 import { logger } from '../lib/logger.ts';
+import {
+  extractVerifiedEdgeClientIp,
+  verifyEdgeOriginProofHeader,
+} from '../middleware/edgeOriginGuard.ts';
+import { checkIpQuarantine, recordSecurityStrike } from '../services/intrusionGuard.ts';
 
 let instance: Server | null = null;
 
@@ -63,9 +68,40 @@ export function createIo(httpServer: HttpServer, config: Config): Server {
     }
     callback(null, false);
   };
+  const resolveSocketClientIp = (req: IncomingMessage): string => {
+    const verifiedCfIp = extractVerifiedEdgeClientIp(req.headers, config.edgeOriginSecret);
+    if (verifiedCfIp) return verifiedCfIp;
+    if (config.trustProxy && typeof req.headers['x-forwarded-for'] === 'string') {
+      const parts = req.headers['x-forwarded-for'].split(',').map((p) => p.trim()).filter(Boolean);
+      if (parts.length > 0) return parts[parts.length - 1]!;
+    }
+    return req.socket?.remoteAddress ?? 'unknown';
+  };
+
   const io = new Server(httpServer, {
     path: '/rt',
     serveClient: false,
+    allowRequest: (req, callback) => {
+      // Enforce Cloudflare Edge Origin Lock on Engine.IO HTTP polling & WebSocket upgrades
+      // (Engine.IO intercepts /rt before Express middlewares can run).
+      const proof = verifyEdgeOriginProofHeader(req.headers, config.edgeOriginSecret);
+      if (proof.armed && !proof.valid) {
+        const attackerIp = req.socket?.remoteAddress ?? 'unknown';
+        recordSecurityStrike(attackerIp, 'origin_bypass_attempt', '/rt', {
+          threshold: config.intrusionQuarantineThreshold,
+        });
+        callback('ORIGIN_DIRECT_ACCESS_DENIED', false);
+        return;
+      }
+
+      const ip = resolveSocketClientIp(req);
+      const q = checkIpQuarantine(ip);
+      if (q.quarantined) {
+        callback('IP_QUARANTINED', false);
+        return;
+      }
+      callback(null, true);
+    },
     cors: {
       origin,
       methods: ['GET', 'POST'],

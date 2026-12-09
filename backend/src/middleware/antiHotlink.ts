@@ -19,8 +19,6 @@ const BUILTIN_TRUSTED_HOSTS = new Set([
   'dunukha.store',
   'www.dunukha.store',
   'admin.dunukha.store',
-  'dnk-api-production.up.railway.app',
-  'dnk-radio.pages.dev',
 ]);
 
 const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);

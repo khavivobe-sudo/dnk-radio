@@ -245,8 +245,10 @@ export function createAdminOriginGuard(allowedOrigins: string[] | null) {
   return (req: Request, res: Response, next: NextFunction): void => {
     const fetchSite = String(req.headers['sec-fetch-site'] ?? '').toLowerCase();
     const origin = typeof req.headers.origin === 'string' ? req.headers.origin.trim() : '';
-    if (fetchSite === 'cross-site' && allowedOrigins && allowedOrigins.length > 0) {
-      if (!origin || !allowedOrigins.includes(origin)) {
+    if (allowedOrigins && allowedOrigins.length > 0) {
+      const hasUntrustedOrigin = origin.length > 0 && !allowedOrigins.includes(origin);
+      const crossSiteUntrusted = fetchSite === 'cross-site' && (!origin || !allowedOrigins.includes(origin));
+      if (hasUntrustedOrigin || crossSiteUntrusted) {
         recordSecurityStrike(clientIp(req), 'forged_jwt_or_admin_probe', req.path);
         res.status(403).json({
           error: { code: 'FORBIDDEN_ORIGIN', message: 'Nguồn truy cập Admin Portal không nằm trong danh sách cho phép' },

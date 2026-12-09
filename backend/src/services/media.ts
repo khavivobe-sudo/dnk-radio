@@ -9,6 +9,7 @@ import type { Db } from '../db/types.ts';
 import { nowMs } from '../lib/clock.ts';
 import { ApiError, badRequest, ErrorCodes } from '../lib/errors.ts';
 import { uuid } from '../lib/ids.ts';
+import { rewriteLegacyMediaUrlString } from '../lib/legacyOriginRewrite.ts';
 import { assertPersistentUploadQuota, recordUploadQuotaEvent } from './uploadQuota.ts';
 
 export const ALLOWED_MIME: Record<string, string> = {
@@ -425,20 +426,21 @@ export function assertOwnMediaUrl(
     throw badRequest('URL media không hợp lệ');
   }
   const effective = cfg ?? getConfig();
+  const canonicalUrl = rewriteLegacyMediaUrlString(url, effective.publicBaseUrl);
 
   // 1. Relative own upload path: `/uploads/...`
-  if (url.startsWith('/uploads/')) {
-    const rest = url.slice('/uploads/'.length);
-    if (rest.length === 0 || rest.startsWith('/') || hasPathTraversal(url)) {
+  if (canonicalUrl.startsWith('/uploads/')) {
+    const rest = canonicalUrl.slice('/uploads/'.length);
+    if (rest.length === 0 || rest.startsWith('/') || hasPathTraversal(canonicalUrl)) {
       throw badRequest('URL media không hợp lệ');
     }
-    return url;
+    return canonicalUrl;
   }
 
   // 2. Absolute URL on our own PUBLIC_BASE_URL (`/uploads/...`) or R2_PUBLIC_BASE_URL.
   let parsed: URL;
   try {
-    parsed = new URL(url);
+    parsed = new URL(canonicalUrl);
   } catch {
     throw badRequest('Chỉ chấp nhận media được tải lên hệ thống DNK Radio');
   }
@@ -459,7 +461,7 @@ export function assertOwnMediaUrl(
         parsed.pathname.startsWith(basePrefix) &&
         parsed.pathname.length > basePrefix.length
       ) {
-        return url;
+        return canonicalUrl;
       }
     } catch {
       // ignore malformed publicBaseUrl
@@ -476,7 +478,7 @@ export function assertOwnMediaUrl(
         parsed.pathname.startsWith(r2Prefix) &&
         parsed.pathname.length > r2Prefix.length
       ) {
-        return url;
+        return canonicalUrl;
       }
     } catch {
       // ignore malformed r2PublicBaseUrl

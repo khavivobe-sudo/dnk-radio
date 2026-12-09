@@ -61,7 +61,7 @@ export function createSecurityHeaders(options: SecurityHeaderOptions) {
   // would break the app again the moment the local copy is not copied.
   const csp = [
     "default-src 'self'",
-    `script-src 'self' 'wasm-unsafe-eval' https://www.gstatic.com${isProd ? '' : " 'unsafe-eval'"}`,
+    `script-src 'self' 'wasm-unsafe-eval' https://www.gstatic.com https://challenges.cloudflare.com${isProd ? '' : " 'unsafe-eval'"}`,
     "style-src 'self' 'unsafe-inline'",
     "img-src 'self' data: blob: https:",
     "media-src 'self' data: blob: https:",
@@ -75,8 +75,9 @@ export function createSecurityHeaders(options: SecurityHeaderOptions) {
     // a CSS @font-face request. `font-src` alone does not cover it, and the console
     // error reads "Failed to complete HTTP request... TypeError: Failed to fetch",
     // which looks like the network is down rather than a policy block.
-    "connect-src 'self' ws: wss: https://www.gstatic.com https://fonts.gstatic.com",
-    "frame-src 'none'",
+    // challenges.cloudflare.com is strictly pinned for Cloudflare Turnstile verification.
+    "connect-src 'self' ws: wss: https://www.gstatic.com https://fonts.gstatic.com https://challenges.cloudflare.com",
+    "frame-src https://challenges.cloudflare.com",
     // Web Workers: CanvasKit spawns one for the offscreen render path. Without
     // worker-src/blob: it fails only on browsers that take that path, which is
     // exactly the kind of platform-specific hang that never reproduces locally.

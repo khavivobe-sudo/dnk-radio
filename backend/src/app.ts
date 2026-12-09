@@ -5,11 +5,12 @@ import express, { type Express, type NextFunction, type Request, type Response }
 import { createServer as createHttpServer, type Server as HttpServer } from 'node:http';
 import path from 'node:path';
 import { existsSync } from 'node:fs';
-import { loadConfig, type Config } from './config.ts';
+import { loadConfig, reloadConfig, type Config } from './config.ts';
 import { createDb, type Db } from './db/index.ts';
 import { runMigrations } from './db/migrations.ts';
 import { runSeed } from './db/seed.ts';
 import { logger } from './lib/logger.ts';
+import { rewriteLegacyMediaUrlsDeep, shouldRewriteLegacyOrigin } from './lib/legacyOriginRewrite.ts';
 import { notFound, unauthorized } from './lib/errors.ts';
 import { metricsEnabled, renderMetrics, resetMetrics, setGauge } from './lib/metrics.ts';
 import { deepHealth, healthHttpStatus, liveness, readiness } from './lib/health.ts';
@@ -369,9 +370,27 @@ export function createApp(deps: CreateAppDeps): Express {
   // ---- REST API ----
   const routeDeps: RouteDeps = { db, config };
   const api = express.Router();
+  if (shouldRewriteLegacyOrigin(config.publicBaseUrl)) {
+    api.use((_req: Request, res: Response, next: NextFunction) => {
+      const origJson = res.json.bind(res);
+      res.json = ((body: unknown) => origJson(rewriteLegacyMediaUrlsDeep(body, config.publicBaseUrl))) as typeof res.json;
+      next();
+    });
+  }
   api.use(createJsonContentTypeGuard());
   const allowedOrigins = allowedOriginSet.size > 0 ? [...allowedOriginSet] : null;
-  api.use('/admin-portal', createAdminOriginGuard(allowedOrigins));
+  const adminAllowedOrigins = (() => {
+    if (!allowedOrigins || !config.isProd) return allowedOrigins;
+    const dedicatedAdminOrigins = allowedOrigins.filter((o) => {
+      try {
+        return new URL(o).hostname.toLowerCase().startsWith('admin.');
+      } catch {
+        return false;
+      }
+    });
+    return dedicatedAdminOrigins.length > 0 ? dedicatedAdminOrigins : allowedOrigins;
+  })();
+  api.use('/admin-portal', createAdminOriginGuard(adminAllowedOrigins));
 
   // ---- read caches (v3.6 perf) -------------------------------------------
   // These four paths are read by every client and change slowly: the catalog,
@@ -714,7 +733,7 @@ export async function createRuntime(options: RuntimeOptions = {}): Promise<Runti
   // Calling `loadConfig()` per runtime makes the resolution explicit: an
   // explicitly passed config still wins, otherwise we read the current process
   // environment. `loadConfig()` is idempotent and cheap.
-  const cfg = options.config ?? loadConfig();
+  const cfg = options.config ?? reloadConfig();
   const db = options.db ?? createDb(cfg);
 
   // ---- boot facts for the health endpoints --------------------------------
@@ -732,7 +751,7 @@ export async function createRuntime(options: RuntimeOptions = {}): Promise<Runti
       }
       return cfg.uploadDir ?? null;
     })(),
-    version: '8.1.0',
+    version: '8.5.0',
   };
 
   if (options.migrate !== false) {
