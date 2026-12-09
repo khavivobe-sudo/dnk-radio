@@ -25,7 +25,7 @@ interface EdgeCache {
 }
 
 const DEFAULT_ORIGIN_BASE_URL = 'https://dnk-api-production.up.railway.app';
-const DEFAULT_CACHE_EPOCH = 'v850-build88';
+const DEFAULT_CACHE_EPOCH = 'v852-fortress';
 const SHIELD_HEADER_VALUE = 'cloudflare-fortress-v85';
 const MAX_UPLOAD_BODY_BYTES = 22 * 1024 * 1024; // 22 MB safety ceiling (covers 15 MB music + multipart framing)
 
@@ -40,6 +40,25 @@ export const TRUSTED_DNK_HOSTS = new Set([
 ]);
 
 const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
+
+/**
+ * Multi-pass URI decode (max 3 passes) + repeated-slash collapse.
+ * Returns null if the pathname contains malformed percent-encoding.
+ */
+export function canonicalizePathname(rawPathname: string): string | null {
+  let decoded = rawPathname;
+  for (let pass = 0; pass < 3; pass += 1) {
+    let next: string;
+    try {
+      next = decodeURIComponent(decoded);
+    } catch {
+      return null;
+    }
+    if (next === decoded) break;
+    decoded = next;
+  }
+  return decoded.replace(/\/{2,}/g, '/');
+}
 
 /**
  * Scanner, webshell, backup, dotfile, source-map, and path-traversal sinkhole.
@@ -81,12 +100,15 @@ export function inspectSinkholeProbe(rawPathname: string): { status: 403 | 404; 
     return { status: 403, code: 'EDGE_TRAVERSAL_BLOCKED' };
   }
 
-  // Source maps & hidden admin/config artifacts -> 404
+  // Source maps & hidden admin/config/build artifacts -> 404
   if (
     trimmedTrailing.endsWith('.map') ||
     lower.startsWith('/admin-portal/') ||
     trimmedTrailing === '/admin-portal' ||
-    /^\/(?:\.git|\.env|\.svn|\.hg|\.aws|\.docker|\.npmrc|\.htaccess|\.htpasswd|\.ds_store)(?:\/|$|\.)/i.test(lower)
+    /^\/(?:\.git|\.env|\.svn|\.hg|\.aws|\.docker|\.npmrc|\.htaccess|\.htpasswd|\.ds_store)(?:\/|$|\.)/i.test(lower) ||
+    /(?:^|\/)(?:package(?:-lock)?\.json|tsconfig\.json|composer\.json|dockerfile|makefile|_headers|_redirects|wrangler\.(?:toml|jsonc?)|cloudflare\.config\.[a-z]+)$/i.test(
+      trimmedTrailing,
+    )
   ) {
     return { status: 404, code: 'NOT_FOUND' };
   }
@@ -115,7 +137,8 @@ export function inspectSinkholeProbe(rawPathname: string): { status: 403 | 404; 
  * Paths protected against cross-site hotlinking and bandwidth leeching.
  */
 export function isHotlinkProtectedPath(pathname: string): boolean {
-  const lower = pathname.toLowerCase();
+  const canonical = canonicalizePathname(pathname) ?? pathname;
+  const lower = canonical.toLowerCase();
   if (
     lower.startsWith('/uploads/') ||
     lower.startsWith('/assets/') ||
@@ -131,17 +154,6 @@ export function isHotlinkProtectedPath(pathname: string): boolean {
   return /^\/main\.dart\.js_\d+\.part\.js$/i.test(lower) || /\.part\.js$/i.test(lower);
 }
 
-function parseHostname(rawHeader: string | null): string | null {
-  if (!rawHeader) return null;
-  const trimmed = rawHeader.trim();
-  if (!trimmed || trimmed === 'null') return null;
-  try {
-    return new URL(trimmed).hostname.toLowerCase();
-  } catch {
-    return '__invalid__';
-  }
-}
-
 export function isTrustedHost(hostname: string, requestHost: string): boolean {
   const host = hostname.toLowerCase();
   if (TRUSTED_DNK_HOSTS.has(host)) return true;
@@ -151,20 +163,63 @@ export function isTrustedHost(hostname: string, requestHost: string): boolean {
 }
 
 /**
+ * Strictly parses an `Origin` or `Referer` header and verifies scheme (`https:`),
+ * absence of userinfo/unexpected ports, and trusted DNK hostname.
+ * Permits `http:` ONLY on loopback localhost when `requestHost` is also loopback.
+ */
+export function evaluateTrustedOriginHeader(
+  rawHeader: string | null,
+  requestHost: string,
+): { state: 'absent' } | { state: 'untrusted' } | { state: 'trusted'; origin: string } {
+  if (!rawHeader) return { state: 'absent' };
+  const trimmed = rawHeader.trim();
+  if (!trimmed || trimmed === 'null') return { state: 'absent' };
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return { state: 'untrusted' };
+  }
+  if (parsed.username !== '' || parsed.password !== '') {
+    return { state: 'untrusted' };
+  }
+  const host = parsed.hostname.toLowerCase();
+  const reqHostLower = requestHost.toLowerCase();
+  const isLocalDev = LOCAL_HOSTS.has(reqHostLower) && LOCAL_HOSTS.has(host);
+
+  if (parsed.protocol === 'https:') {
+    if (!isLocalDev && parsed.port !== '') return { state: 'untrusted' };
+    if (isTrustedHost(host, reqHostLower)) {
+      return { state: 'trusted', origin: parsed.origin };
+    }
+    return { state: 'untrusted' };
+  }
+
+  if (parsed.protocol === 'http:' && isLocalDev) {
+    return { state: 'trusted', origin: parsed.origin };
+  }
+
+  return { state: 'untrusted' };
+}
+
+/**
  * Edge Anti-Hotlink firewall.
  * - Blocks cross-site embeds (`Referer`, `Origin`, or `Sec-Fetch-Site: cross-site`) on protected static/media paths.
- * - Cleanly allows same-origin, trusted DNK domains, and native mobile clients (no browser `Referer`/`Sec-Fetch-Site`).
+ * - Rejects insecure cleartext `http://` or non-standard-port Referer/Origin on production hosts.
+ * - Cleanly allows same-origin HTTPS, trusted DNK HTTPS domains, and native mobile clients (no browser Referer/Sec-Fetch-Site).
  */
 export function isHotlinkBlocked(request: Request, pathname: string, requestHost: string): boolean {
-  if (!isHotlinkProtectedPath(pathname)) return false;
+  const canonicalPath = canonicalizePathname(pathname);
+  if (canonicalPath === null) return true;
+  if (!isHotlinkProtectedPath(canonicalPath)) return false;
 
-  const refererHost = parseHostname(request.headers.get('referer'));
-  if (refererHost !== null && !isTrustedHost(refererHost, requestHost)) {
+  const refererEval = evaluateTrustedOriginHeader(request.headers.get('referer'), requestHost);
+  if (refererEval.state === 'untrusted') {
     return true;
   }
 
-  const originHost = parseHostname(request.headers.get('origin'));
-  if (originHost !== null && !isTrustedHost(originHost, requestHost)) {
+  const originEval = evaluateTrustedOriginHeader(request.headers.get('origin'), requestHost);
+  if (originEval.state === 'untrusted') {
     return true;
   }
 
@@ -173,11 +228,7 @@ export function isHotlinkBlocked(request: Request, pathname: string, requestHost
   if (secFetchSite === 'cross-site' && secFetchMode !== 'navigate') {
     return true;
   }
-  // Even top-level cross-site navigation directly to raw JS/media assets from an attacker site is blocked
-  if (secFetchSite === 'cross-site' && refererHost !== null && !isTrustedHost(refererHost, requestHost)) {
-    return true;
-  }
-  if (secFetchSite === 'cross-site' && refererHost === null && originHost === null) {
+  if (secFetchSite === 'cross-site' && refererEval.state === 'absent' && originEval.state === 'absent') {
     // Browser explicitly declared cross-site fetch with stripped referrer -> block raw static/media leech
     return true;
   }
@@ -216,7 +267,9 @@ export function classifyEdgeCachePolicy(
     return { cacheable: false };
   }
 
-  const lower = pathname.toLowerCase();
+  const canonical = canonicalizePathname(pathname);
+  if (canonical === null) return { cacheable: false };
+  const lower = canonical.toLowerCase();
 
   // Never cache API, Socket.IO, health, HTML shell, or manifest/bootstrap version manifests
   if (
@@ -280,8 +333,14 @@ export function classifyEdgeCachePolicy(
   return { cacheable: false };
 }
 
-function buildCanonicalCacheKey(url: URL, epoch: string, versionedKey: boolean): Request {
-  const keyUrl = new URL(url.origin + url.pathname);
+function buildCanonicalCacheKey(
+  url: URL,
+  canonicalPathname: string,
+  epoch: string,
+  versionedKey: boolean,
+): Request {
+  const keyUrl = new URL(url.origin);
+  keyUrl.pathname = canonicalPathname;
   const v = url.searchParams.get('v');
   if (v && /^[a-zA-Z0-9._-]{1,40}$/.test(v)) {
     keyUrl.searchParams.set('v', v);
@@ -299,7 +358,6 @@ export function applyFortressHeaders(
     requestHost: string;
     cacheStatus?: 'HIT' | 'MISS' | 'BYPASS';
     overrideCacheControl?: string;
-    reflectSameOriginCors?: boolean;
   },
 ): Headers {
   const headers = new Headers(sourceHeaders);
@@ -310,35 +368,34 @@ export function applyFortressHeaders(
   headers.delete('x-railway-edge');
   headers.delete('x-railway-request-id');
 
-  // Never allow wildcard CORS through the Fortress Edge
-  const upstreamAcao = headers.get('access-control-allow-origin');
+  // Never allow wildcard, insecure http://, or untrusted CORS through the Fortress Edge.
+  // Never invent Access-Control-Allow-Origin on upstream MISS/BYPASS responses (origin CORS
+  // is authoritative, especially for strict `/api/v1/admin-portal/*` isolation).
+  const upstreamAcao = headers.get('access-control-allow-origin')?.trim() ?? '';
+  const clientOriginEval = evaluateTrustedOriginHeader(opts.clientOrigin, opts.requestHost);
+
   if (upstreamAcao === '*') {
     headers.delete('access-control-allow-origin');
-  } else if (opts.reflectSameOriginCors && opts.clientOrigin) {
-    const originHost = parseHostname(opts.clientOrigin);
-    if (originHost !== null && isTrustedHost(originHost, opts.requestHost)) {
-      headers.set('Access-Control-Allow-Origin', opts.clientOrigin);
-    } else {
-      headers.delete('access-control-allow-origin');
-    }
-    const existingVary = headers.get('vary');
-    if (!existingVary) {
-      headers.set('Vary', 'Origin');
-    } else if (!existingVary.toLowerCase().includes('origin')) {
-      headers.set('Vary', `${existingVary}, Origin`);
-    }
-  } else if (opts.clientOrigin) {
-    const originHost = parseHostname(opts.clientOrigin);
-    if (originHost === null || !isTrustedHost(originHost, opts.requestHost)) {
-      headers.delete('access-control-allow-origin');
-    } else if (opts.cacheStatus === 'HIT') {
-      headers.set('Access-Control-Allow-Origin', opts.clientOrigin);
+  } else if (opts.cacheStatus === 'HIT') {
+    if (clientOriginEval.state === 'trusted') {
+      headers.set('Access-Control-Allow-Origin', clientOriginEval.origin);
       const existingVary = headers.get('vary');
       if (!existingVary) {
         headers.set('Vary', 'Origin');
       } else if (!existingVary.toLowerCase().includes('origin')) {
         headers.set('Vary', `${existingVary}, Origin`);
       }
+    } else {
+      headers.delete('access-control-allow-origin');
+    }
+  } else if (upstreamAcao) {
+    const upstreamAcaoEval = evaluateTrustedOriginHeader(upstreamAcao, opts.requestHost);
+    if (
+      upstreamAcaoEval.state !== 'trusted' ||
+      clientOriginEval.state !== 'trusted' ||
+      upstreamAcaoEval.origin !== clientOriginEval.origin
+    ) {
+      headers.delete('access-control-allow-origin');
     }
   } else {
     headers.delete('access-control-allow-origin');
@@ -393,9 +450,8 @@ function jsonErrorResponse(
 function buildOriginHeaders(
   request: Request,
   url: URL,
-  _originBaseUrl: URL,
   env: EdgeShieldEnv,
-): { headers: Headers; translatedSameOrigin: boolean } {
+): Headers {
   const headers = new Headers(request.headers);
 
   // Strip spoofable internal & forwarding headers before setting trusted edge values
@@ -418,14 +474,7 @@ function buildOriginHeaders(
     headers.set('X-DNK-Edge-Origin-Proof', env.EDGE_ORIGIN_SECRET.trim());
   }
 
-  // Preserve the true verified browser Origin (e.g. `https://app.dunukha.store` or
-  // `https://admin.dunukha.store`) so origin CORS & Admin Origin Guard enforce strict isolation.
-  const incomingOrigin = request.headers.get('origin');
-  const translatedSameOrigin = Boolean(
-    incomingOrigin && incomingOrigin.toLowerCase() === url.origin.toLowerCase(),
-  );
-
-  return { headers, translatedSameOrigin };
+  return headers;
 }
 
 function getDefaultCache(): EdgeCache | null {
@@ -474,32 +523,63 @@ export async function handleEdgeShieldRequest(
       );
     }
 
-    // Layer 2: Edge Anti-Hotlink & Bandwidth-Leech Firewall (0 origin hits)
-    if (isHotlinkBlocked(request, url.pathname, requestHost)) {
+    // Hard SSRF & secret-exfiltration guard: reject protocol-relative `//host/...` paths
+    // before URL construction so `X-DNK-Edge-Origin-Proof` can NEVER be sent to a third-party host.
+    if (rawPathPart.startsWith('//') || url.pathname.startsWith('//')) {
+      return jsonErrorResponse(400, 'INVALID_PATH', 'Invalid request path');
+    }
+
+    const canonicalPath = canonicalizePathname(url.pathname);
+    if (canonicalPath === null) {
+      return jsonErrorResponse(403, 'EDGE_MALFORMED_PATH', 'Request blocked by DNK Edge Shield');
+    }
+
+    // Layer 2: Edge Anti-Hotlink & Bandwidth-Leech Firewall (0 origin hits, evaluated on canonical decoded path)
+    if (isHotlinkBlocked(request, canonicalPath, requestHost)) {
       return jsonErrorResponse(403, 'HOTLINK_BLOCKED', 'Cross-site hotlinking is forbidden', {
         'X-DNK-Hotlink': 'blocked',
       });
     }
 
     const originBaseUrl = new URL((env.ORIGIN_BASE_URL || DEFAULT_ORIGIN_BASE_URL).replace(/\/+$/, ''));
-    const upstreamUrl = new URL(url.pathname + url.search, originBaseUrl);
-    const { headers: originHeaders, translatedSameOrigin } = buildOriginHeaders(request, url, originBaseUrl, env);
+    // Normalize static/hotlink-protected paths so percent-encoded variants (e.g. `/%6dain.dart.js`)
+    // share the exact canonical path & cache key while preserving encoded API route params.
+    const forwardPathname = isHotlinkProtectedPath(canonicalPath)
+      ? canonicalPath
+      : url.pathname.replace(/^\/+/, '/');
+    const upstreamUrl = new URL(originBaseUrl.origin);
+    upstreamUrl.pathname = forwardPathname;
+    upstreamUrl.search = url.search;
+    if (upstreamUrl.origin !== originBaseUrl.origin) {
+      return jsonErrorResponse(400, 'INVALID_PATH', 'Invalid request path');
+    }
+
+    const originHeaders = buildOriginHeaders(request, url, env);
 
     // Layer 3: WebSocket (`/rt`) transparent pass-through (never touch caches.default or wrap 101!)
     if ((request.headers.get('upgrade') ?? '').toLowerCase() === 'websocket') {
+      const lowerCanonical = canonicalPath.toLowerCase();
+      if (lowerCanonical !== '/rt' && !lowerCanonical.startsWith('/rt/')) {
+        return jsonErrorResponse(400, 'INVALID_WEBSOCKET_PATH', 'WebSocket upgrades are only permitted on /rt');
+      }
+      const wsOriginEval = evaluateTrustedOriginHeader(request.headers.get('origin'), requestHost);
+      if (wsOriginEval.state === 'untrusted') {
+        return jsonErrorResponse(403, 'FORBIDDEN_ORIGIN', 'Untrusted WebSocket origin');
+      }
       return await fetchImpl(
         new Request(upstreamUrl.toString(), {
           method: request.method,
           headers: originHeaders,
+          redirect: 'manual',
         }),
       );
     }
 
     // Layer 4: Zero-Egress Edge Cache (`caches.default`) for immutable & versioned static assets
-    const cachePolicy = classifyEdgeCachePolicy(request, url.pathname);
+    const cachePolicy = classifyEdgeCachePolicy(request, canonicalPath);
     const cacheEpoch = (env.ASSET_CACHE_EPOCH || DEFAULT_CACHE_EPOCH).trim() || DEFAULT_CACHE_EPOCH;
     const cacheKey = cachePolicy.cacheable
-      ? buildCanonicalCacheKey(url, cacheEpoch, cachePolicy.versionedKey)
+      ? buildCanonicalCacheKey(url, canonicalPath, cacheEpoch, cachePolicy.versionedKey)
       : null;
 
     if (cachePolicy.cacheable && cache !== null && cacheKey !== null) {
@@ -509,7 +589,6 @@ export async function handleEdgeShieldRequest(
           clientOrigin: request.headers.get('origin'),
           requestHost,
           cacheStatus: 'HIT',
-          reflectSameOriginCors: translatedSameOrigin,
         });
         return new Response(request.method === 'HEAD' ? null : cached.body, {
           status: cached.status,
@@ -546,7 +625,6 @@ export async function handleEdgeShieldRequest(
       requestHost,
       cacheStatus: cachePolicy.cacheable ? 'MISS' : 'BYPASS',
       overrideCacheControl: shouldStoreInEdgeCache ? cachePolicy.cacheControl : undefined,
-      reflectSameOriginCors: translatedSameOrigin,
     });
 
     if (shouldStoreInEdgeCache && cache !== null && cacheKey !== null) {

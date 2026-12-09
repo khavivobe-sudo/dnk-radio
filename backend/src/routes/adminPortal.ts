@@ -740,7 +740,13 @@ export function createAdminPortalRouter(deps: RouteDeps): Router {
     requirePortalMfa,
     h(async (req, res) => {
       const body = parse(reasonOnlySchema, bodyOf(req));
-      res.json(await unbanPortalIp(deps.db, staffOf(req), decodeURIComponent(param(req, 'ip')), body.reason, clientIp(req)));
+      let decodedIp: string;
+      try {
+        decodedIp = decodeURIComponent(param(req, 'ip'));
+      } catch {
+        throw badRequest('Địa chỉ IP không hợp lệ');
+      }
+      res.json(await unbanPortalIp(deps.db, staffOf(req), decodedIp, body.reason, clientIp(req)));
     }),
   );
 

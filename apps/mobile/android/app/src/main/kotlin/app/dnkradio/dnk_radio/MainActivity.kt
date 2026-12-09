@@ -2,6 +2,7 @@ package app.dnkradio.dnk_radio
 
 import android.Manifest
 import android.app.ActivityManager
+import android.app.Dialog
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -13,6 +14,7 @@ import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Color
+import android.graphics.drawable.ColorDrawable
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.media.MediaRecorder
@@ -20,11 +22,24 @@ import android.net.Uri
 import android.os.Build
 import android.os.Debug
 import android.os.Handler
+import android.os.Looper
 import android.os.PowerManager
 import android.provider.Settings
 import android.util.Rational
+import android.view.Gravity
 import android.view.View
+import android.view.ViewGroup
+import android.view.Window
+import android.webkit.JavascriptInterface
+import android.webkit.WebResourceRequest
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.TextView
 import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
 import com.ryanheise.audioservice.AudioServiceActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -48,6 +63,9 @@ class MainActivity : AudioServiceActivity() {
     private var systemNotifChannel: MethodChannel? = null
     private var voiceRecorderChannel: MethodChannel? = null
     private var integrityChannel: MethodChannel? = null
+    private var turnstileChannel: MethodChannel? = null
+    private var activeTurnstileDialog: Dialog? = null
+    private var activeTurnstileWebView: WebView? = null
     private var activeVoiceRecorder: MediaRecorder? = null
     private var activeVoicePath: String? = null
     private var pendingNotifPermResult: MethodChannel.Result? = null
@@ -90,6 +108,7 @@ class MainActivity : AudioServiceActivity() {
         setupSystemNotifications(flutterEngine)
         setupVoiceRecorder(flutterEngine)
         setupIntegrityGuard(flutterEngine)
+        setupTurnstileChallenge(flutterEngine)
     }
 
     override fun onCreate(savedInstanceState: android.os.Bundle?) {
@@ -755,8 +774,271 @@ class MainActivity : AudioServiceActivity() {
         voiceRecorderChannel = null
         integrityChannel?.setMethodCallHandler(null)
         integrityChannel = null
+        dismissActiveTurnstileDialog()
+        turnstileChannel?.setMethodCallHandler(null)
+        turnstileChannel = null
         pendingNotifPermResult = null
         super.onDestroy()
+    }
+
+    /**
+     * Native Android Cloudflare Turnstile interactive WebView dialog (`app.dnkradio/turnstile`).
+     *
+     * Loads Cloudflare Turnstile explicitly on `https://app.dunukha.store/` so Android email+password
+     * login/register obtains a real Cloudflare Turnstile token verified canonically on the server
+     * (zero bypasses, strict host/scheme allowlist, zero local file/content access).
+     */
+    private fun setupTurnstileChallenge(flutterEngine: FlutterEngine) {
+        val ch = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, TURNSTILE_CHANNEL)
+        turnstileChannel = ch
+        ch.setMethodCallHandler { call, result ->
+            when (call.method) {
+                "requestToken" -> {
+                    val rawSiteKey = (call.argument<String>("siteKey") ?: "").trim()
+                    val rawAction = (call.argument<String>("action") ?: "login").trim().lowercase()
+                    val rawBaseUrl = (call.argument<String>("baseUrl") ?: "https://app.dunukha.store").trim()
+                    if (!TURNSTILE_SITEKEY_REGEX.matches(rawSiteKey)) {
+                        result.error("INVALID_SITEKEY", "Invalid Turnstile sitekey", null)
+                        return@setMethodCallHandler
+                    }
+                    val safeAction = if (TURNSTILE_ACTION_REGEX.matches(rawAction)) rawAction else "login"
+                    val safeOrigin = resolveTrustedTurnstileOrigin(rawBaseUrl)
+                    runOnUiThread {
+                        showTurnstileDialog(rawSiteKey, safeAction, safeOrigin, result)
+                    }
+                }
+                "dismiss" -> {
+                    runOnUiThread { dismissActiveTurnstileDialog() }
+                    result.success(true)
+                }
+                else -> result.notImplemented()
+            }
+        }
+    }
+
+    private fun resolveTrustedTurnstileOrigin(rawUrl: String): String {
+        return try {
+            val parsed = Uri.parse(rawUrl)
+            val scheme = parsed.scheme?.lowercase() ?: ""
+            val host = parsed.host?.lowercase() ?: ""
+            if (scheme == "https" && parsed.port == -1 && TRUSTED_TURNSTILE_HOSTS.contains(host)) {
+                "https://$host"
+            } else {
+                "https://app.dunukha.store"
+            }
+        } catch (_: Exception) {
+            "https://app.dunukha.store"
+        }
+    }
+
+    private fun dismissActiveTurnstileDialog() {
+        try {
+            activeTurnstileDialog?.dismiss()
+        } catch (_: Exception) {
+        }
+        activeTurnstileDialog = null
+        try {
+            activeTurnstileWebView?.apply {
+                stopLoading()
+                removeJavascriptInterface("DnkTurnstileNative")
+                destroy()
+            }
+        } catch (_: Exception) {
+        }
+        activeTurnstileWebView = null
+    }
+
+    @android.annotation.SuppressLint("SetJavaScriptEnabled")
+    private fun showTurnstileDialog(
+        siteKey: String,
+        action: String,
+        safeOrigin: String,
+        result: MethodChannel.Result,
+    ) {
+        if (isFinishing || isDestroyed) {
+            result.success("")
+            return
+        }
+        dismissActiveTurnstileDialog()
+
+        val completed = AtomicBoolean(false)
+        val mainHandler = Handler(Looper.getMainLooper())
+        var timeoutRunnable: Runnable? = null
+
+        fun finishChallenge(token: String) {
+            if (!completed.compareAndSet(false, true)) return
+            timeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+            mainHandler.post {
+                dismissActiveTurnstileDialog()
+                try {
+                    result.success(token)
+                } catch (_: Exception) {
+                }
+            }
+        }
+
+        val density = resources.displayMetrics.density
+        val pad = (18 * density).toInt()
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(pad, pad, pad, (14 * density).toInt())
+            setBackgroundColor(Color.parseColor("#14101D"))
+            layoutParams = ViewGroup.LayoutParams(
+                (340 * density).toInt(),
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            )
+        }
+
+        val titleView = TextView(this).apply {
+            text = "Xác minh bảo mật DNK Radio"
+            setTextColor(Color.parseColor("#F0CE8E"))
+            textSize = 15f
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(0, 0, 0, (6 * density).toInt())
+        }
+        val subtitleView = TextView(this).apply {
+            text = "Cloudflare Turnstile đang kiểm tra an toàn chống bot…"
+            setTextColor(Color.parseColor("#C7B9D1"))
+            textSize = 12f
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(0, 0, 0, (12 * density).toInt())
+        }
+
+        val webView = WebView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                (148 * density).toInt(),
+            )
+            setBackgroundColor(Color.parseColor("#14101D"))
+            settings.javaScriptEnabled = true
+            settings.domStorageEnabled = true
+            settings.allowFileAccess = false
+            settings.allowContentAccess = false
+            settings.javaScriptCanOpenWindowsAutomatically = false
+            settings.setSupportMultipleWindows(false)
+            settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+            settings.cacheMode = WebSettings.LOAD_NO_CACHE
+            webViewClient = object : WebViewClient() {
+                override fun shouldOverrideUrlLoading(
+                    view: WebView?,
+                    request: WebResourceRequest?,
+                ): Boolean {
+                    val uri = request?.url ?: return true
+                    val scheme = uri.scheme?.lowercase() ?: ""
+                    val host = uri.host?.lowercase() ?: ""
+                    val allowed = scheme == "https" && (
+                        TRUSTED_TURNSTILE_HOSTS.contains(host) ||
+                            host == "challenges.cloudflare.com" ||
+                            host.endsWith(".challenges.cloudflare.com")
+                        )
+                    return !allowed
+                }
+            }
+        }
+
+        webView.addJavascriptInterface(
+            object {
+                @JavascriptInterface
+                fun onToken(token: String?) {
+                    val clean = (token ?: "").trim()
+                    if (clean.isNotEmpty() && clean.length <= 2048) {
+                        finishChallenge(clean)
+                    }
+                }
+
+                @JavascriptInterface
+                fun onError(code: String?) {
+                    mainHandler.post {
+                        subtitleView.text = "Không tải được xác minh Turnstile. Vui lòng thử lại."
+                    }
+                }
+            },
+            "DnkTurnstileNative",
+        )
+
+        val cancelBtn = Button(this).apply {
+            text = "Hủy"
+            isAllCaps = false
+            setTextColor(Color.parseColor("#C7B9D1"))
+            setBackgroundColor(Color.TRANSPARENT)
+            setOnClickListener { finishChallenge("") }
+        }
+
+        container.addView(titleView)
+        container.addView(subtitleView)
+        container.addView(webView)
+        container.addView(cancelBtn)
+
+        val dialog = Dialog(this).apply {
+            requestWindowFeature(Window.FEATURE_NO_TITLE)
+            setContentView(container)
+            setCancelable(true)
+            setCanceledOnTouchOutside(false)
+            window?.setBackgroundDrawable(ColorDrawable(Color.parseColor("#14101D")))
+            setOnCancelListener { finishChallenge("") }
+            setOnDismissListener {
+                if (completed.compareAndSet(false, true)) {
+                    timeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+                    try {
+                        result.success("")
+                    } catch (_: Exception) {
+                    }
+                }
+            }
+        }
+
+        activeTurnstileWebView = webView
+        activeTurnstileDialog = dialog
+
+        val html = """
+            <!DOCTYPE html>
+            <html lang="vi">
+            <head>
+              <meta charset="utf-8" />
+              <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+              <style>
+                html, body { margin: 0; padding: 0; background: #14101D; display: flex; align-items: center; justify-content: center; min-height: 100%; overflow: hidden; }
+                #ts-box { display: flex; align-items: center; justify-content: center; }
+              </style>
+              <script src="https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit" async defer></script>
+            </head>
+            <body>
+              <div id="ts-box"></div>
+              <script>
+                (function boot() {
+                  var tries = 0;
+                  function mount() {
+                    if (window.turnstile && typeof window.turnstile.render === 'function') {
+                      window.turnstile.render('#ts-box', {
+                        sitekey: '$siteKey',
+                        action: '$action',
+                        theme: 'dark',
+                        callback: function(tok) {
+                          if (window.DnkTurnstileNative) window.DnkTurnstileNative.onToken(String(tok || ''));
+                        },
+                        'error-callback': function(err) {
+                          if (window.DnkTurnstileNative) window.DnkTurnstileNative.onError(String(err || 'error'));
+                        }
+                      });
+                      return;
+                    }
+                    tries += 1;
+                    if (tries < 60) setTimeout(mount, 150);
+                    else if (window.DnkTurnstileNative) window.DnkTurnstileNative.onError('timeout');
+                  }
+                  mount();
+                })();
+              </script>
+            </body>
+            </html>
+        """.trimIndent()
+
+        val timeout = Runnable { finishChallenge("") }
+        timeoutRunnable = timeout
+        mainHandler.postDelayed(timeout, 60_000L)
+
+        dialog.show()
+        webView.loadDataWithBaseURL("$safeOrigin/", html, "text/html", "UTF-8", null)
     }
 
     /**
@@ -1021,6 +1303,14 @@ class MainActivity : AudioServiceActivity() {
         private const val SYSTEM_NOTIF_CHANNEL = "app.dnkradio/system_notifications"
         private const val VOICE_RECORDER_CHANNEL = "app.dnkradio/voice_recorder"
         private const val INTEGRITY_CHANNEL = "app.dnkradio/integrity"
+        private const val TURNSTILE_CHANNEL = "app.dnkradio/turnstile"
+        private val TURNSTILE_SITEKEY_REGEX = Regex("^[0-9a-zA-Z_-]{8,128}$")
+        private val TURNSTILE_ACTION_REGEX = Regex("^[a-z0-9_-]{2,32}$")
+        private val TRUSTED_TURNSTILE_HOSTS = setOf(
+            "app.dunukha.store",
+            "dunukha.store",
+            "www.dunukha.store",
+        )
 
         private const val CH_DM = "dnk_dm_messages"
         private const val CH_LIVE = "dnk_live_alerts"

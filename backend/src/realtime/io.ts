@@ -86,7 +86,7 @@ export function createIo(httpServer: HttpServer, config: Config): Server {
       // (Engine.IO intercepts /rt before Express middlewares can run).
       const proof = verifyEdgeOriginProofHeader(req.headers, config.edgeOriginSecret);
       if (proof.armed && !proof.valid) {
-        const attackerIp = req.socket?.remoteAddress ?? 'unknown';
+        const attackerIp = resolveSocketClientIp(req);
         recordSecurityStrike(attackerIp, 'origin_bypass_attempt', '/rt', {
           threshold: config.intrusionQuarantineThreshold,
         });

@@ -14,12 +14,16 @@
  */
 import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
+import { createServer as createHttpServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { after, before, test } from 'node:test';
+import { createApp } from '../src/app.ts';
 import { signMediaPath } from '../src/lib/mediaSignature.ts';
 import { rewriteLegacyMediaUrlsDeep, rewriteLegacyMediaUrlString } from '../src/lib/legacyOriginRewrite.ts';
 import { setTurnstileFetchForTest, verifyTurnstileToken } from '../src/services/turnstile.ts';
+import { createAntiHotlinkGuard } from '../src/middleware/antiHotlink.ts';
 import { createAdminOriginGuard } from '../src/middleware/requestFirewall.ts';
-import { resetIntrusionGuardState } from '../src/services/intrusionGuard.ts';
+import { checkIpQuarantine, recordSecurityStrike, resetIntrusionGuardState } from '../src/services/intrusionGuard.ts';
 import { expectOk, startTestServer, uniqueEmail, type TestServer } from './helpers.ts';
 
 const TINY_PNG_B64 =
@@ -352,6 +356,25 @@ test('6. Cloudflare Edge Origin Lock blocks direct Railway origin bypass (403) w
     assert.equal(badProof.status, 403);
     assert.equal(badProof.body.error.code, 'ORIGIN_DIRECT_ACCESS_DENIED');
 
+    // Direct OPTIONS preflight without Edge proof MUST also be blocked (403, never 204!)
+    const directOptions = await lockServer.fetchRaw('/api/v1/gifts', {
+      method: 'OPTIONS',
+      headers: { Origin: 'https://evil.example', 'Access-Control-Request-Method': 'GET' },
+    });
+    assert.equal(directOptions.status, 403, 'direct OPTIONS must not bypass EDGE_ORIGIN_SECRET');
+    assert.equal(((await directOptions.json()) as { error: { code: string } }).error.code, 'ORIGIN_DIRECT_ACCESS_DENIED');
+
+    // Valid Edge proof on OPTIONS -> 204
+    const validOptions = await lockServer.fetchRaw('/api/v1/gifts', {
+      method: 'OPTIONS',
+      headers: {
+        'X-DNK-Edge-Origin-Proof': lockSecret,
+        Origin: 'https://app.dunukha.store',
+        'Access-Control-Request-Method': 'GET',
+      },
+    });
+    assert.equal(validOptions.status, 204);
+
     // Valid Edge proof -> 200 OK
     const validProof = await lockServer.api('GET', '/api/v1/gifts', {
       headers: { 'X-DNK-Edge-Origin-Proof': lockSecret },
@@ -541,4 +564,107 @@ test('9. Progressive APT IP Quarantine (403 IP_QUARANTINED) + Zero-Trust Admin P
 
   const restored = await server.api('GET', '/api/v1/gifts');
   assert.equal(restored.status, 200);
+});
+
+test('11. Red-Team: Admin Portal OPTIONS/GET CORS isolation, HTTPS-only Anti-Hotlink in prod & Intrusion Guard flood-proof eviction', async () => {
+  resetIntrusionGuardState();
+
+  // A. Production-mode CORS isolation on /api/v1/admin-portal/* (blocks consumer Origin on BOTH OPTIONS & GET with zero ACAO!)
+  const prodApp = createApp({
+    db: server.runtime.db,
+    config: {
+      ...server.runtime.config,
+      isProd: true,
+      env: 'production',
+      publicBaseUrl: 'https://app.dunukha.store',
+      corsOrigin: 'https://app.dunukha.store,https://admin.dunukha.store,https://dunukha.store',
+      trustProxy: 1,
+    },
+  });
+  const prodHttp = createHttpServer(prodApp);
+  await new Promise<void>((resolve) => prodHttp.listen(0, '127.0.0.1', resolve));
+  const prodPort = (prodHttp.address() as AddressInfo).port;
+  const prodBase = `http://127.0.0.1:${prodPort}`;
+  try {
+    const adminOptFromConsumer = await fetch(`${prodBase}/api/v1/admin-portal/overview`, {
+      method: 'OPTIONS',
+      headers: { Origin: 'https://app.dunukha.store', 'Access-Control-Request-Method': 'GET' },
+    });
+    assert.equal(adminOptFromConsumer.status, 403, 'consumer Origin OPTIONS to /admin-portal must return 403');
+    assert.equal(adminOptFromConsumer.headers.get('access-control-allow-origin'), null);
+
+    const adminGetFromConsumer = await fetch(`${prodBase}/api/v1/admin-portal/overview`, {
+      headers: { Origin: 'https://app.dunukha.store' },
+    });
+    assert.equal(adminGetFromConsumer.status, 403);
+    assert.equal(adminGetFromConsumer.headers.get('access-control-allow-origin'), null);
+
+    const adminOptFromAdmin = await fetch(`${prodBase}/api/v1/admin-portal/overview`, {
+      method: 'OPTIONS',
+      headers: { Origin: 'https://admin.dunukha.store', 'Access-Control-Request-Method': 'GET' },
+    });
+    assert.equal(adminOptFromAdmin.status, 204);
+    assert.equal(adminOptFromAdmin.headers.get('access-control-allow-origin'), 'https://admin.dunukha.store');
+  } finally {
+    await new Promise<void>((resolve) => prodHttp.close(() => resolve()));
+  }
+
+  // B. Anti-Hotlink in production rejects cleartext http:// and custom ports even on trusted hostnames
+  const prodHotlink = createAntiHotlinkGuard({
+    ...server.runtime.config,
+    isProd: true,
+    publicBaseUrl: 'https://app.dunukha.store',
+    corsOrigin: 'https://app.dunukha.store,https://admin.dunukha.store',
+  });
+  const invokeHotlink = (headers: Record<string, string>) => {
+    let passed = false;
+    let statusCode = 200;
+    const req = {
+      headers,
+      hostname: 'app.dunukha.store',
+      originalUrl: '/uploads/a.png',
+      path: '/a.png',
+      baseUrl: '/uploads',
+      query: {},
+      ip: '198.51.100.88',
+      socket: { remoteAddress: '198.51.100.88' },
+    } as unknown as Parameters<typeof prodHotlink>[0];
+    const res = {
+      setHeader() {
+        return this;
+      },
+      status(code: number) {
+        statusCode = code;
+        return this;
+      },
+      json() {
+        return this;
+      },
+    } as unknown as Parameters<typeof prodHotlink>[1];
+    prodHotlink(req, res, () => {
+      passed = true;
+    });
+    return { passed, statusCode };
+  };
+
+  assert.equal(invokeHotlink({ referer: 'http://app.dunukha.store/page' }).statusCode, 403);
+  assert.equal(invokeHotlink({ origin: 'http://app.dunukha.store' }).statusCode, 403);
+  assert.equal(invokeHotlink({ referer: 'https://app.dunukha.store:8443/page' }).statusCode, 403);
+  assert.equal(invokeHotlink({ referer: 'https://app.dunukha.store/page' }).passed, true);
+
+  // C. IntrusionGuard bounded eviction MUST preserve active quarantined IPs under rotating-IP flood (>10,000 IPs)
+  resetIntrusionGuardState();
+  recordSecurityStrike('198.51.100.66', 'origin_bypass_attempt', '/rt', { threshold: 8 });
+  recordSecurityStrike('198.51.100.66', 'origin_bypass_attempt', '/rt', { threshold: 8 });
+  assert.equal(checkIpQuarantine('198.51.100.66').quarantined, true);
+
+  for (let i = 0; i < 10_050; i += 1) {
+    recordSecurityStrike(`2001:db8::${i.toString(16)}`, 'hotlink_flood', '/uploads/x.png', { threshold: 8 });
+  }
+  assert.equal(
+    checkIpQuarantine('198.51.100.66').quarantined,
+    true,
+    'active IP quarantine must survive 10k+ rotating IPv6 single-strike flood',
+  );
+  resetIntrusionGuardState();
 });

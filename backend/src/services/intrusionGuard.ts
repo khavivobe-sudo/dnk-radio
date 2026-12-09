@@ -83,8 +83,20 @@ function pruneIfOversized(now: number): void {
       ipStates.delete(k);
     }
   }
+  // Evict oldest non-quarantined entries first so a rotating-IP flood can NEVER
+  // wipe active APT quarantines (never use `ipStates.clear()`).
   if (ipStates.size > MAX_TRACKED_IPS) {
-    ipStates.clear();
+    for (const [k, v] of ipStates) {
+      if (ipStates.size <= MAX_TRACKED_IPS) break;
+      if (v.quarantinedUntil <= now) {
+        ipStates.delete(k);
+      }
+    }
+  }
+  while (ipStates.size > MAX_TRACKED_IPS) {
+    const oldestKey = ipStates.keys().next().value;
+    if (oldestKey === undefined) break;
+    ipStates.delete(oldestKey);
   }
 }
 

@@ -322,3 +322,167 @@ test('Upstream failure returns sanitized 502 BAD_GATEWAY with zero internal URL/
   const json = JSON.parse(text);
   assert.equal(json.error.code, 'BAD_GATEWAY');
 });
+
+test('Red-Team: Protocol-relative //evil.com SSRF & EDGE_ORIGIN_SECRET exfiltration blocked with 0 outbound hits', async () => {
+  let outboundCalls = 0;
+  const mockFetch = async (req) => {
+    outboundCalls += 1;
+    return new Response(`leaked:${req.url}`, { status: 200 });
+  };
+
+  for (const probeUrl of [
+    'https://app.dunukha.store//evil.attacker.example/steal',
+    'https://app.dunukha.store///evil.attacker.example/steal',
+    'https://app.dunukha.store//main.dart.js',
+  ]) {
+    const res = await handleEdgeShieldRequest(
+      new Request(probeUrl),
+      { EDGE_ORIGIN_SECRET: 'top-secret-do-not-leak' },
+      undefined,
+      { fetchImpl: mockFetch, cache: createMemoryCache() },
+    );
+    assert.equal(res.status, 400, `expected 400 for ${probeUrl}, got ${res.status}`);
+  }
+
+  // Also test WebSocket upgrade with //evil.com SSRF attempt
+  const wsSsrf = await handleEdgeShieldRequest(
+    new Request('https://app.dunukha.store//evil.attacker.example/ws', {
+      headers: { Upgrade: 'websocket', Connection: 'Upgrade' },
+    }),
+    { EDGE_ORIGIN_SECRET: 'top-secret-do-not-leak' },
+    undefined,
+    { fetchImpl: mockFetch, cache: createMemoryCache() },
+  );
+  assert.equal(wsSsrf.status, 400);
+  assert.equal(outboundCalls, 0, 'ZERO outbound requests may be made on protocol-relative paths');
+});
+
+test('Red-Team: Percent-encoded static paths, insecure http:// Origin/Referer, Admin CORS refusal, WebSocket path/Origin & config files blocked', async () => {
+  let originCalls = 0;
+  const cache = createMemoryCache();
+  const mockFetch = async (req) => {
+    originCalls += 1;
+    const u = new URL(req.url);
+    if (u.pathname.startsWith('/api/v1/admin-portal')) {
+      // Simulate backend denying consumer origin (no ACAO emitted)
+      return new Response(JSON.stringify({ error: { code: 'FORBIDDEN_ORIGIN' } }), {
+        status: 403,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    return new Response('bundle-js-payload', {
+      status: 200,
+      headers: { 'Content-Type': 'application/javascript' },
+    });
+  };
+
+  // 1. Percent-encoded hotlink bypass `/%6dain.dart.js` & `/%75ploads/a.png` MUST be blocked at Edge (0 origin hits)
+  for (const encodedUrl of [
+    'https://app.dunukha.store/%6dain.dart.js',
+    'https://app.dunukha.store/%75ploads/secret.png',
+    'https://app.dunukha.store/%67ift-assets/fireworks.m4a',
+  ]) {
+    const blocked = await handleEdgeShieldRequest(
+      new Request(encodedUrl, {
+        headers: { Referer: 'https://evil.attacker.example/', 'Sec-Fetch-Site': 'cross-site' },
+      }),
+      {},
+      undefined,
+      { fetchImpl: mockFetch, cache },
+    );
+    assert.equal(blocked.status, 403, `expected 403 HOTLINK_BLOCKED for ${encodedUrl}`);
+  }
+  assert.equal(originCalls, 0);
+
+  // 2. Cleartext http:// Referer and custom port Referer MUST be blocked by Anti-Hotlink
+  for (const badRef of ['http://app.dunukha.store/page', 'https://app.dunukha.store:8443/page']) {
+    const r = await handleEdgeShieldRequest(
+      new Request('https://app.dunukha.store/main.dart.js', { headers: { Referer: badRef } }),
+      {},
+      undefined,
+      { fetchImpl: mockFetch, cache },
+    );
+    assert.equal(r.status, 403, `expected 403 for insecure Referer ${badRef}`);
+  }
+  assert.equal(originCalls, 0);
+
+  // 3. Same-origin /%6dain.dart.js shares canonical Edge cache with /main.dart.js, and http:// Origin NEVER receives ACAO on HIT
+  const miss = await handleEdgeShieldRequest(
+    new Request('https://app.dunukha.store/main.dart.js', {
+      headers: { Referer: 'https://app.dunukha.store/', 'Sec-Fetch-Site': 'same-origin' },
+    }),
+    {},
+    undefined,
+    { fetchImpl: mockFetch, cache },
+  );
+  assert.equal(miss.status, 200);
+  assert.equal(miss.headers.get('x-dnk-edge-cache'), 'MISS');
+  assert.equal(originCalls, 1);
+
+  const encodedHit = await handleEdgeShieldRequest(
+    new Request('https://app.dunukha.store/%6dain.dart.js', {
+      headers: { Origin: 'https://app.dunukha.store', 'Sec-Fetch-Site': 'same-origin' },
+    }),
+    {},
+    undefined,
+    { fetchImpl: mockFetch, cache },
+  );
+  assert.equal(encodedHit.status, 200);
+  assert.equal(encodedHit.headers.get('x-dnk-edge-cache'), 'HIT');
+  assert.equal(encodedHit.headers.get('access-control-allow-origin'), 'https://app.dunukha.store');
+  assert.equal(originCalls, 1, 'percent-encoded static path must hit canonical Edge cache');
+
+  const httpOriginHit = await handleEdgeShieldRequest(
+    new Request('https://app.dunukha.store/main.dart.js', {
+      headers: { Origin: 'http://app.dunukha.store' },
+    }),
+    {},
+    undefined,
+    { fetchImpl: mockFetch, cache },
+  );
+  assert.equal(httpOriginHit.status, 403, 'insecure http:// Origin on hotlink-protected path must be rejected');
+
+  // 4. Edge Shield MUST NOT invent Access-Control-Allow-Origin when upstream denies Admin Portal CORS
+  const adminFromConsumer = await handleEdgeShieldRequest(
+    new Request('https://app.dunukha.store/api/v1/admin-portal/overview', {
+      headers: { Origin: 'https://app.dunukha.store' },
+    }),
+    {},
+    undefined,
+    { fetchImpl: mockFetch, cache },
+  );
+  assert.equal(adminFromConsumer.status, 403);
+  assert.equal(adminFromConsumer.headers.get('access-control-allow-origin'), null);
+
+  // 5. WebSocket upgrades restricted strictly to /rt and trusted HTTPS Origin
+  const wsBadPath = await handleEdgeShieldRequest(
+    new Request('https://app.dunukha.store/api/v1/gifts', {
+      headers: { Upgrade: 'websocket', Connection: 'Upgrade' },
+    }),
+    {},
+    undefined,
+    { fetchImpl: mockFetch, cache },
+  );
+  assert.equal(wsBadPath.status, 400);
+
+  const wsEvilOrigin = await handleEdgeShieldRequest(
+    new Request('https://app.dunukha.store/rt/?EIO=4&transport=websocket', {
+      headers: { Upgrade: 'websocket', Connection: 'Upgrade', Origin: 'https://evil.attacker.example' },
+    }),
+    {},
+    undefined,
+    { fetchImpl: mockFetch, cache },
+  );
+  assert.equal(wsEvilOrigin.status, 403);
+
+  // 6. Config/build artifacts blocked at Edge Sinkhole (404)
+  for (const cfgPath of ['/package.json', '/tsconfig.json', '/Dockerfile', '/wrangler.jsonc', '/_headers']) {
+    const res = await handleEdgeShieldRequest(
+      new Request(`https://app.dunukha.store${cfgPath}`),
+      {},
+      undefined,
+      { fetchImpl: mockFetch, cache },
+    );
+    assert.equal(res.status, 404, `expected 404 for ${cfgPath}`);
+  }
+});

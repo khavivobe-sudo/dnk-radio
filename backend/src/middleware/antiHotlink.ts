@@ -34,6 +34,42 @@ function parseHost(raw: string | undefined): string | null {
   }
 }
 
+function isAllowedOriginOrReferer(
+  raw: string | undefined,
+  trustedHosts: Set<string>,
+  reqHost: string,
+  isProd: boolean,
+): 'absent' | 'allowed' | 'blocked' {
+  if (!raw) return 'absent';
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed === 'null') return 'absent';
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return 'blocked';
+  }
+  if (parsed.username !== '' || parsed.password !== '') return 'blocked';
+  const host = parsed.hostname.toLowerCase();
+  const isLocal = !isProd && LOCAL_HOSTS.has(host);
+
+  if (parsed.protocol === 'https:') {
+    if (isProd && parsed.port !== '') return 'blocked';
+    if (trustedHosts.has(host) || (reqHost && host === reqHost) || isLocal) {
+      return 'allowed';
+    }
+    return 'blocked';
+  }
+
+  if (parsed.protocol === 'http:' && !isProd) {
+    if (trustedHosts.has(host) || (reqHost && host === reqHost) || LOCAL_HOSTS.has(host)) {
+      return 'allowed';
+    }
+  }
+
+  return 'blocked';
+}
+
 function buildTrustedHostSet(config: Config): Set<string> {
   const hosts = new Set(BUILTIN_TRUSTED_HOSTS);
   for (const raw of [config.publicBaseUrl, ...config.corsOrigin.split(',')]) {
@@ -53,19 +89,22 @@ export function createAntiHotlinkGuard(config: Config) {
     res.setHeader('Cross-Origin-Resource-Policy', 'same-site');
 
     const reqHost = String(req.hostname || '').toLowerCase();
-    const isAllowedHost = (host: string): boolean => {
-      if (trustedHosts.has(host)) return true;
-      if (reqHost && host === reqHost) return true;
-      if (!config.isProd && LOCAL_HOSTS.has(host)) return true;
-      return false;
-    };
-
-    const refererHost = parseHost(typeof req.headers.referer === 'string' ? req.headers.referer : undefined);
-    const originHost = parseHost(typeof req.headers.origin === 'string' ? req.headers.origin : undefined);
+    const refererState = isAllowedOriginOrReferer(
+      typeof req.headers.referer === 'string' ? req.headers.referer : undefined,
+      trustedHosts,
+      reqHost,
+      config.isProd,
+    );
+    const originState = isAllowedOriginOrReferer(
+      typeof req.headers.origin === 'string' ? req.headers.origin : undefined,
+      trustedHosts,
+      reqHost,
+      config.isProd,
+    );
     const fetchSite = String(req.headers['sec-fetch-site'] ?? '').trim().toLowerCase();
 
-    const blockedByReferer = refererHost !== null && !isAllowedHost(refererHost);
-    const blockedByOrigin = originHost !== null && !isAllowedHost(originHost);
+    const blockedByReferer = refererState === 'blocked';
+    const blockedByOrigin = originState === 'blocked';
     const blockedByFetchSite = fetchSite === 'cross-site';
 
     if (blockedByReferer || blockedByOrigin || blockedByFetchSite) {

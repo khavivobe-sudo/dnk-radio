@@ -101,6 +101,22 @@ const DEFAULT_BOOT_STATE: BootState = {
 
 const DEFAULT_JSON_LIMIT_MB = 2;
 
+function normalizeStaticReqPath(rawPath: string): string | null {
+  let decoded = rawPath || '';
+  for (let pass = 0; pass < 3; pass += 1) {
+    let next: string;
+    try {
+      next = decodeURIComponent(decoded);
+    } catch {
+      return null;
+    }
+    if (next === decoded) break;
+    decoded = next;
+  }
+  const collapsed = decoded.replace(/\/{2,}/g, '/');
+  return collapsed.length > 1 ? collapsed.replace(/\/+$/, '') : collapsed;
+}
+
 /**
  * Where the gift render assets (MP4/M4A) live on disk.
  *
@@ -141,6 +157,15 @@ export function createApp(deps: CreateAppDeps): Express {
     }),
   );
 
+  // ---- observable + correlation id + in-flight accounting (v3.9.0) ----
+  app.use(createObservability({ skipPaths: ['/metrics'] }));
+
+  // ---- Cloudflare Edge Origin Lock & Active Intrusion Firewall ----
+  // Mounted BEFORE CORS so direct-to-Railway `OPTIONS` preflights and quarantined
+  // attackers can NEVER bypass Edge Origin Proof or IP Quarantine.
+  app.use(createEdgeOriginGuard(config));
+  app.use(createIntrusionFirewall(config.intrusionQuarantineThreshold));
+
   // ---- CORS (Zero-Wildcard Allowlist in Production; explicit wildcard only in non-prod dev/test) ----
   const rawCorsEntries = config.corsOrigin
     .split(',')
@@ -148,6 +173,20 @@ export function createApp(deps: CreateAppDeps): Express {
     .filter(Boolean);
   const wildcardDevAllowed = !config.isProd && rawCorsEntries.includes('*');
   const allowedOriginSet = new Set(rawCorsEntries.filter((o) => o !== '*'));
+  const allowedOrigins = allowedOriginSet.size > 0 ? [...allowedOriginSet] : null;
+  const adminAllowedOrigins = (() => {
+    if (!allowedOrigins || !config.isProd) return allowedOrigins;
+    const dedicatedAdminOrigins = allowedOrigins.filter((o) => {
+      try {
+        return new URL(o).hostname.toLowerCase().startsWith('admin.');
+      } catch {
+        return false;
+      }
+    });
+    return dedicatedAdminOrigins.length > 0 ? dedicatedAdminOrigins : allowedOrigins;
+  })();
+  const adminAllowedOriginSet = adminAllowedOrigins ? new Set(adminAllowedOrigins) : null;
+
   const ALLOWED_CORS_HEADERS = new Set([
     'authorization',
     'content-type',
@@ -171,12 +210,19 @@ export function createApp(deps: CreateAppDeps): Express {
 
   app.use((req: Request, res: Response, next: NextFunction) => {
     const requestOrigin = typeof req.headers.origin === 'string' ? req.headers.origin.trim() : '';
+    const isAdminPortalPath =
+      req.path === '/api/v1/admin-portal' ||
+      req.path.startsWith('/api/v1/admin-portal/') ||
+      req.path === '/admin-portal' ||
+      req.path.startsWith('/admin-portal/');
+    const effectiveOriginSet =
+      isAdminPortalPath && config.isProd && adminAllowedOriginSet ? adminAllowedOriginSet : allowedOriginSet;
 
     let allowOrigin = '';
     if (wildcardDevAllowed) {
       // Explicit `CORS_ORIGIN=*` in dev/test answers literal `*` (never allowed in production).
       allowOrigin = '*';
-    } else if (requestOrigin && allowedOriginSet.has(requestOrigin)) {
+    } else if (requestOrigin && effectiveOriginSet.has(requestOrigin)) {
       allowOrigin = requestOrigin;
     }
 
@@ -202,33 +248,19 @@ export function createApp(deps: CreateAppDeps): Express {
     res.setHeader('Access-Control-Expose-Headers', 'X-Request-Id, X-RateLimit-Limit, X-RateLimit-Remaining, Retry-After');
     res.setHeader('Access-Control-Max-Age', '86400');
     if (req.method === 'OPTIONS') {
+      if (isAdminPortalPath && config.isProd && requestOrigin && !effectiveOriginSet.has(requestOrigin)) {
+        res.status(403).json({
+          error: { code: 'FORBIDDEN_ORIGIN', message: 'Nguồn truy cập Admin Portal không nằm trong danh sách cho phép' },
+        });
+        return;
+      }
       res.status(204).end();
       return;
     }
     next();
   });
 
-  // ---- observable + correlation id + in-flight accounting (v3.9.0) ----
-  // Replaces the inline request-id middleware: every response now also carries an
-  // `X-Request-Id` (client value preserved when sane), each request is counted
-  // into the Prometheus registry after it finishes, and a process-wide in-flight
-  // counter is maintained for graceful shutdown to drain.
-  // `/metrics` is excluded from its own metrics so scrapes never pollute the
-  // real-traffic percentiles.
-  app.use(createObservability({ skipPaths: ['/metrics'] }));
-
   // ---- body parsing ----
-  // v3.5.0 — a room-music upload arrives as base64 JSON, which inflates the
-  // payload by 4/3, and `purpose:'music'` is allowed to be much larger than an
-  // image (`maxMusicUploadMb`). Without including it here a legitimate 15 MB
-  // track would be rejected by `express.json` with a 413 before the media route
-  // ever got to enforce the real, per-purpose limit.
-  // ---- Cloudflare Edge Origin Lock (armed when EDGE_ORIGIN_SECRET is set) ----
-  app.use(createEdgeOriginGuard(config));
-
-  // ---- active intrusion firewall & exploit probe shield ----
-  app.use(createIntrusionFirewall(config.intrusionQuarantineThreshold));
-
   // Tight 512kb global JSON cap stops OOM DoS across all regular endpoints;
   // only /api/v1/media receives the larger base64 upload ceiling.
   const mediaJsonLimitMb = Math.max(
@@ -271,8 +303,8 @@ export function createApp(deps: CreateAppDeps): Express {
   if (deps.serveUploads !== false) {
     app.use('/uploads', antiHotlink);
     app.use('/uploads', (req: Request, res: Response, next: NextFunction) => {
-      const p = req.path || '';
-      if (p.includes('..') || p.includes('\\') || p.includes('\0') || p.includes('/.')) {
+      const p = normalizeStaticReqPath(req.path || '');
+      if (p === null || p.includes('..') || p.includes('\\') || p.includes('\0') || p.includes('/.')) {
         res.status(403).json({ error: { code: 'WAF_BLOCKED', message: 'Đường dẫn tệp không hợp lệ' } });
         return;
       }
@@ -332,8 +364,8 @@ export function createApp(deps: CreateAppDeps): Express {
   const ALLOWED_GIFT_ASSET_EXT = /\.(mp4|m4a|webp|png|pag|svga|json)$/i;
   app.use('/gift-assets', antiHotlink);
   app.use('/gift-assets', (req: Request, res: Response, next: NextFunction) => {
-    const p = req.path || '';
-    if (p.includes('..') || p.includes('\\') || p.includes('\0') || p.includes('/.') || !ALLOWED_GIFT_ASSET_EXT.test(p)) {
+    const p = normalizeStaticReqPath(req.path || '');
+    if (p === null || p.includes('..') || p.includes('\\') || p.includes('\0') || p.includes('/.') || !ALLOWED_GIFT_ASSET_EXT.test(p)) {
       res.status(404).json({ error: { code: 'NOT_FOUND', message: 'Không tìm thấy tệp quà' } });
       return;
     }
@@ -378,18 +410,6 @@ export function createApp(deps: CreateAppDeps): Express {
     });
   }
   api.use(createJsonContentTypeGuard());
-  const allowedOrigins = allowedOriginSet.size > 0 ? [...allowedOriginSet] : null;
-  const adminAllowedOrigins = (() => {
-    if (!allowedOrigins || !config.isProd) return allowedOrigins;
-    const dedicatedAdminOrigins = allowedOrigins.filter((o) => {
-      try {
-        return new URL(o).hostname.toLowerCase().startsWith('admin.');
-      } catch {
-        return false;
-      }
-    });
-    return dedicatedAdminOrigins.length > 0 ? dedicatedAdminOrigins : allowedOrigins;
-  })();
   api.use('/admin-portal', createAdminOriginGuard(adminAllowedOrigins));
 
   // ---- read caches (v3.6 perf) -------------------------------------------
@@ -594,8 +614,8 @@ export function createApp(deps: CreateAppDeps): Express {
     const BLOCKED_ADMIN_PORTAL_STATIC_RE =
       /(?:^|\/)(?:functions|test|node_modules)(?:\/|$)|(?:^|\/)(?:package(?:-lock)?\.json|_headers|_redirects|wrangler\.toml|tsconfig\.json|\.env.*)$|\.(?:ts|mjs|cjs|map|sql|sqlite|db|pem|key|bak|log)$/i;
     app.use('/admin-portal', portalFirewall, (req: Request, res: Response, next: NextFunction) => {
-      const p = req.path || '';
-      if (p.includes('..') || p.includes('\\') || p.includes('\0') || p.includes('/.') || BLOCKED_ADMIN_PORTAL_STATIC_RE.test(p)) {
+      const p = normalizeStaticReqPath(req.path || '');
+      if (p === null || p.includes('..') || p.includes('\\') || p.includes('\0') || p.includes('/.') || BLOCKED_ADMIN_PORTAL_STATIC_RE.test(p)) {
         res.status(404).json({ error: { code: 'NOT_FOUND', message: 'Không tìm thấy tài nguyên' } });
         return;
       }
@@ -639,8 +659,8 @@ export function createApp(deps: CreateAppDeps): Express {
     const BLOCKED_STATIC_EXT = /\.(zip|tar|gz|tgz|7z|rar|map|env|sql|sqlite|db|pem|key|jks|keystore|p12|bak|log|ts|tsx|mjs|cjs|sh|ps1|py|php|ini|conf|toml|yaml|yml|lock)$/i;
     const BLOCKED_STATIC_NAMES = /(?:^|\/)(?:package(?:-lock)?\.json|tsconfig\.json|composer\.json|dockerfile|makefile|_headers|_redirects)$/i;
     app.use((req: Request, res: Response, next: NextFunction) => {
-      const reqPath = req.path || '';
-      if (reqPath.includes('/.') || BLOCKED_STATIC_EXT.test(reqPath) || BLOCKED_STATIC_NAMES.test(reqPath)) {
+      const reqPath = normalizeStaticReqPath(req.path || '');
+      if (reqPath === null || reqPath.includes('/.') || BLOCKED_STATIC_EXT.test(reqPath) || BLOCKED_STATIC_NAMES.test(reqPath)) {
         res.status(404).json({ error: { code: 'NOT_FOUND', message: 'Không tìm thấy tài nguyên' } });
         return;
       }

@@ -24,6 +24,6 @@
   ],
   "vars": {
     "ORIGIN_BASE_URL": "https://dnk-api-production.up.railway.app",
-    "ASSET_CACHE_EPOCH": "v851-fortress"
+    "ASSET_CACHE_EPOCH": "v852-fortress"
   }
 }

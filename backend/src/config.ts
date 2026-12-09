@@ -412,11 +412,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
         publicBaseUrl,
         'https://app.dunukha.store',
         'https://api.dunukha.store',
-        'https://dnk-api-production.up.railway.app',
         'https://dunukha.store',
         'https://www.dunukha.store',
         'https://admin.dunukha.store',
-        'https://dnk-radio.pages.dev',
       ]);
       if (!isProd) {
         for (const devOrigin of [

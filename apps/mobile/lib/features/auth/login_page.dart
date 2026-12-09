@@ -87,7 +87,7 @@ class _LoginPageState extends State<LoginPage> with SingleTickerProviderStateMix
         AppNav.root(Routes.shell);
         return;
       }
-      if (kIsWeb) {
+      if (kIsWeb || TurnstileBridge.supportsInteractiveChallenge) {
         unawaited(_initTurnstileIfEnabled());
       }
     });
@@ -112,12 +112,14 @@ class _LoginPageState extends State<LoginPage> with SingleTickerProviderStateMix
       setState(() {
         _turnstileEnabled = true;
         _turnstileSiteKey = siteKey;
-        _turnstileStatus = 'loading';
+        _turnstileStatus = kIsWeb ? 'loading' : 'ready';
       });
-      await TurnstileBridge.render(
-        siteKey: siteKey,
-        action: _mode == _AuthMode.register ? 'register' : 'login',
-      );
+      if (kIsWeb) {
+        await TurnstileBridge.render(
+          siteKey: siteKey,
+          action: _mode == _AuthMode.register ? 'register' : 'login',
+        );
+      }
     } catch (_) {
       // Offline or backend without Turnstile configured — keep clean login flow.
     }
@@ -166,10 +168,10 @@ class _LoginPageState extends State<LoginPage> with SingleTickerProviderStateMix
       _fieldErrors = const <String, String>{};
       if (_turnstileEnabled) {
         _turnstileToken = '';
-        _turnstileStatus = 'loading';
+        _turnstileStatus = kIsWeb ? 'loading' : 'ready';
       }
     });
-    if (_turnstileEnabled && _turnstileSiteKey.isNotEmpty) {
+    if (kIsWeb && _turnstileEnabled && _turnstileSiteKey.isNotEmpty) {
       unawaited(
         TurnstileBridge.render(
           siteKey: _turnstileSiteKey,
@@ -219,10 +221,10 @@ class _LoginPageState extends State<LoginPage> with SingleTickerProviderStateMix
       return;
     }
 
-    final turnstileToken = _turnstileEnabled
+    var turnstileToken = _turnstileEnabled
         ? (_turnstileToken.isNotEmpty ? _turnstileToken : TurnstileBridge.currentToken)
         : '';
-    if (_turnstileEnabled && turnstileToken.isEmpty) {
+    if (_turnstileEnabled && turnstileToken.isEmpty && !TurnstileBridge.supportsInteractiveChallenge) {
       Haptics.impact();
       setState(() {
         _formError = 'Vui lòng hoàn tất xác minh bảo mật Cloudflare Turnstile bên dưới.';
@@ -237,6 +239,23 @@ class _LoginPageState extends State<LoginPage> with SingleTickerProviderStateMix
       _formError = null;
       _fieldErrors = const <String, String>{};
     });
+
+    if (_turnstileEnabled && turnstileToken.isEmpty && TurnstileBridge.supportsInteractiveChallenge) {
+      turnstileToken = await TurnstileBridge.requestInteractiveToken(
+        siteKey: _turnstileSiteKey,
+        action: register ? 'register' : 'login',
+        baseUrl: ServerConfig.apiBaseUrl,
+      );
+      if (!mounted) return;
+      if (turnstileToken.isEmpty) {
+        setState(() {
+          _submitting = false;
+          _formError = 'Vui lòng hoàn tất xác minh bảo mật Cloudflare Turnstile để tiếp tục.';
+          _fieldErrors = const <String, String>{};
+        });
+        return;
+      }
+    }
 
     final auth = context.read<AuthState>();
     var authSucceeded = false;
@@ -356,7 +375,19 @@ class _LoginPageState extends State<LoginPage> with SingleTickerProviderStateMix
       _useRecoveryCode = false;
       _formError = null;
       _fieldErrors = const <String, String>{};
+      if (_turnstileEnabled) {
+        _turnstileToken = '';
+        _turnstileStatus = kIsWeb ? 'loading' : 'ready';
+      }
     });
+    if (kIsWeb && _turnstileEnabled && _turnstileSiteKey.isNotEmpty) {
+      unawaited(
+        TurnstileBridge.render(
+          siteKey: _turnstileSiteKey,
+          action: _mode == _AuthMode.register ? 'register' : 'login',
+        ),
+      );
+    }
   }
 
   Future<void> _submit2fa() async {
@@ -906,7 +937,9 @@ class _LoginPageState extends State<LoginPage> with SingleTickerProviderStateMix
                             ? 'Cloudflare Turnstile đã xác minh an toàn.'
                             : (_turnstileStatus == 'error'
                                 ? 'Không tải được xác minh Turnstile — hãy thử lại.'
-                                : 'Đang xác minh chống bot Cloudflare Turnstile…'),
+                                : (!kIsWeb && _turnstileStatus == 'ready'
+                                    ? 'Bảo vệ bởi Cloudflare Turnstile — sẽ xác minh khi đăng nhập.'
+                                    : 'Đang xác minh chống bot Cloudflare Turnstile…')),
                         style: const TextStyle(
                           fontFamily: 'BeVietnamPro',
                           fontSize: 11.5,

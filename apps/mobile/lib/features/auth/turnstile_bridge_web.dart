@@ -51,6 +51,8 @@ void _ensureWired() {
   } catch (_) {}
 }
 
+bool get supportsInteractiveChallenge => false;
+
 Stream<TurnstileState> get stateStream {
   _ensureWired();
   return _ctrl.stream;
@@ -75,6 +77,13 @@ Future<bool> render({required String siteKey, required String action}) async {
     return false;
   }
 }
+
+Future<String> requestInteractiveToken({
+  required String siteKey,
+  required String action,
+  required String baseUrl,
+}) async =>
+    currentToken;
 
 void reset() {
   try {
