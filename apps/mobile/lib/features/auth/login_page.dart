@@ -48,9 +48,11 @@ class _LoginPageState extends State<LoginPage> with SingleTickerProviderStateMix
   final TextEditingController _confirm = TextEditingController();
   final TextEditingController _otp = TextEditingController();
 
-  final FocusNode _identifierFocus = FocusNode();
+  final FocusNode _loginIdentifierFocus = FocusNode();
+  final FocusNode _loginPasswordFocus = FocusNode();
+  final FocusNode _regIdentifierFocus = FocusNode();
   final FocusNode _displayNameFocus = FocusNode();
-  final FocusNode _passwordFocus = FocusNode();
+  final FocusNode _regPasswordFocus = FocusNode();
   final FocusNode _confirmFocus = FocusNode();
   final FocusNode _otpFocus = FocusNode();
 
@@ -79,14 +81,36 @@ class _LoginPageState extends State<LoginPage> with SingleTickerProviderStateMix
   String _turnstileStatus = 'idle';
   StreamSubscription<TurnstileState>? _turnstileSub;
   Future<void>? _turnstileInitFuture;
+  AuthState? _boundAuth;
+  bool _navigatedToShell = false;
+
+  void _navigateToShellOnce() {
+    if (_navigatedToShell) return;
+    _navigatedToShell = true;
+    AppNav.root(Routes.shell);
+  }
+
+  void _onAuthStateChanged() {
+    if (!mounted || _navigatedToShell) return;
+    final auth = _boundAuth;
+    if (auth == null || !auth.isLoggedIn || _challenge2fa != null) return;
+    if (_turnstileEnabled) {
+      TurnstileBridge.destroy();
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      _navigateToShellOnce();
+    });
+  }
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
-      if (context.read<AuthState>().isLoggedIn) {
-        AppNav.root(Routes.shell);
+      final auth = context.read<AuthState>();
+      if (auth.isLoggedIn) {
+        _navigateToShellOnce();
         return;
       }
       if (kIsWeb || TurnstileBridge.supportsInteractiveChallenge) {
@@ -133,6 +157,12 @@ class _LoginPageState extends State<LoginPage> with SingleTickerProviderStateMix
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    final auth = context.read<AuthState>();
+    if (!identical(_boundAuth, auth)) {
+      _boundAuth?.removeListener(_onAuthStateChanged);
+      _boundAuth = auth;
+      auth.addListener(_onAuthStateChanged);
+    }
     if (reduceMotion(context)) {
       if (_portal.isAnimating) _portal.stop();
     } else if (!_portal.isAnimating) {
@@ -142,6 +172,8 @@ class _LoginPageState extends State<LoginPage> with SingleTickerProviderStateMix
 
   @override
   void dispose() {
+    _boundAuth?.removeListener(_onAuthStateChanged);
+    _boundAuth = null;
     _versionHold?.cancel();
     _otpCountdown?.cancel();
     unawaited(_turnstileSub?.cancel());
@@ -154,9 +186,11 @@ class _LoginPageState extends State<LoginPage> with SingleTickerProviderStateMix
     _password.dispose();
     _confirm.dispose();
     _otp.dispose();
-    _identifierFocus.dispose();
+    _loginIdentifierFocus.dispose();
+    _loginPasswordFocus.dispose();
+    _regIdentifierFocus.dispose();
     _displayNameFocus.dispose();
-    _passwordFocus.dispose();
+    _regPasswordFocus.dispose();
     _confirmFocus.dispose();
     _otpFocus.dispose();
     super.dispose();
@@ -298,15 +332,20 @@ class _LoginPageState extends State<LoginPage> with SingleTickerProviderStateMix
       if (_turnstileEnabled) {
         TurnstileBridge.destroy();
       }
-      if (!mounted) return;
-      TextInput.finishAutofillContext();
-      Haptics.heavy();
-      AmbientSound.instance.wake();
-      SuccessBurst.show(
-        context,
-        message: register ? 'Tài khoản đã sẵn sàng!' : 'Chào mừng trở lại!',
-      );
-      AppNav.root(Routes.shell);
+      if (mounted) {
+        TextInput.finishAutofillContext();
+        Haptics.heavy();
+        AmbientSound.instance.wake();
+        SuccessBurst.show(
+          context,
+          message: register ? 'Tài khoản đã sẵn sàng!' : 'Chào mừng trở lại!',
+        );
+      }
+      // Always transition to the main shell using the global navigator even if
+      // this LoginPage instance was replaced while the request was in flight.
+      if (auth.isLoggedIn) {
+        _navigateToShellOnce();
+      }
     } on TwoFactorRequiredException catch (e) {
       authSucceeded = true;
       if (_turnstileEnabled) {
@@ -455,13 +494,16 @@ class _LoginPageState extends State<LoginPage> with SingleTickerProviderStateMix
         challengeId: challenge.challengeId,
         code: code,
       );
-      if (!mounted) return;
       _otpCountdown?.cancel();
-      TextInput.finishAutofillContext();
-      Haptics.heavy();
-      AmbientSound.instance.wake();
-      SuccessBurst.show(context, message: 'Chào mừng trở lại!');
-      AppNav.root(Routes.shell);
+      if (mounted) {
+        TextInput.finishAutofillContext();
+        Haptics.heavy();
+        AmbientSound.instance.wake();
+        SuccessBurst.show(context, message: 'Chào mừng trở lại!');
+      }
+      if (auth.isLoggedIn) {
+        _navigateToShellOnce();
+      }
     } on ApiException catch (e) {
       if (!mounted) return;
       final message = _friendlyAuthError(e);
@@ -1008,7 +1050,7 @@ class _LoginPageState extends State<LoginPage> with SingleTickerProviderStateMix
       children: [
         _AuthField(
           controller: _identifier,
-          focusNode: _identifierFocus,
+          focusNode: _loginIdentifierFocus,
           label: 'Email hoặc tên đăng nhập',
           hint: 'ban@dnkradio.app',
           icon: Icons.alternate_email_rounded,
@@ -1017,12 +1059,12 @@ class _LoginPageState extends State<LoginPage> with SingleTickerProviderStateMix
           autofillHints: const [AutofillHints.username, AutofillHints.email],
           errorText: _fieldErrors['identifier'],
           enabled: !busy,
-          onSubmitted: (_) => _passwordFocus.requestFocus(),
+          onSubmitted: (_) => _loginPasswordFocus.requestFocus(),
         ),
         const SizedBox(height: 13),
         _AuthField(
           controller: _password,
-          focusNode: _passwordFocus,
+          focusNode: _loginPasswordFocus,
           label: 'Mật khẩu',
           hint: 'Nhập mật khẩu',
           icon: Icons.lock_outline_rounded,
@@ -1057,13 +1099,13 @@ class _LoginPageState extends State<LoginPage> with SingleTickerProviderStateMix
           autofillHints: const [AutofillHints.name],
           errorText: _fieldErrors['displayName'],
           enabled: !busy,
-          onSubmitted: (_) => _identifierFocus.requestFocus(),
+          onSubmitted: (_) => _regIdentifierFocus.requestFocus(),
         ),
         const SizedBox(height: 13),
         _AuthField(
           controller: _identifier,
-          focusNode: _identifierFocus,
-          label: 'Email',
+          focusNode: _regIdentifierFocus,
+          label: 'Email (dùng để đăng nhập)',
           hint: 'ban@dnkradio.app',
           icon: Icons.alternate_email_rounded,
           keyboardType: TextInputType.emailAddress,
@@ -1071,12 +1113,12 @@ class _LoginPageState extends State<LoginPage> with SingleTickerProviderStateMix
           autofillHints: const [AutofillHints.email, AutofillHints.newUsername],
           errorText: _fieldErrors['identifier'],
           enabled: !busy,
-          onSubmitted: (_) => _passwordFocus.requestFocus(),
+          onSubmitted: (_) => _regPasswordFocus.requestFocus(),
         ),
         const SizedBox(height: 13),
         _AuthField(
           controller: _password,
-          focusNode: _passwordFocus,
+          focusNode: _regPasswordFocus,
           label: 'Mật khẩu',
           hint: 'Tối thiểu 8 ký tự',
           icon: Icons.lock_outline_rounded,

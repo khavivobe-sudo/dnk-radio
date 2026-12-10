@@ -572,15 +572,21 @@ export async function loginWithPassword(
   await assertDeviceNotBanned(db, deviceId);
   const raw = input.identifier.trim();
   if (!raw) throw badRequest('Vui lòng nhập email hoặc tên đăng nhập');
-  assertLoginNotThrottled(config, prodLoginThrottle, input.ip, raw);
+  // Support `@username` handles cleanly (the app displays usernames as `@handle`
+  // everywhere). Only treat as an email lookup when `@` appears after index 0.
+  const handleWithoutAt = raw.startsWith('@') && !raw.slice(1).includes('@') ? raw.slice(1) : null;
+  const isEmailLookup = handleWithoutAt === null && raw.includes('@');
+  const lookupKey = isEmailLookup ? raw.toLowerCase() : normalizeUsername(handleWithoutAt ?? raw);
+  if (!lookupKey) throw badRequest('Vui lòng nhập email hoặc tên đăng nhập');
+  assertLoginNotThrottled(config, prodLoginThrottle, input.ip, lookupKey);
   const meta: SessionMeta = { ...input, deviceId };
 
-  const user = raw.includes('@')
+  const user = isEmailLookup
     ? await findUserByEmail(db, raw)
-    : await db.one<UserRow>('SELECT * FROM users WHERE username = ?', [normalizeUsername(raw)]);
+    : await db.one<UserRow>('SELECT * FROM users WHERE username = ?', [lookupKey]);
 
   if (!user || !user.password_hash) {
-    if (config.isProd) prodLoginThrottle.fail(input.ip ?? 'unknown', raw);
+    if (config.isProd) prodLoginThrottle.fail(input.ip ?? 'unknown', lookupKey);
     await writeAudit(db, {
       action: 'login_failed',
       ip: input.ip ?? null,
@@ -592,7 +598,7 @@ export async function loginWithPassword(
   }
   const ok = await verifyPassword(input.password, user.password_hash);
   if (!ok) {
-    if (config.isProd) prodLoginThrottle.fail(input.ip ?? 'unknown', raw);
+    if (config.isProd) prodLoginThrottle.fail(input.ip ?? 'unknown', lookupKey);
     logger.warn('password_login_failed', { userId: user.id });
     await writeAudit(db, {
       actorId: user.id,
@@ -603,7 +609,7 @@ export async function loginWithPassword(
     });
     throw unauthorized('Sai email/tên đăng nhập hoặc mật khẩu');
   }
-  if (config.isProd) prodLoginThrottle.success(raw);
+  if (config.isProd) prodLoginThrottle.success(lookupKey);
   ensureNotBanned(user);
   const challenge = await maybeTwoFactorChallenge(db, config, user, meta);
   if (challenge) return challenge;

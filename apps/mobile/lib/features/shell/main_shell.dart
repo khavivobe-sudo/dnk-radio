@@ -198,6 +198,7 @@ class _MainShellState extends State<MainShell>
     (_switchEase as CurvedAnimation).dispose();
     _switchFx.dispose();
     _dmInbox?.removeListener(_onInboxChanged);
+    RealtimeNotificationService.instance.detach();
     unawaited(_linkSub?.cancel());
     unawaited(_dmLinkSub?.cancel());
     unawaited(_inboxLinkSub?.cancel());

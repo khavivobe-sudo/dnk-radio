@@ -15,6 +15,7 @@ import '../api/api_client.dart';
 import '../api/socket_client.dart';
 import '../app_services.dart' show AppNav, Haptics;
 import '../router/routes.dart';
+import '../state/session_cleanup.dart';
 import '../theme/app_colors.dart';
 import '../widgets/common.dart';
 
@@ -198,6 +199,7 @@ class RealtimeNotificationService extends ChangeNotifier with WidgetsBindingObse
     _socket = socket;
     _myId = myId;
     _bound = true;
+    SessionCleanup.register(detach);
     WidgetsBinding.instance.addObserver(this);
 
     _subs.add(socket.onMap('dm:new').listen(_onDmNew));
@@ -219,6 +221,7 @@ class RealtimeNotificationService extends ChangeNotifier with WidgetsBindingObse
   }
 
   void detach() {
+    SessionCleanup.unregister(detach);
     if (_bound) {
       WidgetsBinding.instance.removeObserver(this);
       DmInboxState.instance?.removeListener(_onDmInboxChanged);
@@ -260,6 +263,7 @@ class RealtimeNotificationService extends ChangeNotifier with WidgetsBindingObse
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     _appInForeground = state == AppLifecycleState.resumed;
+    if (!_bound) return;
     if (state == AppLifecycleState.resumed) {
       unawaited(_syncPermissionOnResume());
     }

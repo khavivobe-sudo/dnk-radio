@@ -16,6 +16,7 @@ import '../models/models.dart';
 import '../storage/local_store.dart';
 import 'app_settings.dart';
 import 'live_presence_state.dart';
+import 'session_cleanup.dart';
 
 export '../../features/settings/account_api.dart'
     show Pending2faChallenge, TwoFactorRequiredException;
@@ -54,6 +55,7 @@ class AuthState extends ChangeNotifier {
   bool _busy = false;
   String? _error;
   bool _bootstrappedFromCache = false;
+  int _authGeneration = 0;
 
   User? get user => _user;
   Pending2faChallenge? get pending2fa => _pending2fa;
@@ -175,6 +177,7 @@ class AuthState extends ChangeNotifier {
   /// Google's JWKS — the client never trusts itself.
   Future<void> loginWithGoogle() async {
     await _run(() async {
+      _authGeneration++;
       // On-demand remote config refresh: if the server's `GOOGLE_CLIENT_ID`
       // was turned on after app boot (or boot was offline), fetch `/config`
       // once before deciding Google is unavailable.
@@ -247,6 +250,7 @@ class AuthState extends ChangeNotifier {
   /// QA / demo shortcut. Only shown when the build enables `SHOW_DEV_LOGIN`.
   Future<void> devLogin({required String email, String? displayName}) async {
     await _run(() async {
+      _authGeneration++;
       final res = await api.devLogin(
         email: email,
         displayName: displayName,
@@ -267,9 +271,11 @@ class AuthState extends ChangeNotifier {
     String? cfTurnstileToken,
   }) async {
     await _run(() async {
+      _authGeneration++;
       // Drop any leftover expired tokens before starting a fresh sign-in.
       api.clearSession();
       final cleanId = identifier.trim();
+      final hasTurnstile = (cfTurnstileToken ?? '').trim().isNotEmpty;
       AuthResult res;
       try {
         api.stageTurnstileToken(cfTurnstileToken);
@@ -279,10 +285,14 @@ class AuthState extends ChangeNotifier {
         );
       } on ApiException catch (e) {
         // Common mobile/web copy-paste pitfall: trailing space or newline in
-        // the password. Try exact first so intentional spaces keep working, and
-        // only fall back to trimmed when the server rejects the exact string.
+        // the password. Only retry when no single-use Turnstile token was
+        // consumed, otherwise a second call without a fresh token would fail
+        // with 403 TURNSTILE_REQUIRED and record a security strike.
         final trimmed = password.trim();
-        if (e.isUnauthorized && trimmed.isNotEmpty && trimmed != password) {
+        if (!hasTurnstile &&
+            e.isUnauthorized &&
+            trimmed.isNotEmpty &&
+            trimmed != password) {
           res = await api.loginWithPassword(
             identifier: cleanId,
             password: trimmed,
@@ -328,6 +338,7 @@ class AuthState extends ChangeNotifier {
     String? challengeId,
   }) async {
     await _run(() async {
+      _authGeneration++;
       final cid = (challengeId ?? _pending2fa?.challengeId ?? '').trim();
       if (cid.isEmpty) {
         throw ApiException(
@@ -358,6 +369,9 @@ class AuthState extends ChangeNotifier {
     String? cfTurnstileToken,
   }) async {
     await _run(() async {
+      _authGeneration++;
+      // Drop any leftover tokens so stale pre-register 401s can never race.
+      api.clearSession();
       api.stageTurnstileToken(cfTurnstileToken);
       final res = await api.registerWithPassword(
         email: email.trim(),
@@ -400,6 +414,7 @@ class AuthState extends ChangeNotifier {
   }
 
   Future<void> logout() async {
+    _authGeneration++;
     _busy = true;
     notifyListeners();
     try {
@@ -425,6 +440,7 @@ class AuthState extends ChangeNotifier {
       DmE2eeVault.instance.clearMemoryCache();
       DmInboxState.reset();
       LivePresence.instance.reset();
+      SessionCleanup.runAll();
       _user = null;
       _pending2fa = null;
       _busy = false;
@@ -436,6 +452,7 @@ class AuthState extends ChangeNotifier {
   /// Tears down local session state cleanly after `DELETE /api/v1/me/delete`
   /// without calling `/auth/logout` on an already-deleted account.
   Future<void> completeAccountDeleted() async {
+    _authGeneration++;
     _busy = true;
     notifyListeners();
     try {
@@ -460,6 +477,7 @@ class AuthState extends ChangeNotifier {
       DmE2eeVault.instance.clearMemoryCache();
       DmInboxState.reset();
       LivePresence.instance.reset();
+      SessionCleanup.runAll();
       _user = null;
       _pending2fa = null;
       _busy = false;
@@ -486,6 +504,12 @@ class AuthState extends ChangeNotifier {
   }
 
   void _onAuthLost() {
+    // Ignore stale 401s when there is already no active session or while a
+    // fresh login/register flow is in flight — otherwise a stray background
+    // request can invoke `AppNav.root('/login')`, destroy the in-flight
+    // `LoginPage`, and leave the user stuck on `/login` even after login
+    // succeeded and persisted the session token.
+    if (_busy || (!isLoggedIn && !api.hasSession)) return;
     unawaited(_hardSignOut());
   }
 
@@ -494,6 +518,7 @@ class AuthState extends ChangeNotifier {
   }
 
   Future<void> _hardSignOutInternal() async {
+    final gen = ++_authGeneration;
     try {
       socket.disconnect();
     } catch (_) {
@@ -505,14 +530,17 @@ class AuthState extends ChangeNotifier {
     } catch (_) {
       // Storage failure (e.g. restricted Web localStorage) must never skip memory wipe.
     }
+    if (gen != _authGeneration) return;
     try {
       await _googleSignOut();
     } catch (_) {
       // ignore
     }
+    if (gen != _authGeneration) return;
     DmE2eeVault.instance.clearMemoryCache();
     DmInboxState.reset();
     LivePresence.instance.reset();
+    SessionCleanup.runAll();
     _user = null;
     _pending2fa = null;
     notifyListeners();
@@ -540,6 +568,7 @@ class AuthState extends ChangeNotifier {
       DmE2eeVault.instance.clearMemoryCache();
       DmInboxState.reset();
       LivePresence.instance.reset();
+      SessionCleanup.runAll();
     }
     api.applySession(
       accessToken: res.accessToken,
@@ -559,7 +588,7 @@ class AuthState extends ChangeNotifier {
         store: store,
       ),
     );
-    await api.syncTime();
+    unawaited(api.syncTime());
   }
 
   Future<void> _applyUser(User u) async {

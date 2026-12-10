@@ -103,7 +103,10 @@ class ApiException implements Exception, ApiExceptionLike {
       case 'ROOM_FULL':
         return 'Phòng đã đủ người tham gia.';
       case 'RATE_LIMITED':
-        return 'Bạn thao tác quá nhanh, vui lòng thử lại sau ít giây.';
+        return _safeUserText(
+          message,
+          'Bạn thao tác quá nhanh, vui lòng thử lại sau ít giây.',
+        );
       case 'VALIDATION_ERROR':
         return _safeUserText(message, 'Dữ liệu không hợp lệ.');
       default:

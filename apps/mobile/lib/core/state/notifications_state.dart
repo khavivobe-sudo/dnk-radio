@@ -8,6 +8,7 @@ import '../api/socket_client.dart';
 import '../models/models.dart';
 import '../services/realtime_notification_service.dart';
 import 'notification_mapper.dart';
+import 'session_cleanup.dart';
 
 /// Session-wide, realtime notification inbox.
 ///
@@ -37,6 +38,8 @@ class NotificationsState extends ChangeNotifier with WidgetsBindingObserver {
   }) {
     final current = _instance;
     if (current != null &&
+        !current._disposed &&
+        !current._unbound &&
         identical(current.api, api) &&
         current._sessionToken == api.accessToken) {
       return current;
@@ -45,6 +48,26 @@ class NotificationsState extends ChangeNotifier with WidgetsBindingObserver {
     final created = NotificationsState._(api, socket);
     _instance = created;
     return created;
+  }
+
+  /// Tears down the shared inbox on logout, auth-loss, or account switch so
+  /// its `WidgetsBindingObserver` and socket listeners never fire stale
+  /// authenticated `/notifications` requests while the user is on `/login`.
+  static void reset() {
+    final current = _instance;
+    _instance = null;
+    if (current == null || current._disposed) return;
+    current._unbind();
+    current._items = const [];
+    current._unread = 0;
+    current._cursor = null;
+    current._hasMore = false;
+    current._loading = false;
+    current._loadingMore = false;
+    current._marking = false;
+    current._hasLoadedOnce = false;
+    current._error = null;
+    current.notifyListeners();
   }
 
   final ApiClient api;
@@ -61,6 +84,7 @@ class NotificationsState extends ChangeNotifier with WidgetsBindingObserver {
   bool _marking = false;
   bool _hasLoadedOnce = false;
   bool _disposed = false;
+  bool _unbound = false;
   Object? _error;
 
   List<AppNotification> get items => _items;
@@ -73,6 +97,8 @@ class NotificationsState extends ChangeNotifier with WidgetsBindingObserver {
   Object? get error => _error;
 
   void _bind() {
+    _unbound = false;
+    SessionCleanup.register(NotificationsState.reset);
     _subs.add(
       socket
           .onMap('notification:new')
@@ -84,7 +110,12 @@ class NotificationsState extends ChangeNotifier with WidgetsBindingObserver {
     );
     _subs.add(
       socket.statusStream.listen((status) {
-        if (status == SocketStatus.connected) unawaited(refresh(silent: true));
+        if (status == SocketStatus.connected &&
+            !_disposed &&
+            !_unbound &&
+            api.hasSession) {
+          unawaited(refresh(silent: true));
+        }
       }),
     );
     WidgetsBinding.instance.addObserver(this);
@@ -93,13 +124,14 @@ class NotificationsState extends ChangeNotifier with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (_disposed || _unbound || !api.hasSession) return;
     if (state == AppLifecycleState.resumed) unawaited(refresh(silent: true));
   }
 
   /// Parses + prepends a realtime payload. Never throws (a bad payload must not
   /// break the screen).
   void handleSocketPayload(Map<String, dynamic> payload) {
-    if (_disposed) return;
+    if (_disposed || _unbound) return;
     try {
       final notification = mapSocketNotification(payload);
       _items = [
@@ -119,7 +151,15 @@ class NotificationsState extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   Future<void> refresh({bool silent = false}) async {
-    if (_disposed) return;
+    if (_disposed || _unbound) return;
+    // If bound to a concrete session token that was subsequently cleared or
+    // rotated (logout / account switch), never issue a stale authenticated call.
+    final boundToken = _sessionToken;
+    if (boundToken != null &&
+        boundToken.isNotEmpty &&
+        (!api.hasSession || api.accessToken != boundToken)) {
+      return;
+    }
     if (!silent) {
       _loading = _items.isEmpty;
       _error = null;
@@ -306,6 +346,8 @@ class NotificationsState extends ChangeNotifier with WidgetsBindingObserver {
   );
 
   void _unbind() {
+    _unbound = true;
+    SessionCleanup.unregister(NotificationsState.reset);
     for (final subscription in _subs) {
       unawaited(subscription.cancel());
     }

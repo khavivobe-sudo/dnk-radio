@@ -372,6 +372,7 @@ class ApiClient {
     bool retryOnAuth = true,
   }) async {
     final requestEpoch = _sessionEpoch;
+    final hadSession = (_access ?? '').isNotEmpty || (_refresh ?? '').isNotEmpty;
     final uri = _uri(path, query);
     http.Response res;
     try {
@@ -471,6 +472,7 @@ class ApiClient {
     err.retryAfter = RetryPolicy.parseRetryAfter(res.headers['retry-after']);
     if (err.isUnauthorized &&
         auth &&
+        hadSession &&
         shouldNotifyAuthLost &&
         requestEpoch == _sessionEpoch) {
       onAuthLost?.call();

@@ -310,3 +310,34 @@ test('session: refresh endpoint returns new access token that remains valid unti
   });
   assert.equal(meAfterLogout.status, 401);
 });
+
+test('password login accepts email, plain username, and leading-@ handle', async () => {
+  const email = uniqueEmail('handlelogin');
+  const password = 'HandleLogin123!';
+  const reg = await server.api<Session>('POST', '/api/v1/auth/register', {
+    body: {
+      email,
+      password,
+      displayName: 'Handle Test',
+      deviceId: `dev-handle-${Date.now()}`,
+      platform: 'android',
+    },
+  });
+  const created = expectOk(reg, 'register handle user');
+  const username = created.user.username;
+  assert.ok(username && username.length >= 3);
+
+  for (const identifier of [email, email.toUpperCase(), username, `@${username}`, `@${username.toUpperCase()}`]) {
+    const loginRes = await server.api<Session>('POST', '/api/v1/auth/login', {
+      body: {
+        identifier,
+        password,
+        deviceId: `dev-handle-login-${Date.now()}`,
+        platform: 'android',
+      },
+    });
+    const session = expectOk(loginRes, `login with ${identifier}`);
+    assert.equal(session.user.id, created.user.id);
+    assert.ok(session.accessToken.length > 10);
+  }
+});
