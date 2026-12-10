@@ -778,6 +778,72 @@ void main() {
       });
       await Future<void>.delayed(const Duration(milliseconds: 20));
       expect(controller.viewerCount, 77);
+
+      // Push canonical `gift:play` (v6 sendVapPagGiftAtomic shape: giftCode + receiverId + diamondCost,
+      // even WITHOUT nested `gift`/`receiver` maps) AND `gift:received` via `room:batch`, and verify
+      // GiftCoordinator actually parses & accepts both while deduplicating duplicate eventIds.
+      final acceptedGifts = <GiftEvent>[];
+      final giftSub = controller.giftCoordinator.accepted.listen(acceptedGifts.add);
+      addTearDown(giftSub.cancel);
+
+      socket.push('room:batch', <String, dynamic>{
+        't': 'room:batch',
+        'roomId': 'room-batch-1',
+        'ts': DateTime.now().millisecondsSinceEpoch,
+        'priority': <Map<String, dynamic>>[
+          <String, dynamic>{
+            'kind': 'gift:play',
+            'payload': <String, dynamic>{
+              'eventId': 'evt-vap-1',
+              'roomId': 'room-batch-1',
+              'giftCode': 'gift_flower',
+              'giftName': 'Bông Hoa',
+              'sender': <String, dynamic>{'id': 'u-fan', 'displayName': 'Fan V6'},
+              'receiverId': 'u-dj',
+              'receiverName': 'DJ Batch',
+              'count': 3,
+              'diamondCost': 3,
+            },
+          },
+          <String, dynamic>{
+            'kind': 'gift:received',
+            'payload': <String, dynamic>{
+              'eventId': 'evt-v73-2',
+              'roomId': 'room-batch-1',
+              'giftId': 'gift_bicycle',
+              'gift': <String, dynamic>{'code': 'gift_bicycle', 'name': 'Xe Đạp', 'diamonds': 10},
+              'sender': <String, dynamic>{'id': 'u-fan-2', 'displayName': 'Fan V73'},
+              'receiver': <String, dynamic>{'id': 'u-dj', 'displayName': 'DJ Batch'},
+              'quantity': 2,
+              'startsAtMs': DateTime.now().millisecondsSinceEpoch,
+            },
+          },
+        ],
+        'chat': const <dynamic>[],
+      });
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(acceptedGifts.length, 2);
+      expect(acceptedGifts[0].eventId, 'evt-vap-1');
+      expect(acceptedGifts[0].gift.code, 'gift_flower');
+      expect(acceptedGifts[0].receiver.id, 'u-dj');
+      expect(acceptedGifts[0].receiver.displayName, 'DJ Batch');
+      expect(acceptedGifts[0].count, 3);
+      expect(acceptedGifts[0].paidDiamonds, 3);
+      expect(acceptedGifts[1].eventId, 'evt-v73-2');
+      expect(acceptedGifts[1].gift.code, 'gift_bicycle');
+      expect(controller.giftCoordinator.slots.value.length, 2);
+
+      // Re-delivering the same eventId directly via `gift:received` must deduplicate cleanly
+      socket.push('gift:received', <String, dynamic>{
+        'eventId': 'evt-vap-1',
+        'roomId': 'room-batch-1',
+        'giftId': 'gift_flower',
+        'sender': <String, dynamic>{'id': 'u-fan', 'displayName': 'Fan V6'},
+        'receiver': <String, dynamic>{'id': 'u-dj', 'displayName': 'DJ Batch'},
+        'quantity': 3,
+      });
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(acceptedGifts.length, 2);
     });
   });
 }

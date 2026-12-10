@@ -612,26 +612,53 @@ class GiftEvent {
 
   bool get isLucky => bonusMultiplier > 1;
 
-  /// Parses both the new `gift:received` payload and the REST `event` object.
+  /// Parses `gift:received`, `gift:play` (`v6` batch frame), and REST `event` payloads.
   factory GiftEvent.fromJson(Map<String, dynamic> j) {
-    final gift = GiftDef.fromJson(_map(j['gift']));
+    final giftMap = _map(j['gift']);
+    final gift = GiftDef.fromJson(giftMap);
+    final fallbackCode = _s(j['giftId']).isNotEmpty ? _s(j['giftId']) : _s(j['giftCode']);
+    final resolvedGift = gift.code.isEmpty && fallbackCode.isNotEmpty
+        ? GiftDef.fromJson(<String, dynamic>{
+            ...giftMap,
+            'id': fallbackCode,
+            if (j['giftName'] != null && _s(giftMap['name']).isEmpty) 'name': j['giftName'],
+            if ((j['diamonds'] ?? j['diamondCost']) != null && giftMap['diamonds'] == null && giftMap['price'] == null)
+              'diamonds': j['diamonds'] ?? j['diamondCost'],
+            if (j['durationMs'] != null && giftMap['durationMs'] == null) 'durationMs': j['durationMs'],
+          })
+        : gift;
+    final senderMap = _map(j['sender']);
+    final sender = senderMap.isNotEmpty
+        ? User.fromJson(senderMap)
+        : User(
+            id: _s(j['senderId']),
+            username: _s(j['senderId']),
+            displayName: _s(j['senderName'], 'Thính giả'),
+            avatarUrl: _sn(j['senderAvatar']),
+          );
+    final receiverMap = _map(j['receiver']);
+    final receiver = receiverMap.isNotEmpty
+        ? User.fromJson(receiverMap)
+        : User(
+            id: _s(j['receiverId']),
+            username: _s(j['receiverId']),
+            displayName: _s(j['receiverName'], 'DJ'),
+          );
     final qty = _i(j['quantity'] ?? j['count'], 1);
     return GiftEvent(
       eventId: _s(j['eventId']),
       roomId: _s(j['roomId']),
-      gift: gift.code.isEmpty && _s(j['giftId']).isNotEmpty
-          ? GiftDef.fromJson({..._map(j['gift']), 'id': j['giftId']})
-          : gift,
-      sender: User.fromJson(_map(j['sender'])),
-      receiver: User.fromJson(_map(j['receiver'])),
+      gift: resolvedGift,
+      sender: sender,
+      receiver: receiver,
       startsAtMs: _i(j['startsAtMs'] ?? j['serverTimestamp']),
       count: qty < 1 ? 1 : qty,
-      durationMs: _i(j['durationMs'], gift.durationMs),
+      durationMs: _i(j['durationMs'], resolvedGift.durationMs),
       comboId: _sn(j['comboId']),
       comboSeq: _in(j['comboSeq']),
       comboKey: _sn(j['comboKey']),
       comboCount: _in(j['comboCount']),
-      paidDiamonds: _i(j['paidDiamonds']),
+      paidDiamonds: _i(j['paidDiamonds'] ?? j['diamondCost'] ?? j['diamonds']),
       discountPct: _i(j['discountPct']),
       bonusMultiplier: _i(j['bonusMultiplier'], 1),
       luckyBonusDiamonds: _i(j['luckyBonusDiamonds']),

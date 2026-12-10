@@ -105,7 +105,7 @@ const DEFAULT_BOOT_STATE: BootState = {
   seedCompleted: true,
   ready: true,
   dataDir: null,
-  version: '8.5.2',
+  version: '8.5.5',
 };
 
 const DEFAULT_JSON_LIMIT_MB = 2;
@@ -502,7 +502,7 @@ export function createApp(deps: CreateAppDeps): Express {
   // applies to the route itself and not to every `/feed` request.
   api.use('/feed/community', createCommunityFeedRateLimit(config));
   api.use('/rooms', (req: Request, res: Response, next: NextFunction) => {
-    if (req.method === 'POST' && /^\/[^/]+\/gifts\/?$/.test(req.path)) {
+    if (req.method === 'POST' && /^\/[^/]+\/gifts\/?$/i.test(req.path)) {
       giftSendLimit(req, res, next);
       return;
     }
@@ -826,7 +826,7 @@ export async function createRuntime(options: RuntimeOptions = {}): Promise<Runti
       }
       return cfg.uploadDir ?? null;
     })(),
-    version: '8.5.2',
+    version: '8.5.5',
   };
 
   if (options.migrate !== false) {

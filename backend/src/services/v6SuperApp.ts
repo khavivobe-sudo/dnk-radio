@@ -31,6 +31,7 @@ import {
 import { publishGlobalVipGiftBroadcast } from './liveAnnouncements.ts';
 import { actorOf, createNotification } from './notifications.ts';
 import { assertRoomOnAir, getRoomRowOrThrow } from './rooms.ts';
+import { enforceGiftRateLimits } from './giftPipeline/rateLimit.ts';
 import { decodeCursor, parsePageQuery } from '../lib/validate.ts';
 import { descCursorClause, paginateDesc } from '../lib/paging.ts';
 
@@ -720,6 +721,22 @@ export async function sendVapPagGiftAtomic(
   if (!Number.isSafeInteger(diamondCost) || diamondCost <= 0) {
     throw badRequest('Giá trị quà tặng không hợp lệ');
   }
+
+  // Enforce the same service-layer burst & room-fullscreen rate limits as `/gifts/send`
+  // (20/sec user burst + 5/10s room fullscreen) on non-replayed sends so rapid 3D/VIP
+  // gifts cannot flood viewers or platform-wide marquee banners.
+  const existingReplay = await db.one<{ txn_id: string }>(
+    "SELECT txn_id FROM ledger_entries WHERE user_id = ? AND idempotency_key = ? AND account = 'user_diamond'",
+    [sender.id, input.idempotencyKey],
+  );
+  if (!existingReplay) {
+    enforceGiftRateLimits({
+      userId: sender.id,
+      roomId: input.roomId,
+      isFullscreen: spec.renderer === 'vap' || spec.globalMarquee,
+    });
+  }
+
   const now = nowMs();
 
   const senderObj = {
@@ -871,13 +888,29 @@ export async function sendVapPagGiftAtomic(
   }, { immediate: true });
 
   if (!txResult.replayed) {
+    const [receiverRow, roomRow] = await Promise.all([
+      db.one<{ display_name: string; username: string; avatar_url: string | null }>(
+        'SELECT display_name, username, avatar_url FROM users WHERE id = ?',
+        [input.receiverId],
+      ),
+      spec.globalMarquee
+        ? db.one<{ title: string }>('SELECT title FROM rooms WHERE id = ?', [input.roomId])
+        : Promise.resolve(null),
+    ]);
+    const receiverObj = {
+      id: input.receiverId,
+      displayName: receiverRow?.display_name || receiverRow?.username || 'DJ',
+      avatarUrl: receiverRow?.avatar_url ?? null,
+    };
     const giftPayload = {
       eventId: txResult.eventId,
       roomId: input.roomId,
+      giftId: spec.code,
       giftCode: spec.code,
       giftName: spec.name,
       renderer: spec.renderer,
       durationMs: spec.durationMs,
+      startsAtMs: now + 600,
       vapxPersonalized: spec.vapxPersonalized,
       globalMarquee: spec.globalMarquee,
       r2AssetKey: spec.r2AssetPath,
@@ -886,19 +919,19 @@ export async function sendVapPagGiftAtomic(
       senderAvatar: sender.avatar_url ?? null,
       sender: senderObj,
       receiverId: input.receiverId,
+      receiverName: receiverObj.displayName,
+      receiver: receiverObj,
       count,
+      quantity: count,
       diamonds: diamondCost,
       diamondCost,
+      paidDiamonds: diamondCost,
       teamBonusStars: txResult.teamBonusStars,
       sameTeamBonusApplied: txResult.sameTeamBonusApplied,
     };
     emitRoom(input.roomId, 'gift:vap_pag', giftPayload);
     enqueueRoomPriority(input.roomId, 'gift:play', giftPayload);
     if (spec.globalMarquee) {
-      const [roomRow, receiverRow] = await Promise.all([
-        db.one<{ title: string }>('SELECT title FROM rooms WHERE id = ?', [input.roomId]),
-        db.one<{ display_name: string; username: string }>('SELECT display_name, username FROM users WHERE id = ?', [input.receiverId]),
-      ]);
       void publishGlobalVipGiftBroadcast(db, {
         roomId: input.roomId,
         roomTitle: roomRow?.title ?? 'Phòng Live DNK Radio',
@@ -906,7 +939,7 @@ export async function sendVapPagGiftAtomic(
         senderName: sender.display_name || sender.username,
         senderVipTier: Number(sender.vip_tier ?? 0),
         receiverId: input.receiverId,
-        receiverName: receiverRow?.display_name || receiverRow?.username || 'DJ',
+        receiverName: receiverObj.displayName,
         giftCode: spec.code,
         giftName: spec.name,
         giftEmoji: '🌠',

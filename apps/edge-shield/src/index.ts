@@ -25,7 +25,7 @@ interface EdgeCache {
 }
 
 const DEFAULT_ORIGIN_BASE_URL = 'https://dnk-api-production.up.railway.app';
-const DEFAULT_CACHE_EPOCH = 'v855-b93-fortress-r2';
+const DEFAULT_CACHE_EPOCH = 'v855-b93-fortress-r3';
 const SHIELD_HEADER_VALUE = 'cloudflare-fortress-v85';
 const MAX_UPLOAD_BODY_BYTES = 22 * 1024 * 1024; // 22 MB safety ceiling (covers 15 MB music + multipart framing)
 

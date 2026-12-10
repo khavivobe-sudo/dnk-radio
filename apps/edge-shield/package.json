@@ -1,6 +1,6 @@
 {
   "name": "dnk-edge-shield",
-  "version": "8.5.2",
+  "version": "8.5.5",
   "private": true,
   "type": "module",
   "scripts": {

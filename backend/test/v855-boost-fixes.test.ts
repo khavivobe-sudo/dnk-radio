@@ -212,7 +212,8 @@ describe('Tracks 1, 2, 3, 4, 6, 7 — End-to-end server regression suite (DECREE
 
     // Minor Gap 2: unverified regular nick can send v6 VAP/PAG gift when DECREE147_ENFORCE=false,
     // while 18+ KYC submission remains unconditionally Decree 147 OTP protected.
-    await server.runtime.db.run('UPDATE users SET diamonds = 5000 WHERE id = ?', [user.user.id]);
+    await server.runtime.db.run('UPDATE users SET diamonds = 500000 WHERE id = ?', [user.user.id]);
+    const v6GiftKey = `v855-v6gift-${Date.now()}`;
     const v6Gift = expectOk<{ eventId: string; diamondCost: number }>(
       await server.api('POST', '/api/v1/v6/gifts/vap-pag/send', {
         token: user.accessToken,
@@ -221,13 +222,88 @@ describe('Tracks 1, 2, 3, 4, 6, 7 — End-to-end server regression suite (DECREE
           receiverId: dj.user.id,
           giftCode: 'gift_flower',
           count: 1,
-          idempotencyKey: `v855-v6gift-${Date.now()}`,
+          idempotencyKey: v6GiftKey,
         },
       }),
       'v6 gift send for unverified nick when DECREE147_ENFORCE=false',
     );
     assert.ok(v6Gift.eventId);
     assert.equal(v6Gift.diamondCost, 1);
+
+    // Service-level fullscreen burst cap (5 fullscreen 3D/VIP gifts per 10s per room) must also
+    // guard `/v6/gifts/vap-pag/send`, while idempotency replay of a committed key remains allowed.
+    const fsRoom = expectOk<{ id: string }>(
+      await server.api('POST', '/api/v1/rooms', {
+        token: dj.accessToken,
+        body: { title: 'Phòng Kiểm Thử Fullscreen VAP' },
+      }),
+      'create fullscreen test room',
+    );
+    const fanSock = await connectSocket(server.baseUrl, user.accessToken);
+    try {
+      fanSock.emit('room:join', { roomId: fsRoom.id });
+      await new Promise((r) => setTimeout(r, 150));
+      const vapPlayPromise = new Promise<Record<string, unknown>>((resolve, reject) => {
+        const t = setTimeout(() => reject(new Error('gift:vap_pag timeout')), 3000);
+        fanSock.once('gift:vap_pag', (p: Record<string, unknown>) => {
+          clearTimeout(t);
+          resolve(p);
+        });
+      });
+      const firstFsKey = `v855-vap-fs-0-${Date.now()}`;
+      for (let i = 0; i < 5; i += 1) {
+        const key = i === 0 ? firstFsKey : `v855-vap-fs-${i}-${Date.now()}`;
+        const fsRes = await server.api('POST', '/api/v1/v6/gifts/vap-pag/send', {
+          token: user.accessToken,
+          body: {
+            roomId: fsRoom.id,
+            receiverId: dj.user.id,
+            giftCode: 'gift_fireworks',
+            count: 1,
+            idempotencyKey: key,
+          },
+        });
+        assert.equal(fsRes.status, 200, `fullscreen v6 gift #${i + 1} should succeed (got ${fsRes.status}: ${fsRes.text})`);
+      }
+      const vapPayload = await vapPlayPromise;
+      assert.equal(vapPayload.giftId, 'gift_fireworks', 'v6 gift payload must carry giftId for GiftEvent.fromJson');
+      assert.equal(vapPayload.giftCode, 'gift_fireworks');
+      assert.equal((vapPayload.receiver as { id?: string; displayName?: string } | undefined)?.id, dj.user.id);
+      assert.equal((vapPayload.receiver as { id?: string; displayName?: string } | undefined)?.displayName, 'DJ Fanboard');
+      assert.ok(Number(vapPayload.startsAtMs) > 0);
+      assert.ok(Number(vapPayload.paidDiamonds) > 0);
+
+      // 6th fullscreen gift in 10s must hit 429 + Retry-After
+      const sixthFs = await server.api('POST', '/api/v1/v6/gifts/vap-pag/send', {
+        token: user.accessToken,
+        body: {
+          roomId: fsRoom.id,
+          receiverId: dj.user.id,
+          giftCode: 'gift_fireworks',
+          count: 1,
+          idempotencyKey: `v855-vap-fs-6-${Date.now()}`,
+        },
+      });
+      assert.equal(sixthFs.status, 429, '6th fullscreen v6 gift in 10s must be rate-limited');
+
+      // Replaying an already-committed idempotencyKey still returns 200 replayed:true
+      const replayFs = expectOk<{ replayed: boolean; eventId: string }>(
+        await server.api('POST', '/api/v1/v6/gifts/vap-pag/send', {
+          token: user.accessToken,
+          body: {
+            roomId: fsRoom.id,
+            receiverId: dj.user.id,
+            giftCode: 'gift_fireworks',
+            count: 1,
+            idempotencyKey: firstFsKey,
+          },
+        }),
+        'committed idempotency replay succeeds even while rate-limited',
+      );
+      assert.equal(replayFs.replayed, true);
+    } finally {
+      fanSock.disconnect();
+    }
 
     const kycBlocked = await server.api('POST', '/api/v1/v6/wallet/kyc/submit', {
       token: user.accessToken,
@@ -681,5 +757,60 @@ describe('Minor Gap 4a — Sustained rapid gift combos bypass generic 60/min wri
       }
     }
     assert.equal(sent, 75);
+
+    // Case-insensitive Express path `/rooms/:id/GIFTS` must also use the 300/min gift bucket (not 60/min writeLimit)
+    const upperCaseRes = await prodLimitServer.api('POST', `/api/v1/rooms/${room.id}/GIFTS`, {
+      token: fan.accessToken,
+      body: { giftCode: 'gift_flower', receiverId: dj.user.id, count: 1 },
+    });
+    assert.equal(upperCaseRes.status, 200);
+    assert.equal(upperCaseRes.headers.get('x-ratelimit-limit'), '300');
+  });
+
+  it('enforces exact 300/min giftSendLimit ceiling on request #301 and blocks unauthenticated/forged-JWT floods at global 120/min', async () => {
+    const floodUser = await prodLimitServer.devLogin(uniqueEmail('combo.ceiling'), { displayName: 'Ceiling Tester' });
+
+    // Exhaust the authenticated 300/min giftSendLimit bucket directly (middleware runs before body validation)
+    for (let i = 0; i < 300; i += 1) {
+      const r = await prodLimitServer.api('POST', '/api/v1/gifts/send', {
+        token: floodUser.accessToken,
+        body: {},
+      });
+      assert.equal(r.headers.get('x-ratelimit-limit'), '300');
+      assert.notEqual(r.status, 429, `authenticated gift request #${i + 1} must not hit 429 before 300`);
+    }
+    const req301 = await prodLimitServer.api('POST', '/api/v1/gifts/send', {
+      token: floodUser.accessToken,
+      body: {},
+    });
+    assert.equal(req301.status, 429, 'authenticated gift request #301 in 60s must return HTTP 429');
+    assert.ok(Number(req301.headers.get('retry-after')) >= 1, '429 response must include Retry-After');
+
+    // Unauthenticated & forged-JWT attackers MUST NOT bypass the 120/min global POST limit
+    // on gift endpoints (prevents 300/min unauthenticated amplification).
+    const unauthServer = await startTestServer({
+      env: {
+        DECREE147_ENFORCE: 'false',
+        OTP_DEV_MODE: 'false',
+        RATE_LIMIT_RPM: '120',
+        RATE_LIMIT_WRITE_RPM: '60',
+      },
+    });
+    try {
+      for (let i = 0; i < 120; i += 1) {
+        const useForged = i % 2 === 1;
+        const r = await unauthServer.api('POST', i % 3 === 0 ? '/api/v1/rooms/fake-room/gifts' : '/api/v1/gifts/send', {
+          headers: useForged ? { authorization: 'Bearer forged.jwt.token' } : undefined,
+          body: {},
+        });
+        assert.equal(r.status, 401, `unauthenticated request #${i + 1} should hit 401 before global limit`);
+      }
+      const unauth121 = await unauthServer.api('POST', '/api/v1/gifts/send', { body: {} });
+      assert.equal(unauth121.status, 429, 'unauthenticated request #121 must hit global 120/min 429');
+      assert.equal(unauth121.headers.get('x-ratelimit-limit'), '120', 'unauthenticated 429 must originate from global 120/min bucket');
+      assert.ok(Number(unauth121.headers.get('retry-after')) >= 1);
+    } finally {
+      await unauthServer.close();
+    }
   });
 });
