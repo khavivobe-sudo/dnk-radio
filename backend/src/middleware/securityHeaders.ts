@@ -70,13 +70,16 @@ export function createSecurityHeaders(options: SecurityHeaderOptions) {
     // does not fail the boot, but every glyph falls back and Vietnamese diacritics
     // render as boxes — a correctness bug that looks like a font bug.
     "font-src 'self' data: https://fonts.gstatic.com",
-    // connect-src must include the font host: Flutter's web engine loads the
-    // Roboto fallback with `fetch()` (to measure text before rendering), not with
-    // a CSS @font-face request. `font-src` alone does not cover it, and the console
-    // error reads "Failed to complete HTTP request... TypeError: Failed to fetch",
-    // which looks like the network is down rather than a policy block.
-    // challenges.cloudflare.com is strictly pinned for Cloudflare Turnstile verification.
-    "connect-src 'self' ws: wss: https://www.gstatic.com https://fonts.gstatic.com https://challenges.cloudflare.com",
+    // connect-src must include:
+    //  * `blob:` and `data:` — Flutter Web's `XFile.readAsBytes()` reads user-picked
+    //    files (avatar, post, story, 24h moment, live image comment, DM image/audio)
+    //    via `XMLHttpRequest` / `fetch()` on local `blob:` URLs from `image_picker_for_web`.
+    //    Both schemes are strictly local in-memory browser objects and cannot exfiltrate
+    //    data over the network; `script-src` remains strictly free of `blob:`/`data:`.
+    //  * `https://fonts.gstatic.com` — Flutter's CanvasKit renderer loads the Roboto
+    //    fallback with `fetch()` (to measure text before rendering), not CSS @font-face.
+    //  * `https://challenges.cloudflare.com` — strictly pinned for Cloudflare Turnstile.
+    "connect-src 'self' blob: data: ws: wss: https://www.gstatic.com https://fonts.gstatic.com https://challenges.cloudflare.com",
     "frame-src https://challenges.cloudflare.com",
     // Web Workers: CanvasKit spawns one for the offscreen render path. Without
     // worker-src/blob: it fails only on browsers that take that path, which is

@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:image_picker/image_picker.dart';
@@ -37,6 +38,7 @@ class _StoriesRailState extends State<StoriesRail> {
   List<IgStoryGroup> _groups = const [];
   int _seenRevision = 0;
   bool _publishing = false;
+  Timer? _expiryTimer;
 
   String? get _myId => context.read<AuthState>().user?.id;
 
@@ -45,12 +47,41 @@ class _StoriesRailState extends State<StoriesRail> {
     super.initState();
     IgEvents.instance.addListener(_onEvents);
     WidgetsBinding.instance.addPostFrameCallback((_) => _load());
+    // Actively evict expired 24h stories every 30s so items vanish right at 24h.
+    _expiryTimer = Timer.periodic(const Duration(seconds: 30), (_) => _evictExpiredStories());
   }
 
   @override
   void dispose() {
+    _expiryTimer?.cancel();
     IgEvents.instance.removeListener(_onEvents);
     super.dispose();
+  }
+
+  List<IgStoryGroup> _filterActiveGroups(List<IgStoryGroup> source) {
+    final now = DateTime.now();
+    final out = <IgStoryGroup>[];
+    for (final group in source) {
+      final active = group.stories.where((s) {
+        final expiry =
+            s.expiresAt ?? s.createdAt?.add(const Duration(hours: 24));
+        return expiry == null || expiry.isAfter(now);
+      }).toList(growable: false);
+      if (active.isNotEmpty) {
+        out.add(IgStoryGroup(author: group.author, stories: active));
+      }
+    }
+    return out;
+  }
+
+  void _evictExpiredStories() {
+    if (!mounted || _groups.isEmpty) return;
+    final filtered = _filterActiveGroups(_groups);
+    final beforeCount = _groups.fold<int>(0, (sum, g) => sum + g.stories.length);
+    final afterCount = filtered.fold<int>(0, (sum, g) => sum + g.stories.length);
+    if (afterCount != beforeCount) {
+      setState(() => _groups = filtered);
+    }
   }
 
   void _onEvents() {
@@ -64,7 +95,7 @@ class _StoriesRailState extends State<StoriesRail> {
   Future<void> _load({bool silent = false}) async {
     if (!silent && mounted) setState(() => _loading = true);
     try {
-      final groups = await IgApi(context.api).storiesFeed();
+      final groups = _filterActiveGroups(await IgApi(context.api).storiesFeed());
       if (!mounted) return;
       setState(() {
         _groups = groups;
@@ -210,41 +241,95 @@ class _StoriesRailState extends State<StoriesRail> {
     final others = _groups
         .where((group) => group.author.id != _myId)
         .toList(growable: false);
-    return SizedBox(
-      height: 118,
-      child: ListView(
-        scrollDirection: Axis.horizontal,
-        padding: const EdgeInsets.fromLTRB(16, 8, 16, 6),
-        physics: const BouncingScrollPhysics(),
-        children: [
-          _bubble(
-            name: 'Tin của bạn',
-            avatarUrl: context.read<AuthState>().user?.avatarUrl,
-            initials: context.read<AuthState>().user?.initials ?? 'B',
-            own: true,
-            viewed: own == null ? true : own.allViewed,
-            hasStory: own != null,
-            busy: _publishing,
-            onTap: () {
-              if (own != null) {
-                _openGroup(own);
-              } else {
-                _compose();
-              }
-            },
-            onPlusTap: _compose,
+    final activeStoryCount = _groups.fold<int>(
+      0,
+      (sum, g) => sum + g.stories.length,
+    );
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 2),
+          child: Row(
+            children: [
+              const Icon(
+                Icons.auto_awesome_rounded,
+                size: 14,
+                color: DnkColors.goldBright,
+              ),
+              const SizedBox(width: 6),
+              const Text(
+                'Tin 24 giờ',
+                style: TextStyle(
+                  fontFamily: 'BeVietnamPro',
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w700,
+                  color: DnkColors.textPrimary,
+                ),
+              ),
+              const SizedBox(width: 6),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                decoration: BoxDecoration(
+                  color: DnkColors.gold.withValues(alpha: 0.14),
+                  borderRadius: BorderRadius.circular(999),
+                  border: Border.all(
+                    color: DnkColors.gold.withValues(alpha: 0.3),
+                  ),
+                ),
+                child: Text(
+                  activeStoryCount > 0
+                      ? '$activeStoryCount tin · tự tan sau 24h'
+                      : 'Tự tan sau 24h',
+                  style: const TextStyle(
+                    fontFamily: 'BeVietnamPro',
+                    fontSize: 9.5,
+                    fontWeight: FontWeight.w600,
+                    color: DnkColors.goldBright,
+                  ),
+                ),
+              ),
+            ],
           ),
-          for (final group in others)
-            _bubble(
-              name: group.author.displayName,
-              avatarUrl: group.author.avatarUrl,
-              initials: group.author.initials,
-              viewed: group.allViewed,
-              hasStory: true,
-              onTap: () => _openGroup(group),
-            ),
-        ],
-      ),
+        ),
+        SizedBox(
+          height: 112,
+          child: ListView(
+            scrollDirection: Axis.horizontal,
+            padding: const EdgeInsets.fromLTRB(16, 6, 16, 6),
+            physics: const BouncingScrollPhysics(),
+            children: [
+              _bubble(
+                name: 'Tin của bạn',
+                avatarUrl: context.read<AuthState>().user?.avatarUrl,
+                initials: context.read<AuthState>().user?.initials ?? 'B',
+                own: true,
+                viewed: own == null ? true : own.allViewed,
+                hasStory: own != null,
+                busy: _publishing,
+                onTap: () {
+                  if (own != null) {
+                    _openGroup(own);
+                  } else {
+                    _compose();
+                  }
+                },
+                onPlusTap: _compose,
+              ),
+              for (final group in others)
+                _bubble(
+                  name: group.author.displayName,
+                  avatarUrl: group.author.avatarUrl,
+                  initials: group.author.initials,
+                  viewed: group.allViewed,
+                  hasStory: true,
+                  onTap: () => _openGroup(group),
+                ),
+            ],
+          ),
+        ),
+      ],
     );
   }
 
@@ -266,9 +351,11 @@ class _StoriesRailState extends State<StoriesRail> {
       padding: const EdgeInsets.only(right: 14),
       child: FadeSlideIn(
         offset: 0.06,
-        child: GestureDetector(
-          onTap: onTap,
-          child: SizedBox(
+        child: MouseRegion(
+          cursor: SystemMouseCursors.click,
+          child: GestureDetector(
+            onTap: onTap,
+            child: SizedBox(
             width: 70,
             child: Column(
               children: [
@@ -375,6 +462,7 @@ class _StoriesRailState extends State<StoriesRail> {
                   ),
                 ),
               ],
+            ),
             ),
           ),
         ),
@@ -506,31 +594,28 @@ class _StoryComposeSheetState extends State<_StoryComposeSheet> {
     super.dispose();
   }
 
-  String _mimeForName(String name, String? hinted) {
-    if (hinted != null && hinted.isNotEmpty) return hinted;
-    final lower = name.toLowerCase();
-    if (lower.endsWith('.png')) return 'image/png';
-    if (lower.endsWith('.webp')) return 'image/webp';
-    if (lower.endsWith('.gif')) return 'image/gif';
-    return 'image/jpeg';
-  }
-
   Future<void> _pickPhoto(ImageSource source) async {
     Haptics.tap();
     try {
       final picker = ImagePicker();
       final file = await picker.pickImage(
-        source: source,
+        source: kIsWeb ? ImageSource.gallery : source,
         maxWidth: 1600,
         imageQuality: 88,
         requestFullMetadata: false,
       );
       if (file == null) return;
-      final bytes = await file.readAsBytes();
+      final rawBytes = Uint8List.fromList(await file.readAsBytes());
+      final normalized = await normalizePickedImageBytes(
+        rawBytes,
+        name: file.name,
+        hintedMime: file.mimeType,
+        maxDimension: 1600,
+      );
       if (!mounted) return;
       setState(() {
-        _photoBytes = Uint8List.fromList(bytes);
-        _photoMime = _mimeForName(file.name, file.mimeType);
+        _photoBytes = normalized.bytes;
+        _photoMime = normalized.mimeType;
       });
     } catch (e) {
       if (!mounted) return;
@@ -791,12 +876,14 @@ class _StoryComposeSheetState extends State<_StoryComposeSheet> {
                       label: 'Thư viện ảnh',
                       onTap: () => _pickPhoto(ImageSource.gallery),
                     ),
-                    const SizedBox(width: 24),
-                    _PickSourceButton(
-                      icon: Icons.camera_alt_outlined,
-                      label: 'Chụp ảnh',
-                      onTap: () => _pickPhoto(ImageSource.camera),
-                    ),
+                    if (!kIsWeb) ...[
+                      const SizedBox(width: 24),
+                      _PickSourceButton(
+                        icon: Icons.camera_alt_outlined,
+                        label: 'Chụp ảnh',
+                        onTap: () => _pickPhoto(ImageSource.camera),
+                      ),
+                    ],
                   ],
                 ),
               ),

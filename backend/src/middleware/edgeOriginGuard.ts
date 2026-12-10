@@ -48,9 +48,23 @@ export function verifyEdgeOriginProofHeader(
   return { armed: true, valid };
 }
 
+function normalizeEdgeIp(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 64) return '';
+  const stripped = trimmed.startsWith('::ffff:') ? trimmed.slice(7) : trimmed;
+  return isIP(stripped) !== 0 ? stripped : '';
+}
+
 /**
- * Extracts and validates `CF-Connecting-IP` ONLY when the request carries a
+ * Extracts and validates the true visitor IP ONLY when the request carries a
  * cryptographically valid `X-DNK-Edge-Origin-Proof` matching `expectedSecret`.
+ *
+ * Priority order:
+ *  1. `X-DNK-Client-IP` — custom header injected by DNK Cloudflare Edge Shield
+ *     (`apps/edge-shield`) from Cloudflare's edge `CF-Connecting-IP`. Unlike
+ *     reserved `CF-*` headers (which Cloudflare Workers strips/rewrites on
+ *     cross-zone outbound `fetch()` to Railway), this header arrives intact.
+ *  2. `CF-Connecting-IP` — fallback when Cloudflare proxies directly to origin.
  */
 export function extractVerifiedEdgeClientIp(
   headers: IncomingHttpHeaders,
@@ -58,9 +72,10 @@ export function extractVerifiedEdgeClientIp(
 ): string | null {
   const check = verifyEdgeOriginProofHeader(headers, expectedSecret);
   if (!check.armed || !check.valid) return null;
-  const cfIp = readSingleHeader(headers, 'cf-connecting-ip');
-  if (!cfIp || cfIp.length > 64) return null;
-  return isIP(cfIp) !== 0 ? cfIp : null;
+  const dnkIp = normalizeEdgeIp(readSingleHeader(headers, 'x-dnk-client-ip'));
+  if (dnkIp) return dnkIp;
+  const cfIp = normalizeEdgeIp(readSingleHeader(headers, 'cf-connecting-ip'));
+  return cfIp || null;
 }
 
 export function createEdgeOriginGuard(config: Config) {
@@ -96,9 +111,11 @@ export function createEdgeOriginGuard(config: Config) {
       return;
     }
 
-    const cfIp = readSingleHeader(req.headers, 'cf-connecting-ip');
-    if (cfIp && cfIp.length <= 64 && isIP(cfIp) !== 0) {
-      attachClientIp(req, cfIp);
+    const verifiedIp =
+      normalizeEdgeIp(readSingleHeader(req.headers, 'x-dnk-client-ip')) ||
+      normalizeEdgeIp(readSingleHeader(req.headers, 'cf-connecting-ip'));
+    if (verifiedIp) {
+      attachClientIp(req, verifiedIp);
     }
 
     next();

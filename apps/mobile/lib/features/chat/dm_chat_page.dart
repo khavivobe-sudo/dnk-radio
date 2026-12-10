@@ -2646,10 +2646,11 @@ class _DmChatPageState extends State<DmChatPage> with WidgetsBindingObserver {
               : Row(
                   children: [
                     if (!editing) ...[
-                      _ComposerIcon(
-                        icon: Icons.photo_camera_outlined,
-                        onTap: () => _sendImage(camera: true),
-                      ),
+                      if (!kIsWeb)
+                        _ComposerIcon(
+                          icon: Icons.photo_camera_outlined,
+                          onTap: () => _sendImage(camera: true),
+                        ),
                       _ComposerIcon(
                         icon: Icons.photo_library_outlined,
                         onTap: () => _sendImage(camera: false),

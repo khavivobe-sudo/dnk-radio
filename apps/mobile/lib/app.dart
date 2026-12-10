@@ -1,4 +1,5 @@
 import 'dart:async' show DeferredLoadException, unawaited;
+import 'dart:ui' show PointerDeviceKind;
 
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
@@ -177,6 +178,17 @@ class _DnkRadioAppState extends State<DnkRadioApp> {
 
 class _NoGlowScrollBehavior extends MaterialScrollBehavior {
   const _NoGlowScrollBehavior();
+
+  // Enable drag scrolling via mouse & trackpad on Flutter Web desktop so
+  // horizontal rails (Stories, Moments 24h, Gifts, Stickers, Categories) feel effortless.
+  @override
+  Set<PointerDeviceKind> get dragDevices => const <PointerDeviceKind>{
+        PointerDeviceKind.touch,
+        PointerDeviceKind.mouse,
+        PointerDeviceKind.trackpad,
+        PointerDeviceKind.stylus,
+        PointerDeviceKind.unknown,
+      };
 
   @override
   Widget buildOverscrollIndicator(BuildContext context, Widget child, ScrollableDetails details) {

@@ -113,15 +113,6 @@ class _CreatePostPageState extends State<CreatePostPage> {
     super.dispose();
   }
 
-  String _mimeFor(String name, String? hinted) {
-    if (hinted != null && hinted.isNotEmpty) return hinted;
-    final lower = name.toLowerCase();
-    if (lower.endsWith('.png')) return 'image/png';
-    if (lower.endsWith('.webp')) return 'image/webp';
-    if (lower.endsWith('.gif')) return 'image/gif';
-    return 'image/jpeg';
-  }
-
   void _appendHashtag(String tag) {
     Haptics.tap();
     final current = _content.text;
@@ -327,11 +318,17 @@ class _CreatePostPageState extends State<CreatePostPage> {
       if (picked.isEmpty || !mounted) return;
       final added = <_PendingPostImage>[];
       for (final file in picked.take(remaining)) {
-        final bytes = await file.readAsBytes();
+        final rawBytes = Uint8List.fromList(await file.readAsBytes());
+        final normalized = await normalizePickedImageBytes(
+          rawBytes,
+          name: file.name,
+          hintedMime: file.mimeType,
+          maxDimension: 1600,
+        );
         added.add(
           _PendingPostImage(
-            bytes: Uint8List.fromList(bytes),
-            mimeType: _mimeFor(file.name, file.mimeType),
+            bytes: normalized.bytes,
+            mimeType: normalized.mimeType,
             name: file.name,
           ),
         );

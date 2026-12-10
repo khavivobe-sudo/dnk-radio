@@ -1,5 +1,6 @@
 import 'package:flutter/foundation.dart';
 
+import '../app_services.dart';
 import '../models/models.dart';
 import 'live_presence_state.dart';
 
@@ -79,18 +80,33 @@ class MiniPlayerState extends ChangeNotifier {
   void _onLivePresenceChanged() {
     final current = _session;
     if (current == null || _autoDetaching) return;
+    // CRITICAL: When the full LiveRoomPage is currently mounted on top
+    // (`_expanded == true`), LiveRoomPage + LiveRoomController own the room
+    // lifecycle — they handle `room:ended`, show the DJ-closed notification
+    // dialog + recap sheet, and never silently kick the viewer to the lobby!
+    if (_expanded) return;
     final roomId = current.room?.id ?? '';
     if (roomId.isEmpty) return;
-    if (!LivePresence.instance.isRoomEnded(roomId)) return;
+    // Only auto-detach a collapsed mini-player on a CONFIRMED terminal room end
+    // (`dj_ended`, `admin_stop`, `timeout`, or explicit `room:ended`) — NEVER on
+    // a transient `stale` DJ network blip or lobby `reconcile` pagination miss.
+    if (!LivePresence.instance.isRoomTerminallyEnded(roomId)) return;
+    final endedRoom = current.room;
     _autoDetaching = true;
     _expanded = false;
     notifyListeners();
     // Detach first so every widget rebuilding off `hasSession` collapses in this
-    // frame, then let the session tear its own audio down.
+    // frame, then let the session tear its own audio down and inform the user.
     final leaving = _session;
     _session = null;
     leaving?.removeListener(_onSessionChanged);
     notifyListeners();
+    final djName = endedRoom?.dj?.displayName.trim() ?? '';
+    final title = endedRoom?.title.trim() ?? '';
+    final notice = djName.isNotEmpty
+        ? 'DJ $djName đã kết thúc phòng Live${title.isNotEmpty ? ' "$title"' : ''}.'
+        : 'Phòng Live đã kết thúc.';
+    AppNav.snack(notice);
     Future<void>(() async {
       try {
         await leaving?.leaveRoom();

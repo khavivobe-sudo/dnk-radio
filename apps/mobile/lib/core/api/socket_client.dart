@@ -40,7 +40,37 @@ class SocketClient {
 
   bool _hasConnectedOnce = false;
   DateTime? _lastInboundAt;
+  DateTime? _awaitingPongSince;
   Timer? _keepaliveTimer;
+
+  void _markInboundActivity() {
+    _lastInboundAt = DateTime.now();
+    _awaitingPongSince = null;
+  }
+
+  /// Pure decision seam for the keepalive watchdog.
+  ///
+  /// On Web background tabs (Chrome/Safari) and mobile backgrounded apps,
+  /// timers are throttled to >=60 s. Checking `_lastInboundAt > 55 s` before
+  /// sending a probe used to kill healthy idle sockets every ~60 s. Instead,
+  /// we ONLY recycle after a probe (`ping:app`) was already sent and went
+  /// unanswered for >=20 s AND total silence exceeds >=75 s.
+  @visibleForTesting
+  static bool shouldRecycleKeepalive({
+    required DateTime now,
+    required DateTime? lastInboundAt,
+    required DateTime? awaitingPongSince,
+  }) {
+    if (awaitingPongSince == null) return false;
+    if (now.difference(awaitingPongSince) < const Duration(seconds: 20)) {
+      return false;
+    }
+    if (lastInboundAt != null &&
+        now.difference(lastInboundAt) < const Duration(seconds: 75)) {
+      return false;
+    }
+    return true;
+  }
 
   /// Server time from `session:ready` (used to seed the clock before REST /time).
   int? lastServerTimeMs;
@@ -55,6 +85,80 @@ class SocketClient {
   Stream<void> get reconnected => (_reconnectedCtrl ??= StreamController<void>.broadcast()).stream;
 
   bool get isConnected => _status == SocketStatus.connected;
+
+  /// Updates the access token for an active socket session WITHOUT tearing down
+  /// a healthy WebSocket (preventing false DJ `stale` and listener `viewer_leave`
+  /// drops during routine 15-minute JWT rotations). Falls back to [connect] when
+  /// the socket is not currently connected or the server rejects `auth:refresh`.
+  Future<void> updateAuthToken(String token) async {
+    if (token.isEmpty) return;
+    if (_token == token && _socket != null && _socket!.connected) return;
+    final socket = _socket;
+    if (socket != null && socket.connected && _status == SocketStatus.connected) {
+      _token = token;
+      final clientPlatform = kIsWeb
+          ? 'web'
+          : switch (defaultTargetPlatform) {
+              TargetPlatform.android => 'android',
+              TargetPlatform.iOS => 'ios',
+              _ => 'desktop',
+            };
+      final authPayload = <String, dynamic>{
+        'token': token,
+        'clientPlatform': clientPlatform,
+      };
+      try {
+        // `socket_io_client` reads `socket.auth` directly on `onopen()` during
+        // reconnects, NOT `socket.io.options['auth']`. Update both so any future
+        // transport flap authenticates with the rotated JWT instead of an expired one.
+        socket.auth = authPayload;
+        final opts = socket.io.options;
+        if (opts is Map) {
+          opts['auth'] = authPayload;
+        }
+      } catch (_) {
+        // best effort updating future reconnect handshake auth
+      }
+
+      final acked = Completer<bool>();
+      try {
+        socket.emitWithAck(
+          'auth:refresh',
+          <String, dynamic>{'token': token},
+          ack: (dynamic response) {
+            if (acked.isCompleted) return;
+            final ok = response is Map && response['ok'] == true;
+            acked.complete(ok);
+          },
+        );
+      } catch (_) {
+        if (!acked.isCompleted) acked.complete(false);
+      }
+
+      final ok = await acked.future.timeout(
+        const Duration(seconds: 5),
+        onTimeout: () => false,
+      );
+      if (ok) {
+        _markInboundActivity();
+        return;
+      }
+      // Server rejected or timed out: fall back to a clean reconnect if this
+      // token is still the active session token.
+      if (_token == token) {
+        final stale = _socket;
+        _socket = null;
+        try {
+          stale?.dispose();
+        } catch (_) {
+          // ignore
+        }
+        await connect(token);
+      }
+      return;
+    }
+    await connect(token);
+  }
 
   // ------------------------------------------------------------------ lifecycle
   Future<void> connect(String token) async {
@@ -129,7 +233,7 @@ class SocketClient {
     });
 
     socket.on('session:ready', (data) {
-      _lastInboundAt = DateTime.now();
+      _markInboundActivity();
       final map = data is Map ? data.map((k, v) => MapEntry('$k', v)) : <String, dynamic>{};
       final user = map['user'];
       if (user is Map) _userId = '${user['id']}';
@@ -153,7 +257,7 @@ class SocketClient {
 
     // Keep the local clock honest with RTT-compensated pings while in a room.
     socket.on('pong:app', (data) {
-      _lastInboundAt = DateTime.now();
+      _markInboundActivity();
       _healConnectedStatusIfAlive(socket);
       final map = data is Map ? data.map((k, v) => MapEntry('$k', v)) : <String, dynamic>{};
       final serverMs = (map['serverTimeMs'] as num?)?.toInt();
@@ -173,13 +277,13 @@ class SocketClient {
     // screen even while `/rt` and WebRTC are healthy). Only `UNAUTHORIZED` or
     // an actually dropped transport may mark `SocketStatus.error`.
     socket.on('error', (data) {
-      _lastInboundAt = DateTime.now();
+      _markInboundActivity();
       _handleServerErrorEvent(data, transportConnected: socket.connected);
     });
 
     // Catch-all so every contract event is observable without pre-registration.
     socket.onAny((event, data) {
-      _lastInboundAt = DateTime.now();
+      _markInboundActivity();
       _healConnectedStatusIfAlive(socket);
       if (event == 'session:ready' || event == 'pong:app' || event == 'error') return;
       _dispatch(event, data);
@@ -208,18 +312,25 @@ class SocketClient {
 
   void _startKeepaliveWatchdog() {
     _keepaliveTimer?.cancel();
+    _awaitingPongSince = null;
     _keepaliveTimer = Timer.periodic(const Duration(seconds: 22), (_) {
       final socket = _socket;
       if (socket == null || _token == null) return;
       if (!socket.connected) {
+        _awaitingPongSince = null;
         socket.connect();
         return;
       }
-      final last = _lastInboundAt;
-      if (last != null && DateTime.now().difference(last) > const Duration(seconds: 55)) {
-        // Half-open mobile NAT zombie socket detected: recycle cleanly once and
-        // reset timestamp so reconnect handshake gets a full window without thrashing.
-        _lastInboundAt = DateTime.now();
+      final now = DateTime.now();
+      if (shouldRecycleKeepalive(
+        now: now,
+        lastInboundAt: _lastInboundAt,
+        awaitingPongSince: _awaitingPongSince,
+      )) {
+        // Half-open mobile NAT zombie socket detected (a previous probe got no
+        // answer for >=20 s and no inbound traffic arrived for >=75 s): recycle
+        // cleanly once and reset timestamps so reconnect gets a full window.
+        _markInboundActivity();
         _emitStatus(SocketStatus.reconnecting);
         try {
           socket.disconnect();
@@ -227,6 +338,7 @@ class SocketClient {
         } catch (_) {}
         return;
       }
+      _awaitingPongSince ??= now;
       ping();
     });
   }
@@ -234,6 +346,7 @@ class SocketClient {
   void disconnect() {
     _keepaliveTimer?.cancel();
     _keepaliveTimer = null;
+    _awaitingPongSince = null;
     _hasConnectedOnce = false;
     _pending.clear();
     _userId = null;

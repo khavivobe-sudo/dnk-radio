@@ -96,6 +96,7 @@ class _FeedPageState extends State<FeedPage> {
   Map<String, String> _liveRoomByUser = const {};
   List<LiveFollowedDjItem> _followingLiveDjs = const [];
   List<Moment24hItem> _moments24h = const [];
+  int _clockNowMs = DateTime.now().millisecondsSinceEpoch;
   DmInboxState? _dmInbox;
   Timer? _presenceTimer;
 
@@ -132,13 +133,33 @@ class _FeedPageState extends State<FeedPage> {
       _loadV6Rails();
     });
     // Presence is cheap but not free: one poll every 25 s while the page lives.
+    // Also evicts expired 24h moments locally on every tick even when offline.
     _presenceTimer = Timer.periodic(
       const Duration(seconds: 25),
       (_) {
+        _evictExpiredMoments();
         _refreshPresence();
         _loadV6Rails();
       },
     );
+  }
+
+  void _evictExpiredMoments() {
+    if (!mounted) return;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    if (_moments24h.isEmpty) {
+      _clockNowMs = now;
+      return;
+    }
+    final stillActive = _moments24h
+        .where((m) => !m.isExpired(now))
+        .toList(growable: false);
+    // Always tick `_clockNowMs` while moments are displayed so countdown pills
+    // ("5h 12p") and 24h progress bars update smoothly and evict right at 24h.
+    setState(() {
+      _clockNowMs = now;
+      _moments24h = stillActive;
+    });
   }
 
   Future<void> _loadV6Rails() async {
@@ -167,21 +188,26 @@ class _FeedPageState extends State<FeedPage> {
                 );
               })(),
         ];
+        final now = DateTime.now().millisecondsSinceEpoch;
+        _clockNowMs = now;
         _moments24h = [
           for (final m in momentsRaw)
             (() {
               final author = m['author'] is Map ? m['author'] as Map : null;
               return Moment24hItem(
                 id: '${m['id'] ?? ''}',
+                authorId: '${author?['id'] ?? m['userId'] ?? ''}',
                 authorName:
                     '${author?['displayName'] ?? author?['username'] ?? m['authorName'] ?? m['displayName'] ?? 'Bạn bè'}',
+                authorAvatarUrl: (author?['avatarUrl'] ?? m['avatarUrl'])?.toString(),
                 caption: '${m['caption'] ?? ''}',
                 mediaUrl: '${m['mediaUrl'] ?? ''}',
                 mediaType: '${m['mediaType'] ?? 'webp'}',
                 expiresAtMs: (m['expiresAt'] as num?)?.toInt() ?? 0,
+                createdAtMs: (m['createdAt'] as num?)?.toInt(),
               );
             })(),
-        ];
+        ].where((m) => !m.isExpired(now)).toList(growable: false);
       });
     } catch (_) {
       // Best-effort rail hydration (graceful offline/test fallback)
@@ -193,6 +219,7 @@ class _FeedPageState extends State<FeedPage> {
     final captionCtrl = TextEditingController();
     Uint8List? pickedBytes;
     String pickedMime = 'image/jpeg';
+    bool dialogOpen = true;
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => StatefulBuilder(
@@ -219,21 +246,26 @@ class _FeedPageState extends State<FeedPage> {
                         requestFullMetadata: false,
                       );
                       if (file == null) return;
-                      final bytes = await file.readAsBytes();
-                      final lower = file.name.toLowerCase();
-                      final mime = file.mimeType?.isNotEmpty == true
-                          ? file.mimeType!
-                          : (lower.endsWith('.png')
-                                ? 'image/png'
-                                : (lower.endsWith('.webp')
-                                      ? 'image/webp'
-                                      : 'image/jpeg'));
+                      final rawBytes = Uint8List.fromList(await file.readAsBytes());
+                      final normalized = await normalizePickedImageBytes(
+                        rawBytes,
+                        name: file.name,
+                        hintedMime: file.mimeType,
+                        maxDimension: 1280,
+                      );
+                      if (!dialogOpen || !ctx.mounted) return;
                       setDialogState(() {
-                        pickedBytes = Uint8List.fromList(bytes);
-                        pickedMime = mime;
+                        pickedBytes = normalized.bytes;
+                        pickedMime = normalized.mimeType;
                       });
                     } catch (_) {
-                      // Ignore picker cancel/failure.
+                      if (mounted) {
+                        showSnack(
+                          context,
+                          'Không đọc được ảnh vừa chọn, hãy thử ảnh khác.',
+                          isError: true,
+                        );
+                      }
                     }
                   },
                   child: Container(
@@ -293,6 +325,7 @@ class _FeedPageState extends State<FeedPage> {
         ),
       ),
     );
+    dialogOpen = false;
     final text = captionCtrl.text.trim();
     captionCtrl.dispose();
     if (confirmed != true || pickedBytes == null || !mounted) return;
@@ -306,7 +339,7 @@ class _FeedPageState extends State<FeedPage> {
       if (!mounted) return;
       await context.api.createMoment24h(
         mediaUrl: uploaded.url,
-        mediaType: 'webp',
+        mediaType: pickedMime == 'image/webp' ? 'webp' : 'image',
         durationMs: 0,
         caption: text.isEmpty ? 'Khoảnh khắc đêm khuya ✨' : text,
       );
@@ -640,14 +673,15 @@ class _FeedPageState extends State<FeedPage> {
                       },
                     ),
                   ),
-                if (_tab == FeedTab.forYou)
+                if (_tab == FeedTab.forYou || _tab == FeedTab.following)
                   const SliverToBoxAdapter(child: StoriesRail()),
                 if (_tab == FeedTab.forYou || _tab == FeedTab.following)
                   SliverToBoxAdapter(
                     child: Moments24hMutualRail(
                       moments: _moments24h,
-                      nowMs: DateTime.now().millisecondsSinceEpoch,
+                      nowMs: _clockNowMs,
                       onCreateTap: _openCreateMoment24h,
+                      resolveUrl: context.api.absoluteUrl,
                     ),
                   ),
                 SliverToBoxAdapter(

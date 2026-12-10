@@ -27,9 +27,22 @@ export interface StickerDto {
   size: number;
 }
 
-export const STICKER_PACKS = ['cam_xuc', 'dang_yeu', 'phong_cach'] as const;
+export const STICKER_PACKS = ['nhan_vat', 'cam_xuc', 'dang_yeu', 'phong_cach'] as const;
 
 export const STICKERS: readonly StickerDto[] = [
+  // pack: biểu cảm nhân vật (chibi mascots custom-painted on client)
+  { id: 'nv_meo_vui', name: 'Mèo Vui Vẻ', emoji: '😸', pack: 'nhan_vat', size: 160 },
+  { id: 'nv_meo_yeu', name: 'Mèo Tim Bay', emoji: '😻', pack: 'nhan_vat', size: 160 },
+  { id: 'nv_tho_khoc', name: 'Thỏ Mếu Máu', emoji: '😿', pack: 'nhan_vat', size: 160 },
+  { id: 'nv_gau_gian', name: 'Gấu Phồng Má', emoji: '😤', pack: 'nhan_vat', size: 160 },
+  { id: 'nv_cao_ngai', name: 'Cáo Đỏ Mặt', emoji: '😳', pack: 'nhan_vat', size: 160 },
+  { id: 'nv_cun_chao', name: 'Cún Chào Bạn', emoji: '🐶', pack: 'nhan_vat', size: 160 },
+  { id: 'nv_meo_ngu', name: 'Mèo Buồn Ngủ', emoji: '😴', pack: 'nhan_vat', size: 160 },
+  { id: 'nv_tho_hon', name: 'Thỏ Gửi Hôn', emoji: '😘', pack: 'nhan_vat', size: 160 },
+  { id: 'nv_gau_co_len', name: 'Gấu Cố Lên', emoji: '💪', pack: 'nhan_vat', size: 160 },
+  { id: 'nv_cao_bat_ngo', name: 'Cáo Hết Hồn', emoji: '😮', pack: 'nhan_vat', size: 160 },
+  { id: 'nv_meo_dj', name: 'Mèo DJ Quẩy', emoji: '🎧', pack: 'nhan_vat', size: 160 },
+  { id: 'nv_cun_cuoi', name: 'Cún Cười Xỉu', emoji: '🤣', pack: 'nhan_vat', size: 160 },
   // pack: cảm xúc
   { id: 'vui_ve', name: 'Vui vẻ', emoji: '😄', pack: 'cam_xuc', size: 160 },
   { id: 'cuoi_ngat', name: 'Cười ngất', emoji: '🤣', pack: 'cam_xuc', size: 160 },

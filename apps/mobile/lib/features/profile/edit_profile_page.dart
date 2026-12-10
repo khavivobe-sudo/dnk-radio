@@ -68,6 +68,21 @@ class _EditProfilePageState extends State<EditProfilePage> {
           _coverUrl = media.url;
         }
       });
+      // Immediately persist uploaded avatar/cover so users (especially on Web)
+      // see their new photo saved right away even if they don't tap "Lưu".
+      try {
+        final updated = await context.api.updateProfile(
+          avatarUrl: avatar ? media.url : null,
+          coverUrl: avatar ? null : media.url,
+        );
+        if (!mounted) return;
+        await context.read<AuthState>().applyUser(updated);
+        if (!mounted) return;
+        Haptics.impact();
+        showSnack(context, avatar ? 'Đã cập nhật ảnh đại diện!' : 'Đã cập nhật ảnh bìa!');
+      } on ApiException catch (e) {
+        if (mounted) showSnack(context, e.friendly, isError: true);
+      }
     } finally {
       if (mounted) setState(() => _uploading = false);
     }
@@ -118,10 +133,8 @@ class _EditProfilePageState extends State<EditProfilePage> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              _coverPicker(),
-              const SizedBox(height: 30),
-              _avatarPicker(user),
-              const SizedBox(height: 56),
+              _coverAndAvatarHeader(user),
+              const SizedBox(height: 22),
               const FieldLabel('Tên hiển thị', required: true),
               TextFormField(
                 controller: _displayName,
@@ -198,59 +211,80 @@ class _EditProfilePageState extends State<EditProfilePage> {
     );
   }
 
-  Widget _coverPicker() {
-    return GestureDetector(
-      onTap: _uploading ? null : () => _upload(avatar: false),
-      child: SizedBox(
-        height: 168,
-        child: Stack(
-          clipBehavior: Clip.none,
-          children: [
-            Positioned.fill(
-              child: ArchedPanel(
-                archRadius: 96,
-                bottomRadius: 16,
-                gradient: const LinearGradient(
-                  begin: Alignment.topCenter,
-                  end: Alignment.bottomCenter,
-                  colors: [DnkColors.surface3, DnkColors.surface2],
-                ),
-                border: Border.all(
-                  color: DnkColors.gold.withValues(alpha: 0.3),
-                ),
-                child: Stack(
-                  fit: StackFit.expand,
-                  children: [
-                    RemoteImage(url: _coverUrl),
-                    const DecoratedBox(
-                      decoration: BoxDecoration(
-                        gradient: LinearGradient(
-                          begin: Alignment.topCenter,
-                          end: Alignment.bottomCenter,
-                          colors: [Colors.transparent, Color(0x9908060A)],
+  Widget _coverAndAvatarHeader(User? user) {
+    // Keep the cover, overlapping avatar, camera badge, and action button
+    // strictly inside this 222px Stack layout box so Flutter hit-testing never
+    // clips the lower half of the avatar (previously positioned at bottom: -38
+    // outside a 168px box, making the avatar & camera badge unclickable on Web).
+    return SizedBox(
+      height: 222,
+      child: Stack(
+        children: [
+          Positioned(
+            top: 0,
+            left: 0,
+            right: 0,
+            height: 168,
+            child: MouseRegion(
+              cursor: _uploading
+                  ? SystemMouseCursors.basic
+                  : SystemMouseCursors.click,
+              child: GestureDetector(
+                key: const ValueKey('edit-profile-cover-tap'),
+                behavior: HitTestBehavior.opaque,
+                onTap: _uploading ? null : () => _upload(avatar: false),
+                child: ArchedPanel(
+                  archRadius: 96,
+                  bottomRadius: 16,
+                  gradient: const LinearGradient(
+                    begin: Alignment.topCenter,
+                    end: Alignment.bottomCenter,
+                    colors: [DnkColors.surface3, DnkColors.surface2],
+                  ),
+                  border: Border.all(
+                    color: DnkColors.gold.withValues(alpha: 0.3),
+                  ),
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      RemoteImage(url: _coverUrl),
+                      const DecoratedBox(
+                        decoration: BoxDecoration(
+                          gradient: LinearGradient(
+                            begin: Alignment.topCenter,
+                            end: Alignment.bottomCenter,
+                            colors: [Colors.transparent, Color(0x9908060A)],
+                          ),
                         ),
                       ),
-                    ),
-                    Center(
-                      child: _uploading
-                          ? const SizedBox(
-                              width: 22,
-                              height: 22,
-                              child: CircularProgressIndicator(
-                                strokeWidth: 2,
-                                color: DnkColors.gold,
-                              ),
-                            )
-                          : const _PickerHint(label: 'Đổi ảnh bìa'),
-                    ),
-                  ],
+                      Center(
+                        child: _uploading
+                            ? const SizedBox(
+                                width: 22,
+                                height: 22,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                  color: DnkColors.gold,
+                                ),
+                              )
+                            : const _PickerHint(label: 'Đổi ảnh bìa'),
+                      ),
+                    ],
+                  ),
                 ),
               ),
             ),
-            Positioned(
-              left: 20,
-              bottom: -38,
+          ),
+          Positioned(
+            left: 20,
+            top: 126,
+            child: MouseRegion(
+              cursor: _uploading
+                  ? SystemMouseCursors.basic
+                  : SystemMouseCursors.click,
               child: GestureDetector(
+                key: const ValueKey('edit-profile-avatar-tap'),
+                behavior: HitTestBehavior.opaque,
                 onTap: _uploading ? null : () => _upload(avatar: true),
                 child: Stack(
                   children: [
@@ -289,8 +323,14 @@ class _EditProfilePageState extends State<EditProfilePage> {
                 ),
               ),
             ),
-          ],
-        ),
+          ),
+          Positioned(
+            left: 114,
+            top: 172,
+            right: 0,
+            child: _avatarPicker(user),
+          ),
+        ],
       ),
     );
   }
@@ -307,26 +347,62 @@ class _EditProfilePageState extends State<EditProfilePage> {
   }
 
   Widget _avatarPicker(User? user) {
-    return Padding(
-      padding: const EdgeInsets.only(left: 116),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            '@${user?.username ?? ''}',
-            style: const TextStyle(
-              fontFamily: 'BeVietnamPro',
-              fontSize: 12,
-              color: DnkColors.textTertiary,
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text(
+          '@${user?.username ?? ''}',
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: const TextStyle(
+            fontFamily: 'BeVietnamPro',
+            fontSize: 12,
+            color: DnkColors.textTertiary,
+          ),
+        ),
+        const SizedBox(height: 6),
+        MouseRegion(
+          cursor: _uploading
+              ? SystemMouseCursors.basic
+              : SystemMouseCursors.click,
+          child: GestureDetector(
+            key: const ValueKey('edit-profile-avatar-btn'),
+            behavior: HitTestBehavior.opaque,
+            onTap: _uploading ? null : () => _upload(avatar: true),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+              decoration: BoxDecoration(
+                color: DnkColors.gold.withValues(alpha: 0.14),
+                borderRadius: BorderRadius.circular(999),
+                border: Border.all(
+                  color: DnkColors.gold.withValues(alpha: 0.4),
+                ),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Icon(
+                    Icons.photo_camera_outlined,
+                    size: 13,
+                    color: DnkColors.goldBright,
+                  ),
+                  const SizedBox(width: 5),
+                  Text(
+                    _uploading ? 'Đang tải ảnh…' : 'Đổi ảnh đại diện',
+                    style: const TextStyle(
+                      fontFamily: 'BeVietnamPro',
+                      fontSize: 11,
+                      fontWeight: FontWeight.w600,
+                      color: DnkColors.goldBright,
+                    ),
+                  ),
+                ],
+              ),
             ),
           ),
-          const SizedBox(height: 4),
-          const Text(
-            'Chạm vào ảnh đại diện để thay đổi',
-            style: TextStyle(fontSize: 10.5, color: DnkColors.textTertiary),
-          ),
-        ],
-      ),
+        ),
+      ],
     );
   }
 }

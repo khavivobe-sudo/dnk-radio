@@ -66,8 +66,10 @@ class _NightRiverBackgroundState extends State<NightRiverBackground>
     vsync: this,
     duration: const Duration(seconds: 90),
   );
-  late final List<_Star> _stars = _makeStars(widget.starCount, seed: 7);
-  late final List<_Star> _motes = _makeStars(widget.moteCount, seed: 23);
+  late final List<_Star> _stars =
+      _makeStars(kIsWeb ? math.min(widget.starCount, 42) : widget.starCount, seed: 7);
+  late final List<_Star> _motes =
+      _makeStars(kIsWeb ? math.min(widget.moteCount, 10) : widget.moteCount, seed: 23);
 
   @override
   void initState() {
@@ -285,28 +287,19 @@ class _RiverPainter extends CustomPainter {
           parallax * 26 * mote.speed;
       final glow = animate ? 0.35 + 0.65 * (0.5 + 0.5 * math.cos(angle)) : 0.5;
       final r = 1.2 + mote.radius;
+      final pt = Offset(x, y % size.height);
+      // Soft outer halo without allocating per-frame RadialGradient shaders.
       canvas.drawCircle(
-        Offset(x, y % size.height),
-        r * 4,
+        pt,
+        r * 3.4,
         Paint()
-          ..shader =
-              RadialGradient(
-                colors: [
-                  StreamPalette.firefly.withValues(
-                    alpha: 0.10 * glow * intensity,
-                  ),
-                  Colors.transparent,
-                ],
-              ).createShader(
-                Rect.fromCircle(
-                  center: Offset(x, y % size.height),
-                  radius: r * 4,
-                ),
-              ),
+          ..color = StreamPalette.firefly.withValues(
+            alpha: 0.08 * glow * intensity,
+          ),
       );
       canvas.drawCircle(
-        Offset(x, y % size.height),
-        r * 0.7,
+        pt,
+        r * 0.75,
         Paint()
           ..color = StreamPalette.firefly.withValues(
             alpha: 0.55 * glow * intensity,

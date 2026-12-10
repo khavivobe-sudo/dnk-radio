@@ -57,6 +57,8 @@ interface StaleRoomRow {
   id: string;
   title: string;
   dj_id: string | null;
+  dj_display_name?: string | null;
+  dj_username?: string | null;
 }
 
 /**
@@ -82,12 +84,14 @@ export async function sweepStaleRooms(db: Db): Promise<StaleRoomRow[]> {
   // heartbeating, and the heartbeat cutoff above catches that in two minutes.
   const maxAgeCutoff = now - ROOM_MAX_DURATION_MS;
   const stale = await db.all<StaleRoomRow>(
-    `SELECT id, title, dj_id FROM rooms
-      WHERE status = 'live'
+    `SELECT r.id, r.title, r.dj_id, u.display_name AS dj_display_name, u.username AS dj_username
+       FROM rooms r
+       LEFT JOIN users u ON u.id = r.dj_id
+      WHERE r.status = 'live'
         AND (
-          dj_heartbeat_at IS NULL
-          OR dj_heartbeat_at < ?
-          OR (started_at IS NOT NULL AND started_at < ?)
+          r.dj_heartbeat_at IS NULL
+          OR r.dj_heartbeat_at < ?
+          OR (r.started_at IS NOT NULL AND r.started_at < ?)
         )`,
     [heartbeatCutoff, maxAgeCutoff],
   );
@@ -145,12 +149,17 @@ export async function sweepStaleRooms(db: Db): Promise<StaleRoomRow[]> {
       // reaches the room channel. The reaper used to emit only the room-channel
       // event plus a generic `rooms:changed`, which left the DJ's own profile
       // badge and the mini-player still asserting the room was live.
+      const djName = (room.dj_display_name ?? room.dj_username ?? '').trim() || undefined;
       emitLiveEnded({
         roomId: room.id,
         djId: room.dj_id ?? '',
+        djName,
+        title: room.title,
         reason: 'timeout',
         endedAtMs: now,
-        message: 'Phòng đã tự động kết thúc',
+        message: djName
+          ? `Phòng Live của ${djName} đã tự động kết thúc`
+          : 'Phòng Live đã tự động kết thúc',
       });
       rememberRoomEnded(room.id);
     } catch {

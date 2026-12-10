@@ -92,15 +92,18 @@ class _AudioplayersGiftPlayer implements GiftPlayer {
   bool _played = false;
   bool _stopped = false;
   bool _disposed = false;
+  int _queueGen = 0;
   Future<void> _serial = Future<void>.value();
 
   Future<void> _enqueue(
     Future<void> Function() op, {
     Duration? timeout,
+    int? generation,
   }) {
     final limit = timeout ?? _kAudioOpTimeout;
     final next = _serial.then((_) async {
       if (_disposed) return;
+      if (generation != null && generation != _queueGen) return;
       try {
         await op().timeout(limit);
       } catch (e) {
@@ -145,20 +148,27 @@ class _AudioplayersGiftPlayer implements GiftPlayer {
   }
 
   @override
-  Future<void> preload(String assetPath) => _enqueue(
-        () async {
-          if (_loadedAsset == assetPath && !_stopped) return;
-          final p = await _ensurePlayer();
-          await p.setSource(AssetSource(assetPath));
-          _loadedAsset = assetPath;
-          _played = false;
-          _stopped = false;
-        },
-        timeout: _kAudioLoadTimeout,
-      );
+  Future<void> preload(String assetPath) {
+    final gen = ++_queueGen;
+    return _enqueue(
+      () async {
+        if (_loadedAsset == assetPath && !_stopped) return;
+        final p = await _ensurePlayer();
+        await p.setSource(AssetSource(assetPath));
+        _loadedAsset = assetPath;
+        _played = false;
+        _stopped = false;
+      },
+      timeout: _kAudioLoadTimeout,
+      generation: gen,
+    );
+  }
 
   @override
-  Future<void> start() => _enqueue(() async {
+  Future<void> start() {
+    final gen = _queueGen;
+    return _enqueue(
+      () async {
         final asset = _loadedAsset;
         if (asset == null) return;
         final p = await _ensurePlayer();
@@ -173,23 +183,38 @@ class _AudioplayersGiftPlayer implements GiftPlayer {
         _played = true;
         _stopped = false;
         await p.resume();
-      });
+      },
+      generation: gen,
+    );
+  }
 
   @override
-  Future<void> setVolume(double v) => _enqueue(() async {
+  Future<void> setVolume(double v) {
+    final gen = _queueGen;
+    return _enqueue(
+      () async {
         final p = _p;
         if (p == null) return;
         await p.setVolume(v.clamp(0.0, 1.0));
-      });
+      },
+      generation: gen,
+    );
+  }
 
   @override
-  Future<void> stop() => _enqueue(() async {
+  Future<void> stop() {
+    final gen = ++_queueGen;
+    return _enqueue(
+      () async {
         final p = _p;
         if (p != null) {
           await p.stop();
           _stopped = true;
         }
-      });
+      },
+      generation: gen,
+    );
+  }
 
   @override
   Future<void> dispose() {
@@ -323,6 +348,25 @@ class GiftAudioEngine {
       final prev = _lastStartAt[giftId];
       if (prev != null &&
           DateTime.now().difference(prev) < const Duration(milliseconds: 220)) {
+        return;
+      }
+    }
+
+    // On Flutter Web (`_singleSharedPlayer`), NEVER let a rapid low-tier combo
+    // toast (`gift_flower`) interrupt an active higher-tier VFX track on the
+    // single shared HTMLAudioElement — otherwise rapid flower taps during a VIP
+    // gift thrash `src` swaps and stutter/freeze the tab.
+    if (_singleSharedPlayer && !restart && existing != null) {
+      final incomingIsCombo =
+          (giftById(giftId)?.renderType ?? kRenderComboToast) ==
+          kRenderComboToast;
+      final activeId = existing.activeGiftId;
+      final activeIsVfx =
+          activeId != null &&
+          giftById(activeId)?.renderType != kRenderComboToast;
+      if (incomingIsCombo &&
+          activeIsVfx &&
+          (existing.stopTimer != null || existing.starting)) {
         return;
       }
     }

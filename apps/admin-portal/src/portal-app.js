@@ -1741,9 +1741,14 @@ if (typeof document !== 'undefined') {
           el(
             'td',
             { className: 'mono' },
-            u.viaSocket
-              ? makeBadge(`${fmtNum(u.socketCount || 1)} socket online`, 'emerald')
-              : makeBadge('Phiên HTTP hoạt động', 'amber'),
+            el(
+              'div',
+              { className: 'cell-stack' },
+              u.viaSocket
+                ? makeBadge(`${fmtNum(u.socketCount || 1)} socket online`, 'emerald')
+                : makeBadge('Phiên HTTP hoạt động', 'amber'),
+              el('span', { className: 'cell-secondary mono', text: u.ip ? `IP: ${u.ip}` : 'IP: —' }),
+            ),
           ),
           el(
             'td',
@@ -2903,6 +2908,7 @@ if (typeof document !== 'undefined') {
       const txns = Array.isArray(detail.transactions) ? detail.transactions : [];
       const devices = Array.isArray(detail.devices) ? detail.devices : [];
       const sessions = Array.isArray(detail.recentSessions) ? detail.recentSessions : [];
+      const loginAudits = Array.isArray(detail.recentLoginAudits) ? detail.recentLoginAudits : [];
       const reportsAgainst = Array.isArray(detail.reportsAgainst) ? detail.reportsAgainst : [];
       const reportsBy = Array.isArray(detail.reportsBy) ? detail.reportsBy : [];
       const feedbacks = Array.isArray(detail.feedbacks) ? detail.feedbacks : [];
@@ -2925,7 +2931,65 @@ if (typeof document !== 'undefined') {
         badgesEl.replaceChildren(...badgeNodes);
       }
 
-      const lastSessionIp = sessions.find((s) => s.ip)?.ip || 'Chưa ghi nhận';
+      const lastSessionIp = m.lastIp || sessions.find((s) => s.ip)?.ip || 'Chưa ghi nhận';
+      const uniqueIps = Array.isArray(m.uniqueIps) && m.uniqueIps.length > 0
+        ? m.uniqueIps
+        : (lastSessionIp !== 'Chưa ghi nhận' ? [lastSessionIp] : []);
+      const hasValidIp = lastSessionIp !== 'Chưa ghi nhận';
+
+      const ipInfoItem = el(
+        'div',
+        { className: 'info-item' },
+        el('span', { className: 'info-item-label', text: 'Địa chỉ IP đăng nhập thật (Cloudflare Verified)' }),
+        el(
+          'div',
+          { className: 'title-with-pill' },
+          el('span', {
+            className: 'info-item-value mono',
+            text: uniqueIps.length > 1
+              ? `${lastSessionIp} (+${uniqueIps.length - 1} IP khác) · ${devices.length} thiết bị`
+              : `${lastSessionIp} · ${devices.length} thiết bị`,
+          }),
+          hasValidIp
+            ? el('button', {
+                type: 'button',
+                className: 'btn btn-ghost btn-xs',
+                text: 'Sao chép IP',
+                onClick: () => {
+                  navigator.clipboard?.writeText(lastSessionIp).then(
+                    () => showToast('Đã sao chép địa chỉ IP thật', lastSessionIp),
+                    () => showToast('Không thể sao chép vào clipboard', 'Trình duyệt từ chối quyền clipboard.', 'warn'),
+                  );
+                },
+              })
+            : null,
+          hasValidIp
+            ? el('button', {
+                type: 'button',
+                className: 'btn btn-danger btn-xs',
+                text: 'Chặn IP này',
+                onClick: async () => {
+                  try {
+                    const res = await apiFetch('/api/v1/admin-portal/ip-bans', {
+                      method: 'POST',
+                      body: JSON.stringify({
+                        ip: lastSessionIp,
+                        reason: `Chặn IP thành viên @${m.username} (${m.id}) từ hồ sơ quản trị`,
+                      }),
+                    });
+                    showToast(
+                      'Đã chặn vĩnh viễn địa chỉ IP toàn hệ thống',
+                      `IP ${res.ip} đã bị khóa toàn hệ thống (đăng nhập, API, phòng Live & ngắt kết nối) · Hash ${String(res.auditHash).slice(0, 12)}…`,
+                    );
+                    await loadOverview();
+                  } catch (err) {
+                    showToast('Không thể chặn IP', err.message, 'error');
+                  }
+                },
+              })
+            : null,
+        ),
+      );
 
       const emailInfoItem = el(
         'div',
@@ -2985,7 +3049,7 @@ if (typeof document !== 'undefined') {
           makeInfoItem('Mã hóa DM Đầu cuối (E2EE)', m.e2eeEnabled ? `🔒 Đã bật (v${m.e2eeKeyVersion || 1}) · ${String(m.e2eeKeyFingerprint || '').slice(0, 16)}…` : 'Chưa tạo khóa E2EE', true),
           makeInfoItem('Mạng xã hội', `${fmtNum(m.postsCount)} bài viết · ${fmtNum(m.followersCount)} followers · ${fmtNum(m.followingCount)} following`),
           makeInfoItem('Tổng giờ Live / Hôm nay', `${formatDurationHoursMin(m.totalLiveSeconds)} tổng · ${formatDurationHoursMin(m.todayLiveSeconds)} hôm nay`),
-          makeInfoItem('Thiết bị & IP gần nhất', `${devices.length} thiết bị · IP ${lastSessionIp}`, true),
+          ipInfoItem,
           makeInfoItem('Vai trò & Trạng thái', `${m.role || 'user'}${m.ghostMode ? ' · Ẩn danh Ghost' : ''}`),
         ),
       );
@@ -3064,6 +3128,44 @@ if (typeof document !== 'undefined') {
           ),
           'Chưa ghi nhận thiết bị di động nào.',
         ),
+        el('div', { className: 'drawer-section-head' }, el('h4', { text: `Tất cả địa chỉ IP thật đã ghi nhận (${uniqueIps.length})` })),
+        renderDrawerTable(
+          ['Địa chỉ IP (Cloudflare Verified)', 'Vai trò', 'Thao tác nhanh'],
+          uniqueIps.map((ip, idx) =>
+            el(
+              'tr',
+              {},
+              el('td', { className: 'mono cell-primary', text: ip }),
+              el('td', {}, idx === 0 ? makeBadge('IP mới nhất / Đang dùng', 'emerald') : makeBadge('IP lịch sử', 'muted')),
+              el(
+                'td',
+                {},
+                el(
+                  'div',
+                  { className: 'title-with-pill' },
+                  el('button', {
+                    type: 'button',
+                    className: 'btn btn-ghost btn-xs',
+                    text: 'Sao chép',
+                    onClick: () => {
+                      navigator.clipboard?.writeText(ip).then(
+                        () => showToast('Đã sao chép IP', ip),
+                        () => showToast('Không thể sao chép vào clipboard', 'Trình duyệt từ chối quyền clipboard.', 'warn'),
+                      );
+                    },
+                  }),
+                  el('button', {
+                    type: 'button',
+                    className: 'btn btn-danger-outline btn-xs',
+                    text: 'Chặn IP',
+                    onClick: () => openQuickBanIpModal(ip),
+                  }),
+                ),
+              ),
+            ),
+          ),
+          'Chưa ghi nhận địa chỉ IP nào cho thành viên này.',
+        ),
         el('div', { className: 'drawer-section-head' }, el('h4', { text: `IP & Phiên đăng nhập gần đây (${sessions.length})` })),
         renderDrawerTable(
           ['IP đăng nhập', 'Nền tảng / Thiết bị', 'Thời điểm', 'Trạng thái', 'Tường lửa'],
@@ -3094,6 +3196,33 @@ if (typeof document !== 'undefined') {
             ),
           ),
           'Chưa có lịch sử phiên đăng nhập.',
+        ),
+        el('div', { className: 'drawer-section-head' }, el('h4', { text: `Nhật ký Audit đăng nhập (${loginAudits.length})` })),
+        renderDrawerTable(
+          ['Hành động', 'IP thật', 'Trình duyệt / Thiết bị', 'Thời điểm', 'Tường lửa'],
+          loginAudits.map((a) =>
+            el(
+              'tr',
+              {},
+              el('td', {}, makeBadge(a.action || 'login', 'cyan')),
+              el('td', { className: 'mono cell-primary', text: a.ip || '—' }),
+              el('td', { className: 'cell-secondary', text: (a.userAgent || '—').slice(0, 64) }),
+              el('td', { className: 'mono cell-secondary', text: formatVnDateTime(a.createdAt, true) }),
+              el(
+                'td',
+                {},
+                a.ip
+                  ? el('button', {
+                      type: 'button',
+                      className: 'btn btn-danger-outline btn-xs',
+                      text: 'Chặn IP',
+                      onClick: () => openQuickBanIpModal(a.ip),
+                    })
+                  : el('span', { className: 'cell-secondary', text: '—' }),
+              ),
+            ),
+          ),
+          'Chưa có nhật ký audit đăng nhập.',
         ),
       );
 

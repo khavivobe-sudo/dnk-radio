@@ -159,15 +159,16 @@ export async function createPost(
 ): Promise<PostDto> {
   await assertDecree147ForCoreUgc(db, author.id, cfg);
   const content = (input.content ?? '').trim();
-  // A poll-only post is legitimate: the question is the content. When a poll is
-  // attached the caption may be empty, but the poll itself is then required to
-  // carry the question (validated below), so the post is never blank.
-  const hasPoll = input.poll !== undefined && input.poll !== null;
-  if (content.length === 0 && !hasPoll) throw badRequest('Nội dung bài viết phải từ 1-2000 ký tự');
-  if (content.length > 2000) throw badRequest('Nội dung bài viết phải từ 1-2000 ký tự');
   const rawImageUrls = Array.isArray(input.imageUrls)
     ? input.imageUrls.filter((url): url is string => typeof url === 'string' && url.trim().length > 0).slice(0, 4)
     : [];
+  // A poll-only or image-only post is legitimate: caption may be empty when at
+  // least one image or poll is attached, while truly blank posts still fail 400.
+  const hasPoll = input.poll !== undefined && input.poll !== null;
+  if (content.length === 0 && !hasPoll && rawImageUrls.length === 0) {
+    throw badRequest('Nội dung bài viết phải từ 1-2000 ký tự');
+  }
+  if (content.length > 2000) throw badRequest('Nội dung bài viết phải từ 1-2000 ký tự');
   const imageUrls = rawImageUrls.map((url) => assertOwnMediaUrl(url, cfg));
   const mood = input.mood && MOODS.has(input.mood) ? input.mood : 'neutral';
   // v5.1.0: an unknown/absent value degrades to `public` rather than throwing —

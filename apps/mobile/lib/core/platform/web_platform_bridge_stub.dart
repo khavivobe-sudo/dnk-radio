@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:typed_data';
 
 /// No-op native / VM test stub for [WebPlatformBridge].
 Stream<String> get mediaActions => const Stream<String>.empty();
@@ -33,3 +34,11 @@ String? consumeInitialRoomId() => null;
 bool openTrustedExternal(String url) => false;
 
 void reloadPage() {}
+
+Future<({Uint8List bytes, String mimeType})?> normalizeImageForUpload(
+  Uint8List bytes, {
+  String mimeType = 'image/jpeg',
+  int maxDimension = 1600,
+  double quality = 0.86,
+}) async =>
+    null;

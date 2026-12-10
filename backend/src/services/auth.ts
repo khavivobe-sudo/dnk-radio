@@ -703,6 +703,7 @@ export async function refreshSession(
   db: Db,
   config: Config,
   refreshToken: string,
+  meta: { ip?: string; userAgent?: string } = {},
 ): Promise<{ accessToken: string; refreshToken: string; expiresIn: number }> {
   if (typeof refreshToken !== 'string' || refreshToken.length < 10) throw unauthorized('Refresh token không hợp lệ');
   const tokenHash = sha256Hex(refreshToken);
@@ -733,14 +734,16 @@ export async function refreshSession(
       if (!user) throw unauthorized();
       ensureNotBanned(user);
 
+      const freshIp = meta.ip && meta.ip !== 'unknown' ? meta.ip : (row.ip ?? undefined);
+      const freshUa = meta.userAgent && meta.userAgent.length > 0 ? meta.userAgent : (row.user_agent ?? undefined);
       const created = await createRefreshToken(
         tx,
         config,
         user.id,
         {
           deviceId: row.device_id ?? undefined,
-          ip: row.ip ?? undefined,
-          userAgent: row.user_agent ?? undefined,
+          ip: freshIp,
+          userAgent: freshUa,
           platform: row.platform ?? undefined,
           appVersion: row.app_version ?? undefined,
         },

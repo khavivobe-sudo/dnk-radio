@@ -1028,7 +1028,7 @@ class LiveRoomController extends ChangeNotifier implements LiveAudioSession, Hea
   /// audio NEVER leaks on slow or hung networks.
   @override
   Future<void> leaveRoom() async {
-    if (_leaving) return;
+    if (_leaving || _disposed) return;
     _leaving = true;
     final wasJoinedAndLive = _joined && !_ended;
     try {
@@ -1417,31 +1417,34 @@ class LiveRoomController extends ChangeNotifier implements LiveAudioSession, Hea
     final count = payload['count'];
     if (count is num) _setViewerCount(count.toInt());
     final leftUserId = '${payload['userId'] ?? ''}';
-    var selfSeatCleared = false;
     if (leftUserId.isNotEmpty &&
         leftUserId == myId &&
         !_voluntaryLeave &&
         !_leaving &&
         !_ended &&
         !_kicked) {
-      // Stop mic immediately if we were seated. Wait briefly (250 ms) before
-      // closing the room in case `room:kicked` arrives immediately after
-      // `room:viewer_leave` (the backend emits them in that order on kick).
-      if (_mySeatIndex >= 0) {
-        _mySeatIndex = -1;
-        selfSeatCleared = true;
-        _syncSeatHeartbeatTimer();
-        _syncMesh();
-        unawaited(_stopMicInternal());
-      }
+      // A secondary tab/device closing or a brief socket reconnect race can emit
+      // `room:viewer_leave` for our own userId while our current room socket is
+      // STILL healthy. Wait briefly for `room:kicked` (which arrives immediately
+      // after on an actual kick); if we were NOT kicked and the socket is still
+      // connected, re-assert presence via `room:join` instead of booting ourselves!
       _selfLeaveGraceTimer?.cancel();
-      _selfLeaveGraceTimer = Timer(const Duration(milliseconds: 250), () {
+      _selfLeaveGraceTimer = Timer(const Duration(milliseconds: 1200), () {
         if (_disposed || _ended || _kicked || _voluntaryLeave || _leaving) return;
+        if (socket.isConnected) {
+          socket.emitReliable('room:join', <String, dynamic>{'roomId': roomId});
+          return;
+        }
+        if (_mySeatIndex >= 0) {
+          _mySeatIndex = -1;
+          _syncSeatHeartbeatTimer();
+          _syncMesh();
+          unawaited(_stopMicInternal());
+        }
         _handleSelfRemovedFromRoom();
       });
     }
     _scheduleViewerRefresh();
-    if (selfSeatCleared) notifyListeners();
   }
 
   void _handleSelfRemovedFromRoom() {
@@ -1977,23 +1980,39 @@ class LiveRoomController extends ChangeNotifier implements LiveAudioSession, Hea
     }
   }
 
-  Future<void> _resyncRoom() async {
+  Future<void> _resyncRoom({bool retriedAfterGone = false}) async {
     if (_disposed || _ended) return;
     try {
       final room = await api.room(roomId);
       if (_disposed || _ended) return;
       _applyRoom(room, initial: false);
       if (!room.isLive) {
-        _handleEnded(message: 'Phòng Live đã kết thúc.', byAdmin: false);
+        _handleEnded(
+          message: djName.isNotEmpty
+              ? 'DJ $djName đã kết thúc phòng Live.'
+              : 'Phòng Live đã kết thúc.',
+          byAdmin: false,
+        );
         return;
       }
     } on ApiException catch (e) {
       if (_disposed || _ended) return;
-      // 410 ROOM_ENDED / STREAM_STOPPED. Since v5.1.1 the server also answers
-      // this for a room whose DJ stopped heartbeating, so a listener who missed
-      // the socket event still leaves instead of sitting in a dead room.
+      // 410 ROOM_ENDED / STREAM_STOPPED. A transient 1-2s DJ network flap can
+      // momentarily backdate `dj_heartbeat_at`; verify ONCE after 2.2 s before
+      // kicking listeners so brief DJ handovers never interrupt an active show.
       if (e.isRoomGone) {
-        _handleEnded(message: e.friendly, byAdmin: false);
+        if (!retriedAfterGone && e.code != 'STREAM_STOPPED') {
+          await Future<void>.delayed(const Duration(milliseconds: 2200));
+          if (_disposed || _ended) return;
+          await _resyncRoom(retriedAfterGone: true);
+          return;
+        }
+        _handleEnded(
+          message: djName.isNotEmpty
+              ? 'DJ $djName đã kết thúc phòng Live.'
+              : e.friendly,
+          byAdmin: e.code == 'STREAM_STOPPED',
+        );
         return;
       }
       debugPrint('LiveRoomController._resyncRoom failed: $e');
@@ -2409,24 +2428,20 @@ class LiveRoomController extends ChangeNotifier implements LiveAudioSession, Hea
     });
   }
 
-  /// Uploads chat media with the first-class `purpose:'live'`. The `'chat'`
-  /// retry is a compatibility net for servers older than the live-media contract
-  /// (they reject the `live` enum with 400).
+  /// Uploads chat media with the first-class `purpose:'live'`. Retries with
+  /// `'chat'` ONLY if an older backend rejects the `'live'` purpose enum;
+  /// preserves the real server error (format/size/quota) instead of swallowing it.
   Future<String?> _uploadLiveMedia(Uint8List bytes, String mimeType) async {
-    Future<String?> attempt(String purpose) async {
-      try {
-        final media = await api.uploadImage(bytes: bytes, mimeType: mimeType, purpose: purpose);
-        return media.url;
-      } on ApiException catch (e) {
-        final rejectedPurpose = e.statusCode == 400 || e.code == 'VALIDATION_ERROR';
-        if (rejectedPurpose) return null;
-        rethrow;
-      }
+    try {
+      final media = await api.uploadImage(bytes: bytes, mimeType: mimeType, purpose: 'live');
+      return media.url;
+    } on ApiException catch (e) {
+      final isPurposeReject = e.statusCode == 400 &&
+          (e.message.toLowerCase().contains('purpose') || e.code == 'VALIDATION');
+      if (!isPurposeReject) rethrow;
+      final fallback = await api.uploadImage(bytes: bytes, mimeType: mimeType, purpose: 'chat');
+      return fallback.url;
     }
-
-    final live = await attempt('live');
-    if (live != null && live.isNotEmpty) return live;
-    return attempt('chat');
   }
 
   Future<void> sendImageBytes(Uint8List bytes, {String mimeType = 'image/jpeg'}) async {
@@ -2437,12 +2452,12 @@ class LiveRoomController extends ChangeNotifier implements LiveAudioSession, Hea
         AppNav.snack('Không tải được ảnh lên.', isError: true);
         return;
       }
-      // Decree 147 Edge AI moderation audit trail for live-room image comments
+      // Best-effort Decree 147 Edge AI moderation audit trail for live-room image comments
       try {
         await api.sendRoomImageComment(
           roomId: roomId,
           webpUrl: url.startsWith('http') ? url : api.absoluteUrl(url),
-          byteSize: bytes.length.clamp(1, 250000),
+          byteSize: bytes.length.clamp(1, 6 * 1024 * 1024),
         );
       } on ApiException catch (modErr) {
         if (_emitIfDecree147(modErr)) return;
@@ -3208,6 +3223,10 @@ class LiveRoomController extends ChangeNotifier implements LiveAudioSession, Hea
       await api.endRoom(roomId, reason: reason);
       _handleEnded(message: 'Bạn đã kết thúc phòng Live.', byAdmin: false);
     } on ApiException catch (e) {
+      if (e.isRoomGone) {
+        _handleEnded(message: 'Bạn đã kết thúc phòng Live.', byAdmin: false);
+        return;
+      }
       AppNav.snack(e.friendly, isError: true);
     }
   }
@@ -3670,7 +3689,16 @@ class LiveRoomController extends ChangeNotifier implements LiveAudioSession, Hea
   // ------------------------------------------------------------------ ended
   String _endMessageFrom(Map<String, dynamic> payload) {
     final message = payload['message'];
-    if (message is String && message.isNotEmpty) return message;
+    final hostName = '${payload['djName'] ?? ''}'.trim();
+    final effectiveHost = hostName.isNotEmpty ? hostName : djName.trim();
+    if (message is String && message.trim().isNotEmpty) {
+      if (message.trim() == 'DJ đã rời phòng' || message.trim() == 'DJ đã kết thúc phòng') {
+        return effectiveHost.isNotEmpty
+            ? 'DJ $effectiveHost đã đóng phòng Live. Cảm ơn bạn đã lắng nghe!'
+            : 'DJ đã đóng phòng Live. Cảm ơn bạn đã lắng nghe!';
+      }
+      return message.trim();
+    }
     final reason = '${payload['reason'] ?? ''}';
     switch (reason) {
       case 'admin_stop':
@@ -3678,53 +3706,37 @@ class LiveRoomController extends ChangeNotifier implements LiveAudioSession, Hea
       case 'timeout':
         return 'Phòng Live đã kết thúc do hết thời lượng cho phép.';
       default:
-        return 'DJ đã kết thúc phòng Live.';
+        return effectiveHost.isNotEmpty
+            ? 'DJ $effectiveHost đã kết thúc phòng Live. Cảm ơn bạn đã lắng nghe!'
+            : 'DJ đã kết thúc phòng Live. Cảm ơn bạn đã lắng nghe!';
     }
   }
 
-  /// The single funnel for "this room is over", from every possible trigger:
-  /// the DJ tapping Kết thúc, a `room:ended` socket frame, an admin force-stop, a
-  /// resync that finds status `ended`, and the `ROOM_ENDED`/`STREAM_STOPPED`
-  /// socket error. All five converge here so the ended state is identical no
-  /// matter how it was discovered.
-  ///
-  /// ## The mini-player bug (v7.0.0)
-  ///
-  /// This used to set `_ended` and stop audio but **leave the session attached to
-  /// `MiniPlayerState`**. The bar kept rendering because it is driven by
-  /// `MiniPlayerState.hasSession`, not by the controller's `_ended`. The result
-  /// was the owner's report: the room was clearly over on the full screen, and a
-  /// floating "live" bar for it kept sitting above the nav bar — and on Android
-  /// the foreground audio service could keep the app's media notification alive.
-  ///
-  /// The fix is to detach the session here, so the bar and the audio session go
-  /// away in the same frame the ended screen appears. `_leaving`/`_ended` guards
-  /// make the re-entrant call from `MiniPlayerState.leaveRoom()` a no-op, and the
-  /// `_voluntaryLeave` flag keeps the recap's "you left" path separate from the
-  /// "the host ended it" path.
   void _handleEnded({required String message, required bool byAdmin}) {
     if (_ended) return;
     _ended = true;
     _joined = false;
     _endByAdmin = byAdmin;
     _endMessage = message;
-    miniPlayer.setExpanded(false);
 
-    // 1. Tell the shared registry first: every other surface (lobby, follow rail,
-    //    profile badge, Discover, ranking) repaints from it, so doing this before
-    //    the awaits means the whole app agrees at once.
-    LivePresence.instance.markEnded(roomId);
-
-    // 2. Stop all audio, background music, level relay, voice playback & timers.
-    unawaited(_teardownMediaAndTimers());
-    _cancelSubscriptions();
-
-    // 3. Detach from the mini-player so the floating bar disappears immediately
-    //    without disposing the controller while LiveRoomPage shows the recap.
+    // 1. Detach from the mini-player FIRST (before marking LivePresence ended!)
+    //    so `MiniPlayerState._onLivePresenceChanged` cannot race and invoke
+    //    `leaveRoom()` (`_voluntaryLeave = true`), which would suppress the
+    //    DJ-closed notification dialog for viewers!
     if (identical(LiveRoomController.current, this)) LiveRoomController.current = null;
     if (identical(miniPlayer.session, this)) {
       miniPlayer.detach(this);
+    } else {
+      miniPlayer.setExpanded(false);
     }
+
+    // 2. Tell the shared registry: every other surface (lobby, follow rail,
+    //    profile badge, Discover, ranking) repaints immediately.
+    LivePresence.instance.markEnded(roomId, terminal: true);
+
+    // 3. Stop all audio, background music, level relay, voice playback & timers.
+    unawaited(_teardownMediaAndTimers());
+    _cancelSubscriptions();
 
     // Real ended-room record for the recap/history (title, DJ, duration, peak,
     // likes, diamonds) — fetched after the room stopped so it is authoritative.
@@ -3751,8 +3763,8 @@ class LiveRoomController extends ChangeNotifier implements LiveAudioSession, Hea
     final rawPriority = payload['priority'];
     if (rawPriority is List) {
       for (final item in rawPriority.whereType<Map>()) {
-        final type = '${item['type'] ?? ''}';
-        final rawData = item['data'];
+        final type = '${item['kind'] ?? item['type'] ?? ''}';
+        final rawData = item['payload'] ?? item['data'];
         if (rawData is! Map) continue;
         final data = rawData.map((k, v) => MapEntry('$k', v));
         switch (type) {

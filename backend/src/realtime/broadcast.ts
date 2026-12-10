@@ -89,6 +89,29 @@ export function disconnectUserSockets(
   return disconnected;
 }
 
+/**
+ * Immediately severs every active Socket.IO connection originating from a banned IP
+ * so an admin IP ban evicts violators from live rooms and DM realtime channels instantly.
+ */
+export function disconnectIpSockets(rawIp: string, reason = 'ip_banned'): number {
+  const trimmed = String(rawIp || '').trim();
+  const target = trimmed.startsWith('::ffff:') ? trimmed.slice(7) : trimmed;
+  if (!target || target === 'unknown') return 0;
+  const io = getIo();
+  if (!io) return 0;
+  let disconnected = 0;
+  for (const socket of io.sockets.sockets.values()) {
+    const data = socket.data as { clientIp?: string | null };
+    const sockRaw = String(data.clientIp ?? '').trim();
+    const sockIp = sockRaw.startsWith('::ffff:') ? sockRaw.slice(7) : sockRaw;
+    if (sockIp !== target) continue;
+    socket.emit('session:revoked', { reason });
+    socket.disconnect(true);
+    disconnected += 1;
+  }
+  return disconnected;
+}
+
 export function emitAdmins(event: string, payload: unknown): void {
   const io = getIo();
   if (!io) return;

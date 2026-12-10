@@ -90,14 +90,16 @@ const phoneOtpVerifySchema = z.object({
   code: z.string().length(6),
 });
 
-const zSafeMediaUrl = z
-  .string()
-  .min(4)
-  .max(2048)
-  .refine(
-    (val) => isSafeMediaUrlString(val, { allowRelativeUploads: true, allowHttpInDev: false }),
-    'Chỉ chấp nhận URL media https:// công khai hợp lệ hoặc đường dẫn /uploads/ hợp lệ',
-  );
+function makeSafeMediaUrlSchema(ownOrigin?: string) {
+  return z
+    .string()
+    .min(4)
+    .max(2048)
+    .refine(
+      (val) => isSafeMediaUrlString(val, { allowRelativeUploads: true, allowHttpInDev: false, ownOrigin }),
+      'Chỉ chấp nhận URL media https:// công khai hợp lệ hoặc đường dẫn /uploads/ hợp lệ',
+    );
+}
 
 const iapVerifySchema = z.object({
   store: z.enum(['apple_app_store', 'google_play']),
@@ -130,14 +132,6 @@ const cashoutSchema = z.object({
   bankAccountNumber: z.string().min(6).max(30),
   accountHolderName: z.string().min(3).max(120),
   idempotencyKey: z.string().min(8).max(120),
-});
-
-const momentCreateSchema = z.object({
-  mediaUrl: zSafeMediaUrl,
-  r2ObjectKey: z.string().max(300).optional(),
-  mediaType: z.enum(['webp', 'voice']).optional(),
-  durationMs: z.number().int().min(0).max(60_000).optional(),
-  caption: z.string().max(280).optional(),
 });
 
 const teamCreateSchema = z.object({
@@ -182,22 +176,28 @@ const fanboardSchema = z.object({
   content: z.string().min(1).max(500),
 });
 
-const castSaveSchema = z.object({
-  title: z.string().min(2).max(120),
-  summaryAi: z.string().max(300).optional(),
-  audioUrl: zSafeMediaUrl,
-  audioR2Key: z.string().max(300).optional(),
-  durationMs: z.number().int().min(1000),
-});
-
-const roomImageCommentSchema = z.object({
-  webpUrl: zSafeMediaUrl,
-  byteSize: z.number().int().min(1).max(250_000),
-  caption: z.string().max(120).optional(),
-  simulatedNsfwScore: z.number().min(0).max(1).optional(),
-});
-
 export function createV6SuperAppRouter(deps: RouteDeps): Router {
+  const zSafeMediaUrl = makeSafeMediaUrlSchema(deps.config.publicBaseUrl);
+  const momentCreateSchema = z.object({
+    mediaUrl: zSafeMediaUrl,
+    r2ObjectKey: z.string().max(300).optional(),
+    mediaType: z.enum(['webp', 'image', 'voice']).optional(),
+    durationMs: z.number().int().min(0).max(60_000).optional(),
+    caption: z.string().max(280).optional(),
+  });
+  const castSaveSchema = z.object({
+    title: z.string().min(2).max(120),
+    summaryAi: z.string().max(300).optional(),
+    audioUrl: zSafeMediaUrl,
+    audioR2Key: z.string().max(300).optional(),
+    durationMs: z.number().int().min(1000),
+  });
+  const roomImageCommentSchema = z.object({
+    webpUrl: zSafeMediaUrl,
+    byteSize: z.number().int().min(1).max(6 * 1024 * 1024),
+    caption: z.string().max(120).optional(),
+    simulatedNsfwScore: z.number().min(0).max(1).optional(),
+  });
   const router = Router();
   const auth = requireAuth(deps.db);
   const maybeAuth = optionalAuth(deps.db);
@@ -314,7 +314,7 @@ export function createV6SuperAppRouter(deps: RouteDeps): Router {
     auth,
     h(async (req, res) => {
       const body = parse(momentCreateSchema, bodyOf(req));
-      res.status(201).json(await createMoment24h(deps.db, currentUser(req), body));
+      res.status(201).json(await createMoment24h(deps.db, currentUser(req), body, deps.config));
     }),
   );
 
@@ -632,7 +632,7 @@ export function createV6SuperAppRouter(deps: RouteDeps): Router {
     auth,
     h(async (req, res) => {
       const body = parse(fanboardSchema, bodyOf(req));
-      res.status(201).json(await postFanboardMessage(deps.db, currentUser(req), param(req, 'id'), body.content));
+      res.status(201).json(await postFanboardMessage(deps.db, currentUser(req), param(req, 'id'), body.content, deps.config));
     }),
   );
 

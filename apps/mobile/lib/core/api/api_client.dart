@@ -377,7 +377,11 @@ class ApiClient {
     http.Response res;
     try {
       final encoded = body == null ? null : jsonEncode(body);
-      final timeout = ApiConfig.requestTimeout;
+      final baseTimeout = ApiConfig.requestTimeout;
+      final timeout =
+          path == '/api/v1/media' && baseTimeout < const Duration(seconds: 60)
+          ? const Duration(seconds: 60)
+          : baseTimeout;
       switch (method.toUpperCase()) {
         case 'GET':
           res = await _http

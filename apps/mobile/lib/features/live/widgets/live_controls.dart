@@ -145,11 +145,18 @@ class RoomErrorView extends StatelessWidget {
 }
 
 class GlassIconButton extends StatelessWidget {
-  const GlassIconButton({super.key, required this.icon, required this.onTap, this.tooltip});
+  const GlassIconButton({
+    super.key,
+    required this.icon,
+    required this.onTap,
+    this.tooltip,
+    this.size = 34,
+  });
 
   final IconData icon;
   final VoidCallback onTap;
   final String? tooltip;
+  final double size;
 
   @override
   Widget build(BuildContext context) {
@@ -160,14 +167,14 @@ class GlassIconButton extends StatelessWidget {
       },
       behavior: HitTestBehavior.opaque,
       child: Container(
-        width: 34,
-        height: 34,
+        width: size,
+        height: size,
         decoration: BoxDecoration(
           shape: BoxShape.circle,
           color: DnkColors.ink.withValues(alpha: 0.42),
           border: Border.all(color: DnkColors.borderSoft),
         ),
-        child: Icon(icon, size: 21, color: DnkColors.textPrimary),
+        child: Icon(icon, size: (size * 0.6).clamp(16.0, 21.0), color: DnkColors.textPrimary),
       ),
     );
     return tooltip == null ? button : Tooltip(message: tooltip!, child: button);

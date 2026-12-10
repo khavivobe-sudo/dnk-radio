@@ -206,9 +206,18 @@ class _LiveRoomViewState extends State<_LiveRoomView> {
       }
       if (!mounted) return;
       _controller = controller;
+      final alreadyEnded = controller.isEnded;
+      _endedHandled = alreadyEnded;
+      if (alreadyEnded) {
+        _coverConfig = LiveCoverPrefs.forUrl(controller.coverUrl);
+        setState(() => _booting = false);
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) _handleEnded(controller);
+        });
+        return;
+      }
       controller.attachPage();
       controller.addListener(_onControllerChanged);
-      _endedHandled = controller.isEnded;
       _coverConfig = LiveCoverPrefs.forUrl(controller.coverUrl);
       _syncDjFollowState(controller.room?.dj);
       setState(() => _booting = false);
@@ -353,15 +362,20 @@ class _LiveRoomViewState extends State<_LiveRoomView> {
       return;
     }
     final kicked = controller.wasKicked;
+    final djName = controller.room?.dj?.displayName.trim() ?? controller.djName.trim();
+    final roomTitle = controller.title.trim();
     final title = kicked
         ? 'Bạn đã bị mời ra khỏi phòng'
-        : (controller.endedByAdmin ? 'Live đã bị dừng' : 'Live đã kết thúc');
+        : (controller.endedByAdmin ? 'Phòng Live đã bị dừng' : 'Phòng Live đã kết thúc');
+    final defaultClosedMsg = djName.isNotEmpty
+        ? 'DJ $djName đã đóng phòng${roomTitle.isNotEmpty ? ' "$roomTitle"' : ''}. Cảm ơn bạn đã lắng nghe, hẹn gặp bạn ở phòng tiếp theo!'
+        : 'DJ đã kết thúc phòng Live. Cảm ơn bạn đã lắng nghe, hẹn gặp bạn ở phòng tiếp theo!';
     final message = controller.endMessage ??
         (kicked
             ? 'Bạn đã bị mời ra khỏi phòng Live này.'
             : (controller.endedByAdmin
                 ? 'Ban quản trị đã dừng phòng Live này.'
-                : 'DJ đã kết thúc phòng Live. Hẹn gặp bạn ở phòng tiếp theo!'));
+                : defaultClosedMsg));
     await showDialog<void>(
       context: context,
       barrierDismissible: false,
@@ -369,21 +383,105 @@ class _LiveRoomViewState extends State<_LiveRoomView> {
         backgroundColor: DnkColors.surface2,
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(DnkRadius.lg),
-          side: const BorderSide(color: DnkColors.border),
+          side: BorderSide(
+            color: (kicked || controller.endedByAdmin)
+                ? DnkColors.danger.withValues(alpha: 0.45)
+                : DnkColors.gold.withValues(alpha: 0.45),
+          ),
         ),
-        icon: Icon(
-          kicked
-              ? (controller.kickedBanned ? Icons.block_rounded : Icons.person_off_rounded)
-              : (controller.endedByAdmin ? Icons.gavel_rounded : Icons.logout_rounded),
-          color: (kicked || controller.endedByAdmin) ? DnkColors.danger : DnkColors.gold,
-          size: 30,
+        icon: Container(
+          width: 52,
+          height: 52,
+          decoration: BoxDecoration(
+            shape: BoxShape.circle,
+            color: ((kicked || controller.endedByAdmin) ? DnkColors.danger : DnkColors.gold)
+                .withValues(alpha: 0.14),
+            border: Border.all(
+              color: ((kicked || controller.endedByAdmin) ? DnkColors.danger : DnkColors.gold)
+                  .withValues(alpha: 0.42),
+            ),
+          ),
+          child: Icon(
+            kicked
+                ? (controller.kickedBanned ? Icons.block_rounded : Icons.person_off_rounded)
+                : (controller.endedByAdmin ? Icons.gavel_rounded : Icons.radio_rounded),
+            color: (kicked || controller.endedByAdmin) ? DnkColors.danger : DnkColors.goldBright,
+            size: 26,
+          ),
         ),
-        title: Text(title),
-        content: Text(message),
+        title: Text(
+          title,
+          textAlign: TextAlign.center,
+          style: const TextStyle(
+            fontFamily: 'BeVietnamPro',
+            fontWeight: FontWeight.w700,
+            color: DnkColors.textPrimary,
+          ),
+        ),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+              message,
+              textAlign: TextAlign.center,
+              style: const TextStyle(
+                fontFamily: 'BeVietnamPro',
+                fontSize: 13.5,
+                height: 1.45,
+                color: DnkColors.textSecondary,
+              ),
+            ),
+            if (!kicked && !controller.endedByAdmin && roomTitle.isNotEmpty) ...[
+              const SizedBox(height: 12),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                decoration: BoxDecoration(
+                  color: DnkColors.ink.withValues(alpha: 0.45),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: DnkColors.borderSoft),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Icon(Icons.graphic_eq_rounded, size: 15, color: DnkColors.gold),
+                    const SizedBox(width: 6),
+                    Flexible(
+                      child: Text(
+                        djName.isNotEmpty ? '$roomTitle · DJ $djName' : roomTitle,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontFamily: 'BeVietnamPro',
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                          color: DnkColors.goldBright,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ],
+        ),
+        actionsAlignment: MainAxisAlignment.center,
         actions: [
-          TextButton(
+          FilledButton(
+            style: FilledButton.styleFrom(
+              backgroundColor: (kicked || controller.endedByAdmin)
+                  ? DnkColors.danger
+                  : DnkColors.gold,
+              foregroundColor: (kicked || controller.endedByAdmin)
+                  ? Colors.white
+                  : DnkColors.textOnGold,
+              padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 10),
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(999)),
+            ),
             onPressed: () => Navigator.of(ctx).pop(),
-            child: const Text('Đã hiểu', style: TextStyle(color: DnkColors.gold)),
+            child: const Text(
+              'Về sảnh chính',
+              style: TextStyle(fontWeight: FontWeight.w700),
+            ),
           ),
         ],
       ),
@@ -739,11 +837,12 @@ class _LiveRoomViewState extends State<_LiveRoomView> {
                 title: const Text('Chọn từ thư viện', style: TextStyle(fontSize: 14)),
                 onTap: () => Navigator.of(sheetContext).pop(ImageSource.gallery),
               ),
-              ListTile(
-                leading: const Icon(Icons.photo_camera_outlined, color: DnkColors.gold),
-                title: const Text('Chụp ảnh mới', style: TextStyle(fontSize: 14)),
-                onTap: () => Navigator.of(sheetContext).pop(ImageSource.camera),
-              ),
+              if (!kIsWeb)
+                ListTile(
+                  leading: const Icon(Icons.photo_camera_outlined, color: DnkColors.gold),
+                  title: const Text('Chụp ảnh mới', style: TextStyle(fontSize: 14)),
+                  onTap: () => Navigator.of(sheetContext).pop(ImageSource.camera),
+                ),
               const SizedBox(height: 10),
             ],
           ),
@@ -751,7 +850,7 @@ class _LiveRoomViewState extends State<_LiveRoomView> {
       ),
     );
     if (source == null || !mounted) return;
-    if (source == ImageSource.camera) {
+    if (source == ImageSource.camera && !kIsWeb) {
       final status = await Permission.camera.request();
       if (!status.isGranted) {
         if (mounted) showSnack(context, 'Cần quyền camera để chụp ảnh.', isError: true);
@@ -762,16 +861,21 @@ class _LiveRoomViewState extends State<_LiveRoomView> {
     try {
       final picker = ImagePicker();
       final file = await picker.pickImage(
-        source: source,
+        source: kIsWeb ? ImageSource.gallery : source,
         maxWidth: 1600,
         imageQuality: 88,
         requestFullMetadata: false,
       );
       if (file == null) return;
-      final bytes = await file.readAsBytes();
-      final mime = _mimeForName(file.name, file.mimeType);
+      final rawBytes = Uint8List.fromList(await file.readAsBytes());
+      final normalized = await normalizePickedImageBytes(
+        rawBytes,
+        name: file.name,
+        hintedMime: file.mimeType,
+        maxDimension: 1440,
+      );
       if (!mounted) return;
-      await controller.sendImageBytes(bytes, mimeType: mime);
+      await controller.sendImageBytes(normalized.bytes, mimeType: normalized.mimeType);
     } catch (e) {
       if (mounted) {
         showSnack(
@@ -783,15 +887,6 @@ class _LiveRoomViewState extends State<_LiveRoomView> {
     } finally {
       if (mounted) setState(() => _mediaBusy = false);
     }
-  }
-
-  static String _mimeForName(String name, String? hinted) {
-    if (hinted != null && hinted.isNotEmpty) return hinted;
-    final lower = name.toLowerCase();
-    if (lower.endsWith('.png')) return 'image/png';
-    if (lower.endsWith('.webp')) return 'image/webp';
-    if (lower.endsWith('.gif')) return 'image/gif';
-    return 'image/jpeg';
   }
 
   Future<void> _startVoiceRecording(
@@ -1006,6 +1101,12 @@ class _LiveRoomViewState extends State<_LiveRoomView> {
             if (controller.fatal && !controller.joined) {
               return RoomErrorView(controller: controller);
             }
+            // If the room already ended before/during mount (coordinator already
+            // disposed), keep a clean backdrop so the DJ-ended dialog mounts
+            // cleanly without touching disposed GiftCoordinator ValueNotifiers.
+            if (controller.isEnded && controller.giftCoordinator.isDisposed) {
+              return _background(controller);
+            }
             // The floating window is a few hundred px wide: the full room layout
             // (top bar + stage + chat + controls) would overflow it, so it gets a
             // dedicated surface built for that size.
@@ -1089,14 +1190,17 @@ class _LiveRoomViewState extends State<_LiveRoomView> {
                     ),
                     const SizedBox(width: 6),
                     // Leaving from the floating window must also dismiss the
-                    // route underneath, otherwise the user lands back on a room
-                    // they just left.
+                    // route underneath; if the user is the DJ, end the room so
+                    // every viewer receives the DJ-closed notification.
                     _PipIconButton(
                       icon: Icons.close_rounded,
                       onTap: () {
                         final navigator = Navigator.of(context);
                         final mini = context.dnk.miniPlayer;
-                        unawaited(mini.leaveRoom().whenComplete(() {
+                        final Future<void> action = controller.isDj
+                            ? controller.endRoom().then((_) => mini.leaveRoom())
+                            : mini.leaveRoom();
+                        unawaited(action.whenComplete(() {
                           if (mounted) navigator.maybePop();
                         }));
                       },
@@ -1440,9 +1544,10 @@ class _LiveRoomViewState extends State<_LiveRoomView> {
           GlassIconButton(
             icon: Icons.keyboard_arrow_down_rounded,
             tooltip: 'Thu nhỏ',
+            size: 30,
             onTap: () => Navigator.of(context).maybePop(),
           ),
-          const SizedBox(width: 2),
+          const SizedBox(width: 4),
           Stack(
             clipBehavior: Clip.none,
             children: [
@@ -1453,7 +1558,7 @@ class _LiveRoomViewState extends State<_LiveRoomView> {
                 child: DnkAvatar(
                   imageUrl: dj?.avatarUrl,
                   initials: dj?.initials ?? 'DJ',
-                  size: 38,
+                  size: 34,
                   ring: true,
                 ),
               ),
@@ -1480,7 +1585,7 @@ class _LiveRoomViewState extends State<_LiveRoomView> {
               ),
             ],
           ),
-          const SizedBox(width: 8),
+          const SizedBox(width: 6),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -1503,7 +1608,7 @@ class _LiveRoomViewState extends State<_LiveRoomView> {
                       ),
                     ),
                     if (dj != null && !controller.isDj && dj.id != controller.myId) ...[
-                      const SizedBox(width: 6),
+                      const SizedBox(width: 4),
                       _HeaderFollowPill(
                         following: _djFollowing ?? dj.isFollowing,
                         busy: _djFollowBusy,
@@ -1558,7 +1663,7 @@ class _LiveRoomViewState extends State<_LiveRoomView> {
               ],
             ),
           ),
-          const SizedBox(width: 6),
+          const SizedBox(width: 4),
           ValueListenableBuilder<int>(
             valueListenable: controller.viewerCountNotifier,
             builder: (_, count, _) => ViewerCountPill(
@@ -1566,7 +1671,7 @@ class _LiveRoomViewState extends State<_LiveRoomView> {
               onTap: () => showViewersSheet(context, controller: controller),
             ),
           ),
-          const SizedBox(width: 6),
+          const SizedBox(width: 4),
           // v3.5.0 - background music. Always visible (a listener needs it to turn
           // the music down); the sheet itself decides what the user may change.
           Stack(
@@ -1575,6 +1680,7 @@ class _LiveRoomViewState extends State<_LiveRoomView> {
               GlassIconButton(
                 icon: Icons.music_note_rounded,
                 tooltip: 'Nhạc nền phòng',
+                size: 30,
                 onTap: () => _openMusicSheet(controller),
               ),
               if (_musicPlaying)
@@ -1592,15 +1698,41 @@ class _LiveRoomViewState extends State<_LiveRoomView> {
                 ),
             ],
           ),
-          const SizedBox(width: 6),
+          const SizedBox(width: 4),
           GlassIconButton(
             icon: Icons.more_horiz_rounded,
             tooltip: 'Tuỳ chọn',
+            size: 30,
             onTap: () => showRoomMoreMenu(context, controller: controller),
+          ),
+          const SizedBox(width: 4),
+          GlassIconButton(
+            icon: Icons.close_rounded,
+            tooltip: controller.isDj ? 'Kết thúc phòng Live' : 'Rời phòng',
+            size: 30,
+            onTap: () => _confirmCloseOrLeave(controller),
           ),
         ],
       ),
     );
+  }
+
+  Future<void> _confirmCloseOrLeave(LiveRoomController controller) async {
+    Haptics.tap();
+    if (controller.isDj) {
+      final confirmed = await confirmDialog(
+        context,
+        title: 'Kết thúc phòng Live?',
+        message: 'Tất cả khán giả trong phòng sẽ nhận được thông báo phòng đã kết thúc.',
+        confirmLabel: 'Kết thúc Live',
+        destructive: true,
+      );
+      if (!confirmed || !mounted) return;
+      await controller.endRoom();
+      return;
+    }
+    await _leaveSession(controller);
+    if (mounted) await _exitToShell();
   }
 
   // ------------------------------------------------------------------ stage

@@ -234,14 +234,16 @@ test('Edge Origin Proof secret injection strips spoofed client proof and forward
     });
   };
 
-  // Spoofed incoming proof & spoofed X-Forwarded-For must be replaced with true Worker secret & CF-Connecting-IP; wildcard CORS stripped
+  // Spoofed incoming proof, spoofed X-DNK-Client-IP & spoofed X-Forwarded-For must be replaced with true Worker secret & CF-Connecting-IP; wildcard CORS stripped
   const res = await handleEdgeShieldRequest(
     new Request('https://app.dunukha.store/api/v1/gifts', {
       headers: {
         'X-DNK-Edge-Origin-Proof': 'attacker-spoofed',
+        'X-DNK-Client-IP': '9.9.9.9',
         'X-Forwarded-For': '1.2.3.4, 5.6.7.8',
         Origin: 'https://evil.attacker.example',
         'CF-Connecting-IP': '203.0.113.42',
+        'CF-IPCountry': 'VN',
       },
     }),
     { EDGE_ORIGIN_SECRET: 'real-edge-secret-999' },
@@ -250,6 +252,8 @@ test('Edge Origin Proof secret injection strips spoofed client proof and forward
   );
   assert.equal(res.status, 200);
   assert.equal(capturedReq.headers.get('x-dnk-edge-origin-proof'), 'real-edge-secret-999');
+  assert.equal(capturedReq.headers.get('x-dnk-client-ip'), '203.0.113.42', 'custom X-DNK-Client-IP must carry true visitor IP and strip spoofed value');
+  assert.equal(capturedReq.headers.get('x-dnk-client-country'), 'VN');
   assert.equal(capturedReq.headers.get('cf-connecting-ip'), '203.0.113.42');
   assert.equal(capturedReq.headers.get('x-forwarded-for'), '203.0.113.42', 'spoofed client XFF must be discarded');
   assert.equal(res.headers.get('access-control-allow-origin'), null, 'Edge must never allow wildcard * or untrusted origin');

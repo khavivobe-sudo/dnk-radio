@@ -333,7 +333,13 @@ export function createAuthRouter(deps: RouteDeps): Router {
     loginLimit,
     h(async (req, res) => {
       const body = parse(refreshSchema, bodyOf(req));
-      res.json(await refreshSession(deps.db, deps.config, body.refreshToken));
+      const meta = requestMeta(req);
+      res.json(
+        await refreshSession(deps.db, deps.config, body.refreshToken, {
+          ip: meta.ip,
+          userAgent: meta.userAgent ?? undefined,
+        }),
+      );
     }),
   );
 
@@ -379,7 +385,13 @@ export function createAuthRouter(deps: RouteDeps): Router {
     loginLimit,
     h(async (req, res) => {
       const body = parse(refreshSchema, bodyOf(req));
-      res.json(await refreshSession(deps.db, deps.config, body.refreshToken));
+      const meta = requestMeta(req);
+      res.json(
+        await refreshSession(deps.db, deps.config, body.refreshToken, {
+          ip: meta.ip,
+          userAgent: meta.userAgent ?? undefined,
+        }),
+      );
     }),
   );
 

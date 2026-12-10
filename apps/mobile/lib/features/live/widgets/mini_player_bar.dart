@@ -182,8 +182,26 @@ class MiniPlayerBar extends StatelessWidget {
               ),
               IconButton(
                 visualDensity: VisualDensity.compact,
-                tooltip: 'Rời phòng',
-                onPressed: () => mini.leaveRoom(),
+                tooltip: (session is LiveRoomController && session.isDj)
+                    ? 'Kết thúc phòng Live'
+                    : 'Rời phòng',
+                onPressed: () async {
+                  if (session is LiveRoomController && session.isDj) {
+                    final confirmed = await confirmDialog(
+                      context,
+                      title: 'Kết thúc phòng Live?',
+                      message:
+                          'Tất cả khán giả trong phòng sẽ nhận được thông báo phòng đã kết thúc.',
+                      confirmLabel: 'Kết thúc Live',
+                      destructive: true,
+                    );
+                    if (!confirmed) return;
+                    await session.endRoom();
+                    await mini.leaveRoom();
+                    return;
+                  }
+                  await mini.leaveRoom();
+                },
                 icon: const Icon(Icons.close_rounded, size: 19, color: DnkColors.textSecondary),
               ),
             ],

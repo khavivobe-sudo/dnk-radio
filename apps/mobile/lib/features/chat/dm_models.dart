@@ -703,7 +703,10 @@ String dmPreview(DmMessage? message) {
   }
   if (message.isSticker) {
     final emoji = (message.stickerEmoji ?? '').trim();
-    return emoji.isEmpty ? 'Nhãn dán' : 'Nhãn dán $emoji';
+    if (emoji.isNotEmpty) return 'Nhãn dán $emoji';
+    final sid = (message.stickerId ?? '').trim();
+    if (sid.startsWith('nv_')) return 'Biểu cảm nhân vật';
+    return 'Nhãn dán';
   }
   if (message.sharedPost != null) return 'Đã chia sẻ một bài viết';
   if (message.text.isNotEmpty) return message.text;
@@ -831,6 +834,8 @@ class DmStickerPack {
   /// Vietnamese label for the pack tab.
   String get label {
     switch (pack) {
+      case 'nhan_vat':
+        return 'Nhân vật';
       case 'cam_xuc':
         return 'Cảm xúc';
       case 'dang_yeu':

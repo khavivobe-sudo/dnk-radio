@@ -161,7 +161,10 @@ export function assertSafeOutboundUrl(rawUrl: string, opts: OutboundUrlOptions =
  * Validates a user-supplied external or own-upload media URL (blocking javascript:,
  * data:, protocol-relative `//`, traversal `..`, backslashes, and internal SSRF hosts).
  */
-export function isSafeMediaUrlString(rawUrl: string, opts: { allowRelativeUploads?: boolean; allowHttpInDev?: boolean } = {}): boolean {
+export function isSafeMediaUrlString(
+  rawUrl: string,
+  opts: { allowRelativeUploads?: boolean; allowHttpInDev?: boolean; ownOrigin?: string } = {},
+): boolean {
   const value = String(rawUrl ?? '').trim();
   if (value.length < 4 || value.length > 2048 || /[\u0000-\u001f\s"'<>`\\]/.test(value)) {
     return false;
@@ -177,12 +180,32 @@ export function isSafeMediaUrlString(rawUrl: string, opts: { allowRelativeUpload
   } catch {
     return false;
   }
+  if (parsed.username || parsed.password) return false;
+  if (parsed.pathname.includes('..') || /%2e%2e|%5c|%00/i.test(parsed.pathname)) return false;
+
+  // Strictly allow our own server's `/uploads/...` URL on the configured PUBLIC_BASE_URL
+  // (including loopback in local dev/test where `PUBLIC_BASE_URL` is `http://127.0.0.1:<port>`).
+  if (opts.ownOrigin) {
+    try {
+      const own = new URL(opts.ownOrigin);
+      const ownPrefix = `${own.pathname.replace(/\/+$/, '')}/uploads/`;
+      if (
+        parsed.origin === own.origin &&
+        (parsed.protocol === 'https:' || parsed.protocol === 'http:') &&
+        parsed.pathname.startsWith(ownPrefix) &&
+        parsed.pathname.length > ownPrefix.length
+      ) {
+        return true;
+      }
+    } catch {
+      // ignore malformed ownOrigin
+    }
+  }
+
   const isProd = process.env.NODE_ENV === 'production';
   const httpsOk = parsed.protocol === 'https:';
   const devHttpOk = Boolean(opts.allowHttpInDev) && !isProd && parsed.protocol === 'http:';
   if (!httpsOk && !devHttpOk) return false;
-  if (parsed.username || parsed.password) return false;
-  if (parsed.pathname.includes('..') || /%2e%2e|%5c|%00/i.test(parsed.pathname)) return false;
   if (isPrivateOrLoopbackHost(parsed.hostname)) return false;
   return true;
 }

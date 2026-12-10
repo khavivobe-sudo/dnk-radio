@@ -71,8 +71,15 @@ class _CreateRoomPageState extends State<CreateRoomPage> {
       );
       if (file == null || !mounted) return;
       final rawBytes = Uint8List.fromList(await file.readAsBytes());
+      final normalized = await normalizePickedImageBytes(
+        rawBytes,
+        name: file.name,
+        hintedMime: file.mimeType,
+        maxDimension: 2048,
+        quality: 0.90,
+      );
       if (!mounted) return;
-      await _editAndUploadCover(rawBytes);
+      await _editAndUploadCover(normalized.bytes);
     } catch (e) {
       if (mounted) {
         showSnack(context, 'Không chọn được ảnh bìa: $e', isError: true);

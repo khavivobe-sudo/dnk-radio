@@ -69,11 +69,15 @@ class _RipplePainter extends CustomPainter {
         ..color = color.withValues(alpha: 0.75 * (1 - p));
       canvas.drawCircle(center, r, _ringPaint);
     }
-    _glowPaint.shader = RadialGradient(colors: [
-      color.withValues(alpha: 0.35 * (1 - v)),
-      color.withValues(alpha: 0),
-    ]).createShader(Rect.fromCircle(center: center, radius: 56));
-    canvas.drawCircle(center, 56, _glowPaint);
+    // Zero-allocation soft aura glow (avoids per-frame RadialGradient shader
+    // compilation/allocation during rapid Web/mobile gift combos).
+    final glowAlpha = (1 - v).clamp(0.0, 1.0);
+    if (glowAlpha > 0.01) {
+      _glowPaint.color = color.withValues(alpha: 0.14 * glowAlpha);
+      canvas.drawCircle(center, 52, _glowPaint);
+      _glowPaint.color = color.withValues(alpha: 0.22 * glowAlpha);
+      canvas.drawCircle(center, 28, _glowPaint);
+    }
   }
 
   @override

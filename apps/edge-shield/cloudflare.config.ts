@@ -22,7 +22,7 @@ export default defineConfig({
     },
     env: {
       ORIGIN_BASE_URL: bindings.text('https://dnk-api-production.up.railway.app'),
-      ASSET_CACHE_EPOCH: bindings.text('v854-b92r2-fortress'),
+      ASSET_CACHE_EPOCH: bindings.text('v855-b93-fortress-r2'),
       EDGE_ORIGIN_SECRET: bindings.secret(),
     },
     domains: ['app.dunukha.store'],

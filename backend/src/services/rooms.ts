@@ -717,21 +717,30 @@ async function endRoomInternal(
       serverTimeMs: now,
     });
   }
+  const djRow = await db
+    .one<{ display_name: string | null; username: string | null }>('SELECT display_name, username FROM users WHERE id = ?', [
+      row.dj_id,
+    ])
+    .catch(() => null);
+  const djName = (djRow?.display_name ?? djRow?.username ?? '').trim() || null;
   const endMessage =
     message ??
     (reason === 'admin_stop'
       ? 'Phòng đã bị dừng bởi ban quản trị'
       : reason === 'timeout'
         ? 'Phòng đã tự động kết thúc'
-        : 'DJ đã kết thúc phòng');
+        : djName
+          ? `DJ ${djName} đã kết thúc phòng Live.`
+          : 'DJ đã kết thúc phòng Live.');
 
-  // The single fan-out that reaches every surface. `emitLiveEnded` broadcasts
-  // `live:state` + `user:live` + `rooms:changed` to EVERY socket (so the lobby,
-  // profile badges, Discover and the mini-player all learn at once) and keeps the
-  // two targeted `room:ended` events the room screen and host screen already use.
+  // The single fan-out that reaches every surface. `emitLiveEnded` emits
+  // `room:ended` to listeners inside the room FIRST (with DJ name & title) and
+  // broadcasts `live:state` + `user:live` + `rooms:changed` to EVERY socket.
   emitLiveEnded({
     roomId: row.id,
     djId: row.dj_id,
+    djName,
+    title: row.title,
     reason,
     endedAtMs: now,
     message: endMessage,

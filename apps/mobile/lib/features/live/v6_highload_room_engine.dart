@@ -261,11 +261,13 @@ class SleepTimerController extends ChangeNotifier {
   final VoidCallback onExpired;
   Timer? _timer;
   int _remainingSeconds = 0;
+  bool _disposed = false;
 
   int get remainingSeconds => _remainingSeconds;
   bool get isActive => _remainingSeconds > 0;
 
   void startMinutes(int minutes) {
+    if (_disposed) return;
     _timer?.cancel();
     _remainingSeconds = (minutes * 60).clamp(0, 8 * 3600);
     if (_remainingSeconds == 0) {
@@ -273,13 +275,17 @@ class SleepTimerController extends ChangeNotifier {
       return;
     }
     _timer = Timer.periodic(const Duration(seconds: 1), (t) {
+      if (_disposed) {
+        t.cancel();
+        return;
+      }
       _remainingSeconds -= 1;
       if (_remainingSeconds <= 0) {
         _remainingSeconds = 0;
         t.cancel();
         onExpired();
       }
-      notifyListeners();
+      if (!_disposed) notifyListeners();
     });
     notifyListeners();
   }
@@ -287,11 +293,12 @@ class SleepTimerController extends ChangeNotifier {
   void cancel() {
     _timer?.cancel();
     _remainingSeconds = 0;
-    notifyListeners();
+    if (!_disposed) notifyListeners();
   }
 
   @override
   void dispose() {
+    _disposed = true;
     _timer?.cancel();
     super.dispose();
   }

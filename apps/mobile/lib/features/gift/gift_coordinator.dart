@@ -74,6 +74,7 @@ class GiftCoordinator {
   int _vfxSeq = 0;
   Timer? _pruneTimer;
   bool _disposed = false;
+  bool get isDisposed => _disposed;
 
   bool hasSeenEventId(String eventId) =>
       eventId.isNotEmpty && _seenIds.contains(eventId);

@@ -15,12 +15,21 @@ export interface SocketPresenceMeta {
   connectedAt: number;
   lastActivityAt: number;
   isGhost: boolean;
+  ip: string | null;
 }
 
 interface HttpPresenceEntry {
   platform: ClientPlatform;
   lastActivityAt: number;
   isGhost: boolean;
+  ip: string | null;
+}
+
+function cleanPresenceIp(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed === 'unknown') return null;
+  return trimmed.startsWith('::ffff:') ? trimmed.slice(7) : trimmed;
 }
 
 const HTTP_ACTIVE_WINDOW_MS = 120_000;
@@ -79,7 +88,7 @@ export function detectClientPlatform(input: {
 export function markUserOnline(
   userId: string,
   socketId: string,
-  opts: { platform?: ClientPlatform; isGhost?: boolean } = {},
+  opts: { platform?: ClientPlatform; isGhost?: boolean; ip?: string | null } = {},
 ): boolean {
   let map = connections.get(userId);
   if (!map) {
@@ -93,6 +102,7 @@ export function markUserOnline(
     connectedAt: now,
     lastActivityAt: now,
     isGhost: Boolean(opts.isGhost),
+    ip: cleanPresenceIp(opts.ip),
   });
   return first;
 }
@@ -116,7 +126,7 @@ export function markUserOffline(userId: string, socketId: string): boolean {
 /** Record an authenticated HTTP request so Web/App sessions stay visible even between socket reconnects. */
 export function touchHttpUserPresence(
   userId: string,
-  opts: { platform?: ClientPlatform; isGhost?: boolean } = {},
+  opts: { platform?: ClientPlatform; isGhost?: boolean; ip?: string | null } = {},
 ): void {
   const now = Date.now();
   if (httpPresence.size >= MAX_HTTP_ENTRIES && !httpPresence.has(userId)) {
@@ -127,10 +137,12 @@ export function touchHttpUserPresence(
     opts.platform && opts.platform !== 'unknown'
       ? opts.platform
       : (prev?.platform ?? 'unknown');
+  const nextIp = cleanPresenceIp(opts.ip) ?? prev?.ip ?? null;
   httpPresence.set(userId, {
     platform: nextPlatform,
     lastActivityAt: now,
     isGhost: Boolean(opts.isGhost),
+    ip: nextIp,
   });
 }
 
@@ -192,6 +204,7 @@ export interface UserLivePresenceMeta {
   socketCount: number;
   platforms: ClientPlatform[];
   lastActivityAt: number | null;
+  ip: string | null;
 }
 
 /** Per-user live presence snapshot (used by Admin Portal Member Inspector & tables). */
@@ -200,12 +213,18 @@ export function getUserLivePresenceMeta(userId: string, now = Date.now()): UserL
   const platforms = new Set<ClientPlatform>();
   let socketCount = 0;
   let lastActivityAt: number | null = null;
+  let latestIp: string | null = null;
+  let latestIpAt = -1;
 
   if (sockMap && sockMap.size > 0) {
     for (const meta of sockMap.values()) {
       socketCount += 1;
       platforms.add(meta.platform);
       lastActivityAt = lastActivityAt === null ? meta.lastActivityAt : Math.max(lastActivityAt, meta.lastActivityAt);
+      if (meta.ip && meta.lastActivityAt >= latestIpAt) {
+        latestIp = meta.ip;
+        latestIpAt = meta.lastActivityAt;
+      }
     }
   }
 
@@ -218,6 +237,10 @@ export function getUserLivePresenceMeta(userId: string, now = Date.now()): UserL
       platforms.add(httpEntry.platform);
     }
     lastActivityAt = lastActivityAt === null ? httpEntry.lastActivityAt : Math.max(lastActivityAt, httpEntry.lastActivityAt);
+    if (httpEntry.ip && httpEntry.lastActivityAt >= latestIpAt) {
+      latestIp = httpEntry.ip;
+      latestIpAt = httpEntry.lastActivityAt;
+    }
   }
 
   if (platforms.size > 1 && platforms.has('unknown')) {
@@ -230,6 +253,7 @@ export function getUserLivePresenceMeta(userId: string, now = Date.now()): UserL
     socketCount,
     platforms: Array.from(platforms),
     lastActivityAt,
+    ip: latestIp,
   };
 }
 
@@ -245,6 +269,7 @@ export interface OnlineUserSnapshotItem {
   connectedAt: number;
   lastActivityAt: number;
   viaSocket: boolean;
+  ip: string | null;
 }
 
 export interface OnlinePlatformBreakdown {
@@ -279,6 +304,8 @@ export function getOnlinePlatformBreakdown(now = Date.now()): OnlinePlatformBrea
       connectedAt: number;
       lastActivityAt: number;
       viaSocket: boolean;
+      ip: string | null;
+      ipAt: number;
     }
   >();
 
@@ -299,6 +326,8 @@ export function getOnlinePlatformBreakdown(now = Date.now()): OnlinePlatformBrea
           connectedAt: meta.connectedAt,
           lastActivityAt: meta.lastActivityAt,
           viaSocket: true,
+          ip: meta.ip,
+          ipAt: meta.ip ? meta.lastActivityAt : -1,
         };
         merged.set(userId, entry);
       }
@@ -306,6 +335,10 @@ export function getOnlinePlatformBreakdown(now = Date.now()): OnlinePlatformBrea
       entry.socketCount += 1;
       entry.connectedAt = Math.min(entry.connectedAt, meta.connectedAt);
       entry.lastActivityAt = Math.max(entry.lastActivityAt, meta.lastActivityAt);
+      if (meta.ip && meta.lastActivityAt >= entry.ipAt) {
+        entry.ip = meta.ip;
+        entry.ipAt = meta.lastActivityAt;
+      }
     }
     if (!anyVisible) continue;
   }
@@ -316,6 +349,10 @@ export function getOnlinePlatformBreakdown(now = Date.now()): OnlinePlatformBrea
     if (existing) {
       if (httpEntry.platform !== 'unknown') existing.platforms.add(httpEntry.platform);
       existing.lastActivityAt = Math.max(existing.lastActivityAt, httpEntry.lastActivityAt);
+      if (httpEntry.ip && httpEntry.lastActivityAt >= existing.ipAt) {
+        existing.ip = httpEntry.ip;
+        existing.ipAt = httpEntry.lastActivityAt;
+      }
     } else {
       merged.set(userId, {
         platforms: new Set<ClientPlatform>([httpEntry.platform]),
@@ -323,6 +360,8 @@ export function getOnlinePlatformBreakdown(now = Date.now()): OnlinePlatformBrea
         connectedAt: httpEntry.lastActivityAt,
         lastActivityAt: httpEntry.lastActivityAt,
         viaSocket: false,
+        ip: httpEntry.ip,
+        ipAt: httpEntry.ip ? httpEntry.lastActivityAt : -1,
       });
     }
   }
@@ -368,6 +407,7 @@ export function getOnlinePlatformBreakdown(now = Date.now()): OnlinePlatformBrea
       connectedAt: info.connectedAt,
       lastActivityAt: info.lastActivityAt,
       viaSocket: info.viaSocket,
+      ip: info.ip,
     });
   }
 

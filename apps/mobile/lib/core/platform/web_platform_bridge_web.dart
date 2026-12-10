@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:js_interop';
+import 'dart:typed_data';
 
 @JS('window.__dnkWebBridge')
 external _DnkJsBridge? get _jsBridge;
@@ -29,6 +30,17 @@ extension type _DnkJsBridge(JSObject _) implements JSObject {
   external bool openTrustedExternal(String url);
   external String getOrigin();
   external bool isStandalone();
+  external JSPromise<JSAny?> normalizeImageBytes(
+    JSUint8Array bytes,
+    String mimeType,
+    int maxDimension,
+    double quality,
+  );
+}
+
+extension type _NormalizedImageResult(JSObject _) implements JSObject {
+  external JSUint8Array? get bytes;
+  external JSString? get mimeType;
 }
 
 extension type _CustomEventLike(JSObject _) implements JSObject {
@@ -216,4 +228,27 @@ void reloadPage() {
   try {
     _windowLocationReload();
   } catch (_) {}
+}
+
+Future<({Uint8List bytes, String mimeType})?> normalizeImageForUpload(
+  Uint8List bytes, {
+  String mimeType = 'image/jpeg',
+  int maxDimension = 1600,
+  double quality = 0.86,
+}) async {
+  try {
+    final b = _jsBridge;
+    if (b == null || bytes.isEmpty) return null;
+    final raw = await b
+        .normalizeImageBytes(bytes.toJS, mimeType, maxDimension, quality)
+        .toDart;
+    if (raw == null || raw.isUndefinedOrNull) return null;
+    final result = raw as _NormalizedImageResult;
+    final outBytes = result.bytes?.toDart;
+    final outMime = result.mimeType?.toDart ?? 'image/jpeg';
+    if (outBytes == null || outBytes.isEmpty) return null;
+    return (bytes: outBytes, mimeType: outMime);
+  } catch (_) {
+    return null;
+  }
 }

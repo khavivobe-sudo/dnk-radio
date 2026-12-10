@@ -332,16 +332,18 @@ class _RoomMoreMenuSheetState extends State<_RoomMoreMenuSheet> {
                 danger: true,
                 onTap: _endRoom,
               ),
-            const Divider(height: 16),
-            _ActionTile(
-              icon: Icons.logout_rounded,
-              label: 'Rời phòng',
-              danger: true,
-              onTap: () async {
-                Navigator.of(context).pop();
-                await context.dnk.miniPlayer.leaveRoom();
-              },
-            ),
+            if (!isDj) ...[
+              const Divider(height: 16),
+              _ActionTile(
+                icon: Icons.logout_rounded,
+                label: 'Rời phòng',
+                danger: true,
+                onTap: () async {
+                  Navigator.of(context).pop();
+                  await context.dnk.miniPlayer.leaveRoom();
+                },
+              ),
+            ],
             const SizedBox(height: 14),
           ],
         ),

@@ -604,11 +604,11 @@ class AuthState extends ChangeNotifier {
     unawaited(socket.connect(token));
   }
 
-  /// Re-auths the socket after a token rotation.
+  /// Re-auths the socket in-band after a token rotation (zero WebSocket drop).
   void refreshSocketAuth() {
     final token = api.accessToken;
     if (token == null || token.isEmpty) return;
-    unawaited(socket.connect(token));
+    unawaited(socket.updateAuthToken(token));
   }
 
   /// Serialises the user for local caching without leaking server-only fields.

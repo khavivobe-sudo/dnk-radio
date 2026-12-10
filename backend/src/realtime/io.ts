@@ -46,7 +46,12 @@ function socketDeflateOption(): false | Record<string, unknown> {
   };
 }
 
-export function createIo(httpServer: HttpServer, config: Config): Server {
+export interface CreateIoOptions {
+  /** Async predicate checked during Engine.IO handshake for platform-wide permanent IP bans. */
+  isIpBanned?: (ip: string) => Promise<boolean>;
+}
+
+export function createIo(httpServer: HttpServer, config: Config, opts?: CreateIoOptions): Server {
   const rawCors = config.corsOrigin.split(',').map((s) => s.trim()).filter(Boolean);
   const allowSet = new Set(rawCors.filter((o) => o !== '*'));
   const origin = (
@@ -100,7 +105,22 @@ export function createIo(httpServer: HttpServer, config: Config): Server {
         callback('IP_QUARANTINED', false);
         return;
       }
-      callback(null, true);
+      if (!opts?.isIpBanned) {
+        callback(null, true);
+        return;
+      }
+      void opts
+        .isIpBanned(ip)
+        .then((banned) => {
+          if (banned) {
+            callback('IP_PERMANENTLY_BANNED', false);
+            return;
+          }
+          callback(null, true);
+        })
+        .catch(() => {
+          callback(null, true);
+        });
     },
     cors: {
       origin,

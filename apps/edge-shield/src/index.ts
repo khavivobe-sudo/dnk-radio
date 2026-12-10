@@ -25,7 +25,7 @@ interface EdgeCache {
 }
 
 const DEFAULT_ORIGIN_BASE_URL = 'https://dnk-api-production.up.railway.app';
-const DEFAULT_CACHE_EPOCH = 'v854-b92r2-fortress';
+const DEFAULT_CACHE_EPOCH = 'v855-b93-fortress-r2';
 const SHIELD_HEADER_VALUE = 'cloudflare-fortress-v85';
 const MAX_UPLOAD_BODY_BYTES = 22 * 1024 * 1024; // 22 MB safety ceiling (covers 15 MB music + multipart framing)
 
@@ -479,14 +479,26 @@ function buildOriginHeaders(
   // Strip spoofable internal & forwarding headers before setting trusted edge values
   headers.delete('x-dnk-edge-origin-proof');
   headers.delete('x-dnk-edge-forwarded');
+  headers.delete('x-dnk-client-ip');
+  headers.delete('x-dnk-client-country');
   headers.delete('x-forwarded-for');
   headers.delete('x-real-ip');
   headers.delete('host');
 
-  const cfIp = request.headers.get('cf-connecting-ip')?.trim();
+  const cfIp =
+    request.headers.get('cf-connecting-ip')?.trim() ||
+    request.headers.get('true-client-ip')?.trim();
   if (cfIp) {
+    // Custom `X-DNK-Client-IP` survives Cloudflare Workers -> Railway outbound fetch
+    // untouched (unlike reserved `CF-*` headers or Railway-appended `X-Forwarded-For`),
+    // and is cryptographically authenticated on origin via `X-DNK-Edge-Origin-Proof`.
+    headers.set('X-DNK-Client-IP', cfIp);
     headers.set('CF-Connecting-IP', cfIp);
     headers.set('X-Forwarded-For', cfIp);
+  }
+  const cfCountry = request.headers.get('cf-ipcountry')?.trim();
+  if (cfCountry && /^[A-Za-z]{2}$/.test(cfCountry)) {
+    headers.set('X-DNK-Client-Country', cfCountry.toUpperCase());
   }
   headers.set('X-Forwarded-Host', url.host);
   headers.set('X-Forwarded-Proto', 'https');

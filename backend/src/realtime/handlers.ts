@@ -13,6 +13,7 @@ import { RateLimiter } from '../lib/rateLimit.ts';
 import { findRoom, flag, loadRoomDto, loadUserPrivate, loadUserRows, type ChatMessageDto, type UserRow } from '../lib/shapes.ts';
 import { isAdmin, isGhostUser } from '../lib/roles.ts';
 import { loadUserForToken } from '../middleware/auth.ts';
+import { extractVerifiedEdgeClientIp } from '../middleware/edgeOriginGuard.ts';
 import { cancelSeatDisconnectGrace, presence, scheduleSeatDisconnectGrace } from './presence.ts';
 import { registerAudioLevelHandler } from './audioLevel.ts';
 import { sanitiseRequestId, trackSocketConnection } from '../middleware/observability.ts';
@@ -245,11 +246,25 @@ export function registerRealtimeHandlers(io: Server, deps: { db: Db; config: Con
       origin: socket.handshake.headers.origin,
     });
     (socket.data as { clientPlatform?: string }).clientPlatform = clientPlatform;
+    const verifiedEdgeIp = extractVerifiedEdgeClientIp(socket.handshake.headers, deps.config.edgeOriginSecret);
+    let socketClientIp = verifiedEdgeIp;
+    if (!socketClientIp && deps.config.trustProxy && typeof socket.handshake.headers['x-forwarded-for'] === 'string') {
+      const parts = socket.handshake.headers['x-forwarded-for']
+        .split(',')
+        .map((p) => p.trim())
+        .filter(Boolean);
+      if (parts.length > 0) socketClientIp = parts[parts.length - 1] ?? null;
+    }
+    if (!socketClientIp) {
+      socketClientIp = socket.handshake.address ?? null;
+    }
+    (socket.data as { clientIp?: string | null }).clientIp = socketClientIp;
     socket.join(userChannel(user.id));
     if (isAdmin(user)) socket.join(ADMINS_CHANNEL);
     const firstConnection = markUserOnline(user.id, socket.id, {
       platform: clientPlatform,
       isGhost: isGhostUser(user),
+      ip: socketClientIp,
     });
     const connectAt = nowMs();
     noteLastSeenDbWritten(user.id, connectAt);
@@ -1110,6 +1125,38 @@ export function registerRealtimeHandlers(io: Server, deps: { db: Db; config: Con
       // LAST socket (see the comment there).
       socket.data.closingRooms = closingRooms;
       joinedRooms().clear();
+    });
+
+    // Seamless in-band JWT refresh: lets long-lived live-room sockets rotate
+    // their 15-minute access token WITHOUT tearing down the WebSocket (which
+    // previously triggered false DJ `stale` / viewer `viewer_leave` drops).
+    socket.on('auth:refresh', (payload: { token?: unknown } | undefined, ack?: (res: Record<string, unknown>) => void) => {
+      void (async () => {
+        const nextToken = typeof payload?.token === 'string' ? payload.token.trim() : '';
+        if (!nextToken || nextToken.length > 8192) {
+          ack?.({ ok: false, code: 'UNAUTHORIZED' });
+          return;
+        }
+        try {
+          const verified = await loadUserForToken(db, nextToken);
+          if (verified.user.id !== user.id) {
+            ack?.({ ok: false, code: 'UNAUTHORIZED' });
+            socket.disconnect(true);
+            return;
+          }
+          socket.data.user = verified.user;
+          socket.data.auth = verified.claims;
+          socket.data.sessionId = verified.claims.sid ?? null;
+          touchSocketActivity(user.id, socket.id);
+          const reply = { ok: true, serverTimeMs: nowMs() };
+          socket.emit('auth:refreshed', reply);
+          ack?.(reply);
+        } catch {
+          ack?.({ ok: false, code: 'UNAUTHORIZED' });
+          fail(socket, 'UNAUTHORIZED', 'Phiên đăng nhập đã hết hạn');
+          socket.disconnect(true);
+        }
+      })();
     });
 
     socket.on('disconnect', () => {

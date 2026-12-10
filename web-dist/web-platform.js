@@ -597,6 +597,186 @@
     destroyTurnstile: function () {
       destroyTurnstileHost();
     },
+
+    // Client-side Canvas image normalization for Flutter Web uploads:
+    // `image_picker_for_web` ignores maxWidth/imageQuality, so huge 10-15 MB
+    // phone photos, HEIC (Safari), AVIF, BMP, or raw PNGs fail upload limits or
+    // MIME checks. This decodes via createImageBitmap (fallback FileReader+Image),
+    // downscales cleanly to <= maxDimension, and exports a crisp JPEG < 1.5 MB.
+    normalizeImageBytes: function (rawBytes, mimeType, maxDimension, quality) {
+      try {
+        if (!rawBytes || typeof rawBytes.byteLength !== 'number' || rawBytes.byteLength === 0) {
+          return Promise.resolve(null);
+        }
+        var inMime = typeof mimeType === 'string' && mimeType.trim() ? mimeType.trim().toLowerCase() : 'image/jpeg';
+        var maxDim = typeof maxDimension === 'number' && maxDimension >= 128 && maxDimension <= 4096
+          ? Math.floor(maxDimension)
+          : 1600;
+        var q = typeof quality === 'number' && quality >= 0.3 && quality <= 0.96 ? quality : 0.86;
+        // Preserve small animated GIFs untouched so animations still play.
+        if (inMime === 'image/gif' && rawBytes.byteLength <= 4 * 1024 * 1024) {
+          return Promise.resolve({ bytes: new Uint8Array(rawBytes), mimeType: 'image/gif' });
+        }
+        if (typeof Blob !== 'function' || !document || typeof document.createElement !== 'function') {
+          return Promise.resolve(null);
+        }
+        var blob = new Blob([rawBytes], { type: inMime });
+
+        function decodeViaImageElement() {
+          return new Promise(function (resolve, reject) {
+            if (typeof Image !== 'function') {
+              reject(new Error('no_image_decoder'));
+              return;
+            }
+            var canObjectUrl = typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function';
+            if (canObjectUrl) {
+              var objUrl = URL.createObjectURL(blob);
+              var img = new Image();
+              img.onerror = function () {
+                try { URL.revokeObjectURL(objUrl); } catch (_e) {}
+                decodeViaFileReader().then(resolve, reject);
+              };
+              img.onload = function () {
+                try { URL.revokeObjectURL(objUrl); } catch (_e) {}
+                resolve({
+                  source: img,
+                  width: img.naturalWidth || img.width,
+                  height: img.naturalHeight || img.height,
+                  release: function () {},
+                });
+              };
+              img.src = objUrl;
+              return;
+            }
+            decodeViaFileReader().then(resolve, reject);
+          });
+        }
+
+        function decodeViaFileReader() {
+          return new Promise(function (resolve, reject) {
+            if (typeof FileReader !== 'function' || typeof Image !== 'function') {
+              reject(new Error('no_decoder'));
+              return;
+            }
+            var reader = new FileReader();
+            reader.onerror = function () { reject(new Error('read_failed')); };
+            reader.onload = function () {
+              var img = new Image();
+              img.onerror = function () { reject(new Error('decode_failed')); };
+              img.onload = function () {
+                resolve({
+                  source: img,
+                  width: img.naturalWidth || img.width,
+                  height: img.naturalHeight || img.height,
+                  release: function () {},
+                });
+              };
+              img.src = String(reader.result || '');
+            };
+            reader.readAsDataURL(blob);
+          });
+        }
+
+        function decodeSource() {
+          if (typeof window.createImageBitmap === 'function') {
+            return window.createImageBitmap(blob).then(
+              function (bmp) {
+                return {
+                  source: bmp,
+                  width: bmp.width,
+                  height: bmp.height,
+                  release: function () {
+                    try {
+                      if (typeof bmp.close === 'function') bmp.close();
+                    } catch (_e) {}
+                  },
+                };
+              },
+              function () {
+                // Fallback to <img> decoder when createImageBitmap rejects exotic EXIF/HEIC/ICC blobs.
+                return decodeViaImageElement();
+              },
+            );
+          }
+          return decodeViaImageElement();
+        }
+
+        function encodeCanvas(decoded, targetMax, targetQ, outMime) {
+          var targetMime = outMime === 'image/png' ? 'image/png' : 'image/jpeg';
+          var w = decoded.width || 1;
+          var h = decoded.height || 1;
+          var scale = Math.min(1, targetMax / Math.max(w, h));
+          var outW = Math.max(1, Math.round(w * scale));
+          var outH = Math.max(1, Math.round(h * scale));
+          var canvas = document.createElement('canvas');
+          canvas.width = outW;
+          canvas.height = outH;
+          var ctx = canvas.getContext('2d');
+          if (!ctx) return Promise.resolve(null);
+          if (targetMime === 'image/jpeg') {
+            ctx.fillStyle = '#0D0B14';
+            ctx.fillRect(0, 0, outW, outH);
+          }
+          ctx.drawImage(decoded.source, 0, 0, outW, outH);
+          return new Promise(function (resolve) {
+            if (typeof canvas.toBlob === 'function') {
+              canvas.toBlob(
+                function (outBlob) {
+                  if (!outBlob) {
+                    resolve(null);
+                    return;
+                  }
+                  outBlob.arrayBuffer().then(
+                    function (ab) { resolve({ bytes: new Uint8Array(ab), mimeType: targetMime }); },
+                    function () { resolve(null); },
+                  );
+                },
+                targetMime,
+                targetMime === 'image/jpeg' ? targetQ : undefined,
+              );
+              return;
+            }
+            try {
+              var dataUrl = targetMime === 'image/jpeg'
+                ? canvas.toDataURL('image/jpeg', targetQ)
+                : canvas.toDataURL('image/png');
+              var b64 = dataUrl.split(',')[1] || '';
+              var bin = window.atob(b64);
+              var arr = new Uint8Array(bin.length);
+              for (var i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+              resolve({ bytes: arr, mimeType: targetMime });
+            } catch (_e) {
+              resolve(null);
+            }
+          });
+        }
+
+        return decodeSource()
+          .then(function (decoded) {
+            // Preserve transparency for reasonably sized PNG avatars/stickers/screenshots;
+            // fall back to JPEG if PNG re-encoding exceeds 3 MB.
+            var preferPng = inMime === 'image/png' && rawBytes.byteLength <= 3 * 1024 * 1024;
+            return encodeCanvas(decoded, maxDim, q, preferPng ? 'image/png' : 'image/jpeg')
+              .then(function (encoded) {
+                if (encoded && encoded.mimeType === 'image/png' && encoded.bytes.byteLength > 3 * 1024 * 1024) {
+                  return encodeCanvas(decoded, maxDim, q, 'image/jpeg');
+                }
+                if (encoded && encoded.bytes.byteLength > 4.5 * 1024 * 1024) {
+                  return encodeCanvas(decoded, Math.min(maxDim, 1280), 0.72, 'image/jpeg');
+                }
+                return encoded;
+              })
+              .finally(function () {
+                decoded.release();
+              });
+          })
+          .catch(function () {
+            return null;
+          });
+      } catch (_e) {
+        return Promise.resolve(null);
+      }
+    },
   });
 
   try {

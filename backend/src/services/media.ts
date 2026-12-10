@@ -175,11 +175,39 @@ export function sniffMime(buffer: Buffer): string | null {
   return null;
 }
 
+const UNSUPPORTED_ISO_IMAGE_BRANDS = new Set([
+  'heic',
+  'heix',
+  'hevc',
+  'hevx',
+  'heim',
+  'heis',
+  'mif1',
+  'msf1',
+  'avif',
+  'avis',
+  'miaf',
+]);
+
+/**
+ * Detects ISO-BMFF image containers (iPhone HEIC / HEIF / AVIF) that share the
+ * `ftyp` magic box with MP4/M4A audio. Returning these distinctly prevents them
+ * from being misclassified as `audio/mp4` (which previously triggered HTTP 415
+ * `webshell_upload` strikes or saved photos as `.m4a`).
+ */
+export function sniffUnsupportedImageBrand(buffer: Buffer): string | null {
+  if (buffer.length < 12) return null;
+  if (buffer.toString('ascii', 4, 8) !== 'ftyp') return null;
+  const major = buffer.toString('ascii', 8, 12).toLowerCase();
+  if (UNSUPPORTED_ISO_IMAGE_BRANDS.has(major)) return major;
+  return null;
+}
+
 /**
  * Sniff an audio container from magic bytes, so a music upload that lies about
  * its mime type is still stored with the extension its bytes actually are.
  * Covers the containers the app can pick: mp3 (ID3 / frame sync), m4a/aac
- * (`ftyp`), ogg (`OggS`) and wav (`RIFF`…`WAVE`).
+ * (`ftyp`, excluding HEIC/AVIF image brands), ogg (`OggS`) and wav (`RIFF`…`WAVE`).
  */
 export function sniffAudioMime(buffer: Buffer): string | null {
   if (buffer.length < 12) return null;
@@ -188,7 +216,10 @@ export function sniffAudioMime(buffer: Buffer): string | null {
   // AAC ADTS frame sync (0xFFF0 / 0xFFF1 / 0xFFF8 / 0xFFF9)
   if (buffer[0] === 0xff && (buffer[1] & 0xf6) === 0xf0) return 'audio/aac';
   if (buffer[0] === 0xff && (buffer[1] & 0xe0) === 0xe0) return 'audio/mpeg';
-  if (ascii(4, 8) === 'ftyp') return 'audio/mp4';
+  if (ascii(4, 8) === 'ftyp') {
+    if (sniffUnsupportedImageBrand(buffer) !== null) return null;
+    return 'audio/mp4';
+  }
   if (ascii(0, 4) === 'OggS') return 'audio/ogg';
   if (ascii(0, 4) === 'RIFF' && ascii(8, 12) === 'WAVE') return 'audio/wav';
   // WebM / Matroska EBML header
@@ -196,24 +227,44 @@ export function sniffAudioMime(buffer: Buffer): string | null {
   return null;
 }
 
-/** Rejects HTML/SVG/JS/PHP/JSP/Shell polyglots disguised inside image/audio headers or trailers. */
-function looksLikeDangerousPolyglot(buffer: Buffer): boolean {
+/**
+ * Rejects HTML/SVG/JS/PHP/JSP/Shell polyglots disguised inside image/audio headers or trailers.
+ *
+ * Uses structural tag matching for short delimiters (`<% ... %>`, `<?= ... ?>`) so
+ * random 2-byte `0x3C 0x25` sequences inside compressed JPEG/PNG/WebP entropy never
+ * trigger false positives on legitimate user photos.
+ */
+export function looksLikeDangerousPolyglot(buffer: Buffer): boolean {
   const head = buffer.subarray(0, Math.min(buffer.length, 16_384)).toString('latin1').toLowerCase();
   const tailStart = Math.max(0, buffer.length - 4096);
   const tail = tailStart > 0 ? buffer.subarray(tailStart).toString('latin1').toLowerCase() : '';
   const sample = tail ? `${head}\n${tail}` : head;
-  return (
+  if (
     sample.includes('<script') ||
+    sample.includes('</script') ||
     sample.includes('<!doctype html') ||
     sample.includes('<html') ||
     sample.includes('<svg') ||
     sample.includes('<?php') ||
-    sample.includes('<?=') ||
-    sample.includes('<%') ||
     sample.includes('javascript:') ||
-    /\bon(?:error|load)\s*=/.test(sample) ||
+    /\bon(?:error|load)\s*=\s*['"a-z0-9_(]/.test(sample) ||
     sample.startsWith('#!/')
-  );
+  ) {
+    return true;
+  }
+  // Structural PHP short-echo (`<?= ... ?>`) & JSP (`<%@ ... %>`, `<%= ... %>`, `<% ... %>`)
+  // require printable ASCII payload + closing delimiter (or JSP directive keyword) so
+  // binary compressed image entropy containing raw `0x3C 0x25` never false-positives.
+  if (
+    /<\?=\s*[\x20-\x7e\r\n\t]{1,240}\?>/.test(sample) ||
+    /<%\s*@\s*(?:page|include|taglib)\b/.test(sample) ||
+    /<%[@=!]\s*[\x20-\x7e\r\n\t]{1,240}%>/.test(sample) ||
+    /<%\s+[\x20-\x7e\r\n\t]{3,240}%>/.test(sample) ||
+    /<%[a-z_@$][\x20-\x7e\r\n\t]{2,240}%>/.test(sample)
+  ) {
+    return true;
+  }
+  return false;
 }
 
 /** Extract image dimensions without any third-party decoder. */
@@ -346,6 +397,13 @@ function writeUploadFile(config: Config, input: SaveUploadInput): WrittenUpload 
 
   // 2. Strict magic-byte enforcement: NEVER trust client-declared Content-Type / mimeType.
   // Rejects arbitrary PHP/JSP/HTML/SVG/JS/ZIP/EXE uploads masquerading as images or audio.
+  // Give a clean 400 (not 415 security strike) for iPhone HEIC/AVIF photos if a client skipped local transcoding.
+  const unsupportedIsoImage = sniffUnsupportedImageBrand(buffer);
+  if (unsupportedIsoImage !== null) {
+    throw badRequest(
+      `Ảnh định dạng ${unsupportedIsoImage.toUpperCase()} chưa được hỗ trợ trực tiếp — vui lòng chọn lại để ứng dụng tự chuyển sang JPEG/PNG.`,
+    );
+  }
   const sniffed = sniffMime(buffer) ?? sniffAudioMime(buffer);
   if (!sniffed || !ALLOWED_MIME[sniffed]) {
     throw badRequest('Nội dung tệp không khớp chữ ký ảnh (jpeg/png/webp/gif) hoặc âm thanh (m4a/mp3/aac/ogg/webm/wav) hợp lệ');

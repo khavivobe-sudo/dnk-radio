@@ -48,8 +48,14 @@ class LivePresence extends ChangeNotifier {
 
   static final LivePresence instance = LivePresence._();
 
-  /// A room the server has announced as ended.
+  /// A room the server has announced as ended (or transiently hidden via `stale`).
   final Map<String, int> _endedAt = <String, int>{};
+
+  /// A room confirmed **terminally** ended (`dj_ended`, `admin_stop`, `timeout`,
+  /// or explicit `room:ended`). Transient `stale` network flaps and lobby
+  /// `reconcile` pagination misses do NOT populate this map, so listeners are
+  /// never falsely kicked out of a live room mid-session.
+  final Map<String, int> _terminalEndedAt = <String, int>{};
 
   /// A room the server has announced as started, keyed by room id.
   final Map<String, int> _liveAt = <String, int>{};
@@ -157,6 +163,19 @@ class LivePresence extends ChangeNotifier {
     if (at == null) return false;
     if (_isStale(at)) {
       _endedAt.remove(roomId);
+      _terminalEndedAt.remove(roomId);
+      return false;
+    }
+    return true;
+  }
+
+  /// True ONLY when the room was confirmed terminally ended by the DJ, admin,
+  /// or timeout (never from a transient `stale` blip or lobby reconcile miss).
+  bool isRoomTerminallyEnded(String roomId) {
+    final at = _terminalEndedAt[roomId];
+    if (at == null) return false;
+    if (_isStale(at)) {
+      _terminalEndedAt.remove(roomId);
       return false;
     }
     return true;
@@ -203,12 +222,18 @@ class LivePresence extends ChangeNotifier {
   /// Marks a room ended locally. Called by the live-room controller the instant
   /// it handles `_handleEnded`, so the UI closes in the same frame rather than
   /// waiting for a socket round-trip.
-  void markEnded(String roomId, {int? serverTimeMs}) {
+  ///
+  /// Pass [terminal]: `false` for transient `stale` DJ network drops so the room
+  /// leaves lobby lists immediately without kicking in-room / mini-player listeners.
+  void markEnded(String roomId, {int? serverTimeMs, bool terminal = true}) {
     if (roomId.isEmpty) return;
     final at = serverTimeMs ?? DateTime.now().millisecondsSinceEpoch;
     if (_isOlderThanApplied(roomId, at)) return;
     _appliedAt[roomId] = at;
     _endedAt[roomId] = at;
+    if (terminal) {
+      _terminalEndedAt[roomId] = at;
+    }
     _liveAt.remove(roomId);
     var changed = false;
     _userRoom.forEach((userId, room) {
@@ -229,6 +254,7 @@ class LivePresence extends ChangeNotifier {
     _appliedAt[roomId] = at;
     _liveAt[roomId] = at;
     _endedAt.remove(roomId);
+    _terminalEndedAt.remove(roomId);
     if (djId.isNotEmpty) _userRoom[djId] = roomId;
     _bump();
   }
@@ -236,6 +262,7 @@ class LivePresence extends ChangeNotifier {
   /// Drops every marker for a room (used when its recap is dismissed).
   void forget(String roomId) {
     _endedAt.remove(roomId);
+    _terminalEndedAt.remove(roomId);
     _liveAt.remove(roomId);
     _appliedAt.remove(roomId);
     _userRoom.forEach((userId, room) {
@@ -264,6 +291,7 @@ class LivePresence extends ChangeNotifier {
         continue;
       }
       if (_endedAt.remove(room.id) != null) changed = true;
+      _terminalEndedAt.remove(room.id);
       if (_liveAt[room.id] == null) {
         _liveAt[room.id] = DateTime.now().millisecondsSinceEpoch;
       }
@@ -369,10 +397,12 @@ class LivePresence extends ChangeNotifier {
     unwatchAll();
     final had =
         _endedAt.isNotEmpty ||
+        _terminalEndedAt.isNotEmpty ||
         _liveAt.isNotEmpty ||
         _userRoom.isNotEmpty ||
         _peerPresence.isNotEmpty;
     _endedAt.clear();
+    _terminalEndedAt.clear();
     _liveAt.clear();
     _userRoom.clear();
     _appliedAt.clear();
@@ -391,11 +421,13 @@ class LivePresence extends ChangeNotifier {
     if (isLive) {
       markLive(djId, roomId, serverTimeMs: serverTimeMs);
     } else {
-      // `stale` means "the DJ's transport died, but the room is not over yet".
-      // Mark it ended anyway: the room must leave every list immediately, and if
-      // the DJ comes back a newer `isLive: true` (with a higher timestamp) puts
-      // it right back.
-      markEnded(roomId, serverTimeMs: serverTimeMs);
+      // `stale` means "the DJ's transport blipped, but the room is not over yet":
+      // hide from lobby lists immediately (`_endedAt`) WITHOUT marking it
+      // terminally ended, so listeners currently in the room or mini-player are
+      // never kicked out during a 1-second DJ reconnect.
+      final reason = '${payload['reason'] ?? ''}';
+      final isTerminal = reason != 'stale';
+      markEnded(roomId, serverTimeMs: serverTimeMs, terminal: isTerminal);
       if (djId.isNotEmpty) _userRoom[djId] = null;
     }
   }
@@ -411,7 +443,9 @@ class LivePresence extends ChangeNotifier {
     } else {
       _userRoom[userId] = null;
       if (roomId != null && roomId.isNotEmpty) {
-        markEnded(roomId, serverTimeMs: serverTimeMs);
+        // `user:live { isLive: false }` does not distinguish `stale` from
+        // `dj_ended`; leave terminal status to `live:state` / `room:ended`.
+        markEnded(roomId, serverTimeMs: serverTimeMs, terminal: false);
       } else {
         _bump();
       }

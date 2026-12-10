@@ -1,12 +1,14 @@
 import 'dart:typed_data';
 
 import 'package:cached_network_image/cached_network_image.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 
 import '../api/api_client.dart';
 import '../api/api_exception.dart';
 import '../app_services.dart';
+import '../platform/web_platform_bridge.dart';
 import '../theme/app_colors.dart';
 import '../utils/formatters.dart';
 import 'brand.dart';
@@ -950,6 +952,70 @@ void showSnack(BuildContext context, String message, {bool isError = false, Void
   AppNav.snack(message, isError: isError, onRetry: onRetry);
 }
 
+/// Sniffs standard image magic bytes (`jpeg`, `png`, `webp`, `gif`) and, on
+/// Flutter Web, automatically downscales & transcodes oversized or exotic formats
+/// (e.g. 12 MB phone photos, Safari HEIC, AVIF, BMP) into upload-safe JPEG bytes.
+Future<({Uint8List bytes, String mimeType})> normalizePickedImageBytes(
+  Uint8List rawBytes, {
+  String name = '',
+  String? hintedMime,
+  int maxDimension = 1600,
+  double quality = 0.86,
+}) async {
+  final sniffed = _sniffImageMime(rawBytes);
+  final initialMime = sniffed ?? _mimeFor(name, hintedMime);
+  if (kIsWeb) {
+    final normalized = await WebPlatformBridge.normalizeImageForUpload(
+      rawBytes,
+      mimeType: initialMime,
+      maxDimension: maxDimension,
+      quality: quality,
+    );
+    if (normalized != null && normalized.bytes.isNotEmpty) {
+      return normalized;
+    }
+  }
+  return (bytes: rawBytes, mimeType: initialMime);
+}
+
+String? _sniffImageMime(Uint8List b) {
+  if (b.length >= 3 && b[0] == 0xFF && b[1] == 0xD8 && b[2] == 0xFF) {
+    return 'image/jpeg';
+  }
+  if (b.length >= 8 &&
+      b[0] == 0x89 &&
+      b[1] == 0x50 &&
+      b[2] == 0x4E &&
+      b[3] == 0x47 &&
+      b[4] == 0x0D &&
+      b[5] == 0x0A &&
+      b[6] == 0x1A &&
+      b[7] == 0x0A) {
+    return 'image/png';
+  }
+  if (b.length >= 12 &&
+      b[0] == 0x52 &&
+      b[1] == 0x49 &&
+      b[2] == 0x46 &&
+      b[3] == 0x46 &&
+      b[8] == 0x57 &&
+      b[9] == 0x45 &&
+      b[10] == 0x42 &&
+      b[11] == 0x50) {
+    return 'image/webp';
+  }
+  if (b.length >= 6 &&
+      b[0] == 0x47 &&
+      b[1] == 0x49 &&
+      b[2] == 0x46 &&
+      b[3] == 0x38 &&
+      (b[4] == 0x37 || b[4] == 0x39) &&
+      b[5] == 0x61) {
+    return 'image/gif';
+  }
+  return null;
+}
+
 // ============================================================================ media
 /// Picks an image from the gallery/camera, uploads it, and returns the remote
 /// descriptor. Shows a blocking progress overlay while uploading.
@@ -961,18 +1027,26 @@ Future<UploadedMedia?> pickAndUploadImage(
 }) async {
   try {
     final picker = ImagePicker();
+    final effectiveSource = kIsWeb ? ImageSource.gallery : source;
     final file = await picker.pickImage(
-      source: source,
+      source: effectiveSource,
       maxWidth: maxWidth,
       imageQuality: 88,
       requestFullMetadata: false,
     );
     if (file == null) return null;
 
-    final bytes = await file.readAsBytes();
+    final rawBytes = Uint8List.fromList(await file.readAsBytes());
     if (!context.mounted) return null;
 
-    final mime = _mimeFor(file.name, file.mimeType);
+    final normalized = await normalizePickedImageBytes(
+      rawBytes,
+      name: file.name,
+      hintedMime: file.mimeType,
+      maxDimension: maxWidth.round().clamp(512, 2048),
+    );
+    if (!context.mounted) return null;
+
     final api = context.api;
 
     showDialog<void>(
@@ -982,8 +1056,8 @@ Future<UploadedMedia?> pickAndUploadImage(
     );
     try {
       final media = await api.uploadImage(
-        bytes: Uint8List.fromList(bytes),
-        mimeType: mime,
+        bytes: normalized.bytes,
+        mimeType: normalized.mimeType,
         purpose: purpose,
       );
       if (context.mounted) Navigator.of(context, rootNavigator: true).pop();

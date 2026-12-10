@@ -5,7 +5,7 @@ import { nowMs } from '../lib/clock.ts';
 import { ApiError, ErrorCodes, unauthorized } from '../lib/errors.ts';
 import { flag, type UserRow } from '../lib/shapes.ts';
 import { verifyAccessToken } from '../lib/jwt.ts';
-import { attachClaims, attachUser } from '../lib/http.ts';
+import { attachClaims, attachUser, clientIp } from '../lib/http.ts';
 import { isGhostUser } from '../lib/roles.ts';
 import {
   detectClientPlatform,
@@ -111,6 +111,7 @@ function recordHttpActivity(db: Db, req: Request, user: UserRow): void {
       origin: req.headers.origin,
     }),
     isGhost: isGhostUser(user),
+    ip: clientIp(req),
   });
   const now = nowMs();
   if (shouldFlushLastSeenDb(user.id, now)) {

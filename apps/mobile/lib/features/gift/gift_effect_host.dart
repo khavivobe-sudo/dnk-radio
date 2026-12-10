@@ -9,6 +9,7 @@ library;
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 
 import '../../core/app_services.dart' show Haptics;
@@ -65,6 +66,7 @@ class _GiftEffectHostState extends State<GiftEffectHost> with SingleTickerProvid
   final List<_Flight> _flights = <_Flight>[];
   final ValueNotifier<int> _flightsVersion = ValueNotifier<int>(0);
   int _flightSeq = 0;
+  DateTime? _lastComboFlightAt;
   final GlobalKey _overlayKey = GlobalKey(debugLabel: 'gift-overlay');
 
   @override
@@ -76,6 +78,7 @@ class _GiftEffectHostState extends State<GiftEffectHost> with SingleTickerProvid
   }
 
   void _bind() {
+    if (widget.coordinator.isDisposed) return;
     widget.coordinator.queue.current.addListener(_onCurrent);
     _sub = widget.coordinator.accepted.listen(_onAccepted);
     widget.audio?.muted = widget.muted;
@@ -84,7 +87,9 @@ class _GiftEffectHostState extends State<GiftEffectHost> with SingleTickerProvid
   }
 
   void _unbind() {
-    widget.coordinator.queue.current.removeListener(_onCurrent);
+    if (!widget.coordinator.isDisposed) {
+      widget.coordinator.queue.current.removeListener(_onCurrent);
+    }
     _sub?.cancel();
     _sub = null;
   }
@@ -101,7 +106,7 @@ class _GiftEffectHostState extends State<GiftEffectHost> with SingleTickerProvid
   }
 
   void _onCurrent() {
-    if (!mounted) return;
+    if (!mounted || widget.coordinator.isDisposed) return;
     final item = widget.coordinator.queue.current.value;
     if (item == null) {
       _watchdog?.cancel();
@@ -231,6 +236,17 @@ class _GiftEffectHostState extends State<GiftEffectHost> with SingleTickerProvid
     if (e.gift.renderType == kRenderComboToast) {
       unawaited(_audio(e.gift.code, e.gift.durationMs));
     }
+    // During rapid gift combos (5-15 taps/sec across any gift tier), throttle
+    // flying particle trajectories to <= 1 every 180 ms once the cap threshold
+    // is active while combo banners, chat, & diamond counts stay instantaneous.
+    final now = DateTime.now();
+    final last = _lastComboFlightAt;
+    if (last != null &&
+        now.difference(last) < const Duration(milliseconds: 180) &&
+        _flights.length >= (kIsWeb ? 1 : 2)) {
+      return;
+    }
+    _lastComboFlightAt = now;
     final box = _overlayKey.currentContext?.findRenderObject();
     if (box is! RenderBox || !box.hasSize) return;
     final size = box.size;
@@ -250,7 +266,8 @@ class _GiftEffectHostState extends State<GiftEffectHost> with SingleTickerProvid
     final flight = _Flight(_flightSeq++, e);
     _flightGeometry[flight.id] = (from, to);
     _flights.add(flight);
-    while (_flights.length > 5) {
+    final maxFlights = kIsWeb ? 2 : 3;
+    while (_flights.length > maxFlights) {
       final dropped = _flights.removeAt(0);
       _flightGeometry.remove(dropped.id);
     }

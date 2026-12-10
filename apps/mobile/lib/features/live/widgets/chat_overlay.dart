@@ -201,9 +201,13 @@ class _ChatRow extends StatelessWidget {
           ),
           clipBehavior: Clip.antiAlias,
           child: CustomPaint(
+            // Animate shimmer ONLY on high-VIP user bubbles (VIP >= 6) so
+            // rapid gift bursts never spawn dozens of 60 FPS shader repaints.
             foregroundPainter: fairyHighlight
                 ? _FairyDustChatPainter(
-                    clock: disableAnim ? null : SharedVipShimmerClock.instance,
+                    clock: (!disableAnim && isHighVip)
+                        ? SharedVipShimmerClock.instance
+                        : null,
                     seed: message.id.hashCode,
                     vipLevel: vipLevel,
                     accent: tierAccent,
@@ -411,6 +415,7 @@ class _ChatRow extends StatelessWidget {
         ],
       ),
       vipLevel: 8,
+      fairyHighlight: false,
     );
   }
 

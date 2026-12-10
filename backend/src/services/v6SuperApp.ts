@@ -704,7 +704,7 @@ export async function sendVapPagGiftAtomic(
   if (Number(sender.is_vfx_test_account ?? 0) === 1) {
     throw forbidden('Tài khoản test hiệu ứng chỉ dùng tặng quà phòng Live qua /api/v1/rooms/:id/gifts (không cộng xu/sao)');
   }
-  await assertDecree147Verified(db, sender.id);
+  await assertDecree147ForCoreUgc(db, sender.id, effectiveCfg);
   if (sender.id === input.receiverId) throw badRequest('Không thể tự tặng quà cho chính mình');
 
   if (effectiveCfg.isProd) {
@@ -1082,12 +1082,16 @@ export async function createMoment24h(
   input: {
     mediaUrl: string;
     r2ObjectKey?: string;
-    mediaType?: 'webp' | 'voice';
+    mediaType?: 'webp' | 'image' | 'voice';
     durationMs?: number;
     caption?: string;
   },
+  cfg?: Config,
 ): Promise<Record<string, unknown>> {
-  await assertDecree147Verified(db, author.id);
+  const effectiveCfg = cfg ?? getConfig();
+  if (effectiveCfg.decree147Enforce || effectiveCfg.otpDevMode) {
+    await assertDecree147Verified(db, author.id);
+  }
   const now = nowMs();
   const expiresAt = now + DAY_MS; // Strictly 24 hours
   const id = uuid();
@@ -2237,8 +2241,9 @@ export async function postFanboardMessage(
   author: UserRow,
   djId: string,
   content: string,
+  cfg?: Pick<Config, 'decree147Enforce'>,
 ): Promise<Record<string, unknown>> {
-  await assertDecree147Verified(db, author.id);
+  await assertDecree147ForCoreUgc(db, author.id, cfg);
   await assertActiveUnblockedTarget(db, author.id, djId);
   const text = content.trim();
   if (!text || text.length > 500) throw badRequest('Lời nhắn Fanboard cần từ 1–500 ký tự');
@@ -2391,7 +2396,7 @@ export async function sendRoomImageComment(
   cfg?: Config,
 ): Promise<{ messageId: string; verdict: 'allow' }> {
   const effectiveCfg = cfg ?? getConfig();
-  await assertDecree147Verified(db, sender.id);
+  await assertDecree147ForCoreUgc(db, sender.id, effectiveCfg);
 
   // Enforce room liveness + ban/mute status before allowing image broadcasts
   const room = await getRoomRowOrThrow(db, roomId);
@@ -2401,11 +2406,15 @@ export async function sendRoomImageComment(
   const muted = await db.one('SELECT 1 AS x FROM room_mutes WHERE room_id = ? AND user_id = ?', [roomId, sender.id]);
   if (muted) throw forbidden('Bạn đã bị tắt tiếng trong phòng này');
 
-  if (!input.webpUrl.toLowerCase().endsWith('.webp')) {
-    throw badRequest('Bình luận ảnh trong phòng Live bắt buộc nén định dạng WebP');
+  // Accept all verified safe image formats (.webp, .jpg, .jpeg, .png, .gif), ignoring
+  // signed-media query strings (`?exp=...&sig=...`) so normal photos never fail format validation.
+  const urlPath = input.webpUrl.split(/[?#]/)[0]?.toLowerCase() ?? '';
+  if (!/\.(?:webp|jpe?g|png|gif)$/.test(urlPath)) {
+    throw badRequest('Định dạng ảnh bình luận không được hỗ trợ (chấp nhận JPG, PNG, WebP, GIF)');
   }
-  if (input.byteSize <= 0 || input.byteSize > 200 * 1024) {
-    throw badRequest('Ảnh bình luận WebP vượt quá giới hạn 200 KB (mục tiêu 80–120 KB)');
+  const maxBytes = Math.max(effectiveCfg.maxUploadMb, 6) * 1024 * 1024;
+  if (input.byteSize <= 0 || input.byteSize > maxBytes) {
+    throw badRequest(`Ảnh bình luận vượt quá giới hạn ${Math.round(maxBytes / (1024 * 1024))} MB`);
   }
 
   // Strictly ignore client-supplied `simulatedNsfwScore` outside NODE_ENV === 'test'

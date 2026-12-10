@@ -503,8 +503,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
         0,
         10_000,
       );
-      const uploadQuotaRegularMb = e.int('UPLOAD_QUOTA_REGULAR_MB', 30, 1, 1000);
-      const uploadQuotaRegularCount = e.int('UPLOAD_QUOTA_REGULAR_COUNT', 20, 1, 10_000);
+      const uploadQuotaRegularMb = e.int('UPLOAD_QUOTA_REGULAR_MB', 60, 1, 1000);
+      const uploadQuotaRegularCount = e.int('UPLOAD_QUOTA_REGULAR_COUNT', 50, 1, 10_000);
       const uploadQuotaVipMb = e.int('UPLOAD_QUOTA_VIP_MB', 80, 1, 5000);
       const uploadQuotaVipCount = e.int('UPLOAD_QUOTA_VIP_COUNT', 60, 1, 10_000);
       const intrusionQuarantineThreshold = e.int('INTRUSION_QUARANTINE_THRESHOLD', 8, 2, 100);

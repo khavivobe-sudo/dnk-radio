@@ -19,7 +19,7 @@ import { decryptPii } from '../lib/piiVault.ts';
 import { flag, type UserRow } from '../lib/shapes.ts';
 import { presence } from '../realtime/presence.ts';
 import { getOnlinePlatformBreakdown, getUserLivePresenceMeta } from '../realtime/userPresence.ts';
-import { emitUser } from '../realtime/broadcast.ts';
+import { disconnectIpSockets, emitUser } from '../realtime/broadcast.ts';
 import { banUser, grantDiamonds, unbanUser } from './admin.ts';
 import { diamondBuybackLines, recordLedgerTxn } from './ledger.ts';
 import { createNotification } from './notifications.ts';
@@ -155,16 +155,41 @@ export function isIpExemptFromAutoBan(ip: string): boolean {
     .includes(target);
 }
 
-export async function getActiveIpBan(
-  db: Db,
-  rawIp: string,
-): Promise<{
+export interface ActiveIpBan {
   ip: string;
   reason: string;
   failedAttempts: number;
   bannedAt: number;
   bannedBy: string;
-} | null> {
+}
+
+const IP_BAN_CACHE_TTL_MS = 5_000;
+const IP_BAN_CACHE_MAX_ENTRIES = 2_000;
+const ipBanCaches = new WeakMap<Db, Map<string, { ban: ActiveIpBan | null; expiresAt: number }>>();
+
+function getIpBanMap(db: Db): Map<string, { ban: ActiveIpBan | null; expiresAt: number }> {
+  let map = ipBanCaches.get(db);
+  if (!map) {
+    map = new Map();
+    ipBanCaches.set(db, map);
+  }
+  return map;
+}
+
+export function invalidateIpBanCache(db: Db, rawIp?: string): void {
+  const map = ipBanCaches.get(db);
+  if (!map) return;
+  if (!rawIp) {
+    map.clear();
+    return;
+  }
+  map.delete(normalizeIp(rawIp));
+}
+
+export async function getActiveIpBan(
+  db: Db,
+  rawIp: string,
+): Promise<ActiveIpBan | null> {
   const ip = normalizeIp(rawIp);
   if (isIpExemptFromAutoBan(ip)) return null;
   const row = await db.one<{
@@ -184,6 +209,28 @@ export async function getActiveIpBan(
     bannedAt: Number(row.banned_at),
     bannedBy: row.banned_by,
   };
+}
+
+/**
+ * Per-DB short-TTL cached lookup used on every `/api/v1/*` and `/rt` Socket.IO
+ * request so platform-wide permanent IP bans take effect immediately without
+ * adding a hot-path DB query per packet.
+ */
+export async function getActiveIpBanCached(db: Db, rawIp: string): Promise<ActiveIpBan | null> {
+  const ip = normalizeIp(rawIp);
+  if (!ip || ip === 'unknown' || isIpExemptFromAutoBan(ip)) return null;
+  const map = getIpBanMap(db);
+  const now = Date.now();
+  const cached = map.get(ip);
+  if (cached && cached.expiresAt > now) {
+    return cached.ban;
+  }
+  const ban = await getActiveIpBan(db, ip);
+  if (map.size >= IP_BAN_CACHE_MAX_ENTRIES) {
+    map.clear();
+  }
+  map.set(ip, { ban, expiresAt: now + IP_BAN_CACHE_TTL_MS });
+  return ban;
 }
 
 export async function recordAdminLoginFailure(
@@ -238,6 +285,8 @@ export async function recordAdminLoginFailure(
       metadata: { failedAttempts: recentFailures, windowMs: ADMIN_LOGIN_WINDOW_MS, lastUsername: safeUser },
     });
 
+    invalidateIpBanCache(db, ip);
+    disconnectIpSockets(ip, 'ip_banned');
     logger.warn('admin_portal_ip_permanently_banned', { ip, recentFailures, lastUsername: safeUser });
     return { recentFailures, permanentlyBanned: true, remainingBeforeBan: 0 };
   }
@@ -333,6 +382,8 @@ export async function manualBanPortalIp(
        unbanned_by = NULL`,
     [targetIp, reason.trim(), now, admin.username],
   );
+  invalidateIpBanCache(db, targetIp);
+  const kickedSockets = disconnectIpSockets(targetIp, 'ip_banned');
   const auditHash = await appendHashChainedAdminAudit(db, {
     adminId: admin.sub,
     adminUsername: admin.username,
@@ -341,6 +392,7 @@ export async function manualBanPortalIp(
     targetId: targetIp,
     reason,
     ipAddress: normalizeIp(actorIp),
+    metadata: { kickedSockets },
   });
   return { ok: true, ip: targetIp, auditHash };
 }
@@ -361,6 +413,7 @@ export async function unbanPortalIp(
     [now, admin.username, targetIp],
   );
   await db.run('DELETE FROM admin_login_failures WHERE ip = ?', [targetIp]);
+  invalidateIpBanCache(db, targetIp);
   const auditHash = await appendHashChainedAdminAudit(db, {
     adminId: admin.sub,
     adminUsername: admin.username,
@@ -520,6 +573,7 @@ export async function getOnlineConnectionsSnapshot(db: Db): Promise<{
         viaSocket: item.viaSocket,
         connectedAt: item.connectedAt,
         lastActivityAt: item.lastActivityAt,
+        ip: item.ip ? normalizeIp(item.ip) : null,
       };
     }),
   };
@@ -1149,7 +1203,7 @@ export async function listPortalMembers(
   const ids = rows.map((r) => r.id);
   const ph = ids.map(() => '?').join(', ');
 
-  const [postCounts, followerCounts, roomAggs, prRows, ipRows, devCounts, e2eeRows] = await Promise.all([
+  const [postCounts, followerCounts, roomAggs, prRows, ipRows, auditIpRows, devCounts, e2eeRows] = await Promise.all([
     db.all<{ author_id: string; c: number }>(
       `SELECT author_id, COUNT(*) AS c FROM posts WHERE deleted = 0 AND author_id IN (${ph}) GROUP BY author_id`,
       ids,
@@ -1170,6 +1224,10 @@ export async function listPortalMembers(
       `SELECT user_id, ip, created_at FROM refresh_tokens WHERE user_id IN (${ph}) AND ip IS NOT NULL ORDER BY created_at DESC`,
       ids,
     ),
+    db.all<{ actor_id: string; ip: string | null; created_at: number }>(
+      `SELECT actor_id, ip, created_at FROM audit_logs WHERE actor_id IN (${ph}) AND ip IS NOT NULL ORDER BY created_at DESC LIMIT 500`,
+      ids,
+    ),
     db.all<{ user_id: string; c: number }>(
       `SELECT user_id, COUNT(*) AS c FROM devices WHERE user_id IN (${ph}) GROUP BY user_id`,
       ids,
@@ -1187,7 +1245,12 @@ export async function listPortalMembers(
   const e2eeMap = new Map(e2eeRows.map((r) => [r.user_id, r.key_fingerprint]));
   const ipMap = new Map<string, string>();
   for (const row of ipRows) {
-    if (row.ip && !ipMap.has(row.user_id)) ipMap.set(row.user_id, normalizeIp(row.ip));
+    const clean = row.ip ? normalizeIp(row.ip) : '';
+    if (clean && clean !== 'unknown' && !ipMap.has(row.user_id)) ipMap.set(row.user_id, clean);
+  }
+  for (const row of auditIpRows) {
+    const clean = row.ip ? normalizeIp(row.ip) : '';
+    if (clean && clean !== 'unknown' && !ipMap.has(row.actor_id)) ipMap.set(row.actor_id, clean);
   }
 
   const roomStats = new Map<string, { roomsCount: number; liveSeconds: number; isLiveNow: boolean }>();
@@ -1249,7 +1312,7 @@ export async function listPortalMembers(
       hourlyRateVnd: Number(pr?.hourly_rate_vnd ?? 0),
       targetHoursDaily: Number(pr?.target_hours_daily ?? 0),
       devicesCount: devMap.get(u.id) ?? 0,
-      lastIp: ipMap.get(u.id) ?? null,
+      lastIp: (liveMeta.ip ? normalizeIp(liveMeta.ip) : null) ?? ipMap.get(u.id) ?? null,
     };
   });
 
@@ -1270,7 +1333,7 @@ export async function getPortalMemberDetail(
   const u = await db.one<Record<string, unknown>>('SELECT * FROM users WHERE id = ?', [userId]);
   if (!u) throw notFound('Không tìm thấy thành viên');
 
-  const [pr, rooms, txns, devices, sessions, reportsAgainst, reportsBy, feedbacks, counts, e2eeKey] = await Promise.all([
+  const [pr, rooms, txns, devices, sessions, loginAudits, reportsAgainst, reportsBy, feedbacks, counts, e2eeKey] = await Promise.all([
     db.one<Record<string, unknown>>('SELECT * FROM admin_pr_hosts WHERE user_id = ?', [userId]),
     db.all<{
       id: string;
@@ -1301,7 +1364,11 @@ export async function getPortalMemberDetail(
       [userId],
     ),
     db.all<{ ip: string | null; user_agent: string | null; platform: string | null; created_at: number; revoked: number }>(
-      'SELECT ip, user_agent, platform, created_at, revoked FROM refresh_tokens WHERE user_id = ? ORDER BY created_at DESC LIMIT 15',
+      'SELECT ip, user_agent, platform, created_at, revoked FROM refresh_tokens WHERE user_id = ? ORDER BY created_at DESC LIMIT 20',
+      [userId],
+    ),
+    db.all<{ action: string; ip: string | null; user_agent: string | null; created_at: number }>(
+      'SELECT action, ip, user_agent, created_at FROM audit_logs WHERE actor_id = ? AND ip IS NOT NULL ORDER BY created_at DESC LIMIT 20',
       [userId],
     ),
     db.all<{ id: string; reason: string; status: string; target_label: string; created_at: number }>(
@@ -1353,6 +1420,17 @@ export async function getPortalMemberDetail(
   const lastSeenMs = Number(u.last_seen_at ?? 0);
   const lastLogoutMs = u.last_logout_at !== null && u.last_logout_at !== undefined ? Number(u.last_logout_at) : null;
   const inactiveSeconds = liveMeta.isOnline || lastSeenMs <= 0 ? 0 : Math.max(0, Math.floor((now - lastSeenMs) / 1000));
+  const uniqueIpSet = new Set<string>();
+  const addKnownIp = (raw: string | null | undefined) => {
+    if (!raw) return;
+    const norm = normalizeIp(raw);
+    if (norm && norm !== 'unknown') uniqueIpSet.add(norm);
+  };
+  addKnownIp(liveMeta.ip);
+  for (const s of sessions) addKnownIp(s.ip);
+  for (const a of loginAudits) addKnownIp(a.ip);
+  const uniqueIps = Array.from(uniqueIpSet);
+  const lastIp = uniqueIps[0] ?? null;
 
   return {
     serverTimeMs: now,
@@ -1403,6 +1481,8 @@ export async function getPortalMemberDetail(
       lastLogoutAt: lastLogoutMs,
       isOnline: liveMeta.isOnline,
       onlinePlatforms: liveMeta.platforms,
+      lastIp,
+      uniqueIps,
       inactiveSeconds,
       postsCount: Number(counts[0]?.c ?? 0),
       followersCount: Number(counts[1]?.c ?? 0),
@@ -1444,6 +1524,12 @@ export async function getPortalMemberDetail(
       userAgent: s.user_agent,
       createdAt: Number(s.created_at),
       revoked: Number(s.revoked) === 1,
+    })),
+    recentLoginAudits: loginAudits.map((a) => ({
+      action: a.action,
+      ip: a.ip ? normalizeIp(a.ip) : null,
+      userAgent: a.user_agent,
+      createdAt: Number(a.created_at),
     })),
     reportsAgainst: reportsAgainst.map((r) => ({ ...r, createdAt: Number(r.created_at) })),
     reportsBy: reportsBy.map((r) => ({ ...r, createdAt: Number(r.created_at) })),

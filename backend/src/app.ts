@@ -10,13 +10,19 @@ import { createDb, type Db } from './db/index.ts';
 import { runMigrations } from './db/migrations.ts';
 import { runSeed } from './db/seed.ts';
 import { logger } from './lib/logger.ts';
+import { clientIp } from './lib/http.ts';
 import { rewriteLegacyMediaUrlsDeep, shouldRewriteLegacyOrigin } from './lib/legacyOriginRewrite.ts';
 import { notFound, unauthorized } from './lib/errors.ts';
 import { metricsEnabled, renderMetrics, resetMetrics, setGauge } from './lib/metrics.ts';
 import { deepHealth, healthHttpStatus, liveness, readiness } from './lib/health.ts';
 import { isDraining, lifecycleSnapshot, markReady } from './lib/lifecycle.ts';
 import { createObservability } from './middleware/observability.ts';
-import { createCommunityFeedRateLimit, createGlobalRateLimit, createWriteRateLimit } from './middleware/rateLimit.ts';
+import {
+  createCommunityFeedRateLimit,
+  createGlobalRateLimit,
+  createScopedRateLimit,
+  createWriteRateLimit,
+} from './middleware/rateLimit.ts';
 import { createCompression } from './middleware/compression.ts';
 import { cacheRoute } from './middleware/cache.ts';
 import { cacheInvalidationMiddleware } from './middleware/cacheInvalidation.ts';
@@ -54,12 +60,15 @@ import { createPostsRouter } from './routes/posts.ts';
 import { createReportsRouter } from './routes/reports.ts';
 import { createAdminRouter } from './routes/admin.ts';
 import { createAdminIpBanMiddleware, createAdminPortalRouter } from './routes/adminPortal.ts';
+import { getActiveIpBanCached } from './services/adminPortalService.ts';
 import { createLedgerRouter } from './routes/ledger.ts';
 import { createInsightsRouter } from './routes/insights.ts';
 import { createV6SuperAppRouter } from './routes/v6SuperApp.ts';
 import { LEDGER_AUDIT_INTERVAL_MS, runLedgerJobOnce, stopLedgerJob } from './jobs/ledger.ts';
 import { REAPER_INTERVAL_MS, stopRoomReaper, sweepStaleRooms } from './jobs/roomReaper.ts';
+import { CONTENT_REAPER_INTERVAL_MS, sweepExpired24hContent } from './jobs/contentReaper.ts';
 import { OUTBOX_INTERVAL_MS, reconcileGiftOutbox } from './jobs/giftOutbox.ts';
+import { clearGiftBroadcastTimers } from './services/gifts.ts';
 import { backfillLedger } from './services/ledger.ts';
 import { getSieuthiCodeConfig, syncMbBankTransactions } from './services/sieuthicodeMb.ts';
 import type { RouteDeps } from './routes/helpers.ts';
@@ -412,6 +421,34 @@ export function createApp(deps: CreateAppDeps): Express {
     });
   }
   api.use(createJsonContentTypeGuard());
+  // Platform-wide permanent IP ban enforcement (blocks violator IPs across auth, live, posts, DM, etc.).
+  // `/admin-portal/*` runs its own dedicated `createAdminIpBanMiddleware`.
+  api.use((req: Request, res: Response, next: NextFunction) => {
+    if (req.path === '/health' || req.path === '/admin-portal' || req.path.startsWith('/admin-portal/')) {
+      next();
+      return;
+    }
+    const ip = clientIp(req);
+    if (!ip || ip === 'unknown') {
+      next();
+      return;
+    }
+    void getActiveIpBanCached(db, ip)
+      .then((ban) => {
+        if (ban) {
+          res.setHeader('Cache-Control', 'no-store');
+          res.status(403).json({
+            error: {
+              code: 'IP_PERMANENTLY_BANNED',
+              message: 'Địa chỉ IP của bạn đã bị quản trị viên chặn truy cập hệ thống DNK Radio.',
+            },
+          });
+          return;
+        }
+        next();
+      })
+      .catch(next);
+  });
   api.use('/admin-portal', createAdminOriginGuard(adminAllowedOrigins));
 
   // ---- read caches (v3.6 perf) -------------------------------------------
@@ -451,17 +488,32 @@ export function createApp(deps: CreateAppDeps): Express {
   // they come from the pooled DB and the caches above, and throttling them
   // would punish a user scrolling a feed far more than an attacker.
   const writeLimit = createWriteRateLimit(config);
+  // Dedicated rapid-combo gift bucket (default 300/min = 5 gifts/sec sustained per
+  // user/IP, alongside the 20/sec user + 5/10s fullscreen service-level guards) so
+  // sustained combo tapping never hits HTTP 429 under the 60/min generic writeLimit.
+  const giftSendLimit = createScopedRateLimit(config, {
+    rpm: Math.max(300, config.rateLimitWriteRpm * 5),
+    scope: 'gift_send',
+    keyMode: 'user_or_ip',
+    writesOnly: true,
+  });
   // v5.1.0 — the public discovery grid is the one *read* that runs a ranked
   // scan, so it gets its own per-IP bucket. Mounted before the router so it
   // applies to the route itself and not to every `/feed` request.
   api.use('/feed/community', createCommunityFeedRateLimit(config));
-  api.use('/rooms', writeLimit);
-  api.use('/gifts/send', writeLimit);
+  api.use('/rooms', (req: Request, res: Response, next: NextFunction) => {
+    if (req.method === 'POST' && /^\/[^/]+\/gifts\/?$/.test(req.path)) {
+      giftSendLimit(req, res, next);
+      return;
+    }
+    writeLimit(req, res, next);
+  });
+  api.use('/gifts/send', giftSendLimit);
   api.use('/wallet/topup', writeLimit);
   api.use('/wallet/mb-order', writeLimit);
   api.use('/wallet/diamond-cashout', writeLimit);
   api.use('/v6/wallet', writeLimit);
-  api.use('/v6/gifts', writeLimit);
+  api.use('/v6/gifts', giftSendLimit);
   api.use('/v6/gamification', writeLimit);
   api.use('/v6/teams', writeLimit);
   api.use('/v6/moments-24h', writeLimit);
@@ -813,11 +865,13 @@ export async function createRuntime(options: RuntimeOptions = {}): Promise<Runti
   // stuck request so a slow client cannot pin a socket forever.
   server.keepAliveTimeout = cfg.keepAliveTimeoutMs;
   server.headersTimeout = Math.max(cfg.headersTimeoutMs, cfg.keepAliveTimeoutMs + 1_000);
-  server.requestTimeout = 30_000;
+  server.requestTimeout = 90_000;
   // `maxRequestsPerSocket` is deliberately left unset: a long-lived socket
   // serving a chatty client is cheaper than repeatedly reconnecting it.
 
-  const io = createIo(server, cfg);
+  const io = createIo(server, cfg, {
+    isIpBanned: async (ip) => (await getActiveIpBanCached(db, ip)) !== null,
+  });
   registerRealtimeHandlers(io, { db, config: cfg });
 
   // ---- background jobs (v3.9.0) -------------------------------------------
@@ -838,6 +892,15 @@ export async function createRuntime(options: RuntimeOptions = {}): Promise<Runti
       timeoutMs: 30_000,
       run: async () => {
         await sweepStaleRooms(db);
+      },
+    });
+    // 24h ephemeral content reaper ("Thả trôi 24h" moments + 24h stories)
+    registerJob({
+      name: 'content_reaper_24h',
+      intervalMs: CONTENT_REAPER_INTERVAL_MS,
+      timeoutMs: 30_000,
+      run: async () => {
+        await sweepExpired24hContent(db);
       },
     });
     // Gift outbox reconciliation: republishes every gift whose money committed
@@ -868,6 +931,7 @@ export async function createRuntime(options: RuntimeOptions = {}): Promise<Runti
     try {
       const reaped = await sweepStaleRooms(db);
       if (reaped.length > 0) logger.info('room_reaper_boot_sweep', { count: reaped.length });
+      await sweepExpired24hContent(db);
     } catch (error) {
       logger.warn('room_reaper_boot_sweep_failed', {
         error: error instanceof Error ? error.message : String(error),
@@ -897,6 +961,7 @@ export async function createRuntime(options: RuntimeOptions = {}): Promise<Runti
       steps: {
         closeServer: () => undefined, // gracefulShutdown owns `server.close()`
         closeIo: async () => {
+          clearGiftBroadcastTimers();
           stopRealtimeTickers();
           await closeIo();
         },

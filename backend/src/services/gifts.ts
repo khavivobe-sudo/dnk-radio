@@ -103,6 +103,54 @@ const _LEGACY_RECEIVER_SHARE = HOST_REVENUE_SHARE_RATIO;
 void _LEGACY_RECEIVER_SHARE;
 
 /**
+ * Coalesces heavy full-room `room:update` (`loadRoomDto` DB query + broadcast)
+ * during rapid gift combos so 10–30 taps/sec never stall the event loop or flood
+ * every viewer's socket buffer. `gift:received` already carries `roomDiamondTotal`
+ * immediately for live counters; `room:update` fires leading-edge on the first
+ * gift and at most once every 1200 ms with a guaranteed trailing flush.
+ */
+const GIFT_ROOM_UPDATE_MIN_GAP_MS = 1200;
+const giftRoomUpdateLastAt = new Map<string, number>();
+const giftRoomUpdateTimers = new Map<string, NodeJS.Timeout>();
+
+function scheduleGiftRoomUpdate(db: Db, roomId: string): void {
+  const flush = () => {
+    giftRoomUpdateTimers.delete(roomId);
+    giftRoomUpdateLastAt.set(roomId, nowMs());
+    void (async () => {
+      try {
+        const freshRoom = await getRoomRowOrThrow(db, roomId);
+        emitRoom(roomId, 'room:update', { room: await loadRoomDto(db, freshRoom) });
+      } catch {
+        // Room ended or closed between gift commit and trailing flush.
+      }
+    })();
+  };
+
+  const now = nowMs();
+  const last = giftRoomUpdateLastAt.get(roomId) ?? 0;
+  const elapsed = now - last;
+  if (elapsed >= GIFT_ROOM_UPDATE_MIN_GAP_MS && !giftRoomUpdateTimers.has(roomId)) {
+    flush();
+    return;
+  }
+  if (giftRoomUpdateTimers.has(roomId)) return;
+  const delay = Math.max(80, GIFT_ROOM_UPDATE_MIN_GAP_MS - elapsed);
+  const timer = setTimeout(flush, delay);
+  timer.unref();
+  giftRoomUpdateTimers.set(roomId, timer);
+}
+
+/** Clears pending coalesced gift room:update timers on graceful shutdown / test cleanup. */
+export function clearGiftBroadcastTimers(): void {
+  for (const timer of giftRoomUpdateTimers.values()) {
+    clearTimeout(timer);
+  }
+  giftRoomUpdateTimers.clear();
+  giftRoomUpdateLastAt.clear();
+}
+
+/**
  * Server-authoritative lucky roll, auditable per eventId (HMAC of the event id).
  * 1.2% → x5, 8.8% → x2, 90% → x1. The client never rolls.
  */
@@ -907,8 +955,7 @@ export async function sendGift(
         });
       }
     }
-    const freshRoom = await getRoomRowOrThrow(db, roomId);
-    emitRoom(roomId, 'room:update', { room: await loadRoomDto(db, freshRoom) });
+    scheduleGiftRoomUpdate(db, roomId);
     if (!result.unlimited && outcome.total > 0) {
       emitUser(sender.id, 'wallet:update', { diamonds: result.balance });
     }

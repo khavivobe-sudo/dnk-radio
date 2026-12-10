@@ -31,11 +31,21 @@ function writeBucketKey(req: Request, jwtSecret?: string): string {
   return `ip:${clientIp(req)}`;
 }
 
+const GIFT_SEND_API_PATH_RE = /^\/v1\/(?:gifts\/send|rooms\/[^/]+\/gifts|v6\/gifts\/vap-pag\/send)\/?$/;
+
 export function createGlobalRateLimit(config: Config) {
   const readCapacity = Math.max(60, config.rateLimitRpm);
   const readLimiter = new TokenBucketLimiter(readCapacity, readCapacity / 60);
   const writeLimiter = new RateLimiter(config.rateLimitRpm, 60_000);
   return (req: Request, res: Response, next: NextFunction): void => {
+    // Rapid-fire gift combos have their own dedicated per-account/IP combo bucket
+    // (`giftSendLimit`, >=300 req/min) plus `enforceGiftRateLimits` (20/sec user +
+    // 5/10s room fullscreen) inside the service layer. Skip the general 120/min
+    // POST bucket here so sustained gift combos never hit 429 or starve other POSTs.
+    if (req.method === 'POST' && GIFT_SEND_API_PATH_RE.test(req.path)) {
+      next();
+      return;
+    }
     // Key authenticated traffic per verified account so 50–100+ Vietnamese users
     // sharing one café Wi-Fi, university dorm, or 4G CGNAT IP never lock each other out.
     const key = writeBucketKey(req, config.jwtAccessSecret);

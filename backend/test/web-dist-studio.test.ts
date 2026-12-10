@@ -34,7 +34,10 @@ test('Web Studio index.html serves with no-cache, strict CSP, zero inline script
   assert.equal(res.headers.get('x-frame-options'), 'DENY');
   assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
   assert.equal(res.headers.get('cross-origin-opener-policy'), 'same-origin');
-  assert.match(res.headers.get('content-security-policy') || '', /frame-ancestors 'none'/);
+  const csp = res.headers.get('content-security-policy') || '';
+  assert.match(csp, /frame-ancestors 'none'/);
+  assert.match(csp, /connect-src[^;]*\bblob:/);
+  assert.match(csp, /connect-src[^;]*\bdata:/);
 
   const html = await res.text();
   assert.match(html, /src="boot-config\.js"/);
@@ -71,8 +74,17 @@ test('PWA manifest.json is valid JSON with standalone desktop/mobile support and
   const manifestRes = await fetch(`${server.baseUrl}/manifest.json`);
   assert.equal(manifestRes.status, 200);
   const manifest = (await manifestRes.json()) as Record<string, unknown>;
+  const versionRes = await fetch(`${server.baseUrl}/version.json`);
+  assert.equal(versionRes.status, 200);
+  const versionInfo = (await versionRes.json()) as Record<string, unknown>;
+  assert.equal(manifest.version, versionInfo.version, 'manifest.json version must stay synced with version.json');
+  assert.equal(manifest.version, '8.5.5');
   assert.equal(manifest.orientation, 'any');
   assert.ok(Array.isArray(manifest.shortcuts) && manifest.shortcuts.length >= 2);
+
+  const fontManifestRes = await fetch(`${server.baseUrl}/assets/FontManifest.json`);
+  assert.equal(fontManifestRes.status, 200);
+  assert.match(fontManifestRes.headers.get('content-type') || '', /application\/json/);
 
   const deepLinkRes = await fetch(`${server.baseUrl}/?room=e5d66bc9-985d-492b`);
   assert.equal(deepLinkRes.status, 200);

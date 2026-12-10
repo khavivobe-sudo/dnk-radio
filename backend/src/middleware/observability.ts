@@ -28,6 +28,7 @@
  * rewrite.
  */
 import type { NextFunction, Request, Response } from 'express';
+import { clientIp } from '../lib/http.ts';
 import { uuid } from '../lib/ids.ts';
 import { logger } from '../lib/logger.ts';
 import { addGauge, recordGiftSent, recordHttpRequest, setGauge } from '../lib/metrics.ts';
@@ -120,7 +121,7 @@ export function createObservability(
           path,
           status: res.statusCode,
           durationMs: Math.round(durationMs * 100) / 100,
-          ip: req.ip ?? req.socket.remoteAddress ?? null,
+          ip: clientIp(req),
           userAgent: req.headers['user-agent'] ?? null,
         });
       }

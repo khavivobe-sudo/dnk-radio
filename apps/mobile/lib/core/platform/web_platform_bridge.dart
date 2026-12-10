@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:typed_data';
 
 import 'web_platform_bridge_stub.dart'
     if (dart.library.js_interop) 'web_platform_bridge_web.dart' as impl;
@@ -49,4 +50,20 @@ abstract final class WebPlatformBridge {
   static bool openTrustedExternal(String url) => impl.openTrustedExternal(url);
 
   static void reloadPage() => impl.reloadPage();
+
+  /// On Web, downscales and normalizes browser-picked photos (including large
+  /// camera shots, HEIC on Safari, AVIF, BMP, PNG) into crisp upload-safe JPEG
+  /// bytes via HTML5 Canvas. Returns `null` on native platforms or if unchanged.
+  static Future<({Uint8List bytes, String mimeType})?> normalizeImageForUpload(
+    Uint8List bytes, {
+    String mimeType = 'image/jpeg',
+    int maxDimension = 1600,
+    double quality = 0.86,
+  }) =>
+      impl.normalizeImageForUpload(
+        bytes,
+        mimeType: mimeType,
+        maxDimension: maxDimension,
+        quality: quality,
+      );
 }

@@ -192,6 +192,8 @@ export function emitLiveStarted(payload: {
 export function emitLiveEnded(payload: {
   roomId: string;
   djId: string;
+  djName?: string | null;
+  title?: string | null;
   reason: LiveStateReason;
   endedAtMs?: number | null;
   message?: string;
@@ -209,23 +211,14 @@ export function emitLiveEnded(payload: {
     serverTimeMs,
   };
 
-  // 1. Global: every socket in the app, regardless of channel membership.
-  emitBroadcast('live:state', state);
-  // 2. Identity: a profile badge is keyed by user, not by room.
-  emitBroadcast('user:live', {
-    userId: payload.djId,
-    isLive: false,
-    liveRoomId: null,
-    roomId: payload.roomId,
-    serverTimeMs,
-  });
-  // 3. Lobby: "the list you are staring at is stale".
-  emitBroadcast('rooms:changed', { roomId: payload.roomId, reason: 'ended', serverTimeMs });
-
-  // 4. Targeted, for the screens that need the richer payload.
+  // 1. Targeted `room:ended` FIRST so viewers currently inside the room immediately
+  // receive the rich DJ-closed notification (djName, title, reason, message) before
+  // global `live:state` listeners update lobby lists or collapsed mini-players.
   const endedPayload = {
     roomId: payload.roomId,
     djId: payload.djId,
+    djName: payload.djName ?? null,
+    title: payload.title ?? null,
     reason: payload.reason,
     stoppedByAdmin: payload.stoppedByAdmin ?? payload.reason === 'admin_stop',
     message: payload.message ?? null,
@@ -234,6 +227,19 @@ export function emitLiveEnded(payload: {
   };
   emitRoom(payload.roomId, 'room:ended', endedPayload);
   emitUser(payload.djId, 'room:ended', endedPayload);
+
+  // 2. Global: every socket in the app, regardless of channel membership.
+  emitBroadcast('live:state', state);
+  // 3. Identity: a profile badge is keyed by user, not by room.
+  emitBroadcast('user:live', {
+    userId: payload.djId,
+    isLive: false,
+    liveRoomId: null,
+    roomId: payload.roomId,
+    serverTimeMs,
+  });
+  // 4. Lobby: "the list you are staring at is stale".
+  emitBroadcast('rooms:changed', { roomId: payload.roomId, reason: 'ended', serverTimeMs });
 
   return state;
 }
