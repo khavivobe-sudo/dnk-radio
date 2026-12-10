@@ -1,4 +1,4 @@
-import 'dart:async' show unawaited;
+import 'dart:async' show DeferredLoadException, unawaited;
 
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
@@ -211,7 +211,9 @@ class _DeferredRealtimeBannerGate extends StatefulWidget {
 
 class _DeferredRealtimeBannerGateState
     extends State<_DeferredRealtimeBannerGate> {
-  bool _loaded = DeferredModuleRegistry.isLoaded(DeferredPillars.shellId);
+  bool _loaded =
+      DeferredPillars.isEager ||
+      DeferredModuleRegistry.isLoaded(DeferredPillars.shellId);
   bool _loading = false;
 
   @override
@@ -260,9 +262,22 @@ class _DeferredRealtimeBannerGateState
 
   @override
   Widget build(BuildContext context) {
-    if (!_loaded) return widget.child;
-    return DeferredPillars.buildRealtimeNotificationBannerHost(
-      child: widget.child,
-    );
+    if (!widget.auth.isLoggedIn || !_loaded) return widget.child;
+    try {
+      return DeferredPillars.buildRealtimeNotificationBannerHost(
+        child: widget.child,
+      );
+    } on DeferredLoadException {
+      DeferredModuleRegistry.invalidate(DeferredPillars.shellId);
+      if (!_loading) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) {
+            setState(() => _loaded = false);
+            _maybeLoad();
+          }
+        });
+      }
+      return widget.child;
+    }
   }
 }

@@ -16,6 +16,7 @@ import 'core/config/server_config.dart';
 import 'core/platform/app_links.dart';
 import 'core/platform/device_profile.dart';
 import 'core/platform/web_platform_bridge.dart';
+import 'core/router/routes.dart';
 import 'core/api/socket_client.dart';
 import 'core/app_services.dart';
 import 'core/state/app_settings.dart';
@@ -24,6 +25,7 @@ import 'core/state/live_presence_state.dart';
 import 'core/state/mini_player.dart';
 import 'core/storage/local_store.dart';
 import 'core/theme/app_colors.dart';
+import 'core/widgets/deferred_loader.dart';
 import 'features/live/live_room_controller.dart';
 import 'app.dart';
 
@@ -214,9 +216,13 @@ class _SafeErrorPane extends StatelessWidget {
       return;
     }
     final nav = AppNav.navigatorKey.currentState;
-    if (nav != null && nav.canPop()) {
+    if (nav == null) return;
+    if (nav.canPop()) {
       nav.pop();
+      return;
     }
+    DeferredModuleRegistry.invalidateAll();
+    nav.pushNamedAndRemoveUntil(Routes.splash, (_) => false);
   }
 
   @override

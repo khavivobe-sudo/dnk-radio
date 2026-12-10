@@ -129,8 +129,33 @@ void main() {
     expect(attempt, 2);
   });
 
-  test('Static architecture guard: all 6 deferred pillars live exclusively in deferred_pillars.dart with ZERO duplicate deferred prefixes across lib/', () {
-    final hubPath = 'lib/core/router/deferred_pillars.dart';
+  testWidgets('DeferredModuleLoader(eager: true) renders synchronously on frame 0 without loading skeleton', (tester) async {
+    var loadCalled = false;
+    await tester.pumpWidget(
+      DayPhaseScope(
+        state: DayPhaseState.instance,
+        child: MaterialApp(
+          home: DeferredModuleLoader(
+            moduleId: 'eager_mod',
+            eager: true,
+            label: 'Đang tải…',
+            loadLibrary: () async {
+              loadCalled = true;
+            },
+            builder: (_) => const Scaffold(body: Text('Eager Sync OK')),
+          ),
+        ),
+      ),
+    );
+
+    expect(find.text('Eager Sync OK'), findsOneWidget);
+    expect(find.byKey(const ValueKey<String>('deferred-loading-eager_mod')), findsNothing);
+    expect(loadCalled, isFalse);
+  });
+
+  test('Static architecture guard: all 6 deferred pillars live exclusively in deferred_pillars_web.dart with ZERO deferred imports on native', () {
+    final hubPath = 'lib/core/router/deferred_pillars_web.dart';
+    final nativePath = 'lib/core/router/deferred_pillars_native.dart';
     final hubSrc = File(hubPath).readAsStringSync();
     for (final pillar in const [
       'pillar_shell.dart',
@@ -148,10 +173,17 @@ void main() {
       );
     }
 
+    // Native mobile builds use eager imports so DeferredLoadException is impossible on Android/iOS.
+    final deferredImportRe = RegExp(r'''import\s+['"][^'"]+['"]\s+deferred\s+as\s+\w+;''');
+    expect(
+      deferredImportRe.hasMatch(File(nativePath).readAsStringSync()),
+      isFalse,
+      reason: '$nativePath must NOT declare any `deferred as` imports',
+    );
+
     // Dart2JS critical guard: NO other file under lib/ may declare `deferred as`.
     // Duplicate cross-file `deferred as` prefixes sharing a moduleId cause
     // synchronous DeferredLoadException inside build() on compiled Flutter Web!
-    final deferredImportRe = RegExp(r'''import\s+['"][^'"]+['"]\s+deferred\s+as\s+\w+;''');
     final allDartFiles = Directory('lib')
         .listSync(recursive: true)
         .whereType<File>()

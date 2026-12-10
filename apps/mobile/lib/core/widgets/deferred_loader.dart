@@ -48,6 +48,12 @@ abstract final class DeferredModuleRegistry {
     _inFlight.remove(moduleId);
   }
 
+  /// Clears all cached deferred module states (used on hard error recovery).
+  static void invalidateAll() {
+    _loaded.clear();
+    _inFlight.clear();
+  }
+
   @visibleForTesting
   static void resetForTesting() {
     _loaded.clear();
@@ -71,6 +77,7 @@ class DeferredModuleLoader extends StatefulWidget {
     required this.builder,
     this.label,
     this.compact = false,
+    this.eager = false,
   });
 
   final String moduleId;
@@ -80,6 +87,10 @@ class DeferredModuleLoader extends StatefulWidget {
 
   /// When true (e.g. drawer or inline pane), omits the outer [Scaffold] wrapper.
   final bool compact;
+
+  /// When true (native mobile builds), mounts synchronously on frame 0 with zero
+  /// async loading pass.
+  final bool eager;
 
   @override
   State<DeferredModuleLoader> createState() => _DeferredModuleLoaderState();
@@ -93,7 +104,7 @@ class _DeferredModuleLoaderState extends State<DeferredModuleLoader> {
   @override
   void initState() {
     super.initState();
-    _ready = DeferredModuleRegistry.isLoaded(widget.moduleId);
+    _ready = widget.eager || DeferredModuleRegistry.isLoaded(widget.moduleId);
     if (!_ready) {
       unawaited(_load());
     }
@@ -102,10 +113,10 @@ class _DeferredModuleLoaderState extends State<DeferredModuleLoader> {
   @override
   void didUpdateWidget(covariant DeferredModuleLoader oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.moduleId != widget.moduleId) {
+    if (oldWidget.moduleId != widget.moduleId || oldWidget.eager != widget.eager) {
       _error = null;
       _reloadingAfterMiss = false;
-      _ready = DeferredModuleRegistry.isLoaded(widget.moduleId);
+      _ready = widget.eager || DeferredModuleRegistry.isLoaded(widget.moduleId);
       if (!_ready) {
         unawaited(_load());
       }

@@ -48,6 +48,7 @@ abstract final class AppRouter {
         page = DeferredModuleLoader(
           moduleId: DeferredPillars.shellId,
           label: 'Đang mở DNK Radio…',
+          eager: DeferredPillars.isEager,
           loadLibrary: DeferredPillars.loadShell,
           builder: (_) => DeferredPillars.buildMainShell(),
         );
@@ -60,6 +61,7 @@ abstract final class AppRouter {
         page = DeferredModuleLoader(
           moduleId: DeferredPillars.liveId,
           label: 'Đang mở phòng Live…',
+          eager: DeferredPillars.isEager,
           loadLibrary: DeferredPillars.loadLive,
           builder: (_) => DeferredPillars.buildLiveRoomPage(liveArgs),
         );
@@ -68,6 +70,7 @@ abstract final class AppRouter {
         page = DeferredModuleLoader(
           moduleId: DeferredPillars.liveId,
           label: 'Đang mở phòng phát sóng…',
+          eager: DeferredPillars.isEager,
           loadLibrary: DeferredPillars.loadLive,
           builder: (_) => DeferredPillars.buildCreateRoomPage(),
         );
@@ -79,6 +82,7 @@ abstract final class AppRouter {
         page = DeferredModuleLoader(
           moduleId: DeferredPillars.communityId,
           label: 'Đang tải danh sách…',
+          eager: DeferredPillars.isEager,
           loadLibrary: DeferredPillars.loadCommunity,
           builder: (_) => DeferredPillars.buildConnectionsPage(
             userId: userId,
@@ -91,6 +95,7 @@ abstract final class AppRouter {
         page = DeferredModuleLoader(
           moduleId: DeferredPillars.communityId,
           label: 'Đang tải danh sách…',
+          eager: DeferredPillars.isEager,
           loadLibrary: DeferredPillars.loadCommunity,
           builder: (_) => DeferredPillars.buildConnectionsPage(
             userId: userId,
@@ -103,6 +108,7 @@ abstract final class AppRouter {
         page = DeferredModuleLoader(
           moduleId: DeferredPillars.communityId,
           label: 'Đang mở bài viết…',
+          eager: DeferredPillars.isEager,
           loadLibrary: DeferredPillars.loadCommunity,
           builder: (_) => DeferredPillars.buildPostDetailPage(postId),
         );
@@ -111,6 +117,7 @@ abstract final class AppRouter {
         page = DeferredModuleLoader(
           moduleId: DeferredPillars.communityId,
           label: 'Đang mở trình đăng bài…',
+          eager: DeferredPillars.isEager,
           loadLibrary: DeferredPillars.loadCommunity,
           builder: (_) => DeferredPillars.buildCreatePostPage(),
         );
@@ -120,6 +127,7 @@ abstract final class AppRouter {
         page = DeferredModuleLoader(
           moduleId: DeferredPillars.communityId,
           label: 'Đang mở tìm kiếm…',
+          eager: DeferredPillars.isEager,
           loadLibrary: DeferredPillars.loadCommunity,
           builder: (_) =>
               DeferredPillars.buildSearchPage(initialQuery: initialQuery),
@@ -129,6 +137,7 @@ abstract final class AppRouter {
         page = DeferredModuleLoader(
           moduleId: DeferredPillars.communityId,
           label: 'Đang mở thông báo…',
+          eager: DeferredPillars.isEager,
           loadLibrary: DeferredPillars.loadCommunity,
           builder: (_) => DeferredPillars.buildNotificationsPage(),
         );
@@ -139,6 +148,7 @@ abstract final class AppRouter {
         page = DeferredModuleLoader(
           moduleId: DeferredPillars.familyId,
           label: 'Đang mở Gia tộc…',
+          eager: DeferredPillars.isEager,
           loadLibrary: DeferredPillars.loadFamily,
           builder: (_) => DeferredPillars.buildTeamsPage(),
         );
@@ -150,6 +160,7 @@ abstract final class AppRouter {
         page = DeferredModuleLoader(
           moduleId: DeferredPillars.walletVipId,
           label: 'Đang mở hồ sơ…',
+          eager: DeferredPillars.isEager,
           loadLibrary: DeferredPillars.loadWalletVip,
           builder: (_) => DeferredPillars.buildUserProfilePage(userId),
         );
@@ -158,6 +169,7 @@ abstract final class AppRouter {
         page = DeferredModuleLoader(
           moduleId: DeferredPillars.walletVipId,
           label: 'Đang mở chỉnh sửa hồ sơ…',
+          eager: DeferredPillars.isEager,
           loadLibrary: DeferredPillars.loadWalletVip,
           builder: (_) => DeferredPillars.buildEditProfilePage(),
         );
@@ -166,6 +178,7 @@ abstract final class AppRouter {
         page = DeferredModuleLoader(
           moduleId: DeferredPillars.walletVipId,
           label: 'Đang mở Đặc quyền VIP…',
+          eager: DeferredPillars.isEager,
           loadLibrary: DeferredPillars.loadWalletVip,
           builder: (_) => DeferredPillars.buildVipPage(),
         );
@@ -174,6 +187,7 @@ abstract final class AppRouter {
         page = DeferredModuleLoader(
           moduleId: DeferredPillars.walletVipId,
           label: 'Đang mở chẩn đoán…',
+          eager: DeferredPillars.isEager,
           loadLibrary: DeferredPillars.loadWalletVip,
           builder: (_) => DeferredPillars.buildRealtimeDiagnosticsPage(),
         );
@@ -183,6 +197,7 @@ abstract final class AppRouter {
         page = DeferredModuleLoader(
           moduleId: DeferredPillars.walletVipId,
           label: 'Đang mở Ví xu…',
+          eager: DeferredPillars.isEager,
           loadLibrary: DeferredPillars.loadWalletVip,
           builder: (_) => DeferredPillars.buildWalletPage(),
         );
@@ -192,6 +207,7 @@ abstract final class AppRouter {
         page = DeferredModuleLoader(
           moduleId: DeferredPillars.walletVipId,
           label: 'Đang mở Nạp xu…',
+          eager: DeferredPillars.isEager,
           loadLibrary: DeferredPillars.loadWalletVip,
           builder: (_) => DeferredPillars.buildTopupPage(packageId: packageId),
         );
@@ -200,6 +216,7 @@ abstract final class AppRouter {
         page = DeferredModuleLoader(
           moduleId: DeferredPillars.walletVipId,
           label: 'Đang mở Cài đặt…',
+          eager: DeferredPillars.isEager,
           loadLibrary: DeferredPillars.loadWalletVip,
           builder: (_) => DeferredPillars.buildSettingsPage(),
         );
@@ -208,6 +225,7 @@ abstract final class AppRouter {
         page = DeferredModuleLoader(
           moduleId: DeferredPillars.walletVipId,
           label: 'Đang tải danh sách chặn…',
+          eager: DeferredPillars.isEager,
           loadLibrary: DeferredPillars.loadWalletVip,
           builder: (_) => DeferredPillars.buildBlockedUsersPage(),
         );
@@ -219,6 +237,7 @@ abstract final class AppRouter {
         page = DeferredModuleLoader(
           moduleId: DeferredPillars.walletVipId,
           label: 'Đang mở báo cáo…',
+          eager: DeferredPillars.isEager,
           loadLibrary: DeferredPillars.loadWalletVip,
           builder: (_) => DeferredPillars.buildReportPage(reportArgs),
         );
@@ -227,6 +246,7 @@ abstract final class AppRouter {
         page = DeferredModuleLoader(
           moduleId: DeferredPillars.walletVipId,
           label: 'Đang mở góp ý…',
+          eager: DeferredPillars.isEager,
           loadLibrary: DeferredPillars.loadWalletVip,
           builder: (_) => DeferredPillars.buildFeedbackPage(),
         );
@@ -235,6 +255,7 @@ abstract final class AppRouter {
         page = DeferredModuleLoader(
           moduleId: DeferredPillars.walletVipId,
           label: 'Đang mở điều khoản…',
+          eager: DeferredPillars.isEager,
           loadLibrary: DeferredPillars.loadWalletVip,
           builder: (_) => DeferredPillars.buildDisclaimerPage(),
         );
@@ -274,6 +295,7 @@ abstract final class AppRouter {
     pageBuilder: (_, _, _) => DeferredModuleLoader(
       moduleId: DeferredPillars.liveId,
       label: 'Đang mở phòng Live…',
+      eager: DeferredPillars.isEager,
       loadLibrary: DeferredPillars.loadLive,
       builder: (_) => DeferredPillars.buildLiveRoomPage(args),
     ),

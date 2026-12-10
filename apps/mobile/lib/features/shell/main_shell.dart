@@ -322,6 +322,7 @@ class _MainShellState extends State<MainShell>
         moduleId: DeferredPillars.walletVipId,
         label: 'Đang mở trình đơn…',
         compact: true,
+        eager: DeferredPillars.isEager,
         loadLibrary: DeferredPillars.loadWalletVip,
         builder: (_) => DeferredPillars.buildDnkDrawer(),
       ),
@@ -367,6 +368,7 @@ class _MainShellState extends State<MainShell>
                                 moduleId: DeferredPillars.communityId,
                                 label: 'Đang tải Bảng tin…',
                                 compact: true,
+                                eager: DeferredPillars.isEager,
                                 loadLibrary: DeferredPillars.loadCommunity,
                                 builder: (_) => DeferredPillars.buildFeedPage(
                                   scrollToTopSignal: _feedScrollTop,
@@ -383,6 +385,7 @@ class _MainShellState extends State<MainShell>
                                 moduleId: DeferredPillars.communityId,
                                 label: 'Đang tải Cộng đồng…',
                                 compact: true,
+                                eager: DeferredPillars.isEager,
                                 loadLibrary: DeferredPillars.loadCommunity,
                                 builder: (_) =>
                                     DeferredPillars.buildCommunityTabPage(),
@@ -398,6 +401,7 @@ class _MainShellState extends State<MainShell>
                                 moduleId: DeferredPillars.walletVipId,
                                 label: 'Đang tải Bảng xếp hạng…',
                                 compact: true,
+                                eager: DeferredPillars.isEager,
                                 loadLibrary: DeferredPillars.loadWalletVip,
                                 builder: (_) =>
                                     DeferredPillars.buildRankingPage(),
@@ -413,6 +417,7 @@ class _MainShellState extends State<MainShell>
                                 moduleId: DeferredPillars.walletVipId,
                                 label: 'Đang tải Hồ sơ…',
                                 compact: true,
+                                eager: DeferredPillars.isEager,
                                 loadLibrary: DeferredPillars.loadWalletVip,
                                 builder: (_) =>
                                     DeferredPillars.buildProfilePage(),
