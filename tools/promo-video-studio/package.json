@@ -1,0 +1,13 @@
+{
+  "name": "dnk-promo-video-studio",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "voiceover": "node scripts/generate_voiceover.mjs",
+    "render": "node scripts/render_video.mjs"
+  },
+  "dependencies": {
+    "three": "^0.187.0"
+  }
+}

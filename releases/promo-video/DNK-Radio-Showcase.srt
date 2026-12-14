@@ -1,0 +1,99 @@
+1
+00:00:03,200 --> 00:00:12,095
+Có bao giờ giữa đêm khuya Sài Gòn, bạn chỉ muốn đeo tai nghe lên,
+tìm một giọng nói đủ dịu dàng để xua tan hết mệt mỏi cả ngày dài?
+
+2
+00:00:12,745 --> 00:00:23,644
+Chào bạn, mình là Dý nè! Cùng mình bước qua cánh cổng vòm ánh vàng,
+khám phá Dunukha Radio — nơi mua nỗi buồn, bán cảm xúc nhé!
+
+3
+00:00:24,894 --> 00:00:33,973
+Ngay khi mở ứng dụng, cánh cửa 3D mở ra đưa bạn vào sảnh Live
+lung linh, ấm áp, tinh gọn và hoàn toàn không rối mắt.
+
+4
+00:00:34,623 --> 00:00:45,851
+Từ Tâm sự đêm khuya, Acoustic, Bolero đến Chữa lành
+luôn sáng đèn 24/7 — chạm một cái là vào nghe tức thì!
+
+5
+00:00:47,101 --> 00:01:00,526
+Mỗi phòng Live hỗ trợ 1 DJ dẫn sóng + tối đa 8 ghế micro giao lưu,
+chuẩn âm thanh kép Opus Stereo 128k cực kỳ trong trẻo và mượt mà.
+
+6
+00:01:01,176 --> 00:01:13,090
+DJ tự do chỉnh ảnh bìa tỷ lệ 2:3 siêu nét,
+hoặc chill bên khung cảnh Bãi Biển Lửa Trại 60 FPS cực mượt!
+
+7
+00:01:14,340 --> 00:01:25,369
+Điểm nhấn khiến ai cũng trầm trồ là bộ hiệu ứng quà tặng 60 FPS,
+tặng combo liên tiếp vẫn mượt mà và cực kỳ nhẹ máy!
+
+8
+00:01:26,019 --> 00:01:38,047
+Chỉ 10 xu cho Xe Đạp hoàng hôn hay Mãi Mãi Bên Nhau —
+khoảnh khắc tựa vai dưới tán hoa cùng giai điệu piano ngọt ngào.
+
+9
+00:01:39,297 --> 00:01:51,052
+Muốn bùng nổ cả phòng? Gửi ngay Pháo Bông Sài Gòn 3·2·1
+rực sáng bên Landmark 81, Bitexco và cầu Ba Son!
+
+10
+00:01:51,702 --> 00:02:05,505
+Đỉnh cao là Vũ Điệu Sao Băng (VIP): vòng xoang Tây Nguyên ấm áp,
+bùng sáng Trống Đồng Đông Sơn & bản đồ chữ S Việt Nam!
+
+11
+00:02:06,155 --> 00:02:15,166
+Mỗi khi quà VIP xuất hiện, dải thông báo cánh hoa & bụi tiên
+sẽ tỏa sáng khắp toàn phòng Live, tôn vinh tấm lòng người gửi.
+
+12
+00:02:16,416 --> 00:02:26,605
+Ngoài phòng Live là cả một mạng xã hội thu nhỏ:
+đăng ảnh đẹp, ghi âm tâm sự, xem ảnh toàn màn hình siêu mượt.
+
+13
+00:02:27,255 --> 00:02:36,918
+Mỗi thành viên sở hữu Khu Vườn Ánh Trăng lung linh đèn lồng
+cùng Bảng Xếp Hạng vinh danh DJ và Fan Cứng nổi bật!
+
+14
+00:02:38,168 --> 00:02:49,569
+Tính năng Gia Tộc cho phép lập nhà chung với 30 ấn ký hiệu tuyệt đẹp,
+phòng chat nội bộ riêng và tối đa 10 quản lý đồng hành!
+
+15
+00:02:50,219 --> 00:03:01,504
+Đặc quyền VIP 10 cấp bậc với huy hiệu óng ánh và bụi tiên lấp lánh
+mỗi khi bạn bình luận trong phòng Live Radio!
+
+16
+00:03:02,754 --> 00:03:13,726
+Tin nhắn riêng được bảo vệ bằng mã hóa đầu cuối (X25519 E2EE),
+bảo toàn 100% quyền riêng tư giữa hai người.
+
+17
+00:03:14,376 --> 00:03:24,482
+Bảo vệ đa tầng bởi Pháo Đài Cloudflare Edge Shield,
+tối ưu tốc độ tải tức thì và an toàn tuyệt đối!
+
+18
+00:03:25,732 --> 00:03:39,340
+Nghe ngay trên trình duyệt tại app.dunukha.store
+hoặc tải app Android chính thức tại dunukha.store!
+
+19
+00:03:39,990 --> 00:03:48,005
+Tham gia hoàn toàn miễn phí — đăng ký trong vài giây,
+đồng bộ mượt mà trên mọi thiết bị của bạn.
+
+20
+00:03:49,255 --> 00:04:00,416
+Đêm nay đừng nghe nhạc một mình nữa nhé!
+Ghé dunukha.store · app.dunukha.store và bật Dunukha Radio cùng Dý nha!

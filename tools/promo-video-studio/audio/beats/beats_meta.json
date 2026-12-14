@@ -1,0 +1,122 @@
+{
+  "beat_01": {
+    "similarity": 0.8776,
+    "sampleRate": 48000,
+    "rms": 0.1486,
+    "durationSec": 8.895
+  },
+  "beat_02": {
+    "similarity": 0.7891,
+    "sampleRate": 48000,
+    "rms": 0.1195,
+    "durationSec": 10.899
+  },
+  "beat_03": {
+    "similarity": 0.89,
+    "sampleRate": 48000,
+    "rms": 0.1641,
+    "durationSec": 9.079
+  },
+  "beat_04": {
+    "similarity": 0.8302,
+    "sampleRate": 48000,
+    "rms": 0.1729,
+    "durationSec": 11.228
+  },
+  "beat_05": {
+    "similarity": 0.8475,
+    "sampleRate": 48000,
+    "rms": 0.1273,
+    "durationSec": 13.425
+  },
+  "beat_06": {
+    "similarity": 0.7986,
+    "sampleRate": 48000,
+    "rms": 0.1158,
+    "durationSec": 11.914
+  },
+  "beat_07": {
+    "similarity": 0.8426,
+    "sampleRate": 48000,
+    "rms": 0.1335,
+    "durationSec": 11.029
+  },
+  "beat_08": {
+    "similarity": 0.8594,
+    "sampleRate": 48000,
+    "rms": 0.1421,
+    "durationSec": 12.028
+  },
+  "beat_09": {
+    "similarity": 0.8282,
+    "sampleRate": 48000,
+    "rms": 0.111,
+    "durationSec": 11.755
+  },
+  "beat_10": {
+    "similarity": 0.8712,
+    "sampleRate": 48000,
+    "rms": 0.1495,
+    "durationSec": 13.803
+  },
+  "beat_11": {
+    "similarity": 0.8901,
+    "sampleRate": 48000,
+    "rms": 0.1399,
+    "durationSec": 9.011
+  },
+  "beat_12": {
+    "similarity": 0.8494,
+    "sampleRate": 48000,
+    "rms": 0.1196,
+    "durationSec": 10.189
+  },
+  "beat_13": {
+    "similarity": 0.8768,
+    "sampleRate": 48000,
+    "rms": 0.1461,
+    "durationSec": 9.663
+  },
+  "beat_14": {
+    "similarity": 0.853,
+    "sampleRate": 48000,
+    "rms": 0.1406,
+    "durationSec": 11.401
+  },
+  "beat_15": {
+    "similarity": 0.8727,
+    "sampleRate": 48000,
+    "rms": 0.1262,
+    "durationSec": 11.285
+  },
+  "beat_16": {
+    "similarity": 0.8325,
+    "sampleRate": 48000,
+    "rms": 0.1475,
+    "durationSec": 10.972
+  },
+  "beat_17": {
+    "similarity": 0.8445,
+    "sampleRate": 48000,
+    "rms": 0.149,
+    "durationSec": 10.106
+  },
+  "beat_18": {
+    "similarity": 0.8508,
+    "sampleRate": 48000,
+    "rms": 0.1176,
+    "durationSec": 13.608
+  },
+  "beat_19": {
+    "similarity": 0.8426,
+    "sampleRate": 48000,
+    "rms": 0.1395,
+    "durationSec": 8.015
+  },
+  "beat_20": {
+    "similarity": 0.8537,
+    "sampleRate": 48000,
+    "rms": 0.1334,
+    "durationSec": 11.161
+  }
+}

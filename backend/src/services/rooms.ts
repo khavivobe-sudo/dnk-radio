@@ -15,6 +15,7 @@ import {
 } from '../lib/errors.ts';
 import { uuid } from '../lib/ids.ts';
 import { logger } from '../lib/logger.ts';
+import { deleteLiveKitRoom } from './livekit.ts';
 import { isGhostUser } from '../lib/roles.ts';
 import { isSafeMediaUrlString } from '../lib/ssrf.ts';
 import {
@@ -698,6 +699,7 @@ async function endRoomInternal(
     return fresh?.ended_at ?? now;
   }
   presence.clear(row.id);
+  void deleteLiveKitRoom(row.id);
   clearEphemeralRoom(row.id);
   clearRoomBatcher(row.id);
   resetRoomAnnouncements(row.id);

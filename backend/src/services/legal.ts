@@ -2,6 +2,7 @@
 import type { Db } from '../db/types.ts';
 import { config } from '../config.ts';
 import { giftCatalog } from './gifts.ts';
+import { isLiveKitConfigured } from './livekit.ts';
 
 export const DISCLAIMER_UPDATED_AT = '2026-01-01T00:00:00.000Z';
 
@@ -103,7 +104,7 @@ export async function getAppConfig(db: Db) {
     gifts: items,
     legalDisclaimer: legalDisclaimerText(),
     // Capabilities — what this server can do, not how the client should behave.
-    features: { webrtcMesh: true, livekit: false },
+    features: { webrtcMesh: true, livekit: isLiveKitConfigured() },
     // Rollout switches. Additive: an older client ignores the field entirely.
     featureFlags: getFeatureFlags(),
     // Public OAuth client id so an installed APK can enable Google sign-in

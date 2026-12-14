@@ -18,6 +18,7 @@ import { actorOf, createNotification } from './notifications.ts';
 import { canInviteToMic } from './privacy.ts';
 import { isListenOnly } from './moderation.ts';
 import { isAdmin } from '../lib/roles.ts';
+import { updateLiveKitParticipantPermission } from './livekit.ts';
 import { assertDecree147ForCoreUgc } from './v6SuperApp.ts';
 import {
   ROOM_SEAT_COUNT,
@@ -356,6 +357,7 @@ export async function acceptSeat(
   }, { immediate: true });
 
   cancelSeatDisconnectGrace(roomId, seatedUserId);
+  void updateLiveKitParticipantPermission(roomId, seatedUserId, true);
   const seats = await emitSeatUpdate(db, roomId, 'accept', seatedUserId, null, index);
   await emitRtcPeers(db, roomId);
   return { seats, seatVersion };
@@ -388,6 +390,7 @@ export async function leaveSeat(
   }
   cancelSeatDisconnectGrace(roomId, user.id);
   presence.setLiveMic(roomId, user.id, false);
+  void updateLiveKitParticipantPermission(roomId, user.id, false);
   const seats = await emitSeatUpdate(db, roomId, 'leave', user.id, null, index);
   await emitRtcPeers(db, roomId);
   return { seats, seatVersion: result.seatVersion };
@@ -428,6 +431,9 @@ export async function removeSeat(
   if (result.removedUserId) {
     cancelSeatDisconnectGrace(roomId, result.removedUserId);
     presence.setLiveMic(roomId, result.removedUserId, false);
+    if (result.prevState === 'occupied') {
+      void updateLiveKitParticipantPermission(roomId, result.removedUserId, false);
+    }
   }
   // Declining a pending request uses 'cancel' so it doesn't announce "X đã rời ghế".
   const reason = result.prevState === 'occupied' ? 'remove' : 'cancel';

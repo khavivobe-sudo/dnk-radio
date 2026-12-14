@@ -18,7 +18,9 @@ import '../../core/state/live_presence_state.dart';
 import '../../core/state/mini_player.dart';
 import '../../core/utils/formatters.dart';
 import '../../services/audio/background_audio_handler.dart';
+import '../../core/config/app_config.dart';
 import '../../services/audio/live_audio_engine.dart';
+import '../../services/audio/livekit_audio_engine.dart';
 import '../../services/audio/audio_level_relay.dart';
 import '../../services/audio/media_engine_adapter.dart';
 import '../../services/audio/mic_profile.dart' show LatencyMode, VoicePreset;
@@ -2098,13 +2100,21 @@ class LiveRoomController extends ChangeNotifier implements LiveAudioSession, Hea
     // the APK). Empty list → the engine falls back to its built-in STUN.
     final iceServers = _providedEngine == null ? await api.iceServers() : const <Map<String, dynamic>>[];
     if (_disposed || _ended) return;
+    final useLiveKit = _providedEngine == null && AppConfig.useLiveKit;
     final engine = _providedEngine ??
-        LiveAudioEngine(
-          socket,
-          jitterTargetMs: settings.jitterTargetMs,
-          latencyMode: settings.latencyMode,
-          iceServers: iceServers.isEmpty ? null : iceServers,
-        );
+        (useLiveKit
+            ? LiveKitAudioEngine(
+                socket,
+                tokenFetcher: api.livekitToken,
+                jitterTargetMs: settings.jitterTargetMs,
+                latencyMode: settings.latencyMode,
+              )
+            : LiveAudioEngine(
+                socket,
+                jitterTargetMs: settings.jitterTargetMs,
+                latencyMode: settings.latencyMode,
+                iceServers: iceServers.isEmpty ? null : iceServers,
+              ));
     _engine = engine;
     _engineSub = engine.stateStream.listen(_onEngineState);
     // The relay must exist BEFORE the engine's first stats sample, otherwise the

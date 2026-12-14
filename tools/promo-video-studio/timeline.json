@@ -1,0 +1,527 @@
+{
+  "voiceId": "turbo_D_Cute_1796660237",
+  "voiceName": "Dý Cute (VieNeu-TTS v3 Turbo 48kHz)",
+  "fps": 30,
+  "totalDurationSec": 245.216,
+  "totalFrames": 7357,
+  "chapters": [
+    {
+      "id": "ch01",
+      "index": 1,
+      "title": "CÁNH CỔNG VÒM ÂM NHẠC",
+      "subtitle": "Khởi đầu hành trình cảm xúc",
+      "mood": "hook",
+      "transitionType": "portal_dolly",
+      "heroArt": "art_01_saigon_balcony_hook.jpg",
+      "screenA": "r7_chrome_prod_v830_landing.png",
+      "screenB": "v81_reading_girl_closeup.png",
+      "pills": [
+        "DNK RADIO v8.5",
+        "MUA NỖI BUỒN · BÁN CẢM XÚC",
+        "DÝ CUTE DẪN LỐI"
+      ],
+      "startSec": 0,
+      "endSec": 24.269,
+      "durationSec": 24.269
+    },
+    {
+      "id": "ch02",
+      "index": 2,
+      "title": "SẢNH PHÁT SÓNG 24/7",
+      "subtitle": "Không gian tối giản · Vào nghe tức thì",
+      "mood": "warm",
+      "transitionType": "whip_orbit",
+      "heroArt": "art_02_golden_portal_studio.jpg",
+      "screenA": "r6_lobby_photo_first_390x844.png",
+      "screenB": "e2e_1_shell_home.png",
+      "pills": [
+        "LIVE 24/7",
+        "ACOUSTIC · BOLERO · CHỮA LÀNH",
+        "1 CHẠM VÀO PHÒNG"
+      ],
+      "startSec": 24.269,
+      "endSec": 46.476,
+      "durationSec": 22.207
+    },
+    {
+      "id": "ch03",
+      "index": 3,
+      "title": "PHÒNG LIVE 1 DJ + 8 MIC",
+      "subtitle": "Opus Stereo HD & Bìa 2:3 Siêu Nét",
+      "mood": "studio",
+      "transitionType": "z_tunnel",
+      "heroArt": "art_03_live_radio_stage.jpg",
+      "screenA": "r7_live_room_cover_2x3_ultrahd.png",
+      "screenB": "v8_live_beach_campfire.png",
+      "screenC": "r7_live_cover_editor_2x3.png",
+      "pills": [
+        "1 DJ + 8 GHẾ MIC",
+        "OPUS STEREO 128K",
+        "ẢNH BÌA 2:3 · 60 FPS"
+      ],
+      "startSec": 46.476,
+      "endSec": 73.715,
+      "durationSec": 27.239
+    },
+    {
+      "id": "ch04",
+      "index": 4,
+      "title": "QUÀ TẶNG ĐIỆN ẢNH 60 FPS",
+      "subtitle": "Tặng liên tiếp siêu nhẹ · Chỉ từ 10 Xu",
+      "mood": "romantic",
+      "transitionType": "fan_carousel",
+      "heroArt": "art_04_moonlit_lantern_garden.jpg",
+      "screenA": "r6_forever_beat2_shoulder.png",
+      "screenB": "r6_bicycle_anime_couple.png",
+      "screenC": "r6_forever_beat3_wind_petals.png",
+      "pills": [
+        "CHỈ TỪ 10 XU",
+        "XE ĐẠP HOÀNG HÔN",
+        "MÃI MÃI BÊN NHAU"
+      ],
+      "startSec": 73.715,
+      "endSec": 98.672,
+      "durationSec": 24.957
+    },
+    {
+      "id": "ch05",
+      "index": 5,
+      "title": "PHÁO BÔNG SÀI GÒN & SIÊU QUÀ VIP",
+      "subtitle": "3·2·1 Bùng Nổ · Trống Đồng Việt Nam",
+      "mood": "climax",
+      "transitionType": "epic_zoom",
+      "heroArt": "art_07_grand_finale_constellation.jpg",
+      "screenA": "r7_saigon_peak_fireworks.png",
+      "screenB": "v81_vip12_highland_dance.png",
+      "screenC": "v81_vip12_vietnam_finale.png",
+      "screenD": "v81_global_banner_showcase.png",
+      "pills": [
+        "PHÁO BÔNG SÀI GÒN 3·2·1",
+        "VŨ ĐIỆU SAO BĂNG VIP",
+        "THÔNG BÁO TOÀN PHÒNG"
+      ],
+      "startSec": 98.672,
+      "endSec": 135.791,
+      "durationSec": 37.119
+    },
+    {
+      "id": "ch06",
+      "index": 6,
+      "title": "CỘNG ĐỒNG & KHU VƯỜN ÁNH TRĂNG",
+      "subtitle": "Kết nối cảm xúc · Bảng Vinh Danh",
+      "mood": "serene",
+      "transitionType": "isometric_glide",
+      "heroArt": "art_04_moonlit_lantern_garden.jpg",
+      "screenA": "e2e_3_community.png",
+      "screenB": "v8_garden_rabbits.png",
+      "screenC": "e2e_4_ranking.png",
+      "pills": [
+        "ĐĂNG ẢNH · GHI ÂM",
+        "KHU VƯỜN ÁNH TRĂNG",
+        "BẢNG XẾP HẠNG NGÀY/TUẦN"
+      ],
+      "startSec": 135.791,
+      "endSec": 157.543,
+      "durationSec": 21.752
+    },
+    {
+      "id": "ch07",
+      "index": 7,
+      "title": "GIA TỘC & ĐẶC QUYỀN VIP 10",
+      "subtitle": "30 Ấn Ký Hiệu · Bụi Tiên Lấp Lánh",
+      "mood": "royal",
+      "transitionType": "whip_orbit",
+      "heroArt": "art_05_royal_clan_crests.jpg",
+      "screenA": "e2e_6_family.png",
+      "screenB": "e2e_7_vip.png",
+      "screenC": "v81_vip10_aura_and_lobby_360dp.png",
+      "pills": [
+        "30 ẤN KÝ HIỆU GIA TỘC",
+        "TỐI ĐA 10 QUẢN LÝ",
+        "VIP 10 BỤI TIÊN"
+      ],
+      "startSec": 157.543,
+      "endSec": 182.129,
+      "durationSec": 24.586
+    },
+    {
+      "id": "ch08",
+      "index": 8,
+      "title": "MÃ HÓA E2EE & PHÁO ĐÀI BẢO MẬT",
+      "subtitle": "Riêng tư tuyệt đối · Cloudflare Fortress",
+      "mood": "cyber",
+      "transitionType": "shield_lock",
+      "heroArt": "art_06_fortress_cyber_shield.jpg",
+      "screenA": "e2e_5_profile.png",
+      "screenB": "r8_chrome_fortress_app_dunukha.png",
+      "pills": [
+        "X25519 MÃ HÓA ĐẦU CUỐI",
+        "CLOUDFLARE FORTRESS",
+        "CHỐNG TRUY CẬP TRÁI PHÉP"
+      ],
+      "startSec": 182.129,
+      "endSec": 205.107,
+      "durationSec": 22.978
+    },
+    {
+      "id": "ch09",
+      "index": 9,
+      "title": "MỌI THIẾT BỊ · CHỈ 1 CHẠM",
+      "subtitle": "app.dunukha.store & dunukha.store",
+      "mood": "bright",
+      "transitionType": "multi_device",
+      "heroArt": "art_02_golden_portal_studio.jpg",
+      "screenA": "r8_chrome_fortress_app_dunukha.png",
+      "screenB": "e2e_8_create_live.png",
+      "pills": [
+        "WEB: app.dunukha.store",
+        "ANDROID: dunukha.store",
+        "MIỄN PHÍ 100%"
+      ],
+      "startSec": 205.107,
+      "endSec": 228.63,
+      "durationSec": 23.523
+    },
+    {
+      "id": "ch10",
+      "index": 10,
+      "title": "HẸN GẶP BẠN TẠI DUNUKHA RADIO",
+      "subtitle": "Thắp Sáng Ngôi Nhà Âm Nhạc Đêm Nay",
+      "mood": "finale",
+      "transitionType": "constellation_pullback",
+      "heroArt": "art_07_grand_finale_constellation.jpg",
+      "screenA": "app_icon.png",
+      "screenB": "v81_vip12_vietnam_finale.png",
+      "pills": [
+        "dunukha.store",
+        "app.dunukha.store",
+        "THAM GIA MIỄN PHÍ NGAY"
+      ],
+      "startSec": 228.63,
+      "endSec": 245.216,
+      "durationSec": 16.586
+    }
+  ],
+  "beats": [
+    {
+      "id": "beat_01",
+      "chapterId": "ch01",
+      "emotion": "sweet",
+      "startSec": 3.2,
+      "endSec": 12.095,
+      "durationSec": 8.895,
+      "pauseAfterSec": 0.65,
+      "similarity": 0.8776,
+      "subtitleLines": [
+        "Có bao giờ giữa đêm khuya Sài Gòn, bạn chỉ muốn đeo tai nghe lên,",
+        "tìm một giọng nói đủ dịu dàng để xua tan hết mệt mỏi cả ngày dài?"
+      ],
+      "ttsText": "Có bao giờ giữa đêm khuya Sài Gòn, bạn chỉ muốn đeo tai nghe lên, tìm một giọng nói đủ dịu dàng để xua tan hết mệt mỏi cả ngày dài không?",
+      "wavPath": "C:\\dnk\\tools\\promo-video-studio\\audio\\beats\\beat_01.wav"
+    },
+    {
+      "id": "beat_02",
+      "chapterId": "ch01",
+      "emotion": "curious",
+      "startSec": 12.745,
+      "endSec": 23.644,
+      "durationSec": 10.899,
+      "pauseAfterSec": 1.25,
+      "similarity": 0.7891,
+      "subtitleLines": [
+        "Chào bạn, mình là Dý nè! Cùng mình bước qua cánh cổng vòm ánh vàng,",
+        "khám phá Dunukha Radio — nơi mua nỗi buồn, bán cảm xúc nhé!"
+      ],
+      "ttsText": "Chào bạn, mình là Dý nè! [cười] Hôm nay hãy cùng mình bước qua cánh cổng vòm ánh vàng, khám phá Dunukha Radio, ngôi nhà âm nhạc nơi mua nỗi buồn, bán cảm xúc nhé!",
+      "wavPath": "C:\\dnk\\tools\\promo-video-studio\\audio\\beats\\beat_02.wav"
+    },
+    {
+      "id": "beat_03",
+      "chapterId": "ch02",
+      "emotion": "playful",
+      "startSec": 24.894,
+      "endSec": 33.973,
+      "durationSec": 9.079,
+      "pauseAfterSec": 0.65,
+      "similarity": 0.89,
+      "subtitleLines": [
+        "Ngay khi mở ứng dụng, cánh cửa 3D mở ra đưa bạn vào sảnh Live",
+        "lung linh, ấm áp, tinh gọn và hoàn toàn không rối mắt."
+      ],
+      "ttsText": "Ngay khoảnh khắc mở ứng dụng, cánh cửa ba chiều mở ra đưa bạn thẳng vào sảnh phát sóng trực tiếp lung linh, ấm áp và hoàn toàn không rối mắt.",
+      "wavPath": "C:\\dnk\\tools\\promo-video-studio\\audio\\beats\\beat_03.wav"
+    },
+    {
+      "id": "beat_04",
+      "chapterId": "ch02",
+      "emotion": "natural",
+      "startSec": 34.623,
+      "endSec": 45.851,
+      "durationSec": 11.228,
+      "pauseAfterSec": 1.25,
+      "similarity": 0.8302,
+      "subtitleLines": [
+        "Từ Tâm sự đêm khuya, Acoustic, Bolero đến Chữa lành",
+        "luôn sáng đèn 24/7 — chạm một cái là vào nghe tức thì!"
+      ],
+      "ttsText": "Hàng loạt phòng Live từ tâm sự đêm khuya, hát Acoustic, Bolero cho tới chữa lành luôn sáng đèn hai mươi bốn trên bảy, chạm một cái là vào nghe ngay tức thì.",
+      "wavPath": "C:\\dnk\\tools\\promo-video-studio\\audio\\beats\\beat_04.wav"
+    },
+    {
+      "id": "beat_05",
+      "chapterId": "ch03",
+      "emotion": "natural",
+      "startSec": 47.101,
+      "endSec": 60.526,
+      "durationSec": 13.425,
+      "pauseAfterSec": 0.65,
+      "similarity": 0.8475,
+      "subtitleLines": [
+        "Mỗi phòng Live hỗ trợ 1 DJ dẫn sóng + tối đa 8 ghế micro giao lưu,",
+        "chuẩn âm thanh kép Opus Stereo 128k cực kỳ trong trẻo và mượt mà."
+      ],
+      "ttsText": "Mỗi phòng Live trên Dunukha Radio hỗ trợ một DJ dẫn sóng cùng tối đa tám ghế micro khách mời giao lưu trực tiếp, với chuẩn âm thanh Opus Stereo trong trẻo và mượt mà.",
+      "wavPath": "C:\\dnk\\tools\\promo-video-studio\\audio\\beats\\beat_05.wav"
+    },
+    {
+      "id": "beat_06",
+      "chapterId": "ch03",
+      "emotion": "playful",
+      "startSec": 61.176,
+      "endSec": 73.09,
+      "durationSec": 11.914,
+      "pauseAfterSec": 1.25,
+      "similarity": 0.7986,
+      "subtitleLines": [
+        "DJ tự do chỉnh ảnh bìa tỷ lệ 2:3 siêu nét,",
+        "hoặc chill bên khung cảnh Bãi Biển Lửa Trại 60 FPS cực mượt!"
+      ],
+      "ttsText": "Chủ phòng còn có thể tự thiết kế ảnh bìa tỷ lệ hai chia ba siêu nét, hoặc thả hồn bên khung cảnh bãi biển lửa trại sáu mươi khung hình mỗi giây siêu chill luôn đó!",
+      "wavPath": "C:\\dnk\\tools\\promo-video-studio\\audio\\beats\\beat_06.wav"
+    },
+    {
+      "id": "beat_07",
+      "chapterId": "ch04",
+      "emotion": "playful",
+      "startSec": 74.34,
+      "endSec": 85.369,
+      "durationSec": 11.029,
+      "pauseAfterSec": 0.65,
+      "similarity": 0.8426,
+      "subtitleLines": [
+        "Điểm nhấn khiến ai cũng trầm trồ là bộ hiệu ứng quà tặng 60 FPS,",
+        "tặng combo liên tiếp vẫn mượt mà và cực kỳ nhẹ máy!"
+      ],
+      "ttsText": "Và điều khiến ai vào phòng Live cũng phải trầm trồ chính là bộ hiệu ứng quà tặng điện ảnh mượt mà sáu mươi khung hình mỗi giây, tặng liên tiếp vẫn cực kỳ nhẹ máy!",
+      "wavPath": "C:\\dnk\\tools\\promo-video-studio\\audio\\beats\\beat_07.wav"
+    },
+    {
+      "id": "beat_08",
+      "chapterId": "ch04",
+      "emotion": "sweet",
+      "startSec": 86.019,
+      "endSec": 98.047,
+      "durationSec": 12.028,
+      "pauseAfterSec": 1.25,
+      "similarity": 0.8594,
+      "subtitleLines": [
+        "Chỉ 10 xu cho Xe Đạp hoàng hôn hay Mãi Mãi Bên Nhau —",
+        "khoảnh khắc tựa vai dưới tán hoa cùng giai điệu piano ngọt ngào."
+      ],
+      "ttsText": "Chỉ từ mười xu, bạn đã có thể gửi món quà Xe Đạp hoàng hôn ngập tràn hoa bay, hay Mãi Mãi Bên Nhau với khoảnh khắc tựa vai dưới tán hoa anh đào cùng giai điệu piano ngọt ngào.",
+      "wavPath": "C:\\dnk\\tools\\promo-video-studio\\audio\\beats\\beat_08.wav"
+    },
+    {
+      "id": "beat_09",
+      "chapterId": "ch05",
+      "emotion": "playful",
+      "startSec": 99.297,
+      "endSec": 111.052,
+      "durationSec": 11.755,
+      "pauseAfterSec": 0.65,
+      "similarity": 0.8282,
+      "subtitleLines": [
+        "Muốn bùng nổ cả phòng? Gửi ngay Pháo Bông Sài Gòn 3·2·1",
+        "rực sáng bên Landmark 81, Bitexco và cầu Ba Son!"
+      ],
+      "ttsText": "Còn muốn bùng nổ cả phòng nghe? Chọn ngay Pháo Bông Sài Gòn với màn đếm ngược ba, hai, một rực rỡ trên bầu trời Landmark tám mươi mốt, Bitexco và cầu Ba Son lung linh ánh nước!",
+      "wavPath": "C:\\dnk\\tools\\promo-video-studio\\audio\\beats\\beat_09.wav"
+    },
+    {
+      "id": "beat_10",
+      "chapterId": "ch05",
+      "emotion": "natural",
+      "startSec": 111.702,
+      "endSec": 125.505,
+      "durationSec": 13.803,
+      "pauseAfterSec": 0.65,
+      "similarity": 0.8712,
+      "subtitleLines": [
+        "Đỉnh cao là Vũ Điệu Sao Băng (VIP): vòng xoang Tây Nguyên ấm áp,",
+        "bùng sáng Trống Đồng Đông Sơn & bản đồ chữ S Việt Nam!"
+      ],
+      "ttsText": "Đặc biệt nhất là siêu quà VIP độc quyền Vũ Điệu Sao Băng: mở đầu bằng vòng xoang lễ hội Tây Nguyên quây quần bên ánh lửa, rồi bùng sáng cùng Trống Đồng Đông Sơn và bản đồ chữ S Việt Nam kiêu hãnh!",
+      "wavPath": "C:\\dnk\\tools\\promo-video-studio\\audio\\beats\\beat_10.wav"
+    },
+    {
+      "id": "beat_11",
+      "chapterId": "ch05",
+      "emotion": "sweet",
+      "startSec": 126.155,
+      "endSec": 135.166,
+      "durationSec": 9.011,
+      "pauseAfterSec": 1.25,
+      "similarity": 0.8901,
+      "subtitleLines": [
+        "Mỗi khi quà VIP xuất hiện, dải thông báo cánh hoa & bụi tiên",
+        "sẽ tỏa sáng khắp toàn phòng Live, tôn vinh tấm lòng người gửi."
+      ],
+      "ttsText": "Mỗi lần quà VIP xuất hiện, dải thông báo cánh hoa rơi cùng bụi tiên lấp lánh sẽ tỏa sáng khắp toàn bộ các phòng Live, tôn vinh trọn vẹn tấm lòng người gửi.",
+      "wavPath": "C:\\dnk\\tools\\promo-video-studio\\audio\\beats\\beat_11.wav"
+    },
+    {
+      "id": "beat_12",
+      "chapterId": "ch06",
+      "emotion": "sweet",
+      "startSec": 136.416,
+      "endSec": 146.605,
+      "durationSec": 10.189,
+      "pauseAfterSec": 0.65,
+      "similarity": 0.8494,
+      "subtitleLines": [
+        "Ngoài phòng Live là cả một mạng xã hội thu nhỏ:",
+        "đăng ảnh đẹp, ghi âm tâm sự, xem ảnh toàn màn hình siêu mượt."
+      ],
+      "ttsText": "Rời phòng phát sóng, bạn còn có cả một mạng xã hội thu nhỏ để đăng ảnh đẹp, ghi âm cảm xúc, xem ảnh toàn màn hình mượt mà và tương tác cực gần gũi với bạn bè.",
+      "wavPath": "C:\\dnk\\tools\\promo-video-studio\\audio\\beats\\beat_12.wav"
+    },
+    {
+      "id": "beat_13",
+      "chapterId": "ch06",
+      "emotion": "curious",
+      "startSec": 147.255,
+      "endSec": 156.918,
+      "durationSec": 9.663,
+      "pauseAfterSec": 1.25,
+      "similarity": 0.8768,
+      "subtitleLines": [
+        "Mỗi thành viên sở hữu Khu Vườn Ánh Trăng lung linh đèn lồng",
+        "cùng Bảng Xếp Hạng vinh danh DJ và Fan Cứng nổi bật!"
+      ],
+      "ttsText": "Mỗi thành viên lại sở hữu một Khu Vườn Ánh Trăng lung linh đèn lồng và bảng xếp hạng vinh danh những giọng ca, fan cứng nổi bật theo ngày, tuần, tháng nữa nè!",
+      "wavPath": "C:\\dnk\\tools\\promo-video-studio\\audio\\beats\\beat_13.wav"
+    },
+    {
+      "id": "beat_14",
+      "chapterId": "ch07",
+      "emotion": "playful",
+      "startSec": 158.168,
+      "endSec": 169.569,
+      "durationSec": 11.401,
+      "pauseAfterSec": 0.65,
+      "similarity": 0.853,
+      "subtitleLines": [
+        "Tính năng Gia Tộc cho phép lập nhà chung với 30 ấn ký hiệu tuyệt đẹp,",
+        "phòng chat nội bộ riêng và tối đa 10 quản lý đồng hành!"
+      ],
+      "ttsText": "Muốn gắn kết hội cạ cứng? Tính năng Gia Tộc cho phép bạn tự lập nhà chung với ba mươi ấn ký hiệu thiết kế riêng cực đẹp, phòng chat nội bộ và tối đa mười quản lý đồng hành!",
+      "wavPath": "C:\\dnk\\tools\\promo-video-studio\\audio\\beats\\beat_14.wav"
+    },
+    {
+      "id": "beat_15",
+      "chapterId": "ch07",
+      "emotion": "natural",
+      "startSec": 170.219,
+      "endSec": 181.504,
+      "durationSec": 11.285,
+      "pauseAfterSec": 1.25,
+      "similarity": 0.8727,
+      "subtitleLines": [
+        "Đặc quyền VIP 10 cấp bậc với huy hiệu óng ánh và bụi tiên lấp lánh",
+        "mỗi khi bạn bình luận trong phòng Live Radio!"
+      ],
+      "ttsText": "Cùng hệ thống đặc quyền VIP mười cấp bậc với huy hiệu óng ánh và hiệu ứng bụi tiên lấp lánh mỗi khi bình luận trong phòng Live, giúp bạn luôn nổi bật theo cách riêng.",
+      "wavPath": "C:\\dnk\\tools\\promo-video-studio\\audio\\beats\\beat_15.wav"
+    },
+    {
+      "id": "beat_16",
+      "chapterId": "ch08",
+      "emotion": "natural",
+      "startSec": 182.754,
+      "endSec": 193.726,
+      "durationSec": 10.972,
+      "pauseAfterSec": 0.65,
+      "similarity": 0.8325,
+      "subtitleLines": [
+        "Tin nhắn riêng được bảo vệ bằng mã hóa đầu cuối (X25519 E2EE),",
+        "bảo toàn 100% quyền riêng tư giữa hai người."
+      ],
+      "ttsText": "Về quyền riêng tư, Dunukha Radio trang bị nhắn tin riêng mã hóa đầu cuối bảo vệ trọn vẹn mọi cuộc trò chuyện, chỉ có hai bạn mới đọc được nội dung của nhau.",
+      "wavPath": "C:\\dnk\\tools\\promo-video-studio\\audio\\beats\\beat_16.wav"
+    },
+    {
+      "id": "beat_17",
+      "chapterId": "ch08",
+      "emotion": "curious",
+      "startSec": 194.376,
+      "endSec": 204.482,
+      "durationSec": 10.106,
+      "pauseAfterSec": 1.25,
+      "similarity": 0.8445,
+      "subtitleLines": [
+        "Bảo vệ đa tầng bởi Pháo Đài Cloudflare Edge Shield,",
+        "tối ưu tốc độ tải tức thì và an toàn tuyệt đối!"
+      ],
+      "ttsText": "Toàn bộ nền tảng còn được bảo vệ bởi lớp khiên pháo đài Cloudflare nhiều tầng, chống truy cập trái phép, tối ưu tải nhanh tức thì mà vẫn an toàn tuyệt đối.",
+      "wavPath": "C:\\dnk\\tools\\promo-video-studio\\audio\\beats\\beat_17.wav"
+    },
+    {
+      "id": "beat_18",
+      "chapterId": "ch09",
+      "emotion": "playful",
+      "startSec": 205.732,
+      "endSec": 219.34,
+      "durationSec": 13.608,
+      "pauseAfterSec": 0.65,
+      "similarity": 0.8508,
+      "subtitleLines": [
+        "Nghe ngay trên trình duyệt tại app.dunukha.store",
+        "hoặc tải app Android chính thức tại dunukha.store!"
+      ],
+      "ttsText": "Dù bạn đang dùng máy tính hay điện thoại, chỉ cần mở trình duyệt vào app chấm dunukha chấm store là nghe Live mượt mà ngay, hoặc tải thẳng ứng dụng Android tại dunukha chấm store!",
+      "wavPath": "C:\\dnk\\tools\\promo-video-studio\\audio\\beats\\beat_18.wav"
+    },
+    {
+      "id": "beat_19",
+      "chapterId": "ch09",
+      "emotion": "sweet",
+      "startSec": 219.99,
+      "endSec": 228.005,
+      "durationSec": 8.015,
+      "pauseAfterSec": 1.25,
+      "similarity": 0.8426,
+      "subtitleLines": [
+        "Tham gia hoàn toàn miễn phí — đăng ký trong vài giây,",
+        "đồng bộ mượt mà trên mọi thiết bị của bạn."
+      ],
+      "ttsText": "Hoàn toàn miễn phí để tham gia, đăng ký siêu nhanh chỉ vài giây và đồng bộ tức thời trên mọi thiết bị của bạn.",
+      "wavPath": "C:\\dnk\\tools\\promo-video-studio\\audio\\beats\\beat_19.wav"
+    },
+    {
+      "id": "beat_20",
+      "chapterId": "ch10",
+      "emotion": "sweet",
+      "startSec": 229.255,
+      "endSec": 240.416,
+      "durationSec": 11.161,
+      "pauseAfterSec": 0,
+      "similarity": 0.8537,
+      "subtitleLines": [
+        "Đêm nay đừng nghe nhạc một mình nữa nhé!",
+        "Ghé dunukha.store · app.dunukha.store và bật Dunukha Radio cùng Dý nha!"
+      ],
+      "ttsText": "Đêm nay đừng nghe nhạc một mình nữa nhé! [cười] Nhấn vào đường link bên dưới, ghé thăm dunukha chấm store và cùng Dý thắp sáng ngôi nhà âm nhạc Dunukha Radio ngay hôm nay nha!",
+      "wavPath": "C:\\dnk\\tools\\promo-video-studio\\audio\\beats\\beat_20.wav"
+    }
+  ]
+}

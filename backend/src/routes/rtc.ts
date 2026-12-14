@@ -18,6 +18,7 @@ import { assertSafeOutboundUrl } from '../lib/ssrf.ts';
 import { parse } from '../lib/validate.ts';
 import { optionalAuth, requireAuth } from '../middleware/auth.ts';
 import { assertRoomLive, getRoomRowOrThrow, isRoomManager } from '../services/rooms.ts';
+import { createLiveKitRoomToken, isLiveKitConfigured } from '../services/livekit.ts';
 import { bodyOf, h, type RouteDeps } from './helpers.ts';
 
 function userIdOrAnonymous(req: Request): string {
@@ -359,6 +360,10 @@ const sfuRenegotiateSchema = z.object({
   type: z.enum(['answer', 'offer']).default('answer'),
 });
 
+const livekitTokenSchema = z.object({
+  roomId: z.string().min(1).max(120),
+});
+
 export function createRtcRouter(deps: RouteDeps): Router {
   const router = Router();
   const auth = requireAuth(deps.db);
@@ -403,10 +408,60 @@ export function createRtcRouter(deps: RouteDeps): Router {
     '/rtc/sfu/status',
     optionalAuth(deps.db),
     h(async (_req, res) => {
+      const livekit = isLiveKitConfigured();
+      const cloudflare = isSfuConfigured();
       res.json({
-        enabled: isSfuConfigured(),
-        provider: isSfuConfigured() ? 'cloudflare-realtime-sfu' : 'mesh-turn',
+        enabled: livekit || cloudflare,
+        livekit,
+        provider: livekit
+          ? 'livekit-cloud-audio'
+          : cloudflare
+            ? 'cloudflare-realtime-sfu'
+            : 'mesh-turn',
       });
+    }),
+  );
+
+  router.post(
+    '/rtc/livekit/token',
+    auth,
+    h(async (req, res) => {
+      checkSfuLimit(req, res);
+      if (!isLiveKitConfigured()) {
+        res.status(503).json({
+          error: { code: 'LIVEKIT_UNAVAILABLE', message: 'LiveKit SFU chưa được cấu hình' },
+        });
+        return;
+      }
+      const user = currentUser(req)!;
+      const input = parse(livekitTokenSchema, bodyOf(req));
+      const room = await getRoomRowOrThrow(deps.db, input.roomId);
+      assertRoomLive(room);
+      const banned = await deps.db.one('SELECT 1 AS x FROM role_bans WHERE room_id = ? AND user_id = ?', [
+        input.roomId,
+        user.id,
+      ]);
+      if (banned) throw forbidden('Bạn đã bị chặn khỏi phòng này');
+
+      const isHost = room.dj_id === user.id;
+      const isMgr = isHost ? false : await isRoomManager(deps.db, room.id, user.id);
+      const isSeated =
+        isHost || isMgr
+          ? true
+          : Boolean(
+              await deps.db.one(
+                "SELECT 1 AS x FROM seats WHERE room_id = ? AND user_id = ? AND state = 'occupied'",
+                [input.roomId, user.id],
+              ),
+            );
+      const canPublish = isHost || isMgr || isSeated;
+      const result = await createLiveKitRoomToken({
+        roomId: input.roomId,
+        userId: user.id,
+        displayName: user.display_name ?? user.username,
+        canPublish,
+      });
+      res.json(result);
     }),
   );
 

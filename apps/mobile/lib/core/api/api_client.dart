@@ -1251,6 +1251,26 @@ class ApiClient {
     }
   }
 
+  /// Fetches a short-lived, audio-only LiveKit Cloud SFU token for [roomId].
+  /// Returns `null` when LiveKit is unavailable or the request fails so the
+  /// controller can fall back to the built-in WebRTC mesh cleanly.
+  Future<LiveKitTokenInfo?> livekitToken(String roomId) async {
+    try {
+      final r = await raw('POST', '/api/v1/rtc/livekit/token', body: {'roomId': roomId});
+      final url = '${r['url'] ?? ''}'.trim();
+      final token = '${r['token'] ?? ''}'.trim();
+      if (url.isEmpty || token.isEmpty) return null;
+      return LiveKitTokenInfo(
+        url: url,
+        token: token,
+        canPublish: r['canPublish'] == true,
+        expiresInSec: (r['expiresInSec'] as num?)?.toInt() ?? 900,
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
   /// `POST /api/v1/gifts/send` (v7.3). Server de-dupes by [clientRequestId].
   Future<GiftSendResponse> sendGiftV73({
     required String roomId,
@@ -2279,6 +2299,20 @@ class RankingUserEntry {
             (j['count'] as num?)?.toInt() ??
             0,
       );
+}
+
+class LiveKitTokenInfo {
+  const LiveKitTokenInfo({
+    required this.url,
+    required this.token,
+    required this.canPublish,
+    this.expiresInSec = 900,
+  });
+
+  final String url;
+  final String token;
+  final bool canPublish;
+  final int expiresInSec;
 }
 
 Map<String, dynamic> _m(dynamic v) {

@@ -79,7 +79,7 @@ export function createSecurityHeaders(options: SecurityHeaderOptions) {
     //  * `https://fonts.gstatic.com` — Flutter's CanvasKit renderer loads the Roboto
     //    fallback with `fetch()` (to measure text before rendering), not CSS @font-face.
     //  * `https://challenges.cloudflare.com` — strictly pinned for Cloudflare Turnstile.
-    "connect-src 'self' blob: data: ws: wss: https://www.gstatic.com https://fonts.gstatic.com https://challenges.cloudflare.com",
+    "connect-src 'self' blob: data: ws: wss: https://*.livekit.cloud https://www.gstatic.com https://fonts.gstatic.com https://challenges.cloudflare.com",
     "frame-src https://challenges.cloudflare.com",
     // Web Workers: CanvasKit spawns one for the offscreen render path. Without
     // worker-src/blob: it fails only on browsers that take that path, which is

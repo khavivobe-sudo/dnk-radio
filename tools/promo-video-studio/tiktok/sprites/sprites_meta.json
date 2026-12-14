@@ -1,0 +1,138 @@
+{
+  "phaohoa_ruc_ro": {
+    "file": "/tiktok/sprites/phaohoa_ruc_ro.webp",
+    "fps": 20,
+    "tileW": 320,
+    "tileH": 320,
+    "cols": 10,
+    "rows": 13,
+    "frameCount": 130,
+    "trimStart": 12,
+    "trimEnd": 10,
+    "hasAlpha": true,
+    "durationSec": 6.5,
+    "srcSize": [
+      1500,
+      1334
+    ]
+  },
+  "den_long": {
+    "file": "/tiktok/sprites/den_long.webp",
+    "fps": 20,
+    "tileW": 320,
+    "tileH": 320,
+    "cols": 10,
+    "rows": 14,
+    "frameCount": 140,
+    "trimStart": 10,
+    "trimEnd": 6,
+    "hasAlpha": true,
+    "durationSec": 7.0,
+    "srcSize": [
+      1500,
+      1334
+    ]
+  },
+  "hoa_anh_dao": {
+    "file": "/tiktok/sprites/hoa_anh_dao.webp",
+    "fps": 20,
+    "tileW": 320,
+    "tileH": 320,
+    "cols": 10,
+    "rows": 9,
+    "frameCount": 90,
+    "trimStart": 10,
+    "trimEnd": 12,
+    "hasAlpha": true,
+    "durationSec": 4.5,
+    "srcSize": [
+      1024,
+      512
+    ]
+  },
+  "capdoi_tinhyeu": {
+    "file": "/tiktok/sprites/capdoi_tinhyeu.webp",
+    "fps": 20,
+    "tileW": 320,
+    "tileH": 320,
+    "cols": 10,
+    "rows": 12,
+    "frameCount": 120,
+    "trimStart": 10,
+    "trimEnd": 8,
+    "hasAlpha": true,
+    "durationSec": 6.0,
+    "srcSize": [
+      1500,
+      1334
+    ]
+  },
+  "totinh_langman": {
+    "file": "/tiktok/sprites/totinh_langman.webp",
+    "fps": 20,
+    "tileW": 320,
+    "tileH": 320,
+    "cols": 10,
+    "rows": 14,
+    "frameCount": 140,
+    "trimStart": 10,
+    "trimEnd": 8,
+    "hasAlpha": true,
+    "durationSec": 7.0,
+    "srcSize": [
+      1500,
+      1334
+    ]
+  },
+  "phao_dang": {
+    "file": "/tiktok/sprites/phao_dang.webp",
+    "fps": 20,
+    "tileW": 320,
+    "tileH": 320,
+    "cols": 10,
+    "rows": 10,
+    "frameCount": 100,
+    "trimStart": 8,
+    "trimEnd": 6,
+    "hasAlpha": true,
+    "durationSec": 5.0,
+    "srcSize": [
+      1500,
+      1334
+    ]
+  },
+  "dnk_universe": {
+    "file": "/tiktok/sprites/dnk_universe.webp",
+    "fps": 20,
+    "tileW": 320,
+    "tileH": 320,
+    "cols": 10,
+    "rows": 14,
+    "frameCount": 140,
+    "trimStart": 8,
+    "trimEnd": 6,
+    "hasAlpha": true,
+    "durationSec": 7.0,
+    "srcSize": [
+      1500,
+      1334
+    ]
+  },
+  "vutru_nganha": {
+    "file": "/tiktok/sprites/vutru_nganha.webp",
+    "fps": 20,
+    "tileW": 320,
+    "tileH": 320,
+    "cols": 10,
+    "rows": 14,
+    "frameCount": 140,
+    "trimStart": 8,
+    "trimEnd": 6,
+    "hasAlpha": true,
+    "durationSec": 7.0,
+    "srcSize": [
+      1500,
+      1334
+    ]
+  }
+}

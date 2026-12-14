@@ -1,0 +1,282 @@
+{
+  "tiktok_01_pov_demkhuya_b1": {
+    "textHash": "1463492db73c",
+    "similarity": 0.8465,
+    "sampleRate": 48000,
+    "rms": 0.1474,
+    "durationSec": 6.963
+  },
+  "tiktok_01_pov_demkhuya_b2": {
+    "textHash": "eea2a46802b6",
+    "similarity": 0.8735,
+    "sampleRate": 48000,
+    "rms": 0.1467,
+    "durationSec": 7.644
+  },
+  "tiktok_01_pov_demkhuya_b3": {
+    "textHash": "fbdbe05520d3",
+    "similarity": 0.8642,
+    "sampleRate": 48000,
+    "rms": 0.1819,
+    "durationSec": 8.537
+  },
+  "tiktok_01_pov_demkhuya_b4": {
+    "textHash": "313cfad6830d",
+    "similarity": 0.8618,
+    "sampleRate": 48000,
+    "rms": 0.1448,
+    "durationSec": 5.407
+  },
+  "tiktok_01_pov_demkhuya_b5": {
+    "textHash": "3fa208db72d7",
+    "similarity": 0.8576,
+    "sampleRate": 48000,
+    "rms": 0.1804,
+    "durationSec": 6.273
+  },
+  "tiktok_02_phaobong_saigon_b1": {
+    "textHash": "305658c948f4",
+    "similarity": 0.8579,
+    "sampleRate": 48000,
+    "rms": 0.1442,
+    "durationSec": 6.13
+  },
+  "tiktok_02_phaobong_saigon_b2": {
+    "textHash": "259343a9024f",
+    "similarity": 0.8181,
+    "sampleRate": 48000,
+    "rms": 0.1798,
+    "durationSec": 6.738
+  },
+  "tiktok_02_phaobong_saigon_b3": {
+    "textHash": "9cf85f335bbb",
+    "similarity": 0.8646,
+    "sampleRate": 48000,
+    "rms": 0.1588,
+    "durationSec": 7.766
+  },
+  "tiktok_02_phaobong_saigon_b4": {
+    "textHash": "e2cf8d23af9d",
+    "similarity": 0.8343,
+    "sampleRate": 48000,
+    "rms": 0.171,
+    "durationSec": 6.198
+  },
+  "tiktok_02_phaobong_saigon_b5": {
+    "textHash": "bc145df2f4e1",
+    "similarity": 0.8296,
+    "sampleRate": 48000,
+    "rms": 0.1306,
+    "durationSec": 6.316
+  },
+  "tiktok_03_review_app_b1": {
+    "textHash": "3b8f4513db20",
+    "similarity": 0.8791,
+    "sampleRate": 48000,
+    "rms": 0.1712,
+    "durationSec": 6.391
+  },
+  "tiktok_03_review_app_b2": {
+    "textHash": "0a4787df9ac8",
+    "similarity": 0.8668,
+    "sampleRate": 48000,
+    "rms": 0.1666,
+    "durationSec": 7.258
+  },
+  "tiktok_03_review_app_b3": {
+    "textHash": "c112c6ecdec9",
+    "similarity": 0.8768,
+    "sampleRate": 48000,
+    "rms": 0.1284,
+    "durationSec": 7.604
+  },
+  "tiktok_03_review_app_b4": {
+    "textHash": "c0d7b1976b54",
+    "similarity": 0.8258,
+    "sampleRate": 48000,
+    "rms": 0.151,
+    "durationSec": 6.712
+  },
+  "tiktok_03_review_app_b5": {
+    "textHash": "14fd4f6f59f1",
+    "similarity": 0.8403,
+    "sampleRate": 48000,
+    "rms": 0.1387,
+    "durationSec": 6.308
+  },
+  "tiktok_04_crush_10xu_b1": {
+    "textHash": "932a74ac6563",
+    "similarity": 0.8729,
+    "sampleRate": 48000,
+    "rms": 0.1577,
+    "durationSec": 6.46
+  },
+  "tiktok_04_crush_10xu_b2": {
+    "textHash": "5d513da3874b",
+    "similarity": 0.8813,
+    "sampleRate": 48000,
+    "rms": 0.1354,
+    "durationSec": 7.084
+  },
+  "tiktok_04_crush_10xu_b3": {
+    "textHash": "613203bba685",
+    "similarity": 0.8942,
+    "sampleRate": 48000,
+    "rms": 0.1541,
+    "durationSec": 7
+  },
+  "tiktok_04_crush_10xu_b4": {
+    "textHash": "026c27a68e25",
+    "similarity": 0.8634,
+    "sampleRate": 48000,
+    "rms": 0.1425,
+    "durationSec": 7.146
+  },
+  "tiktok_04_crush_10xu_b5": {
+    "textHash": "da4c022c743f",
+    "similarity": 0.8984,
+    "sampleRate": 48000,
+    "rms": 0.1417,
+    "durationSec": 5.71
+  },
+  "tiktok_05_vudieusaobang_vn_b1": {
+    "textHash": "d813d00efe6c",
+    "similarity": 0.8579,
+    "sampleRate": 48000,
+    "rms": 0.1337,
+    "durationSec": 7.483
+  },
+  "tiktok_05_vudieusaobang_vn_b2": {
+    "textHash": "a929ac8b9118",
+    "similarity": 0.8115,
+    "sampleRate": 48000,
+    "rms": 0.1493,
+    "durationSec": 7.239
+  },
+  "tiktok_05_vudieusaobang_vn_b3": {
+    "textHash": "eba8c97c10ff",
+    "similarity": 0.8845,
+    "sampleRate": 48000,
+    "rms": 0.135,
+    "durationSec": 6.644
+  },
+  "tiktok_05_vudieusaobang_vn_b4": {
+    "textHash": "4e9b2e6a02d3",
+    "similarity": 0.8952,
+    "sampleRate": 48000,
+    "rms": 0.1477,
+    "durationSec": 7.66
+  },
+  "tiktok_05_vudieusaobang_vn_b5": {
+    "textHash": "aaad1f0741a5",
+    "similarity": 0.8935,
+    "sampleRate": 48000,
+    "rms": 0.1724,
+    "durationSec": 5.999
+  },
+  "tiktok_06_giatoc_vip10_b1": {
+    "textHash": "8dae63ac220a",
+    "similarity": 0.8795,
+    "sampleRate": 48000,
+    "rms": 0.1395,
+    "durationSec": 5.679
+  },
+  "tiktok_06_giatoc_vip10_b2": {
+    "textHash": "5a3ea9061346",
+    "similarity": 0.8348,
+    "sampleRate": 48000,
+    "rms": 0.1211,
+    "durationSec": 7.608
+  },
+  "tiktok_06_giatoc_vip10_b3": {
+    "textHash": "0d2beaad39fd",
+    "similarity": 0.8615,
+    "sampleRate": 48000,
+    "rms": 0.1553,
+    "durationSec": 7.49
+  },
+  "tiktok_06_giatoc_vip10_b4": {
+    "textHash": "42c8eea0e4bc",
+    "similarity": 0.8984,
+    "sampleRate": 48000,
+    "rms": 0.1332,
+    "durationSec": 6.896
+  },
+  "tiktok_06_giatoc_vip10_b5": {
+    "textHash": "2dbc3468916d",
+    "similarity": 0.8627,
+    "sampleRate": 48000,
+    "rms": 0.1575,
+    "durationSec": 5.779
+  },
+  "tiktok_07_baomat_e2ee_b1": {
+    "textHash": "9da93e5d48bf",
+    "similarity": 0.8659,
+    "sampleRate": 48000,
+    "rms": 0.1548,
+    "durationSec": 6.364
+  },
+  "tiktok_07_baomat_e2ee_b2": {
+    "textHash": "33b8af842f3a",
+    "similarity": 0.8636,
+    "sampleRate": 48000,
+    "rms": 0.1379,
+    "durationSec": 6.384
+  },
+  "tiktok_07_baomat_e2ee_b3": {
+    "textHash": "2155c1559975",
+    "similarity": 0.8094,
+    "sampleRate": 48000,
+    "rms": 0.1787,
+    "durationSec": 6.672
+  },
+  "tiktok_07_baomat_e2ee_b4": {
+    "textHash": "96fd7ac2f432",
+    "similarity": 0.825,
+    "sampleRate": 48000,
+    "rms": 0.1167,
+    "durationSec": 5.953
+  },
+  "tiktok_07_baomat_e2ee_b5": {
+    "textHash": "8c18692ad5a0",
+    "similarity": 0.8803,
+    "sampleRate": 48000,
+    "rms": 0.1495,
+    "durationSec": 5.548
+  },
+  "tiktok_08_huongdan_1cham_b1": {
+    "textHash": "538838240a4b",
+    "similarity": 0.8249,
+    "sampleRate": 48000,
+    "rms": 0.1413,
+    "durationSec": 5.85
+  },
+  "tiktok_08_huongdan_1cham_b2": {
+    "textHash": "67bed000b00f",
+    "similarity": 0.8848,
+    "sampleRate": 48000,
+    "rms": 0.1377,
+    "durationSec": 7.64
+  },
+  "tiktok_08_huongdan_1cham_b3": {
+    "textHash": "ea7815ffa455",
+    "similarity": 0.8082,
+    "sampleRate": 48000,
+    "rms": 0.1639,
+    "durationSec": 5.893
+  },
+  "tiktok_08_huongdan_1cham_b4": {
+    "textHash": "0e9284546e35",
+    "similarity": 0.8539,
+    "sampleRate": 48000,
+    "rms": 0.1421,
+    "durationSec": 8.141
+  },
+  "tiktok_08_huongdan_1cham_b5": {
+    "textHash": "c874c6d4099f",
+    "similarity": 0.8919,
+    "sampleRate": 48000,
+    "rms": 0.1601,
+    "durationSec": 5.696
+  }
+}

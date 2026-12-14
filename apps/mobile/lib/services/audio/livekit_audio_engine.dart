@@ -1,0 +1,657 @@
+import 'dart:async';
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter_webrtc/flutter_webrtc.dart' show Helper;
+import 'package:livekit_client/livekit_client.dart' as lk;
+
+import '../../core/api/api_client.dart';
+import '../../core/api/socket_client.dart';
+import 'audio_level_monitor.dart';
+import 'live_audio_engine.dart';
+import 'media_engine_adapter.dart' show AudioBroadcastMode, AudioDeviceRouter;
+import 'mic_profile.dart';
+
+/// Audio-only LiveKit Cloud SFU engine implementing [LiveAudioEngine].
+///
+/// Cost & quality profile:
+/// - **Zero AI / Zero Video / Zero DataChannel**: `adaptiveStream: false`,
+///   `dynacast: false`, microphone audio only.
+/// - **Speech Mono** (`radioWarm`, `podcastCrisp`, `noisyRoom`): 48 kbps Opus
+///   with `dtx: true` + `red: true` (near-zero bandwidth during silence).
+/// - **DJ Music Stereo** (`djMusicStereo` / `liveSinging`): 128 kbps Stereo
+///   Opus (`presetMusicHighQualityStereo`) with `dtx: false` + `red: true`.
+class LiveKitAudioEngine implements LiveAudioEngine {
+  LiveKitAudioEngine(
+    this._socket, {
+    required Future<LiveKitTokenInfo?> Function(String roomId) tokenFetcher,
+    int jitterTargetMs = 90,
+    LatencyMode latencyMode = LatencyMode.balanced,
+    ReconnectPolicy reconnectPolicy = const ReconnectPolicy(),
+    lk.Room Function(lk.RoomOptions options)? roomFactory,
+  })  : _tokenFetcher = tokenFetcher,
+        _jitterTargetMs = jitterTargetMs.clamp(0, 2000),
+        _latencyMode = latencyMode,
+        _reconnectPolicy = reconnectPolicy,
+        _roomFactory = roomFactory;
+
+  final SocketClient _socket;
+  final Future<LiveKitTokenInfo?> Function(String roomId) _tokenFetcher;
+  final ReconnectPolicy _reconnectPolicy;
+  final lk.Room Function(lk.RoomOptions options)? _roomFactory;
+
+  lk.Room? _room;
+  lk.EventsListener<lk.RoomEvent>? _roomListener;
+  Timer? _levelTimer;
+  Timer? _volumeRampTimer;
+
+  String? _roomId;
+  String? _selfUserId;
+  bool _selfIsSpeaker = false;
+  bool _micOn = false;
+  bool _outputMuted = false;
+  bool _speakerOn = true;
+  double _outputVolume = 1.0;
+  double _micGain = 1.0;
+  int _jitterTargetMs;
+  LatencyMode _latencyMode;
+  AudioBroadcastMode _broadcastMode = AudioBroadcastMode.speechMono;
+  VoicePreset _voicePreset = VoicePreset.radioWarm;
+  bool _pushToTalkEnabled = false;
+  bool _pushToTalkPressed = false;
+  bool _disposed = false;
+  bool _disposing = false;
+  int _retryCount = 0;
+
+  final Map<String, double> _peerVolumes = <String, double>{};
+  final Set<String> _publishers = <String>{};
+
+  AudioEngineState _state = AudioEngineState.idle;
+  final StreamController<AudioEngineState> _stateCtrl =
+      StreamController<AudioEngineState>.broadcast();
+
+  double _level = 0.0;
+  double _micLevel = 0.0;
+  double _lastEmittedRoomLevel = -1.0;
+  void Function(double level)? _levelSink;
+  void Function(double level)? _audioLevelSink;
+  void Function(Map<String, double> levels)? _peerLevelSink;
+  Map<String, double> _lastPeerLevels = const <String, double>{};
+  AudioLevelMonitor? _levels;
+
+  @override
+  void Function()? onPermanentFailure;
+
+  @override
+  AudioEngineState get state => _state;
+
+  @override
+  Stream<AudioEngineState> get stateStream => _stateCtrl.stream;
+
+  @override
+  bool get micOn => _micOn;
+
+  @override
+  bool get connected =>
+      _socket.isConnected &&
+      _state == AudioEngineState.live &&
+      _room?.connectionState == lk.ConnectionState.connected;
+
+  @override
+  double? get rttMs => null;
+
+  @override
+  double? get latencyEstimateMs => null;
+
+  @override
+  int get peers => _room?.remoteParticipants.length ?? 0;
+
+  @override
+  int get connectedPeers => _room?.remoteParticipants.length ?? 0;
+
+  @override
+  int get retryCount => _retryCount;
+
+  @override
+  bool get isRetryScheduled => _state == AudioEngineState.reconnecting;
+
+  @override
+  ReconnectPolicy get reconnectPolicy => _reconnectPolicy;
+
+  @override
+  int get maxReconnectAttempts => _reconnectPolicy.maxAttempts;
+
+  @override
+  List<Duration> get reconnectBackoff => _reconnectPolicy.backoff;
+
+  @override
+  bool get outputMuted => _outputMuted;
+
+  @override
+  bool get speakerOn => _speakerOn;
+
+  @override
+  bool get speakerSwitchSupported => !kIsWeb;
+
+  @override
+  double get outputVolume => _outputVolume;
+
+  @override
+  String? get selfUserId => _selfUserId;
+
+  @override
+  String? get roomId => _roomId;
+
+  @override
+  int get jitterTargetMs => _jitterTargetMs;
+
+  @override
+  LatencyMode get latencyMode => _latencyMode;
+
+  @override
+  int get adaptiveJitterTargetMs => _jitterTargetMs;
+
+  @override
+  bool get networkStressed => false;
+
+  @override
+  AudioBroadcastMode get broadcastMode => _broadcastMode;
+
+  @override
+  VoicePreset get voicePreset => _voicePreset;
+
+  @override
+  double get micGain => _micGain;
+
+  @override
+  bool get pushToTalkEnabled => _pushToTalkEnabled;
+
+  @override
+  bool get pushToTalkPressed => _pushToTalkPressed;
+
+  @override
+  double get audioLevel => _level;
+
+  @override
+  double get micLevel => _micLevel;
+
+  @override
+  AudioLevelMonitor get levels => _levels ??= AudioLevelMonitor(
+        tickInterval: const Duration(milliseconds: 250),
+      );
+
+  @override
+  set levelSink(void Function(double level)? sink) {
+    _levelSink = sink;
+    if (sink != null) sink(_micLevel);
+  }
+
+  @override
+  set audioLevelSink(void Function(double level)? sink) {
+    _audioLevelSink = sink;
+    if (sink != null) {
+      _lastEmittedRoomLevel = _level;
+      sink(_level);
+    }
+  }
+
+  @override
+  set peerLevelSink(void Function(Map<String, double> levels)? sink) {
+    _peerLevelSink = sink;
+    if (sink != null) {
+      _levels ??= AudioLevelMonitor(
+        tickInterval: const Duration(milliseconds: 250),
+      );
+      sink(_lastPeerLevels);
+    }
+  }
+
+  @override
+  List<PeerAudioDiagnostic> get peerDiagnostics {
+    final room = _room;
+    if (room == null) return const <PeerAudioDiagnostic>[];
+    return room.remoteParticipants.values
+        .map(
+          (p) => PeerAudioDiagnostic(
+            userId: p.identity,
+            connected: true,
+            micOn: p.isMicrophoneEnabled(),
+            isSpeaker: p.permissions.canPublish || _publishers.contains(p.identity),
+            localVolume: peerVolume(p.identity),
+          ),
+        )
+        .toList(growable: false);
+  }
+
+  void _setState(AudioEngineState next) {
+    if (_disposed || _state == next) return;
+    _state = next;
+    if (!_stateCtrl.isClosed) _stateCtrl.add(next);
+  }
+
+  lk.AudioCaptureOptions _buildCaptureOptions() {
+    final musicStereo = _broadcastMode == AudioBroadcastMode.djMusicStereo ||
+        _voicePreset == VoicePreset.liveSinging;
+    return lk.AudioCaptureOptions(
+      echoCancellation: !musicStereo,
+      noiseSuppression: !musicStereo,
+      autoGainControl: !musicStereo,
+    );
+  }
+
+  lk.AudioPublishOptions _buildPublishOptions() {
+    final musicStereo = _broadcastMode == AudioBroadcastMode.djMusicStereo ||
+        _voicePreset == VoicePreset.liveSinging;
+    if (musicStereo) {
+      return const lk.AudioPublishOptions(
+        dtx: false,
+        red: true,
+        encoding: lk.AudioEncoding.presetMusicHighQualityStereo,
+      );
+    }
+    return lk.AudioPublishOptions(
+      dtx: true,
+      red: true,
+      encoding: _latencyMode == LatencyMode.stable
+          ? lk.AudioEncoding.presetSpeech
+          : lk.AudioEncoding.presetMusic,
+    );
+  }
+
+  lk.RoomOptions _buildRoomOptions() => lk.RoomOptions(
+        adaptiveStream: false,
+        dynacast: false,
+        stopLocalTrackOnUnpublish: true,
+        defaultAudioCaptureOptions: _buildCaptureOptions(),
+        defaultAudioPublishOptions: _buildPublishOptions(),
+        defaultAudioOutputOptions: lk.AudioOutputOptions(speakerOn: _speakerOn),
+      );
+
+  @override
+  Future<void> connect({
+    required String roomId,
+    required String selfUserId,
+    required List<String> publisherIds,
+    bool isSelfSpeaker = false,
+    bool preferInitiator = false,
+  }) async {
+    if (_disposed) return;
+    _roomId = roomId;
+    _selfUserId = selfUserId;
+    _selfIsSpeaker = isSelfSpeaker;
+    _publishers
+      ..clear()
+      ..addAll(publisherIds);
+    _setState(AudioEngineState.connecting);
+
+    final tokenInfo = await _tokenFetcher(roomId);
+    if (_disposed) return;
+    if (tokenInfo == null || tokenInfo.token.isEmpty || tokenInfo.url.isEmpty) {
+      _setState(AudioEngineState.failed);
+      throw AudioEngineException('RTC_FAILED', 'Không lấy được LiveKit token');
+    }
+
+    final options = _buildRoomOptions();
+    final room = _roomFactory?.call(options) ?? lk.Room(roomOptions: options);
+    _room = room;
+    _attachRoomListener(room);
+
+    await room.connect(
+      tokenInfo.url,
+      tokenInfo.token,
+      connectOptions: const lk.ConnectOptions(autoSubscribe: true),
+    );
+    if (_disposed) {
+      await room.disconnect();
+      return;
+    }
+
+    if (kIsWeb) {
+      unawaited(room.startAudio().catchError((Object _) {}));
+    }
+    _retryCount = 0;
+    _setState(AudioEngineState.live);
+    _startLevelLoop();
+    await _applyOutputVolume();
+  }
+
+  void _attachRoomListener(lk.Room room) {
+    _roomListener?.dispose();
+    final listener = room.createListener();
+    _roomListener = listener;
+
+    listener
+      ..on<lk.RoomReconnectingEvent>((_) {
+        _retryCount++;
+        _setState(AudioEngineState.reconnecting);
+      })
+      ..on<lk.RoomReconnectedEvent>((_) {
+        _retryCount = 0;
+        _setState(AudioEngineState.live);
+        unawaited(_applyOutputVolume());
+      })
+      ..on<lk.RoomDisconnectedEvent>((_) {
+        if (_disposed || _disposing) return;
+        _setState(AudioEngineState.failed);
+        onPermanentFailure?.call();
+      })
+      ..on<lk.TrackSubscribedEvent>((event) {
+        if (event.track is lk.RemoteAudioTrack) {
+          unawaited(_applyOutputVolume());
+        }
+      });
+  }
+
+  @override
+  Future<void> setPublishers(List<String> publisherIds) async {
+    _publishers
+      ..clear()
+      ..addAll(publisherIds);
+  }
+
+  @override
+  Future<void> setSelfSpeaker(bool isSpeaker) async {
+    if (_disposed || _selfIsSpeaker == isSpeaker) return;
+    _selfIsSpeaker = isSpeaker;
+    if (!isSpeaker && _micOn) {
+      await stopMic();
+    }
+  }
+
+  @override
+  Future<void> startMic() async {
+    if (_disposed) return;
+    final room = _room;
+    if (room == null) {
+      throw AudioEngineException('RTC_FAILED', 'Phòng LiveKit chưa sẵn sàng');
+    }
+    try {
+      await room.localParticipant?.setMicrophoneEnabled(
+        true,
+        audioCaptureOptions: _buildCaptureOptions(),
+      );
+      _micOn = true;
+      if (_pushToTalkEnabled) {
+        _setLocalTracksEnabled(_pushToTalkPressed);
+      }
+    } catch (e) {
+      final msg = '$e'.toLowerCase();
+      if (msg.contains('permission') || msg.contains('denied') || msg.contains('notallowed')) {
+        throw AudioEngineException('MIC_PERMISSION_DENIED', 'Quyền micro bị từ chối');
+      }
+      throw AudioEngineException('MIC_UNAVAILABLE', 'Không mở được micro: $e');
+    }
+  }
+
+  @override
+  Future<void> stopMic() async {
+    _micOn = false;
+    try {
+      await _room?.localParticipant?.setMicrophoneEnabled(false);
+    } catch (_) {}
+  }
+
+  @override
+  void setPushToTalkMode(bool enabled) {
+    _pushToTalkEnabled = enabled;
+    _pushToTalkPressed = false;
+    _setLocalTracksEnabled(enabled ? false : _micOn);
+  }
+
+  @override
+  void setPushToTalkPressed(bool pressed) {
+    if (!_pushToTalkEnabled || !_micOn) return;
+    _pushToTalkPressed = pressed;
+    _setLocalTracksEnabled(pressed);
+  }
+
+  void _setLocalTracksEnabled(bool enabled) {
+    final pubs = _room?.localParticipant?.audioTrackPublications ?? const [];
+    for (final pub in pubs) {
+      final track = pub.track;
+      if (track != null) {
+        track.mediaStreamTrack.enabled = enabled;
+      }
+    }
+  }
+
+  @override
+  double peerVolume(String userId) => _peerVolumes[userId] ?? 1.0;
+
+  @override
+  Future<void> setPeerVolume(String userId, double volume) async {
+    final clamped = volume.clamp(0.0, 1.5).toDouble();
+    if ((clamped - 1.0).abs() < 0.01) {
+      _peerVolumes.remove(userId);
+    } else {
+      _peerVolumes[userId] = clamped;
+    }
+    await _applyOutputVolume();
+  }
+
+  @override
+  void setOutputMuted(bool muted) {
+    _outputMuted = muted;
+    unawaited(_applyOutputVolume());
+  }
+
+  @override
+  Future<void> setOutputVolume(double volume, {Duration fade = Duration.zero}) async {
+    final target = volume.clamp(0.0, 1.0).toDouble();
+    _volumeRampTimer?.cancel();
+    _volumeRampTimer = null;
+    if (fade <= Duration.zero) {
+      _outputVolume = target;
+      await _applyOutputVolume();
+      return;
+    }
+    final start = _outputVolume;
+    const stepMs = 20;
+    final steps = (fade.inMilliseconds / stepMs).ceil().clamp(1, 200);
+    var step = 0;
+    final completer = Completer<void>();
+    _volumeRampTimer = Timer.periodic(const Duration(milliseconds: stepMs), (timer) {
+      if (_disposed) {
+        timer.cancel();
+        if (!completer.isCompleted) completer.complete();
+        return;
+      }
+      step++;
+      final t = (step / steps).clamp(0.0, 1.0);
+      final eased = t * t * (3.0 - 2.0 * t);
+      _outputVolume = start + (target - start) * eased;
+      unawaited(_applyOutputVolume());
+      if (step >= steps) {
+        timer.cancel();
+        _volumeRampTimer = null;
+        _outputVolume = target;
+        unawaited(_applyOutputVolume());
+        if (!completer.isCompleted) completer.complete();
+      }
+    });
+    return completer.future;
+  }
+
+  Future<void> _applyOutputVolume() async {
+    final room = _room;
+    if (room == null) return;
+    for (final p in room.remoteParticipants.values) {
+      final gain = _outputMuted
+          ? 0.0
+          : (_outputVolume * (_peerVolumes[p.identity] ?? 1.0)).clamp(0.0, 1.5);
+      for (final pub in p.audioTrackPublications) {
+        final track = pub.track;
+        if (track == null) continue;
+        try {
+          track.mediaStreamTrack.enabled = gain >= 0.05;
+          if (!kIsWeb) {
+            unawaited(Helper.setVolume(gain, track.mediaStreamTrack).catchError((Object _) => false));
+          }
+        } catch (_) {}
+      }
+    }
+  }
+
+  @override
+  Future<void> setSpeakerOn(bool enabled) async {
+    if (_disposed) return;
+    _speakerOn = enabled;
+    if (kIsWeb) return;
+    try {
+      await lk.AudioManager.instance.setSpeakerOutputPreferred(enabled);
+      await AudioDeviceRouter().setSpeakerRoute(enabled);
+    } catch (_) {}
+  }
+
+  @override
+  Future<void> setMicGain(double gain) async {
+    _micGain = gain.clamp(0.2, 2.0);
+  }
+
+  @override
+  Future<void> setVoicePreset(VoicePreset preset) async {
+    if (_disposed || _voicePreset == preset) return;
+    _voicePreset = preset;
+    _broadcastMode = preset.isStereoMusic
+        ? AudioBroadcastMode.djMusicStereo
+        : AudioBroadcastMode.speechMono;
+    await _restartMicIfActive();
+  }
+
+  @override
+  Future<void> setBroadcastMode(AudioBroadcastMode mode) async {
+    if (_disposed || _broadcastMode == mode) return;
+    _broadcastMode = mode;
+    _voicePreset = mode == AudioBroadcastMode.djMusicStereo
+        ? VoicePreset.liveSinging
+        : VoicePreset.radioWarm;
+    await _restartMicIfActive();
+  }
+
+  Future<void> _restartMicIfActive() async {
+    if (!_micOn || _room == null) return;
+    try {
+      final pubs = _room!.localParticipant?.audioTrackPublications ?? const [];
+      for (final pub in pubs) {
+        final track = pub.track;
+        if (track is lk.LocalAudioTrack) {
+          await track.restartTrack(_buildCaptureOptions());
+        }
+      }
+    } catch (_) {}
+  }
+
+  @override
+  Future<void> refreshAudioInput() async {
+    await _restartMicIfActive();
+  }
+
+  @override
+  Future<void> applyLatencyMode(LatencyMode mode) async {
+    _latencyMode = mode;
+    _jitterTargetMs = mode.jitterTargetMs;
+  }
+
+  @override
+  void updateJitterTarget(int ms) {
+    _jitterTargetMs = ms.clamp(0, 2000);
+  }
+
+  @override
+  Future<void> repairAudioMesh() async {
+    await reconnectToLiveEdge();
+  }
+
+  @override
+  Future<void> reconnectToLiveEdge() async {
+    final roomId = _roomId;
+    final selfId = _selfUserId;
+    if (_disposed || roomId == null || selfId == null) return;
+    _setState(AudioEngineState.reconnecting);
+    try {
+      await _room?.disconnect();
+    } catch (_) {}
+    await connect(
+      roomId: roomId,
+      selfUserId: selfId,
+      publisherIds: _publishers.toList(),
+      isSelfSpeaker: _selfIsSpeaker,
+    );
+  }
+
+  void _startLevelLoop() {
+    _levelTimer?.cancel();
+    _levelTimer = Timer.periodic(const Duration(milliseconds: 250), (_) {
+      if (_disposed) return;
+      final room = _room;
+      if (room == null) return;
+
+      final localAudio = _micOn ? (room.localParticipant?.audioLevel ?? 0.0) : 0.0;
+      _micLevel = (_micLevel * 0.65 + localAudio * 0.35).clamp(0.0, 1.0);
+      _levelSink?.call(_micLevel);
+
+      final peerMap = <String, double>{};
+      var maxRemote = 0.0;
+      for (final p in room.remoteParticipants.values) {
+        final lvl = p.audioLevel.clamp(0.0, 1.0);
+        if (lvl > 0.01) {
+          peerMap[p.identity] = lvl;
+          if (lvl > maxRemote) maxRemote = lvl;
+        }
+      }
+      _level = (_level * 0.65 + maxRemote * 0.35).clamp(0.0, 1.0);
+      if ((_level - _lastEmittedRoomLevel).abs() > 0.005) {
+        _lastEmittedRoomLevel = _level;
+        _audioLevelSink?.call(_level);
+      }
+      _lastPeerLevels = peerMap;
+      _peerLevelSink?.call(peerMap);
+    });
+  }
+
+  @override
+  Future<bool> startMicPreview() async => false;
+
+  @override
+  Future<void> stopMicPreview() async {}
+
+  @override
+  bool debugBeginRetrySchedule() => false;
+
+  @override
+  void debugMarkLiveForTest() => _setState(AudioEngineState.live);
+
+  @override
+  void debugSetRetryCountForTest(int value) {
+    _retryCount = value.clamp(0, maxReconnectAttempts);
+  }
+
+  @override
+  Future<void> dispose() async {
+    if (_disposed || _disposing) return;
+    _disposing = true;
+    _levelTimer?.cancel();
+    _levelTimer = null;
+    _volumeRampTimer?.cancel();
+    _volumeRampTimer = null;
+    _audioLevelSink = null;
+    _levelSink = null;
+    _peerLevelSink = null;
+    onPermanentFailure = null;
+    _roomListener?.dispose();
+    _roomListener = null;
+    final room = _room;
+    _room = null;
+    if (room != null) {
+      unawaited(room.disconnect().then((_) => room.dispose()).catchError((Object _) {}));
+    }
+    final monitor = _levels;
+    _levels = null;
+    if (monitor != null) {
+      unawaited(monitor.dispose().catchError((Object _) {}));
+    }
+    _setState(AudioEngineState.idle);
+    if (!_stateCtrl.isClosed) unawaited(_stateCtrl.close());
+    _disposed = true;
+    _disposing = false;
+  }
+}

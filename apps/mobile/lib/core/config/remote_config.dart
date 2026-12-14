@@ -25,4 +25,8 @@ void applyRemoteConfig(Map<String, Object?> cfg, FeatureFlags flags) {
     });
   }
   AppConfig.applyRemoteGoogleClientId(cfg['googleClientId']);
+  final features = cfg['features'];
+  if (features is Map && features.containsKey('livekit')) {
+    AppConfig.applyRemoteLiveKitEnabled(features['livekit'] == true);
+  }
 }

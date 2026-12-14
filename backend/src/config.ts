@@ -152,6 +152,10 @@ export interface Config {
   uploadQuotaVipCount: number;
   /** Weighted intrusion strike threshold before progressive IP quarantine. */
   intrusionQuarantineThreshold: number;
+  /** Optional LiveKit Cloud SFU config (audio-only rooms; secrets live server-side only). */
+  livekitUrl: string;
+  livekitApiKey: string;
+  livekitApiSecret: string;
 }
 
 const LOG_LEVELS: LogLevel[] = ['debug', 'info', 'warn', 'error', 'silent'];
@@ -508,6 +512,24 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       const uploadQuotaVipMb = e.int('UPLOAD_QUOTA_VIP_MB', 80, 1, 5000);
       const uploadQuotaVipCount = e.int('UPLOAD_QUOTA_VIP_COUNT', 60, 1, 10_000);
       const intrusionQuarantineThreshold = e.int('INTRUSION_QUARANTINE_THRESHOLD', 8, 2, 100);
+      const livekitUrl = e.str('LIVEKIT_URL', '').trim();
+      const livekitApiKey = e.str('LIVEKIT_API_KEY', '').trim();
+      const livekitApiSecret = e.str('LIVEKIT_API_SECRET', '').trim();
+      const livekitAny = Boolean(livekitUrl || livekitApiKey || livekitApiSecret);
+      if (livekitAny) {
+        if (!livekitUrl || !livekitApiKey || !livekitApiSecret) {
+          e.problems.push('LIVEKIT_URL, LIVEKIT_API_KEY, and LIVEKIT_API_SECRET must all be set together');
+        } else {
+          try {
+            const parsed = new URL(livekitUrl);
+            if (parsed.protocol !== 'wss:' && (isProd || parsed.protocol !== 'ws:')) {
+              e.problems.push(`LIVEKIT_URL must use wss:// (got "${parsed.protocol}")`);
+            }
+          } catch {
+            e.problems.push('LIVEKIT_URL must be a valid WebSocket URL');
+          }
+        }
+      }
       return {
         smsProvider,
         moderationProvider,
@@ -528,6 +550,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
         uploadQuotaVipMb,
         uploadQuotaVipCount,
         intrusionQuarantineThreshold,
+        livekitUrl,
+        livekitApiKey,
+        livekitApiSecret,
       };
     })(),
     serveWebDir: (() => {
