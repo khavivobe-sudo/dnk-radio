@@ -89,6 +89,40 @@ interface RefreshTokenRow {
 
 const MAX_ACCOUNTS_PER_DEVICE_PER_DAY = 3;
 const MAX_SESSIONS_PER_USER = 5;
+const LOCKOUT_WINDOW_MS = 30 * 60_000;
+const accountLockouts = new Map<string, { fails: number; firstAt: number; lockedUntil: number }>();
+
+export function resetAccountLockoutsForTest(): void {
+  accountLockouts.clear();
+}
+
+function accountLockoutThreshold(config: Config): number {
+  const raw = Number(process.env.ACCOUNT_LOCKOUT_THRESHOLD);
+  if (Number.isFinite(raw) && raw >= 1) return Math.floor(raw);
+  return config.isProd ? 10 : 1000;
+}
+
+function assertAccountNotLocked(key: string): void {
+  const entry = accountLockouts.get(key);
+  if (!entry) return;
+  const now = nowMs();
+  if (entry.lockedUntil > now) {
+    throw new ApiError(429, ErrorCodes.RATE_LIMITED, 'Tài khoản tạm khoá 30 phút do đăng nhập sai nhiều lần');
+  }
+  if (entry.lockedUntil > 0 && entry.lockedUntil <= now) {
+    accountLockouts.delete(key);
+  }
+}
+
+function recordAccountLoginFailure(config: Config, key: string): void {
+  const now = nowMs();
+  const limit = accountLockoutThreshold(config);
+  const prev = accountLockouts.get(key);
+  const fails = prev && now - prev.firstAt < LOCKOUT_WINDOW_MS ? prev.fails + 1 : 1;
+  const firstAt = prev && now - prev.firstAt < LOCKOUT_WINDOW_MS ? prev.firstAt : now;
+  const lockedUntil = fails >= limit ? now + LOCKOUT_WINDOW_MS : 0;
+  accountLockouts.set(key, { fails, firstAt, lockedUntil });
+}
 
 function maxAccountsPerIpPerDay(config: Config): number {
   const raw = Number(process.env.MAX_ACCOUNTS_PER_IP_PER_DAY);
@@ -578,6 +612,7 @@ export async function loginWithPassword(
   const isEmailLookup = handleWithoutAt === null && raw.includes('@');
   const lookupKey = isEmailLookup ? raw.toLowerCase() : normalizeUsername(handleWithoutAt ?? raw);
   if (!lookupKey) throw badRequest('Vui lòng nhập email hoặc tên đăng nhập');
+  assertAccountNotLocked(lookupKey);
   assertLoginNotThrottled(config, prodLoginThrottle, input.ip, lookupKey);
   const meta: SessionMeta = { ...input, deviceId };
 
@@ -598,6 +633,7 @@ export async function loginWithPassword(
   }
   const ok = await verifyPassword(input.password, user.password_hash);
   if (!ok) {
+    recordAccountLoginFailure(config, lookupKey);
     if (config.isProd) prodLoginThrottle.fail(input.ip ?? 'unknown', lookupKey);
     logger.warn('password_login_failed', { userId: user.id });
     await writeAudit(db, {
@@ -609,6 +645,7 @@ export async function loginWithPassword(
     });
     throw unauthorized('Sai email/tên đăng nhập hoặc mật khẩu');
   }
+  accountLockouts.delete(lookupKey);
   if (config.isProd) prodLoginThrottle.success(lookupKey);
   ensureNotBanned(user);
   const challenge = await maybeTwoFactorChallenge(db, config, user, meta);

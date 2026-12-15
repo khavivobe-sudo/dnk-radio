@@ -10,6 +10,26 @@ export interface LogFields {
   [key: string]: unknown;
 }
 
+const REDACT_KEY_RE = /^(authorization|cookie|password|token|secret|api_?key|refresh_?token)$/i;
+
+function sanitizeFields(obj: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(obj)) {
+    if (REDACT_KEY_RE.test(k)) {
+      out[k] = '[REDACTED]';
+    } else if (k.toLowerCase() === 'headers' && v && typeof v === 'object' && !Array.isArray(v)) {
+      const hOut: Record<string, unknown> = {};
+      for (const [hk, hv] of Object.entries(v as Record<string, unknown>)) {
+        hOut[hk] = REDACT_KEY_RE.test(hk) ? '[REDACTED]' : hv;
+      }
+      out[k] = hOut;
+    } else {
+      out[k] = v;
+    }
+  }
+  return out;
+}
+
 export class Logger {
   private readonly level: LogLevel;
   private readonly base: LogFields;
@@ -29,8 +49,8 @@ export class Logger {
       ts: new Date().toISOString(),
       level,
       msg,
-      ...this.base,
-      ...(fields ?? {}),
+      ...sanitizeFields(this.base),
+      ...sanitizeFields(fields ?? {}),
     };
     let line: string;
     try {

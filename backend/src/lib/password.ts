@@ -45,13 +45,29 @@ export async function verifyPassword(password: string, stored: string | null | u
   }
 }
 
-/** Password policy: 8+ chars. Returns the password for chaining. */
+const COMMON_PASSWORDS = new Set([
+  '1234567890',
+  'password123',
+  'qwertyuiop',
+  'abcdef1234',
+  'matkhau123',
+  '0123456789',
+  'iloveyou12',
+  'admin12345',
+  'password1234',
+  '123456789012',
+]);
+
+/** Password policy: 10+ chars & not a common leaked password. Returns the password for chaining. */
 export function assertPasswordStrength(password: unknown): string {
-  if (typeof password !== 'string' || password.length < 8) {
-    throw badRequest('Mật khẩu phải có ít nhất 8 ký tự', {
-      fields: { newPassword: 'Mật khẩu phải có ít nhất 8 ký tự' },
+  if (typeof password !== 'string' || password.length < 10) {
+    throw badRequest('Mật khẩu phải có ít nhất 10 ký tự', {
+      fields: { newPassword: 'Mật khẩu phải có ít nhất 10 ký tự' },
     });
   }
   if (password.length > 200) throw badRequest('Mật khẩu quá dài');
+  if (COMMON_PASSWORDS.has(password.trim().toLowerCase())) {
+    throw badRequest('Mật khẩu quá phổ biến, vui lòng chọn mật khẩu mạnh hơn');
+  }
   return password;
 }

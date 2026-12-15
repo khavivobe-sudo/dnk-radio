@@ -848,6 +848,21 @@ export async function sendGift(
     // response, so a replay (a 2xx that moved no money) is not counted here.
 
     // ---- side effects (after the money has moved) -------------------------
+    try {
+      const vel = await db.one<{ n: number }>(
+        `SELECT COUNT(DISTINCT gt.sender_id) AS n
+           FROM gift_transactions gt
+           JOIN users u ON u.id = gt.sender_id
+          WHERE gt.receiver_id = ? AND gt.created_at >= ? AND u.created_at >= ?`,
+        [receiverId, now - 24 * 60 * 60_000, now - 7 * 24 * 60 * 60_000],
+      );
+      const distinctNewSenders = Number(vel?.n ?? 0);
+      if (distinctNewSenders > 5) {
+        logger.warn('gift_velocity_flag', { receiverId, distinctNewSenders });
+      }
+    } catch (_) {
+      // non-blocking security telemetry
+    }
     publishVipTransition(result.vip, roomId);
     if (result.vip?.upgraded) {
       emitRoom(roomId, 'vip:upgraded', {
