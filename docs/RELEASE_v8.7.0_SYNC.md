@@ -59,8 +59,8 @@
    - `flutter test --no-pub`: **`856 passed, 4 pre-existing skipped, 0 failed`** (`All tests passed!`).
 
 4. **Backend Test Suite (`npm test`):**
-   - Kết quả chạy đầy đủ: **64/65 file PASS**.
-   - 1 file fail duy nhất: `admin-portal-ops.test.ts` (`AssertionError [ERR_ASSERTION]: got 4758s`, chạy lúc `02:04 +07:00`). Nguyên nhân là lỗi lệ thuộc mốc nửa đêm (`00:00–03:15 +07:00`) khi test seed phiên trước hiện tại 180 phút còn `vnTodayRangeMs()` cắt mốc ngày mới tại `00:00 +07:00`. Đã đặt hẹn kiểm tra lại riêng file này sau `03:15 +07:00`.
+   - Lần chạy tổng lúc `02:04 +07:00`: **64/65 file PASS**; 1 file fail duy nhất là `admin-portal-ops.test.ts` (`AssertionError [ERR_ASSERTION]: got 4758s`) do lỗi lệ thuộc mốc nửa đêm (`00:00–03:15 +07:00`) khi test seed phiên trước hiện tại 180 phút còn `vnTodayRangeMs()` cắt mốc ngày mới tại `00:00 +07:00`.
+   - **Kiểm tra lại sau `03:15 +07:00` (`node --test test/admin-portal-ops.test.ts` lúc `03:20:18 +07:00`):** **2/2 PASS, 0 FAIL** (`3514.58ms`) — xác nhận toàn bộ **65/65 file test backend** đều đạt.
    - `backend/test/web-dist-studio.test.ts` (chạy lại sau khi thêm `download.html` & `download.css`): **7/7 PASS**.
 
 5. **Kiểm thử Trình duyệt (`webview_browser` trên `http://localhost:8080`):**
