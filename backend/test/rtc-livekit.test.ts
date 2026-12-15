@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import test from 'node:test';
-import { TokenVerifier } from 'livekit-server-sdk';
+import { AccessToken, TokenVerifier } from 'livekit-server-sdk';
 import { reloadConfig } from '../src/config.ts';
 import { clearAllCaches } from '../src/middleware/cacheInvalidation.ts';
 import { _setLiveKitRoomClientForTest, type LiveKitClientLike } from '../src/services/livekit.ts';
@@ -195,4 +196,26 @@ test('LiveKit audio-only SFU: config toggle, 15m audio-only JWTs, seat permissio
     body: { roomId },
   });
   assert.equal(endedTok.status, 410);
+
+  // 9) LiveKit webhook rejects missing/invalid signature with 401 and accepts valid signed payload
+  const whPayload = JSON.stringify({ event: 'room_finished', room: { name: roomId } });
+  const badWh = await srv.fetchRaw('/api/v1/rtc/livekit/webhook', {
+    method: 'POST',
+    headers: { 'content-type': 'application/webhook+json', authorization: 'Bearer invalid.jwt.sig' },
+    body: whPayload,
+  });
+  assert.equal(badWh.status, 401);
+
+  const whSha = createHash('sha256').update(whPayload).digest('base64');
+  const whTok = new AccessToken(TEST_KEY, TEST_SECRET, { ttl: '5m' });
+  whTok.sha256 = whSha;
+  const signedJwt = await whTok.toJwt();
+  const goodWh = await srv.fetchRaw('/api/v1/rtc/livekit/webhook', {
+    method: 'POST',
+    headers: { 'content-type': 'application/webhook+json', authorization: signedJwt },
+    body: whPayload,
+  });
+  assert.equal(goodWh.status, 200);
+  const goodBody = (await goodWh.json()) as { ok?: boolean };
+  assert.equal(goodBody.ok, true);
 });

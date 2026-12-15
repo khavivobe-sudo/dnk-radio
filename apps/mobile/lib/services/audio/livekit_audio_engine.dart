@@ -43,9 +43,13 @@ class LiveKitAudioEngine implements LiveAudioEngine {
   lk.EventsListener<lk.RoomEvent>? _roomListener;
   Timer? _levelTimer;
   Timer? _volumeRampTimer;
+  Timer? _tokenRefreshTimer;
+  Timer? _reconnectTimer;
+  LiveAudioEngine? _previewDelegate;
 
   String? _roomId;
   String? _selfUserId;
+  LiveKitTokenInfo? _latestTokenInfo;
   bool _selfIsSpeaker = false;
   bool _micOn = false;
   bool _outputMuted = false;
@@ -58,6 +62,7 @@ class LiveKitAudioEngine implements LiveAudioEngine {
   VoicePreset _voicePreset = VoicePreset.radioWarm;
   bool _pushToTalkEnabled = false;
   bool _pushToTalkPressed = false;
+  bool _needsAudioPlaybackGesture = false;
   bool _disposed = false;
   bool _disposing = false;
   int _retryCount = 0;
@@ -75,6 +80,7 @@ class LiveKitAudioEngine implements LiveAudioEngine {
   void Function(double level)? _levelSink;
   void Function(double level)? _audioLevelSink;
   void Function(Map<String, double> levels)? _peerLevelSink;
+  void Function(bool needed)? onAudioGestureNeededChanged;
   Map<String, double> _lastPeerLevels = const <String, double>{};
   AudioLevelMonitor? _levels;
 
@@ -112,7 +118,7 @@ class LiveKitAudioEngine implements LiveAudioEngine {
   int get retryCount => _retryCount;
 
   @override
-  bool get isRetryScheduled => _state == AudioEngineState.reconnecting;
+  bool get isRetryScheduled => _reconnectTimer != null || _state == AudioEngineState.reconnecting;
 
   @override
   ReconnectPolicy get reconnectPolicy => _reconnectPolicy;
@@ -168,6 +174,26 @@ class LiveKitAudioEngine implements LiveAudioEngine {
   @override
   bool get pushToTalkPressed => _pushToTalkPressed;
 
+  /// True on Web when browser autoplay policy paused remote audio until tapped.
+  bool get needsUserGestureForAudio => kIsWeb && _needsAudioPlaybackGesture;
+
+  /// Unlocks Web audio playback after a user tap/click.
+  Future<void> resumeAudio() async {
+    final room = _room;
+    if (room == null) return;
+    try {
+      await room.startAudio();
+      _setAudioGestureNeeded(!room.canPlaybackAudio);
+    } catch (_) {}
+  }
+
+  void _setAudioGestureNeeded(bool needed) {
+    final v = kIsWeb && needed;
+    if (_needsAudioPlaybackGesture == v) return;
+    _needsAudioPlaybackGesture = v;
+    onAudioGestureNeededChanged?.call(v);
+  }
+
   @override
   double get audioLevel => _level;
 
@@ -182,6 +208,7 @@ class LiveKitAudioEngine implements LiveAudioEngine {
   @override
   set levelSink(void Function(double level)? sink) {
     _levelSink = sink;
+    _previewDelegate?.levelSink = sink;
     if (sink != null) sink(_micLevel);
   }
 
@@ -266,6 +293,26 @@ class LiveKitAudioEngine implements LiveAudioEngine {
         defaultAudioOutputOptions: lk.AudioOutputOptions(speakerOn: _speakerOn),
       );
 
+  Future<LiveKitTokenInfo?> _refreshToken({bool scheduleNext = true}) async {
+    final roomId = _roomId;
+    if (_disposed || roomId == null) return null;
+    final info = await _tokenFetcher(roomId);
+    if (info != null && info.token.isNotEmpty && info.url.isNotEmpty) {
+      _latestTokenInfo = info;
+      if (scheduleNext) _scheduleTokenRefresh(info.expiresInSec);
+    }
+    return info;
+  }
+
+  void _scheduleTokenRefresh(int expiresInSec) {
+    _tokenRefreshTimer?.cancel();
+    if (_disposed || _disposing) return;
+    final delaySec = (expiresInSec - 120).clamp(60, 3600);
+    _tokenRefreshTimer = Timer(Duration(seconds: delaySec), () {
+      unawaited(_refreshToken(scheduleNext: true));
+    });
+  }
+
   @override
   Future<void> connect({
     required String roomId,
@@ -283,13 +330,17 @@ class LiveKitAudioEngine implements LiveAudioEngine {
       ..addAll(publisherIds);
     _setState(AudioEngineState.connecting);
 
-    final tokenInfo = await _tokenFetcher(roomId);
+    final tokenInfo = await _refreshToken(scheduleNext: true);
     if (_disposed) return;
     if (tokenInfo == null || tokenInfo.token.isEmpty || tokenInfo.url.isEmpty) {
       _setState(AudioEngineState.failed);
       throw AudioEngineException('RTC_FAILED', 'Không lấy được LiveKit token');
     }
 
+    await _connectRoomWithToken(tokenInfo);
+  }
+
+  Future<void> _connectRoomWithToken(LiveKitTokenInfo tokenInfo) async {
     final options = _buildRoomOptions();
     final room = _roomFactory?.call(options) ?? lk.Room(roomOptions: options);
     _room = room;
@@ -306,9 +357,14 @@ class LiveKitAudioEngine implements LiveAudioEngine {
     }
 
     if (kIsWeb) {
-      unawaited(room.startAudio().catchError((Object _) {}));
+      try {
+        await room.startAudio();
+      } catch (_) {}
+      _setAudioGestureNeeded(!room.canPlaybackAudio);
     }
     _retryCount = 0;
+    _reconnectTimer?.cancel();
+    _reconnectTimer = null;
     _setState(AudioEngineState.live);
     _startLevelLoop();
     await _applyOutputVolume();
@@ -326,19 +382,45 @@ class LiveKitAudioEngine implements LiveAudioEngine {
       })
       ..on<lk.RoomReconnectedEvent>((_) {
         _retryCount = 0;
+        _reconnectTimer?.cancel();
+        _reconnectTimer = null;
         _setState(AudioEngineState.live);
         unawaited(_applyOutputVolume());
       })
       ..on<lk.RoomDisconnectedEvent>((_) {
         if (_disposed || _disposing) return;
-        _setState(AudioEngineState.failed);
-        onPermanentFailure?.call();
+        _scheduleBackoffReconnect();
+      })
+      ..on<lk.AudioPlaybackStatusChanged>((event) {
+        _setAudioGestureNeeded(!event.isPlaying);
       })
       ..on<lk.TrackSubscribedEvent>((event) {
         if (event.track is lk.RemoteAudioTrack) {
           unawaited(_applyOutputVolume());
         }
       });
+  }
+
+  void _scheduleBackoffReconnect() {
+    if (_disposed || _disposing) return;
+    if (_reconnectTimer != null) return;
+    if (_reconnectPolicy.isExhausted(_retryCount)) {
+      _setState(AudioEngineState.failed);
+      onPermanentFailure?.call();
+      return;
+    }
+    _retryCount++;
+    _setState(AudioEngineState.reconnecting);
+    final delay = _reconnectPolicy.delayForAttempt(_retryCount);
+    _reconnectTimer = Timer(delay, () async {
+      _reconnectTimer = null;
+      if (_disposed || _disposing) return;
+      try {
+        await reconnectToLiveEdge();
+      } catch (_) {
+        _scheduleBackoffReconnect();
+      }
+    });
   }
 
   @override
@@ -352,6 +434,7 @@ class LiveKitAudioEngine implements LiveAudioEngine {
   Future<void> setSelfSpeaker(bool isSpeaker) async {
     if (_disposed || _selfIsSpeaker == isSpeaker) return;
     _selfIsSpeaker = isSpeaker;
+    unawaited(_refreshToken(scheduleNext: true));
     if (!isSpeaker && _micOn) {
       await stopMic();
     }
@@ -570,12 +653,11 @@ class LiveKitAudioEngine implements LiveAudioEngine {
     try {
       await _room?.disconnect();
     } catch (_) {}
-    await connect(
-      roomId: roomId,
-      selfUserId: selfId,
-      publisherIds: _publishers.toList(),
-      isSelfSpeaker: _selfIsSpeaker,
-    );
+    final info = await _refreshToken(scheduleNext: true) ?? _latestTokenInfo;
+    if (info == null || info.token.isEmpty || info.url.isEmpty) {
+      throw AudioEngineException('RTC_FAILED', 'Không lấy được LiveKit token');
+    }
+    await _connectRoomWithToken(info);
   }
 
   void _startLevelLoop() {
@@ -609,10 +691,17 @@ class LiveKitAudioEngine implements LiveAudioEngine {
   }
 
   @override
-  Future<bool> startMicPreview() async => false;
+  Future<bool> startMicPreview() async {
+    if (_disposed) return false;
+    _previewDelegate ??= LiveAudioEngine(_socket);
+    _previewDelegate!.levelSink = _levelSink;
+    return _previewDelegate!.startMicPreview();
+  }
 
   @override
-  Future<void> stopMicPreview() async {}
+  Future<void> stopMicPreview() async {
+    await _previewDelegate?.stopMicPreview();
+  }
 
   @override
   bool debugBeginRetrySchedule() => false;
@@ -633,16 +722,31 @@ class LiveKitAudioEngine implements LiveAudioEngine {
     _levelTimer = null;
     _volumeRampTimer?.cancel();
     _volumeRampTimer = null;
+    _tokenRefreshTimer?.cancel();
+    _tokenRefreshTimer = null;
+    _reconnectTimer?.cancel();
+    _reconnectTimer = null;
     _audioLevelSink = null;
     _levelSink = null;
     _peerLevelSink = null;
     onPermanentFailure = null;
+    onAudioGestureNeededChanged = null;
     _roomListener?.dispose();
     _roomListener = null;
+    final preview = _previewDelegate;
+    _previewDelegate = null;
+    if (preview != null) {
+      unawaited(preview.dispose());
+    }
     final room = _room;
     _room = null;
     if (room != null) {
-      unawaited(room.disconnect().then((_) => room.dispose()).catchError((Object _) {}));
+      unawaited(() async {
+        try {
+          await room.disconnect();
+          await room.dispose();
+        } catch (_) {}
+      }());
     }
     final monitor = _levels;
     _levels = null;

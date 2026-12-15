@@ -18,7 +18,7 @@ import { assertSafeOutboundUrl } from '../lib/ssrf.ts';
 import { parse } from '../lib/validate.ts';
 import { optionalAuth, requireAuth } from '../middleware/auth.ts';
 import { assertRoomLive, getRoomRowOrThrow, isRoomManager } from '../services/rooms.ts';
-import { createLiveKitRoomToken, isLiveKitConfigured } from '../services/livekit.ts';
+import { createLiveKitRoomToken, isLiveKitConfigured, verifyLiveKitWebhook } from '../services/livekit.ts';
 import { bodyOf, h, type RouteDeps } from './helpers.ts';
 
 function userIdOrAnonymous(req: Request): string {
@@ -462,6 +462,30 @@ export function createRtcRouter(deps: RouteDeps): Router {
         canPublish,
       });
       res.json(result);
+    }),
+  );
+
+  router.post(
+    '/rtc/livekit/webhook',
+    h(async (req, res) => {
+      if (!isLiveKitConfigured()) {
+        res.status(503).json({ error: { code: 'LIVEKIT_UNAVAILABLE', message: 'LiveKit chưa được cấu hình' } });
+        return;
+      }
+      const rawBody = typeof req.body === 'string' ? req.body : JSON.stringify(req.body ?? {});
+      const authHeader = req.header('authorization') ?? req.header('authorize') ?? undefined;
+      try {
+        const evt = await verifyLiveKitWebhook(rawBody, authHeader);
+        logger.info('livekit.webhook', {
+          event: evt.event,
+          room: evt.room?.name,
+          participant: evt.participant?.identity,
+        });
+        res.json({ ok: true });
+      } catch (err) {
+        logger.warn('livekit.webhook_invalid', { err: err instanceof Error ? err.message : String(err) });
+        res.status(401).json({ error: { code: 'INVALID_WEBHOOK_SIGNATURE', message: 'Chữ ký LiveKit webhook không hợp lệ' } });
+      }
     }),
   );
 

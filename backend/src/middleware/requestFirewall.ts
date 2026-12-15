@@ -229,7 +229,8 @@ export function createJsonContentTypeGuard() {
       return;
     }
     const ct = String(req.headers['content-type'] ?? '').toLowerCase();
-    if (!ct.includes('application/json')) {
+    const isLivekitWebhook = (req.path ?? '').toLowerCase() === '/rtc/livekit/webhook';
+    if (!ct.includes('application/json') && !(isLivekitWebhook && ct.includes('application/webhook+json'))) {
       res.status(415).json({
         error: { code: 'UNSUPPORTED_MEDIA_TYPE', message: 'API chỉ chấp nhận Content-Type: application/json' },
       });

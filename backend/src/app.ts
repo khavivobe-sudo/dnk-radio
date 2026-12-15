@@ -281,8 +281,16 @@ export function createApp(deps: CreateAppDeps): Express {
   );
   const defaultJsonParser = express.json({ limit: '512kb' });
   const mediaJsonParser = express.json({ limit: `${mediaJsonLimitMb}mb` });
+  const livekitWebhookParser = express.text({
+    type: ['application/webhook+json', 'application/json'],
+    limit: '256kb',
+  });
   app.use((req: Request, res: Response, next: NextFunction) => {
     const normalizedBodyPath = (normalizeStaticReqPath(req.path || '') ?? req.path ?? '').toLowerCase();
+    if (normalizedBodyPath === '/api/v1/rtc/livekit/webhook') {
+      livekitWebhookParser(req, res, next);
+      return;
+    }
     if (normalizedBodyPath === '/api/v1/media' || normalizedBodyPath.startsWith('/api/v1/media/')) {
       mediaJsonParser(req, res, next);
       return;
@@ -640,6 +648,16 @@ export function createApp(deps: CreateAppDeps): Express {
       res.status(200).send(renderMetrics());
     });
   }
+  ops.get('/.well-known/security.txt', (_req: Request, res: Response) => {
+    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+    res.setHeader('Cache-Control', 'public, max-age=3600');
+    res.status(200).send(
+      'Contact: mailto:dev@dunukha.store\n' +
+        'Expires: 2027-12-31T23:59:59Z\n' +
+        'Preferred-Languages: vi, en\n' +
+        'Policy: https://dunukha.store/security\n',
+    );
+  });
   app.use(ops);
 
   // ---- isolated Zero-Trust Admin Portal static host (`/admin-portal/*`) ----

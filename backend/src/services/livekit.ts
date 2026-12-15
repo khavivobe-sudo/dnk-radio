@@ -1,4 +1,4 @@
-import { AccessToken, RoomServiceClient, TrackSource } from 'livekit-server-sdk';
+import { AccessToken, RoomServiceClient, TrackSource, WebhookReceiver } from 'livekit-server-sdk';
 import { config } from '../config.ts';
 import { logger } from '../lib/logger.ts';
 
@@ -124,7 +124,7 @@ export async function updateLiveKitParticipantPermission(
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     if (!/404|not found/i.test(msg)) {
-      logger.warn({ roomId, userId, canPublish, err: msg }, 'livekit.updateParticipant_failed');
+      logger.warn('livekit.updateParticipant_failed', { roomId, userId, canPublish, err: msg });
     }
   }
 }
@@ -138,7 +138,16 @@ export async function deleteLiveKitRoom(roomId: string): Promise<void> {
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     if (!/404|not found/i.test(msg)) {
-      logger.warn({ roomId, err: msg }, 'livekit.deleteRoom_failed');
+      logger.warn('livekit.deleteRoom_failed', { roomId, err: msg });
     }
   }
+}
+
+/** Verifies an incoming LiveKit Cloud webhook signature against configured keys. */
+export async function verifyLiveKitWebhook(rawBody: string, authHeader?: string) {
+  if (!isLiveKitConfigured()) {
+    throw new Error('LiveKit is not configured on this server');
+  }
+  const receiver = new WebhookReceiver(config.livekitApiKey, config.livekitApiSecret);
+  return receiver.receive(rawBody, authHeader);
 }

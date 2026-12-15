@@ -1377,12 +1377,32 @@ class _LiveRoomViewState extends State<_LiveRoomView> {
                 top: 6,
                 left: 0,
                 right: 0,
-                child: ValueListenableBuilder<LiveConnectionState>(
-                  valueListenable: controller.connectionStateNotifier,
-                  builder: (_, conn, _) {
-                    if (!conn.reconnecting) return const SizedBox.shrink();
-                    return const Center(child: ReconnectingPill());
-                  },
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    ValueListenableBuilder<LiveConnectionState>(
+                      valueListenable: controller.connectionStateNotifier,
+                      builder: (_, conn, _) {
+                        if (!conn.reconnecting) return const SizedBox.shrink();
+                        return const Center(child: ReconnectingPill());
+                      },
+                    ),
+                    if (kIsWeb)
+                      ValueListenableBuilder<bool>(
+                        valueListenable: controller.needsAudioGestureNotifier,
+                        builder: (_, needed, _) {
+                          if (!needed) return const SizedBox.shrink();
+                          return Padding(
+                            padding: const EdgeInsets.only(top: 6),
+                            child: ActionChip(
+                              avatar: const Icon(Icons.volume_up_rounded, size: 16),
+                              label: const Text('Chạm để bật âm thanh'),
+                              onPressed: () => unawaited(controller.resumeLiveAudio()),
+                            ),
+                          );
+                        },
+                      ),
+                  ],
                 ),
               ),
               // Inline LuxuryGiftDrawer sits UNDER GiftEffectHost's VFX overlay

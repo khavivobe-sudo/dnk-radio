@@ -175,6 +175,15 @@ class LiveRoomController extends ChangeNotifier implements LiveAudioSession, Hea
   final AppSettings settings;
   final MiniPlayerState miniPlayer;
   final LiveAudioEngine? _providedEngine;
+  final ValueNotifier<bool> needsAudioGestureNotifier = ValueNotifier<bool>(false);
+
+  Future<void> resumeLiveAudio() async {
+    final e = _engine;
+    if (e is LiveKitAudioEngine) {
+      await e.resumeAudio();
+      needsAudioGestureNotifier.value = e.needsUserGestureForAudio;
+    }
+  }
   final GiftAudioEngine? _providedGiftAudio;
 
   String get roomId => args.roomId;
@@ -2101,20 +2110,28 @@ class LiveRoomController extends ChangeNotifier implements LiveAudioSession, Hea
     final iceServers = _providedEngine == null ? await api.iceServers() : const <Map<String, dynamic>>[];
     if (_disposed || _ended) return;
     final useLiveKit = _providedEngine == null && AppConfig.useLiveKit;
-    final engine = _providedEngine ??
-        (useLiveKit
-            ? LiveKitAudioEngine(
-                socket,
-                tokenFetcher: api.livekitToken,
-                jitterTargetMs: settings.jitterTargetMs,
-                latencyMode: settings.latencyMode,
-              )
-            : LiveAudioEngine(
-                socket,
-                jitterTargetMs: settings.jitterTargetMs,
-                latencyMode: settings.latencyMode,
-                iceServers: iceServers.isEmpty ? null : iceServers,
-              ));
+    LiveAudioEngine engine;
+    if (_providedEngine != null) {
+      engine = _providedEngine;
+    } else if (useLiveKit) {
+      final lkEngine = LiveKitAudioEngine(
+        socket,
+        tokenFetcher: api.livekitToken,
+        jitterTargetMs: settings.jitterTargetMs,
+        latencyMode: settings.latencyMode,
+      );
+      lkEngine.onAudioGestureNeededChanged = (needed) {
+        if (!_disposed) needsAudioGestureNotifier.value = needed;
+      };
+      engine = lkEngine;
+    } else {
+      engine = LiveAudioEngine(
+        socket,
+        jitterTargetMs: settings.jitterTargetMs,
+        latencyMode: settings.latencyMode,
+        iceServers: iceServers.isEmpty ? null : iceServers,
+      );
+    }
     _engine = engine;
     _engineSub = engine.stateStream.listen(_onEngineState);
     // The relay must exist BEFORE the engine's first stats sample, otherwise the
@@ -2122,8 +2139,8 @@ class LiveRoomController extends ChangeNotifier implements LiveAudioSession, Hea
     // next sample. `startLevelRelay` is idempotent, so calling it here guarantees
     // ordering regardless of which path joined the room.
     startLevelRelay(roomId);
+    final isSpeaker = isDj || isSeated;
     try {
-      final isSpeaker = isDj || isSeated;
       await engine.connect(
         roomId: roomId,
         selfUserId: myId,
@@ -2133,6 +2150,36 @@ class LiveRoomController extends ChangeNotifier implements LiveAudioSession, Hea
       );
     } catch (e) {
       debugPrint('LiveRoomController: engine connect failed: $e');
+      if (engine is LiveKitAudioEngine && !_disposed && !_ended) {
+        unawaited(_engineSub?.cancel());
+        _engineSub = null;
+        unawaited(engine.dispose());
+        final fallbackIce = await api.iceServers();
+        if (_disposed || _ended) {
+          await _stopAudio();
+          return;
+        }
+        engine = LiveAudioEngine(
+          socket,
+          jitterTargetMs: settings.jitterTargetMs,
+          latencyMode: settings.latencyMode,
+          iceServers: fallbackIce.isEmpty ? null : fallbackIce,
+        );
+        _engine = engine;
+        _engineSub = engine.stateStream.listen(_onEngineState);
+        needsAudioGestureNotifier.value = false;
+        try {
+          await engine.connect(
+            roomId: roomId,
+            selfUserId: myId,
+            publisherIds: _publisherIds(),
+            isSelfSpeaker: isSpeaker,
+            preferInitiator: (auth.user?.ghostMode ?? false) && !isSpeaker,
+          );
+        } catch (err2) {
+          debugPrint('LiveRoomController: mesh fallback connect failed: $err2');
+        }
+      }
     }
     if (_disposed || _ended) {
       await _stopAudio();
