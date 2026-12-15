@@ -82,6 +82,8 @@ export interface Config {
   presenceUpdateIntervalMs: number;
   /** Return `devCode` in OTP responses (dev/test only; false in production). */
   otpDevMode: boolean;
+  /** Enforce at most one active session per account (new login replaces previous sessions). */
+  singleActiveSession: boolean;
   /** Per-IP limit for POST /auth/2fa/request (codes/minute). */
   otpRateLimitRpm: number;
   /**
@@ -408,6 +410,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     headersTimeoutMs: e.int('HEADERS_TIMEOUT_MS', 70_000, 1_000, 300_000),
     presenceUpdateIntervalMs: e.int('PRESENCE_UPDATE_INTERVAL_MS', 10_000, 250, 600_000),
     otpDevMode: e.bool('OTP_DEV_MODE', !isProd),
+    singleActiveSession: e.bool('SINGLE_ACTIVE_SESSION', true),
     otpRateLimitRpm: e.int('RATE_LIMIT_OTP_RPM', 5, 1, 100_000),
     scheduleTickerIntervalMs: e.int('SCHEDULE_TICKER_INTERVAL_MS', 60_000, 250, 600_000),
     logLevel: (LOG_LEVELS.includes(logLevelRaw as LogLevel) ? logLevelRaw : 'info') as LogLevel,

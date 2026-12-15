@@ -78,7 +78,7 @@ async function registerUser(label: string, deviceSuffix = 'main'): Promise<{ ses
 }
 
 before(async () => {
-  server = await startTestServer();
+  server = await startTestServer({ env: { SINGLE_ACTIVE_SESSION: 'false' } });
   admin = await server.adminLogin('thuyduy', 'Dnk@ThuyDuy2026');
   const a = await registerUser('a1', 'main');
   userA = a.session;

@@ -82,6 +82,7 @@ interface RefreshTokenRow {
   app_version: string | null;
   expires_at: number;
   revoked: number;
+  revoked_reason?: string | null;
   replaced_by: string | null;
   created_at: number;
   last_used_at: number | null;
@@ -247,12 +248,12 @@ async function createRefreshToken(
   return { token, id };
 }
 
-export async function issueSession(
+async function issueSessionWithId(
   db: Db,
   config: Config,
   user: UserRow,
   meta: Partial<DeviceInput>,
-): Promise<AuthResult> {
+): Promise<{ result: AuthResult; sessionId: string }> {
   const refresh = await createRefreshToken(db, config, user.id, meta);
   const access = signAccessToken(
     { id: user.id, role: user.role, username: user.username },
@@ -261,11 +262,23 @@ export async function issueSession(
   const privateUser = await loadUserPrivate(db, user.id);
   if (!privateUser) throw unauthorized();
   return {
-    accessToken: access.token,
-    refreshToken: refresh.token,
-    expiresIn: access.expiresIn,
-    user: privateUser,
+    sessionId: refresh.id,
+    result: {
+      accessToken: access.token,
+      refreshToken: refresh.token,
+      expiresIn: access.expiresIn,
+      user: privateUser,
+    },
   };
+}
+
+export async function issueSession(
+  db: Db,
+  config: Config,
+  user: UserRow,
+  meta: Partial<DeviceInput>,
+): Promise<AuthResult> {
+  return (await issueSessionWithId(db, config, user, meta)).result;
 }
 
 function platformLabel(platform: string | undefined): string {
@@ -293,8 +306,16 @@ async function completeLogin(
   auditAction: AuditAction,
 ): Promise<AuthResult> {
   const { isNew } = await recordDevice(db, user.id, meta, meta.deviceId);
-  const result = await issueSession(db, config, user, meta);
-  await enforceSessionCap(db, user.id);
+  const { result, sessionId } = await issueSessionWithId(db, config, user, meta);
+  if (config.singleActiveSession) {
+    await db.run(
+      "UPDATE refresh_tokens SET revoked = 1, revoked_reason = 'replaced' WHERE user_id = ? AND family_id <> ? AND revoked = 0",
+      [user.id, sessionId],
+    );
+    disconnectUserSockets(user.id, { exceptSessionId: sessionId, reason: 'session_replaced' });
+  } else {
+    await enforceSessionCap(db, user.id);
+  }
   await writeAudit(db, {
     actorId: user.id,
     action: auditAction,
@@ -760,10 +781,13 @@ export async function refreshSession(
       const row = await tx.one<RefreshTokenRow>(lockSql, [tokenHash]);
       if (!row) throw unauthorized('Refresh token không hợp lệ');
       if (flag(row.revoked)) {
+        if (row.revoked_reason === 'replaced') {
+          return { replaced: true as const };
+        }
         // Token reuse => assume theft, revoke the whole rotation family & commit.
         await tx.run('UPDATE refresh_tokens SET revoked = 1 WHERE family_id = ?', [row.family_id]);
         logger.warn('refresh_token_reuse', { userId: row.user_id, familyId: row.family_id });
-        return { reused: true as const };
+        return { replaced: false as const, reused: true as const };
       }
       if (row.expires_at <= now) throw unauthorized('Refresh token đã hết hạn');
 
@@ -793,15 +817,18 @@ export async function refreshSession(
       if (updated.changes !== 1) {
         await tx.run('UPDATE refresh_tokens SET revoked = 1 WHERE family_id = ?', [row.family_id]);
         logger.warn('refresh_token_reuse', { userId: row.user_id, familyId: row.family_id });
-        return { reused: true as const };
+        return { replaced: false as const, reused: true as const };
       }
       await tx.run('UPDATE users SET last_seen_at = ? WHERE id = ?', [now, user.id]);
       await tx.run('UPDATE refresh_tokens SET last_used_at = ? WHERE id = ?', [now, created.id]);
-      return { reused: false as const, row, user, rotated: created };
+      return { replaced: false as const, reused: false as const, row, user, rotated: created };
     },
     { immediate: true },
   );
 
+  if (outcome.replaced) {
+    throw new ApiError(401, ErrorCodes.SESSION_REPLACED, 'Tài khoản của bạn vừa đăng nhập trên thiết bị khác.');
+  }
   if (outcome.reused) {
     throw unauthorized('Refresh token đã được sử dụng lại, vui lòng đăng nhập lại');
   }

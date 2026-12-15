@@ -90,6 +90,13 @@ export async function loadUserForToken(db: Db, token: string): Promise<{ user: U
     const total = Number(family?.total ?? 0);
     const active = Number(family?.active ?? 0);
     if (total > 0 && active === 0) {
+      const replaced = await db.one<{ x: number }>(
+        "SELECT 1 AS x FROM refresh_tokens WHERE family_id = ? AND revoked_reason = 'replaced' LIMIT 1",
+        [sid],
+      );
+      if (replaced) {
+        throw new ApiError(401, ErrorCodes.SESSION_REPLACED, 'Tài khoản của bạn vừa đăng nhập trên thiết bị khác.');
+      }
       throw unauthorized('Phiên đăng nhập đã kết thúc. Vui lòng đăng nhập lại.');
     }
   }

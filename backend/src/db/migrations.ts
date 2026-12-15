@@ -1435,6 +1435,8 @@ const ADDITIVE_COLUMNS: AdditiveColumn[] = [
   { table: 'teams', column: 'updated_at', sqlite: 'BIGINT', postgres: 'BIGINT' },
   // ---- v8.4.1: Exact last-logout timestamp for accurate inactivity duration -
   { table: 'users', column: 'last_logout_at', sqlite: 'BIGINT', postgres: 'BIGINT' },
+  // ---- v8.7: Reason why a refresh_tokens family was revoked (e.g. 'replaced')
+  { table: 'refresh_tokens', column: 'revoked_reason', sqlite: 'TEXT', postgres: 'TEXT' },
 ];
 
 async function tableColumns(db: Db, table: string): Promise<Set<string>> {
