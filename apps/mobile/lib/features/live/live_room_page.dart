@@ -953,7 +953,7 @@ class _LiveRoomViewState extends State<_LiveRoomView> {
       _voiceStarting = false;
       _voiceHoldActive = false;
       if (!mounted) return;
-      final unsupported = e is UnsupportedError || kIsWeb;
+      final unsupported = e is UnsupportedError;
       showSnack(
         context,
         unsupported

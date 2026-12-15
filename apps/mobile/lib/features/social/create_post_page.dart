@@ -198,7 +198,7 @@ class _CreatePostPageState extends State<CreatePostPage> {
       } catch (e) {
         unawaited(_recorder.cancel());
         if (mounted) {
-          final unsupported = e is UnsupportedError || kIsWeb;
+          final unsupported = e is UnsupportedError;
           showSnack(
             context,
             unsupported

@@ -789,4 +789,33 @@
   } catch (_e) {
     window.__dnkWebBridge = bridge;
   }
+
+  // Unlock WebAudio on first user gesture for iPhone/iPad Safari & mobile Chrome.
+  (function installSafariAudioUnlock() {
+    var unlocked = false;
+    function unlock() {
+      if (unlocked) return;
+      unlocked = true;
+      try {
+        var Ctx = window.AudioContext || window.webkitAudioContext;
+        if (Ctx) {
+          var ctx = new Ctx();
+          if (ctx.state === 'suspended') {
+            ctx.resume().catch(function () {});
+          }
+          var osc = ctx.createOscillator();
+          var gain = ctx.createGain();
+          gain.gain.value = 0;
+          osc.connect(gain);
+          gain.connect(ctx.destination);
+          osc.start(0);
+          osc.stop(ctx.currentTime + 0.01);
+        }
+      } catch (_e) {}
+      window.removeEventListener('touchend', unlock, true);
+      window.removeEventListener('pointerdown', unlock, true);
+    }
+    window.addEventListener('touchend', unlock, true);
+    window.addEventListener('pointerdown', unlock, true);
+  })();
 })();
