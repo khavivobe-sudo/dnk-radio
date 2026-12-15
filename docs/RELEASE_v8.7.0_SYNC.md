@@ -73,17 +73,12 @@
 
 ## 4. Trạng thái Android APK v8.7.0
 
-- Lệnh build bản phát hành làm rối mã nguồn (`flutter build apk --release --no-pub --obfuscate --split-debug-info=build\symbols`) đã chạy **3 lần** nhưng đều bị hệ điều hành Windows chặn do khóa thư mục trong `apps\mobile\build\app`:
-  - Lần 1: `:app:compileFlutterBuildRelease` không xóa được `...\native_assets\jniLibs`.
-  - Lần 2: `:app:mergeReleaseNativeLibs` gặp `java.nio.file.AccessDeniedException: ...\merged_native_libs\release\mergeReleaseNativeLibs\out\lib\arm64-v8a`.
-  - Lần 3 (sau `flutter clean` + `flutter pub get`): `:app:cleanMergeReleaseAssets` gặp `java.io.IOException: Unable to delete directory 'C:\dnk\apps\mobile\build\app\intermediates\assets\release\mergeReleaseAssets'`.
-- Do đó bản APK `DNK-Radio-Android-v8.7.0.apk` và tệp `.sha256` chưa được đóng gói trên máy này; trang `download.html` trỏ về `https://github.com/khavivobe-sudo/dnk-radio/releases/latest`.
-- **Khắc phục:** Khởi động lại Windows (hoặc tạm tắt real-time scan trên `C:\dnk\apps\mobile\build`), sau đó chạy lại:
-  ```powershell
-  cd C:\dnk\apps\mobile
-  flutter build apk --release --no-pub --obfuscate --split-debug-info=build\symbols
-  ```
-  rồi copy `build\app\outputs\flutter-apk\app-release.apk` lên GitHub Release `v8.7.0`.
+- **Đã build thành công** tại thư mục sạch ngoài vùng khóa `apps\mobile\build`: **`C:\dnk-build\mobile`** (`flutter build apk --release --obfuscate --split-debug-info=build\symbols`, hoàn tất trong `514.6s`). *(Thư mục gốc `C:\dnk\apps\mobile\build` trước đó gặp khóa thư mục Windows tại `native_assets\jniLibs`, `merged_native_libs`, `cleanMergeReleaseAssets` nên không dùng để build APK nữa).*
+- **Tên tệp phát hành:** `DNK-Radio-Android-v8.7.0.apk`
+- **Dung lượng:** `63.77 MB` (`66,863,046` bytes)
+- **SHA-256:** `ecf9e5ccf332c5f15394c96832fadc896779140bac8841f33d0555e100cff2fb` (đã ghi kèm tại `releases/DNK-Radio-Android-v8.7.0.apk.sha256` và hiển thị trên `/download.html`)
+- **Link tải trực tiếp (GitHub Release Asset):** `https://github.com/khavivobe-sudo/dnk-radio/releases/download/v8.7.0/DNK-Radio-Android-v8.7.0.apk` (đã xác minh HTTP `206` / `200`)
+- **Debug symbols (`--split-debug-info`):** được lưu cục bộ tại `C:\dnk-build\mobile\build\symbols` (không commit lên git).
 
 ---
 
@@ -93,9 +88,10 @@
 - **Trang Tải App & Hướng dẫn iOS:** `https://app.dunukha.store/download.html`
 - **Pitch Video Startup:** `https://app.dunukha.store/pitch.html`
 - **Health Deep & Version:** `https://app.dunukha.store/health/deep` | `https://app.dunukha.store/version.json`
+- **Link tải APK trực tiếp v8.7.0:** `https://github.com/khavivobe-sudo/dnk-radio/releases/download/v8.7.0/DNK-Radio-Android-v8.7.0.apk`
 - **GitHub Releases:** `https://github.com/khavivobe-sudo/dnk-radio/releases/latest`
 
 **Hạn chế / Thao tác thủ công còn lại:**
 1. **Cloudflare Turnstile trên Production:** Đăng ký/đăng nhập trên `https://app.dunukha.store` yêu cầu tương tác người thật qua Turnstile nên chưa thể tự động hóa headless hoàn toàn trên production; luồng E2EE/LiveKit/upload/đăng nhập đã được kiểm chứng cục bộ không Turnstile.
-2. **Landing Page `dunukha.store`:** Mã nguồn trang `dunukha.store` (chứa nút *"Tải Android APK"* cũ `v8.5.2`) **không nằm trong kho mã nguồn `C:\dnk`**, cần cập nhật thủ công tại dự án landing/Cloudflare Worker ngoài repo để trỏ về `https://app.dunukha.store/download.html` hoặc `https://github.com/khavivobe-sudo/dnk-radio/releases/latest`.
-3. **APK v8.7.0:** Cần chạy lại lệnh build trên Windows sau khi giải phóng khóa thư mục `apps\mobile\build` rồi tải asset lên GitHub Release `v8.7.0`.
+2. **Landing Page `dunukha.store`:** Mã nguồn trang `dunukha.store` (chứa nút *"Tải Android APK"* cũ `v8.5.2`) **không nằm trong kho mã nguồn `C:\dnk`**, cần cập nhật thủ công tại dự án landing/Cloudflare Worker ngoài repo để trỏ về `https://app.dunukha.store/download.html` hoặc link tải APK trực tiếp ở trên.
+3. **APK v8.7.0:** *Đã xử lý xong* — build sạch tại `C:\dnk-build\mobile`, đã gắn asset lên GitHub Release `v8.7.0` và cập nhật nút tải + SHA-256 trên `download.html`.
