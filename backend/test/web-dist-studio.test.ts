@@ -78,7 +78,7 @@ test('PWA manifest.json is valid JSON with standalone desktop/mobile support and
   assert.equal(versionRes.status, 200);
   const versionInfo = (await versionRes.json()) as Record<string, unknown>;
   assert.equal(manifest.version, versionInfo.version, 'manifest.json version must stay synced with version.json');
-  assert.equal(manifest.version, '8.5.5');
+  assert.equal(manifest.version, '8.7.0');
   assert.equal(manifest.orientation, 'any');
   assert.ok(Array.isArray(manifest.shortcuts) && manifest.shortcuts.length >= 2);
 
@@ -291,11 +291,11 @@ test('Compiled web-dist uses clean single-column layout (zero sidebars/toolbar),
     );
   }
 
-  // 2. Clean centered desktop stage key & v8.5.x release label compiled into bundle
+  // 2. Clean centered desktop stage key & v8.7.x release label compiled into bundle
   assert.match(
     indexHtml,
-    /v8\.5\.\d+/,
-    'Expected v8.5.x release label in web-dist/index.html',
+    /v8\.7\.\d+/,
+    'Expected v8.7.x release label in web-dist/index.html',
   );
   assert.equal(
     mainJs.includes('web-clean-stage-frame'),
@@ -347,13 +347,18 @@ test('Compiled web-dist uses clean single-column layout (zero sidebars/toolbar),
     );
   }
   const webHtmlAndJs = `${indexHtml}\n${webPlatformJs}`.toLowerCase();
-  for (const forbiddenWebSfx of ['ui_paper', 'door_open', 'audiocontext', 'footstep']) {
+  for (const forbiddenWebSfx of ['ui_paper', 'door_open', 'footstep']) {
     assert.equal(
       webHtmlAndJs.includes(forbiddenWebSfx),
       false,
       `Unexpected web audio SFX reference in web-dist HTML/JS: ${forbiddenWebSfx}`,
     );
   }
+  assert.equal(
+    indexHtml.toLowerCase().includes('audiocontext'),
+    false,
+    'Unexpected audiocontext reference in web-dist index.html',
+  );
   const assetsAudioDir = path.join(WEB_DIST_DIR, 'assets', 'assets', 'audio');
   if (fs.existsSync(assetsAudioDir)) {
     const audioFiles = fs.readdirSync(assetsAudioDir).map((f) => f.toLowerCase());

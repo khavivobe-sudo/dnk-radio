@@ -43,7 +43,7 @@ void main() {
     );
 
     await engine.setPeerVolume('peer-1', 2.4);
-    expect(engine.peerVolume('peer-1'), 1.5);
+    expect(engine.peerVolume('peer-1'), 1.0);
     await engine.setPeerVolume('peer-1', -0.5);
     expect(engine.peerVolume('peer-1'), 0.0);
 

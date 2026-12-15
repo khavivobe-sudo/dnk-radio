@@ -603,18 +603,19 @@
     // phone photos, HEIC (Safari), AVIF, BMP, or raw PNGs fail upload limits or
     // MIME checks. This decodes via createImageBitmap (fallback FileReader+Image),
     // downscales cleanly to <= maxDimension, and exports a crisp JPEG < 1.5 MB.
-    normalizeImageBytes: function (rawBytes, mimeType, maxDimension, quality) {
+    normalizeImageBytes: function (rawBytes, mimeType, maxDimension, quality, forceJpeg) {
       try {
         if (!rawBytes || typeof rawBytes.byteLength !== 'number' || rawBytes.byteLength === 0) {
           return Promise.resolve(null);
         }
+        var wantJpeg = !!forceJpeg;
         var inMime = typeof mimeType === 'string' && mimeType.trim() ? mimeType.trim().toLowerCase() : 'image/jpeg';
         var maxDim = typeof maxDimension === 'number' && maxDimension >= 128 && maxDimension <= 4096
           ? Math.floor(maxDimension)
           : 1600;
         var q = typeof quality === 'number' && quality >= 0.3 && quality <= 0.96 ? quality : 0.86;
-        // Preserve small animated GIFs untouched so animations still play.
-        if (inMime === 'image/gif' && rawBytes.byteLength <= 4 * 1024 * 1024) {
+        // Preserve small animated GIFs untouched unless JPEG transcoding was requested.
+        if (!wantJpeg && inMime === 'image/gif' && rawBytes.byteLength <= 4 * 1024 * 1024) {
           return Promise.resolve({ bytes: new Uint8Array(rawBytes), mimeType: 'image/gif' });
         }
         if (typeof Blob !== 'function' || !document || typeof document.createElement !== 'function') {
@@ -754,15 +755,24 @@
         return decodeSource()
           .then(function (decoded) {
             // Preserve transparency for reasonably sized PNG avatars/stickers/screenshots;
-            // fall back to JPEG if PNG re-encoding exceeds 3 MB.
-            var preferPng = inMime === 'image/png' && rawBytes.byteLength <= 3 * 1024 * 1024;
+            // fall back to JPEG when forceJpeg is set or PNG re-encoding exceeds 3 MB.
+            var preferPng = !wantJpeg && inMime === 'image/png' && rawBytes.byteLength <= 3 * 1024 * 1024;
             return encodeCanvas(decoded, maxDim, q, preferPng ? 'image/png' : 'image/jpeg')
               .then(function (encoded) {
                 if (encoded && encoded.mimeType === 'image/png' && encoded.bytes.byteLength > 3 * 1024 * 1024) {
                   return encodeCanvas(decoded, maxDim, q, 'image/jpeg');
                 }
+                return encoded;
+              })
+              .then(function (encoded) {
                 if (encoded && encoded.bytes.byteLength > 4.5 * 1024 * 1024) {
                   return encodeCanvas(decoded, Math.min(maxDim, 1280), 0.72, 'image/jpeg');
+                }
+                return encoded;
+              })
+              .then(function (encoded) {
+                if (encoded && encoded.bytes.byteLength > 4.5 * 1024 * 1024) {
+                  return encodeCanvas(decoded, Math.min(maxDim, 1024), 0.65, 'image/jpeg');
                 }
                 return encoded;
               })
@@ -789,4 +799,33 @@
   } catch (_e) {
     window.__dnkWebBridge = bridge;
   }
+
+  // Unlock WebAudio on first user gesture for iPhone/iPad Safari & mobile Chrome.
+  (function installSafariAudioUnlock() {
+    var unlocked = false;
+    function unlock() {
+      if (unlocked) return;
+      unlocked = true;
+      try {
+        var Ctx = window.AudioContext || window.webkitAudioContext;
+        if (Ctx) {
+          var ctx = new Ctx();
+          if (ctx.state === 'suspended') {
+            ctx.resume().catch(function () {});
+          }
+          var osc = ctx.createOscillator();
+          var gain = ctx.createGain();
+          gain.gain.value = 0;
+          osc.connect(gain);
+          gain.connect(ctx.destination);
+          osc.start(0);
+          osc.stop(ctx.currentTime + 0.01);
+        }
+      } catch (_e) {}
+      window.removeEventListener('touchend', unlock, true);
+      window.removeEventListener('pointerdown', unlock, true);
+    }
+    window.addEventListener('touchend', unlock, true);
+    window.addEventListener('pointerdown', unlock, true);
+  })();
 })();

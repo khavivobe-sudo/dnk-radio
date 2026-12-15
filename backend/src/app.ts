@@ -105,7 +105,7 @@ const DEFAULT_BOOT_STATE: BootState = {
   seedCompleted: true,
   ready: true,
   dataDir: null,
-  version: '8.5.5',
+  version: '8.7.0',
 };
 
 const DEFAULT_JSON_LIMIT_MB = 2;
@@ -844,7 +844,7 @@ export async function createRuntime(options: RuntimeOptions = {}): Promise<Runti
       }
       return cfg.uploadDir ?? null;
     })(),
-    version: '8.5.5',
+    version: '8.7.0',
   };
 
   if (options.migrate !== false) {
