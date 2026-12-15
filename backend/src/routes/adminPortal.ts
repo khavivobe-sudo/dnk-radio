@@ -824,12 +824,14 @@ export function createAdminPortalRouter(deps: RouteDeps): Router {
             [coId],
           );
           if (!co) throw notFound('Không tìm thấy lệnh rút Sao');
-          if (co.status !== 'pending') throw badRequest('Lệnh rút này đã được xử lý');
+          if (co.status !== 'pending' && co.status !== 'held') {
+            throw badRequest('Lệnh rút này đã được xử lý');
+          }
 
           const upd = await tx.run(
             `UPDATE cashout_requests
                 SET status = ?, reviewed_by_admin_id = ?, review_reason = ?, reviewed_at = ?
-              WHERE id = ? AND status = 'pending'`,
+              WHERE id = ? AND status IN ('pending', 'held')`,
             [body.decision, admin.sub, body.reason.trim(), now, coId],
           );
           if (upd.changes !== 1) {
