@@ -392,8 +392,8 @@ class _LiveCoverEditorSheetState extends State<LiveCoverEditorSheet> {
       var outH = _targetExportSize.height.round();
       var png = await _renderPngAt(src, srcRect, outW, outH);
 
-      // Keep crisp lossless PNG safely under 5.2 MB for fast mobile uploads.
-      const maxUploadSafeBytes = 5200 * 1024;
+      // Keep crisp lossless PNG safely under 3.8 MB so it fits the 4 MB DB mirror.
+      const maxUploadSafeBytes = 3800 * 1024;
       if (png != null && png.length > maxUploadSafeBytes && outW > 840) {
         outW = 840;
         outH = 1260;

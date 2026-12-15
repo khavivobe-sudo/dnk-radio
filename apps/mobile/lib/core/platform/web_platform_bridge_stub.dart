@@ -40,5 +40,6 @@ Future<({Uint8List bytes, String mimeType})?> normalizeImageForUpload(
   String mimeType = 'image/jpeg',
   int maxDimension = 1600,
   double quality = 0.86,
+  bool forceJpeg = false,
 }) async =>
     null;

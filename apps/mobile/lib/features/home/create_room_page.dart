@@ -104,9 +104,23 @@ class _CreateRoomPageState extends State<CreateRoomPage> {
     if (edited == null || !mounted) return;
     setState(() => _uploadingCover = true);
     try {
-      final media = await context.api.uploadImage(
-        bytes: edited.bytes,
-        mimeType: edited.mimeType,
+      final api = context.api;
+      var uploadBytes = edited.bytes;
+      var uploadMime = edited.mimeType;
+      if (kIsWeb) {
+        final compressed = await normalizePickedImageBytes(
+          edited.bytes,
+          hintedMime: edited.mimeType,
+          maxDimension: 2400,
+          quality: 0.92,
+          forceJpeg: true,
+        );
+        uploadBytes = compressed.bytes;
+        uploadMime = compressed.mimeType;
+      }
+      final media = await api.uploadImage(
+        bytes: uploadBytes,
+        mimeType: uploadMime,
         purpose: 'room',
       );
       if (!mounted) return;

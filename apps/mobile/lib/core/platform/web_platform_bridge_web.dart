@@ -35,6 +35,7 @@ extension type _DnkJsBridge(JSObject _) implements JSObject {
     String mimeType,
     int maxDimension,
     double quality,
+    bool forceJpeg,
   );
 }
 
@@ -235,12 +236,13 @@ Future<({Uint8List bytes, String mimeType})?> normalizeImageForUpload(
   String mimeType = 'image/jpeg',
   int maxDimension = 1600,
   double quality = 0.86,
+  bool forceJpeg = false,
 }) async {
   try {
     final b = _jsBridge;
     if (b == null || bytes.isEmpty) return null;
     final raw = await b
-        .normalizeImageBytes(bytes.toJS, mimeType, maxDimension, quality)
+        .normalizeImageBytes(bytes.toJS, mimeType, maxDimension, quality, forceJpeg)
         .toDart;
     if (raw == null || raw.isUndefinedOrNull) return null;
     final result = raw as _NormalizedImageResult;

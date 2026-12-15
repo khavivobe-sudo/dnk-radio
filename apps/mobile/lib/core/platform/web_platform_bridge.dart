@@ -59,11 +59,13 @@ abstract final class WebPlatformBridge {
     String mimeType = 'image/jpeg',
     int maxDimension = 1600,
     double quality = 0.86,
+    bool forceJpeg = false,
   }) =>
       impl.normalizeImageForUpload(
         bytes,
         mimeType: mimeType,
         maxDimension: maxDimension,
         quality: quality,
+        forceJpeg: forceJpeg,
       );
 }

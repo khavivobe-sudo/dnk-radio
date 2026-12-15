@@ -961,21 +961,44 @@ Future<({Uint8List bytes, String mimeType})> normalizePickedImageBytes(
   String? hintedMime,
   int maxDimension = 1600,
   double quality = 0.86,
+  bool forceJpeg = false,
 }) async {
   final sniffed = _sniffImageMime(rawBytes);
   final initialMime = sniffed ?? _mimeFor(name, hintedMime);
+  var outBytes = rawBytes;
+  var outMime = initialMime;
   if (kIsWeb) {
-    final normalized = await WebPlatformBridge.normalizeImageForUpload(
+    var normalized = await WebPlatformBridge.normalizeImageForUpload(
       rawBytes,
       mimeType: initialMime,
       maxDimension: maxDimension,
       quality: quality,
+      forceJpeg: forceJpeg,
     );
+    if (normalized == null ||
+        normalized.bytes.isEmpty ||
+        normalized.bytes.length > 5500 * 1024) {
+      final retry = await WebPlatformBridge.normalizeImageForUpload(
+        rawBytes,
+        mimeType: initialMime,
+        maxDimension: 1280,
+        quality: 0.78,
+        forceJpeg: true,
+      );
+      if (retry != null && retry.bytes.isNotEmpty) {
+        normalized = retry;
+      }
+    }
     if (normalized != null && normalized.bytes.isNotEmpty) {
-      return normalized;
+      outBytes = normalized.bytes;
+      outMime = normalized.mimeType;
     }
   }
-  return (bytes: rawBytes, mimeType: initialMime);
+  outMime = _sniffImageMime(outBytes) ?? outMime;
+  if (outBytes.length > 5800 * 1024) {
+    throw StateError('Ảnh quá lớn (>6MB) — vui lòng chọn ảnh nhỏ hơn.');
+  }
+  return (bytes: outBytes, mimeType: outMime);
 }
 
 String? _sniffImageMime(Uint8List b) {
