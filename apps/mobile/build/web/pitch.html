@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Dunukha Radio (DNK Radio) — Startup Product Pitch</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      min-height: 100vh;
+      background: radial-gradient(circle at top, #231a12 0%, #0b0a0e 65%);
+      color: #f5f2eb;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 28px 16px;
+    }
+    .wrap { width: 100%; max-width: 980px; }
+    .badge {
+      display: inline-block;
+      padding: 6px 14px;
+      border-radius: 999px;
+      border: 1px solid rgba(240, 195, 110, 0.55);
+      background: rgba(214, 165, 74, 0.14);
+      color: #f7d488;
+      font-size: 12px;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      margin-bottom: 14px;
+    }
+    h1 { font-size: clamp(24px, 3.6vw, 38px); margin-bottom: 10px; line-height: 1.2; }
+    p.sub { color: #c7c1b6; font-size: 15px; line-height: 1.6; margin-bottom: 22px; }
+    .player {
+      border-radius: 18px;
+      overflow: hidden;
+      border: 1px solid rgba(240, 195, 110, 0.35);
+      background: #000;
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.65);
+    }
+    video { width: 100%; display: block; aspect-ratio: 16 / 9; background: #000; }
+    .links {
+      margin-top: 20px;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+    }
+    a.btn {
+      text-decoration: none;
+      padding: 10px 16px;
+      border-radius: 10px;
+      font-size: 14px;
+      font-weight: 600;
+      border: 1px solid rgba(240, 195, 110, 0.4);
+      color: #f7d488;
+      background: rgba(255, 255, 255, 0.04);
+    }
+    a.btn.primary {
+      background: linear-gradient(135deg, #d6a54a, #b8842f);
+      color: #14100a;
+      border-color: transparent;
+    }
+  </style>
+</head>
+<body>
+  <main class="wrap">
+    <div class="badge">STARTUP PRODUCT DEMO · LIVEKIT CLOUD PARTNER</div>
+    <h1>Dunukha Radio (DNK Radio) — Audio-First Social &amp; Live Radio</h1>
+    <p class="sub">
+      Real-time audio social network powered by Flutter, Node.js 24, Express 5, PostgreSQL, and LiveKit Cloud SFU ($17,000 Startup Credits Approved).
+    </p>
+    <div class="player">
+      <video controls playsinline preload="metadata" src="/pitch.mp4"></video>
+    </div>
+    <div class="links">
+      <a class="btn primary" href="https://app.dunukha.store" target="_blank" rel="noopener">Open Live Web App</a>
+      <a class="btn" href="https://github.com/khavivobe-sudo/dnk-radio" target="_blank" rel="noopener">GitHub Repository</a>
+      <a class="btn" href="/pitch.mp4" download="DNK-Radio-Startup-Pitch.mp4">Download MP4</a>
+      <a class="btn" href="mailto:dev@dunukha.store">dev@dunukha.store</a>
+    </div>
+  </main>
+</body>
+</html>
