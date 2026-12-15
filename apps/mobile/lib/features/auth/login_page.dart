@@ -113,6 +113,11 @@ class _LoginPageState extends State<LoginPage> with SingleTickerProviderStateMix
         _navigateToShellOnce();
         return;
       }
+      final notice = auth.consumeSignOutNotice();
+      if (notice != null && notice.isNotEmpty) {
+        setState(() => _formError = notice);
+        showSnack(context, notice, isError: true);
+      }
       if (kIsWeb || TurnstileBridge.supportsInteractiveChallenge) {
         _turnstileInitFuture = _initTurnstileIfEnabled();
       }
@@ -333,13 +338,19 @@ class _LoginPageState extends State<LoginPage> with SingleTickerProviderStateMix
         TurnstileBridge.destroy();
       }
       if (mounted) {
-        TextInput.finishAutofillContext();
-        Haptics.heavy();
-        AmbientSound.instance.wake();
-        SuccessBurst.show(
-          context,
-          message: register ? 'Tài khoản đã sẵn sàng!' : 'Chào mừng trở lại!',
-        );
+        try {
+          TextInput.finishAutofillContext();
+        } catch (_) {}
+        try {
+          Haptics.heavy();
+          AmbientSound.instance.wake();
+        } catch (_) {}
+        try {
+          SuccessBurst.show(
+            context,
+            message: register ? 'Tài khoản đã sẵn sàng!' : 'Chào mừng trở lại!',
+          );
+        } catch (_) {}
       }
       // Always transition to the main shell using the global navigator even if
       // this LoginPage instance was replaced while the request was in flight.
@@ -382,6 +393,10 @@ class _LoginPageState extends State<LoginPage> with SingleTickerProviderStateMix
       showSnack(context, _friendlyAuthError(e), isError: true);
     } catch (e) {
       if (!mounted) return;
+      if (auth.isLoggedIn) {
+        _navigateToShellOnce();
+        return;
+      }
       const message = 'Không thể đăng nhập lúc này. Vui lòng thử lại.';
       setState(() {
         _submitting = false;

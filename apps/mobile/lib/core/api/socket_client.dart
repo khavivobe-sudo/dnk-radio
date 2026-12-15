@@ -41,7 +41,16 @@ class SocketClient {
   bool _hasConnectedOnce = false;
   DateTime? _lastInboundAt;
   DateTime? _awaitingPongSince;
+  DateTime? _lastAuthErrorAt;
   Timer? _keepaliveTimer;
+
+  /// Fired when the Socket.IO handshake/transport fails with an auth/JWT error
+  /// (rate-limited so the auth layer can refresh the JWT and reconnect cleanly).
+  void Function()? onAuthError;
+
+  /// Fired immediately when the server evicts this socket via `session:revoked`
+  /// (e.g. `session_replaced`, `logout`, `account_banned`).
+  void Function(String reason)? onSessionRevoked;
 
   void _markInboundActivity() {
     _lastInboundAt = DateTime.now();
@@ -212,8 +221,9 @@ class SocketClient {
       _emitStatus(SocketStatus.connected);
     });
 
-    socket.onConnectError((_) {
+    socket.onConnectError((data) {
       if (!socket.connected) _emitStatus(SocketStatus.error);
+      _maybeNotifyConnectAuthError(data);
     });
 
     socket.onDisconnect((_) {
@@ -281,11 +291,26 @@ class SocketClient {
       _handleServerErrorEvent(data, transportConnected: socket.connected);
     });
 
+    socket.on('session:revoked', (data) {
+      _markInboundActivity();
+      final map = _asMap(data);
+      final reason = '${map['reason'] ?? 'revoked'}'.trim();
+      if (reason == 'session_replaced' || reason.isNotEmpty) {
+        onSessionRevoked?.call(reason);
+      }
+      _dispatch('session:revoked', data);
+    });
+
     // Catch-all so every contract event is observable without pre-registration.
     socket.onAny((event, data) {
       _markInboundActivity();
       _healConnectedStatusIfAlive(socket);
-      if (event == 'session:ready' || event == 'pong:app' || event == 'error') return;
+      if (event == 'session:ready' ||
+          event == 'pong:app' ||
+          event == 'error' ||
+          event == 'session:revoked') {
+        return;
+      }
       _dispatch(event, data);
     });
 
@@ -438,11 +463,36 @@ class SocketClient {
     }
   }
 
+  void _maybeNotifyConnectAuthError(dynamic data) {
+    final raw = '$data';
+    final lower = raw.toLowerCase();
+    if (lower.contains('session_replaced') ||
+        lower.contains('đăng nhập trên thiết bị khác')) {
+      onSessionRevoked?.call('session_replaced');
+      return;
+    }
+    final looksAuth = lower.contains('phiên đăng nhập') ||
+        lower.contains('unauthorized') ||
+        lower.contains('jwt') ||
+        lower.contains('token');
+    if (!looksAuth) return;
+    final now = DateTime.now();
+    if (_lastAuthErrorAt != null &&
+        now.difference(_lastAuthErrorAt!) < const Duration(seconds: 30)) {
+      return;
+    }
+    _lastAuthErrorAt = now;
+    onAuthError?.call();
+  }
+
   void _handleServerErrorEvent(dynamic data, {required bool transportConnected}) {
     _dispatch('error', data);
     final isAuthError = data is Map && '${data['code']}' == 'UNAUTHORIZED';
     if (isAuthError || !transportConnected) {
       _emitStatus(SocketStatus.error);
+    }
+    if (isAuthError) {
+      _maybeNotifyConnectAuthError(data);
     }
   }
 

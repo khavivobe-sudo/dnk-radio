@@ -34,6 +34,8 @@ class AuthState extends ChangeNotifier {
   }) {
     api.onAuthLost = _onAuthLost;
     api.onTokenRefreshed = (_) => refreshSocketAuth();
+    socket.onAuthError = _onSocketAuthError;
+    socket.onSessionRevoked = _onSessionRevoked;
     _socketSubs.add(socket.onMap('vip:update').listen(_onVipUpdate));
     _socketSubs.add(socket.onMap('vip:upgraded').listen(_onVipUpgraded));
     _socketSubs.add(socket.onMap('wallet:update').listen(_onWalletUpdate));
@@ -56,6 +58,8 @@ class AuthState extends ChangeNotifier {
   String? _error;
   bool _bootstrappedFromCache = false;
   int _authGeneration = 0;
+  Future<void>? _bootstrapInFlight;
+  String? _signOutNotice;
 
   User? get user => _user;
   Pending2faChallenge? get pending2fa => _pending2fa;
@@ -66,6 +70,13 @@ class AuthState extends ChangeNotifier {
   bool get isAdmin => _user?.isAdmin ?? false;
   bool get isSuperAdmin => _user?.isSuperAdmin ?? false;
   bool get ghostMode => _user?.ghostMode ?? false;
+  String? get signOutNotice => _signOutNotice;
+
+  String? consumeSignOutNotice() {
+    final msg = _signOutNotice;
+    _signOutNotice = null;
+    return msg;
+  }
 
   void clearPending2fa() {
     if (_pending2fa == null) return;
@@ -93,7 +104,18 @@ class AuthState extends ChangeNotifier {
   // ------------------------------------------------------------------ bootstrap
   /// Restores the persisted session (instant UI) then validates it in the
   /// background so a cold start is fast even on a slow network.
-  Future<void> bootstrap() async {
+  Future<void> bootstrap() {
+    if (_initialized) return Future<void>.value();
+    final pending = _bootstrapInFlight;
+    if (pending != null) return pending;
+    final run = _doBootstrap().whenComplete(() {
+      _bootstrapInFlight = null;
+    });
+    _bootstrapInFlight = run;
+    return run;
+  }
+
+  Future<void> _doBootstrap() async {
     if (_initialized) return;
     final token = store.accessToken;
     final refresh = store.refreshToken;
@@ -510,6 +532,27 @@ class AuthState extends ChangeNotifier {
     // `LoginPage`, and leave the user stuck on `/login` even after login
     // succeeded and persisted the session token.
     if (_busy || (!isLoggedIn && !api.hasSession)) return;
+    if (api.lastAuthFailureCode == 'SESSION_REPLACED') {
+      _signOutNotice ??= 'Tài khoản của bạn vừa đăng nhập trên thiết bị khác.';
+    }
+    unawaited(_hardSignOut());
+  }
+
+  void _onSocketAuthError() {
+    if (_busy || (!isLoggedIn && !api.hasSession)) return;
+    unawaited(() async {
+      final ok = await api.refreshAccessTokenNow();
+      if (ok && (isLoggedIn || api.hasSession)) {
+        refreshSocketAuth();
+      }
+    }());
+  }
+
+  void _onSessionRevoked(String reason) {
+    if (!isLoggedIn && !api.hasSession) return;
+    if (reason == 'session_replaced') {
+      _signOutNotice = 'Tài khoản của bạn vừa đăng nhập trên thiết bị khác.';
+    }
     unawaited(_hardSignOut());
   }
 
@@ -537,6 +580,9 @@ class AuthState extends ChangeNotifier {
       // ignore
     }
     if (gen != _authGeneration) return;
+    if (api.lastAuthFailureCode == 'SESSION_REPLACED') {
+      _signOutNotice ??= 'Tài khoản của bạn vừa đăng nhập trên thiết bị khác.';
+    }
     DmE2eeVault.instance.clearMemoryCache();
     DmInboxState.reset();
     LivePresence.instance.reset();
@@ -574,26 +620,36 @@ class AuthState extends ChangeNotifier {
       accessToken: res.accessToken,
       refreshToken: res.refreshToken,
     );
-    await store.saveSession(
-      accessToken: res.accessToken,
-      refreshToken: res.refreshToken,
-      userJson: jsonEncode(_userToJson(res.user)),
-    );
+    try {
+      await store.saveSession(
+        accessToken: res.accessToken,
+        refreshToken: res.refreshToken,
+        userJson: jsonEncode(_userToJson(res.user)),
+      );
+    } catch (_) {
+      // Restricted browser storage (e.g. Safari Private Mode) must not fail login.
+    }
     await _applyUser(res.user);
-    _connectSocket();
-    unawaited(
-      DmE2eeVault.instance.publishPublicKeyIfNeeded(
-        userId: res.user.id,
-        api: api,
-        store: store,
-      ),
-    );
+    try {
+      _connectSocket();
+    } catch (_) {}
+    try {
+      unawaited(
+        DmE2eeVault.instance.publishPublicKeyIfNeeded(
+          userId: res.user.id,
+          api: api,
+          store: store,
+        ),
+      );
+    } catch (_) {}
     unawaited(api.syncTime());
   }
 
   Future<void> _applyUser(User u) async {
     _user = u;
-    await store.saveUserJson(jsonEncode(_userToJson(u)));
+    try {
+      await store.saveUserJson(jsonEncode(_userToJson(u)));
+    } catch (_) {}
     settings.setGhostPreferred(u.ghostMode);
     notifyListeners();
   }
@@ -708,6 +764,9 @@ class AuthState extends ChangeNotifier {
   @override
   void dispose() {
     api.onAuthLost = null;
+    api.onTokenRefreshed = null;
+    socket.onAuthError = null;
+    socket.onSessionRevoked = null;
     for (final sub in _socketSubs) {
       unawaited(sub.cancel());
     }

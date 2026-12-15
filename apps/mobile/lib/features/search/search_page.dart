@@ -109,13 +109,13 @@ class _SearchPageState extends State<SearchPage> {
       // The message search endpoint requires >= 2 characters; shorter queries
       // simply yield no message hits rather than a 400.
       final messagesFuture = q.length >= 2
-          ? _searchMessages(q)
+          ? _searchMessages(q).catchError((_) => const <_MessageHit>[])
           : Future<List<_MessageHit>>.value(const []);
-      final (users, roomPage, messages) = await (
-        context.api.searchUsers(q, limit: 20),
-        context.api.rooms(q: q, limit: 20),
-        messagesFuture,
-      ).wait;
+      final usersFuture = context.api.searchUsers(q, limit: 20);
+      final roomsFuture = context.api.rooms(q: q, limit: 20);
+      final users = await usersFuture;
+      final roomPage = await roomsFuture;
+      final messages = await messagesFuture;
       if (!mounted) return;
       setState(() {
         _users = users;

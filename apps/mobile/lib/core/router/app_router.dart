@@ -1,7 +1,13 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
 
 import '../../features/auth/login_page.dart';
 import '../../features/splash/splash_page.dart';
+import '../app_services.dart';
+import '../config/remote_config.dart';
+import '../state/auth_state.dart';
 import '../theme/app_colors.dart';
 import '../theme/arch_page_transitions.dart';
 import '../widgets/deferred_loader.dart';
@@ -58,6 +64,10 @@ abstract final class AppRouter {
       case Routes.liveRoom:
         final liveArgs =
             args is LiveRoomArgs ? args : const LiveRoomArgs(roomId: '');
+        if (liveArgs.roomId.trim().isEmpty) {
+          page = const _EmptyRoomRedirect();
+          break;
+        }
         page = DeferredModuleLoader(
           moduleId: DeferredPillars.liveId,
           label: 'Đang mở phòng Live…',
@@ -266,7 +276,10 @@ abstract final class AppRouter {
         break;
     }
 
-    return _build(page, settings);
+    final requiresAuth = name != Routes.splash &&
+        name != Routes.login &&
+        name != Routes.disclaimer;
+    return _build(requiresAuth ? _AuthGate(child: page) : page, settings);
   }
 
   /// Named routes enter through the same gilded arch curtain as everything
@@ -292,12 +305,16 @@ abstract final class AppRouter {
     settings: const RouteSettings(name: Routes.liveRoom),
     transitionDuration: const Duration(milliseconds: 400),
     reverseTransitionDuration: const Duration(milliseconds: 320),
-    pageBuilder: (_, _, _) => DeferredModuleLoader(
-      moduleId: DeferredPillars.liveId,
-      label: 'Đang mở phòng Live…',
-      eager: DeferredPillars.isEager,
-      loadLibrary: DeferredPillars.loadLive,
-      builder: (_) => DeferredPillars.buildLiveRoomPage(args),
+    pageBuilder: (_, _, _) => _AuthGate(
+      child: args.roomId.trim().isEmpty
+          ? const _EmptyRoomRedirect()
+          : DeferredModuleLoader(
+              moduleId: DeferredPillars.liveId,
+              label: 'Đang mở phòng Live…',
+              eager: DeferredPillars.isEager,
+              loadLibrary: DeferredPillars.loadLive,
+              builder: (_) => DeferredPillars.buildLiveRoomPage(args),
+            ),
     ),
     transitionsBuilder: (context, animation, _, child) {
       final reduced = MediaQuery.maybeOf(context)?.disableAnimations ?? false;
@@ -323,4 +340,97 @@ abstract final class AppRouter {
       );
     },
   );
+}
+
+/// Ensures direct deep-links or reloads (such as `/#/shell` or `/#/live/<id>`)
+/// hydrate auth + remote config first and bounce unauthenticated visitors to
+/// [Routes.login] before any protected tab fires authenticated API calls.
+class _AuthGate extends StatefulWidget {
+  const _AuthGate({required this.child});
+
+  final Widget child;
+
+  @override
+  State<_AuthGate> createState() => _AuthGateState();
+}
+
+class _AuthGateState extends State<_AuthGate> {
+  bool _bootTriggered = false;
+  bool _redirecting = false;
+
+  void _ensureBoot(AuthState auth) {
+    if (_bootTriggered || auth.initialized) return;
+    _bootTriggered = true;
+    unawaited(auth.bootstrap());
+    final api = context.api;
+    final flags = context.flags;
+    unawaited(
+      api.appConfig().then((cfg) => applyRemoteConfig(cfg, flags)).catchError((_) {}),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final auth = context.watch<AuthState>();
+    if (!auth.initialized) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _ensureBoot(auth);
+      });
+      return const _AuthGatePlaceholder();
+    }
+    if (!auth.isLoggedIn) {
+      if (!_redirecting) {
+        _redirecting = true;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted) return;
+          AppNav.root(Routes.login);
+        });
+      }
+      return const _AuthGatePlaceholder();
+    }
+    _redirecting = false;
+    return widget.child;
+  }
+}
+
+class _AuthGatePlaceholder extends StatelessWidget {
+  const _AuthGatePlaceholder();
+
+  @override
+  Widget build(BuildContext context) {
+    return const ColoredBox(
+      color: DnkColors.ink,
+      child: Center(
+        child: SizedBox(
+          width: 24,
+          height: 24,
+          child: CircularProgressIndicator(
+            strokeWidth: 2.2,
+            color: DnkColors.gold,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _EmptyRoomRedirect extends StatefulWidget {
+  const _EmptyRoomRedirect();
+
+  @override
+  State<_EmptyRoomRedirect> createState() => _EmptyRoomRedirectState();
+}
+
+class _EmptyRoomRedirectState extends State<_EmptyRoomRedirect> {
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      AppNav.root(Routes.shell);
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) => const _AuthGatePlaceholder();
 }

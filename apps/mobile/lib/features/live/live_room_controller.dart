@@ -16,6 +16,7 @@ import '../../core/state/app_settings.dart';
 import '../../core/state/auth_state.dart';
 import '../../core/state/live_presence_state.dart';
 import '../../core/state/mini_player.dart';
+import '../../core/state/session_cleanup.dart';
 import '../../core/utils/formatters.dart';
 import '../../services/audio/background_audio_handler.dart';
 import '../../core/config/app_config.dart';
@@ -125,6 +126,12 @@ class LiveRoomController extends ChangeNotifier implements LiveAudioSession, Hea
         _providedGiftAudio = giftAudio {
     _wireSocket();
     _syncConnectionState();
+    SessionCleanup.register(_onSessionCleanup);
+  }
+
+  void _onSessionCleanup() {
+    if (_disposed || _leaving || _ended) return;
+    unawaited(disposeSession());
   }
 
   /// The currently alive session (there is at most one live room at a time).
@@ -888,6 +895,11 @@ class LiveRoomController extends ChangeNotifier implements LiveAudioSession, Hea
   /// Joins the room (REST join → socket subscribe) and boots the audio engine.
   Future<void> start() async {
     if (_disposed || _joined || _joining) return;
+    if (roomId.trim().isEmpty) {
+      _error = 'Phòng Live không tồn tại.';
+      notifyListeners();
+      return;
+    }
     _joining = true;
     _fatal = false;
     _error = null;
@@ -4217,6 +4229,7 @@ class LiveRoomController extends ChangeNotifier implements LiveAudioSession, Hea
   @override
   void dispose() {
     if (_disposed) return;
+    SessionCleanup.unregister(_onSessionCleanup);
     _disposed = true;
     _cancelAllTimers();
     giftCoordinator.dispose();

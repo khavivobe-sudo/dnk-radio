@@ -138,6 +138,7 @@ class _FeedPageState extends State<FeedPage> {
       const Duration(seconds: 25),
       (_) {
         _evictExpiredMoments();
+        if (!mounted || !context.api.hasSession) return;
         _refreshPresence();
         _loadV6Rails();
       },
@@ -163,7 +164,7 @@ class _FeedPageState extends State<FeedPage> {
   }
 
   Future<void> _loadV6Rails() async {
-    if (!mounted) return;
+    if (!mounted || !context.api.hasSession) return;
     final api = context.api;
     try {
       final liveRaw = await api.fetchFollowingLiveRooms();
@@ -382,7 +383,7 @@ class _FeedPageState extends State<FeedPage> {
   /// not have a per-post presence channel, so the card shows the room count
   /// when the author is broadcasting and the post belongs to that live session.
   Future<void> _refreshPresence() async {
-    if (!mounted) return;
+    if (!mounted || !context.api.hasSession) return;
     try {
       final nearby = await CommunityApi(context.api).peopleNearby(limit: 20);
       if (!mounted) return;

@@ -86,6 +86,8 @@ class ApiException implements Exception, ApiExceptionLike {
         );
       case 'TOKEN_EXPIRED':
         return 'Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.';
+      case 'SESSION_REPLACED':
+        return 'Tài khoản của bạn vừa đăng nhập trên thiết bị khác.';
       case 'ACCOUNT_BANNED':
         final rawReason = details?['reason']?.toString() ?? '';
         final safeReason = rawReason.isEmpty

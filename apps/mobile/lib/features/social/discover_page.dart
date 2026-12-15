@@ -104,10 +104,12 @@ class _DiscoverPageState extends State<DiscoverPage>
     }
     final api = context.api;
     try {
-      final (payload, loved) = await (
-        CommunityApi(api).discover(limit: 12),
-        CommunityApi(api).leaderboard(period: 'week', limit: 5),
-      ).wait;
+      final payloadFuture = CommunityApi(api).discover(limit: 12);
+      final lovedFuture = CommunityApi(api)
+          .leaderboard(period: 'week', limit: 5)
+          .catchError((_) => const <LovedUser>[]);
+      final payload = await payloadFuture;
+      final loved = await lovedFuture;
       if (!mounted) return;
       setState(() {
         _payload = payload;

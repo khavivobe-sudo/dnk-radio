@@ -185,6 +185,10 @@ class _LiveRoomViewState extends State<_LiveRoomView> {
 
   Future<void> _boot() async {
     if (!mounted) return;
+    if (widget.controllerOverride == null && widget.args.roomId.trim().isEmpty) {
+      AppNav.root(Routes.shell);
+      return;
+    }
     try {
       final override = widget.controllerOverride;
       LiveRoomController controller;

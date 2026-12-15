@@ -88,6 +88,9 @@ class ApiClient {
   /// Called whenever token refresh rotates the access token so realtime sockets stay synced.
   void Function(String accessToken)? onTokenRefreshed;
 
+  /// Machine code from the most recent terminal auth failure (e.g. `SESSION_REPLACED`).
+  String? lastAuthFailureCode;
+
   String? get accessToken => _access;
   String? get refreshToken => _refresh;
   bool get hasSession => (_access ?? '').isNotEmpty;
@@ -100,6 +103,7 @@ class ApiClient {
     if (bumpEpoch) {
       _sessionEpoch++;
       _refreshInFlight = null;
+      lastAuthFailureCode = null;
     }
     if (accessToken != null) _access = accessToken;
     if (refreshToken != null) _refresh = refreshToken;
@@ -110,6 +114,7 @@ class ApiClient {
     _refreshInFlight = null;
     _access = null;
     _refresh = null;
+    lastAuthFailureCode = null;
     clock.reset();
   }
 
@@ -472,6 +477,9 @@ class ApiClient {
       }
     }
     final err = ApiException.fromHttp(res.statusCode, text);
+    if (err.isUnauthorized && err.code == 'SESSION_REPLACED') {
+      lastAuthFailureCode = err.code;
+    }
     // Carry the server's own backoff hint through to the retry loop.
     err.retryAfter = RetryPolicy.parseRetryAfter(res.headers['retry-after']);
     if (err.isUnauthorized &&
@@ -482,6 +490,19 @@ class ApiClient {
       onAuthLost?.call();
     }
     throw err;
+  }
+
+  /// Actively attempts to refresh the access token (e.g. when Socket.IO reports
+  /// an expired JWT handshake). Returns `true` when a valid access token is now
+  /// held; notifies [onAuthLost] if the refresh token was explicitly rejected.
+  Future<bool> refreshAccessTokenNow() async {
+    final epoch = _sessionEpoch;
+    final outcome = await _tryRefresh(epoch);
+    if (outcome == _RefreshOutcome.refreshed) return true;
+    if (outcome == _RefreshOutcome.authRejected && epoch == _sessionEpoch) {
+      onAuthLost?.call();
+    }
+    return false;
   }
 
   Future<_RefreshOutcome> _tryRefresh(int epoch) {
@@ -497,11 +518,54 @@ class ApiClient {
     return created;
   }
 
+  static String? _jwtSub(String? token) {
+    if (token == null || token.isEmpty) return null;
+    try {
+      final parts = token.split('.');
+      if (parts.length != 3) return null;
+      final normalized = base64Url.normalize(parts[1]);
+      final jsonStr = utf8.decode(base64Url.decode(normalized));
+      final decoded = jsonDecode(jsonStr);
+      if (decoded is! Map) return null;
+      final sub = decoded['sub'];
+      return sub is String && sub.isNotEmpty ? sub : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
   Future<_RefreshOutcome> _doRefresh(int epoch) async {
     final tokenToUse = _refresh;
     if (tokenToUse == null || tokenToUse.isEmpty || epoch != _sessionEpoch) {
       return _RefreshOutcome.transientFailure;
     }
+    // Cross-tab Web sync: another tab in the same origin may have already rotated
+    // the refresh token in localStorage. Adopt the newer tokens without calling
+    // `/auth/refresh` with the stale rotated token (which would trigger reuse revocation).
+    try {
+      final storedRefresh = store.refreshToken;
+      final storedAccess = store.accessToken;
+      final storedSub = _jwtSub(storedAccess);
+      final currentSub = _jwtSub(_access);
+      if (storedRefresh != null &&
+          storedRefresh.isNotEmpty &&
+          storedRefresh != tokenToUse &&
+          storedAccess != null &&
+          storedAccess.isNotEmpty &&
+          storedSub != null &&
+          storedSub == currentSub) {
+        applySession(
+          accessToken: storedAccess,
+          refreshToken: storedRefresh,
+          bumpEpoch: false,
+        );
+        if (epoch == _sessionEpoch) {
+          onTokenRefreshed?.call(storedAccess);
+          return _RefreshOutcome.refreshed;
+        }
+        return _RefreshOutcome.transientFailure;
+      }
+    } catch (_) {}
     try {
       final res = await _send(
         'POST',
@@ -532,6 +596,9 @@ class ApiClient {
       }
       return _RefreshOutcome.authRejected;
     } on ApiException catch (e) {
+      if (e.code == 'SESSION_REPLACED') {
+        lastAuthFailureCode = e.code;
+      }
       if (e.isUnauthorized || e.statusCode == 403 || e.statusCode == 400) {
         return _RefreshOutcome.authRejected;
       }

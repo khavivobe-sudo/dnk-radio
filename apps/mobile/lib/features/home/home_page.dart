@@ -403,17 +403,23 @@ class _HomePageState extends State<HomePage> {
     if (!silent) setState(() => _error = null);
     unawaited(_notifications.refresh(silent: true));
     try {
-      final (following, page, rawUpcoming) = await (
-        context.api.followingLive(),
-        context.api.rooms(
-          limit: 20,
-          topic: _selectedTopic,
-          sort: _selectedSort,
-        ),
-        context.api
-            .upcomingSchedules(limit: 12)
-            .catchError((_) => const <Map<String, dynamic>>[]),
-      ).wait;
+      final roomsFuture = context.api.rooms(
+        limit: 20,
+        topic: _selectedTopic,
+        sort: _selectedSort,
+      );
+      final followingFuture = context.api.hasSession
+          ? context.api
+              .followingLive()
+              .catchError((_) => const <LiveFollow>[])
+          : Future<List<LiveFollow>>.value(const <LiveFollow>[]);
+      final upcomingFuture = context.api
+          .upcomingSchedules(limit: 12)
+          .catchError((_) => const <Map<String, dynamic>>[]);
+
+      final page = await roomsFuture;
+      final following = await followingFuture;
+      final rawUpcoming = await upcomingFuture;
       if (!mounted) return;
       if (_selectedTopic == null) {
         LivePresence.instance.reconcile(page.items);
