@@ -131,8 +131,10 @@ class _DmChatPageState extends State<DmChatPage> with WidgetsBindingObserver {
   Uint8List? _myE2eeSecret;
   Uint8List? _myE2eePublic;
   DmE2eePeerKey? _peerE2eeKey;
+  bool _needsE2eeRestore = false;
   bool get _e2eeReady =>
       !widget.conversation.isGroup &&
+      !_needsE2eeRestore &&
       _myE2eeSecret != null &&
       _myE2eePublic != null &&
       _peerE2eeKey != null;
@@ -170,10 +172,24 @@ class _DmChatPageState extends State<DmChatPage> with WidgetsBindingObserver {
     try {
       final store = context.dnk.store;
       final vault = DmE2eeVault.instance;
-      final identity = await vault.ensureLocalIdentity(userId: _myId, store: store);
-      _myE2eeSecret = identity.secret;
-      _myE2eePublic = identity.publicKey;
-      unawaited(vault.publishPublicKeyIfNeeded(userId: _myId, api: _api, store: store));
+      await vault.publishPublicKeyIfNeeded(
+        userId: _myId,
+        api: _api,
+        store: store,
+      );
+      _needsE2eeRestore = vault.needsRestore(_myId);
+      final secrets = vault.allSecrets(_myId);
+      if (secrets.isNotEmpty) {
+        _myE2eeSecret = secrets.first;
+        _myE2eePublic = X25519.publicKeyFromSecret(_myE2eeSecret!);
+      } else if (!_needsE2eeRestore) {
+        final identity = await vault.ensureLocalIdentity(
+          userId: _myId,
+          store: store,
+        );
+        _myE2eeSecret = identity.secret;
+        _myE2eePublic = identity.publicKey;
+      }
       final peerId = widget.conversation.otherUser?.id ?? '';
       if (peerId.isNotEmpty) {
         final peerKey = await vault.resolvePeerKey(
@@ -190,9 +206,22 @@ class _DmChatPageState extends State<DmChatPage> with WidgetsBindingObserver {
           _refreshReplyPreviewsInTimeline();
           _pins = _pins.map(_decryptMessage).toList(growable: false);
         });
+      } else if (mounted) {
+        setState(() {});
       }
     } catch (_) {
       // Graceful fallback if key directory is offline
+    }
+  }
+
+  static Uint8List? _decodePub32(String? b64) {
+    final s = (b64 ?? '').trim();
+    if (s.isEmpty) return null;
+    try {
+      final decoded = Uint8List.fromList(base64Decode(s));
+      return decoded.length == 32 ? decoded : null;
+    } catch (_) {
+      return null;
     }
   }
 
@@ -210,43 +239,52 @@ class _DmChatPageState extends State<DmChatPage> with WidgetsBindingObserver {
       }
     }
     if (!resolved.isEncrypted || resolved.isDeleted) return resolved;
-    final secret = _myE2eeSecret;
+    final vault = DmE2eeVault.instance;
+    final cachedSecrets = vault.allSecrets(_myId);
+    final secrets = cachedSecrets.isNotEmpty
+        ? cachedSecrets
+        : (_myE2eeSecret != null ? <Uint8List>[_myE2eeSecret!] : const <Uint8List>[]);
     final cipher = resolved.ciphertext;
     final nonce = resolved.nonce;
-    if (secret == null || cipher == null || nonce == null) {
+    if (secrets.isEmpty || cipher == null || nonce == null) {
       return resolved.text.isEmpty
           ? resolved.copyWith(text: '🔒 Đang giải mã tin nhắn riêng tư…')
           : resolved;
     }
-    Uint8List? counterpartPub;
+    final candidates = <Uint8List>[];
     if (resolved.senderId == _myId) {
-      counterpartPub = _peerE2eeKey?.publicKeyBytes;
-    } else if ((resolved.senderPublicKey ?? '').isNotEmpty) {
-      try {
-        final decoded = Uint8List.fromList(base64Decode(resolved.senderPublicKey!));
-        if (decoded.length == 32) counterpartPub = decoded;
-      } catch (_) {}
-      counterpartPub ??= _peerE2eeKey?.publicKeyBytes;
+      final recPub = _decodePub32(resolved.recipientPublicKey);
+      if (recPub != null) candidates.add(recPub);
+      final peerCur = _peerE2eeKey?.publicKeyBytes;
+      if (peerCur != null) candidates.add(peerCur);
     } else {
-      counterpartPub = _peerE2eeKey?.publicKeyBytes;
+      final sndPub = _decodePub32(resolved.senderPublicKey);
+      if (sndPub != null) candidates.add(sndPub);
+      final peerCur = _peerE2eeKey?.publicKeyBytes;
+      if (peerCur != null) candidates.add(peerCur);
     }
-    if (counterpartPub == null) {
+    if (candidates.isEmpty) {
       return resolved.text.isEmpty
           ? resolved.copyWith(text: '🔒 Tin nhắn mã hóa đầu cuối')
           : resolved;
     }
-    final plain = DmE2eeVault.instance.decryptText(
-      messageId: resolved.id,
-      mySecret: secret,
-      counterpartPublicKey: counterpartPub,
-      conversationId: resolved.conversationId.isNotEmpty
-          ? resolved.conversationId
-          : widget.conversation.id,
-      ciphertextB64: cipher,
-      nonceB64: nonce,
-    );
-    if (plain != null) {
-      return resolved.copyWith(text: plain);
+    final convId = resolved.conversationId.isNotEmpty
+        ? resolved.conversationId
+        : widget.conversation.id;
+    for (final secret in secrets) {
+      for (final counterpartPub in candidates) {
+        final plain = vault.decryptText(
+          messageId: resolved.id,
+          mySecret: secret,
+          counterpartPublicKey: counterpartPub,
+          conversationId: convId,
+          ciphertextB64: cipher,
+          nonceB64: nonce,
+        );
+        if (plain != null) {
+          return resolved.copyWith(text: plain);
+        }
+      }
     }
     return resolved.copyWith(
       text: '🔒 Tin nhắn được mã hóa bằng khoá thiết bị trước đó',
@@ -892,6 +930,7 @@ class _DmChatPageState extends State<DmChatPage> with WidgetsBindingObserver {
         ciphertext: envelope?.ciphertextB64,
         nonce: envelope?.nonceB64,
         senderPublicKey: envelope?.senderPublicKeyB64,
+        recipientPublicKey: envelope != null ? _peerE2eeKey?.publicKeyB64 : null,
         keyVersion: envelope?.keyVersion,
       );
       final message = envelope != null
@@ -1017,6 +1056,7 @@ class _DmChatPageState extends State<DmChatPage> with WidgetsBindingObserver {
         ciphertext: envelope?.ciphertextB64,
         nonce: envelope?.nonceB64,
         senderPublicKey: envelope?.senderPublicKeyB64,
+        recipientPublicKey: envelope != null ? _peerE2eeKey?.publicKeyB64 : null,
       );
       final message = envelope != null
           ? rawMessage.copyWith(text: trimmed)
@@ -1406,6 +1446,9 @@ class _DmChatPageState extends State<DmChatPage> with WidgetsBindingObserver {
         ciphertext: envelope?.ciphertextB64,
         nonce: envelope?.nonceB64,
         senderPublicKey: envelope?.senderPublicKeyB64,
+        recipientPublicKey: envelope != null
+            ? (message.recipientPublicKey ?? _peerE2eeKey?.publicKeyB64)
+            : null,
         keyVersion: envelope?.keyVersion,
       );
       final sent = envelope != null
@@ -1636,6 +1679,7 @@ class _DmChatPageState extends State<DmChatPage> with WidgetsBindingObserver {
                   ciphertext: env?.ciphertextB64,
                   nonce: env?.nonceB64,
                   senderPublicKey: env?.senderPublicKeyB64,
+                  recipientPublicKey: env != null ? targetPeerKey?.publicKeyB64 : null,
                   keyVersion: env?.keyVersion,
                 );
                 totalCreated++;
@@ -1905,7 +1949,11 @@ class _DmChatPageState extends State<DmChatPage> with WidgetsBindingObserver {
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     Icon(
-                      _e2eeReady ? Icons.lock_rounded : Icons.shield_outlined,
+                      _e2eeReady
+                          ? Icons.lock_rounded
+                          : (_needsE2eeRestore
+                                ? Icons.key_off_rounded
+                                : Icons.shield_outlined),
                       size: 12,
                       color: _e2eeReady ? DnkColors.success : DnkColors.gold,
                     ),
@@ -1914,7 +1962,9 @@ class _DmChatPageState extends State<DmChatPage> with WidgetsBindingObserver {
                       child: Text(
                         _e2eeReady
                             ? 'Mã hóa đầu cuối X25519 · Bảo vệ quyền riêng tư 100%'
-                            : 'Bảo mật E2EE sẵn sàng · Chạm xem mã an toàn',
+                            : (_needsE2eeRestore
+                                  ? 'Đăng nhập lại bằng mật khẩu để mở khoá tin nhắn mã hoá trên thiết bị này'
+                                  : 'Bảo mật E2EE sẵn sàng · Chạm xem mã an toàn'),
                         maxLines: 2,
                         textAlign: TextAlign.center,
                         style: TextStyle(

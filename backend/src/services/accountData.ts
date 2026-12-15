@@ -225,6 +225,8 @@ export async function deleteAccount(
       [now, anonymisedUsername, anonymisedEmail, now, now, user.id],
     );
     await tx.run('DELETE FROM devices WHERE user_id = ?', [user.id]);
+    await tx.run('DELETE FROM user_e2ee_backups WHERE user_id = ?', [user.id]);
+    await tx.run('DELETE FROM user_e2ee_keys WHERE user_id = ?', [user.id]);
     await tx.run('DELETE FROM refresh_tokens WHERE user_id = ?', [user.id]);
     await tx.run('DELETE FROM privacy_settings WHERE user_id = ?', [user.id]);
     await tx.run('DELETE FROM two_factor WHERE user_id = ?', [user.id]);

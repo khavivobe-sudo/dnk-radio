@@ -318,6 +318,7 @@ class DmMessage {
     this.ciphertext,
     this.nonce,
     this.senderPublicKey,
+    this.recipientPublicKey,
     this.keyVersion = 1,
   });
 
@@ -378,6 +379,7 @@ class DmMessage {
   final String? ciphertext;
   final String? nonce;
   final String? senderPublicKey;
+  final String? recipientPublicKey;
   final int keyVersion;
 
   bool get isImage => type == 'image';
@@ -417,6 +419,7 @@ class DmMessage {
     Object? ciphertext = _unset,
     Object? nonce = _unset,
     Object? senderPublicKey = _unset,
+    Object? recipientPublicKey = _unset,
     int? keyVersion,
   }) {
     return DmMessage(
@@ -470,6 +473,9 @@ class DmMessage {
       senderPublicKey: identical(senderPublicKey, _unset)
           ? this.senderPublicKey
           : senderPublicKey as String?,
+      recipientPublicKey: identical(recipientPublicKey, _unset)
+          ? this.recipientPublicKey
+          : recipientPublicKey as String?,
       keyVersion: keyVersion ?? this.keyVersion,
     );
   }
@@ -534,6 +540,9 @@ class DmMessage {
       senderPublicKey: deleted || _text(json['senderPublicKey']).isEmpty
           ? null
           : _text(json['senderPublicKey']),
+      recipientPublicKey: deleted || _text(json['recipientPublicKey']).isEmpty
+          ? null
+          : _text(json['recipientPublicKey']),
       keyVersion: _i(json['keyVersion'], 1),
     );
   }

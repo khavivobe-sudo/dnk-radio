@@ -410,52 +410,437 @@ class DmE2eeVault {
 
   final Map<String, Uint8List> _localScalars = <String, Uint8List>{};
   final Map<String, Uint8List> _localPubs = <String, Uint8List>{};
+  final Map<String, ({Uint8List cur, List<Uint8List> prev})> _keyrings =
+      <String, ({Uint8List cur, List<Uint8List> prev})>{};
+  final Set<String> _needsRestoreUsers = <String>{};
   final Set<String> _publishedUsers = <String>{};
   final Map<String, DmE2eePeerKey> _peerKeys = <String, DmE2eePeerKey>{};
   final Map<String, Uint8List> _sharedKeyCache = <String, Uint8List>{};
   final Map<String, String> _decryptedTextCache = <String, String>{};
+  final Map<String, Future<void>> _syncInFlight = <String, Future<void>>{};
+
+  static const int _maxPrevKeys = 8;
+  static const int _backupIterations = 60000;
 
   String _storageKey(String userId) => 'dnk_e2ee_scalar_v1_$userId';
+  String _storageKeyV2(String userId) => 'dnk_e2ee_keyring_v2_$userId';
+
+  bool needsRestore(String userId) => _needsRestoreUsers.contains(userId);
+
+  List<Uint8List> allSecrets(String userId) {
+    final ring = _keyrings[userId];
+    if (ring != null) {
+      return <Uint8List>[ring.cur, ...ring.prev];
+    }
+    final sec = _localScalars[userId];
+    return sec == null ? const <Uint8List>[] : <Uint8List>[sec];
+  }
+
+  static bool _bytesEqual(Uint8List a, Uint8List b) {
+    if (a.length != b.length) return false;
+    var diff = 0;
+    for (var i = 0; i < a.length; i++) {
+      diff |= a[i] ^ b[i];
+    }
+    return diff == 0;
+  }
+
+  static List<Uint8List> _dedupPrev(Uint8List cur, Iterable<Uint8List> candidates) {
+    final out = <Uint8List>[];
+    for (final c in candidates) {
+      if (c.length != 32 || X25519.isAllZero(c)) continue;
+      if (_bytesEqual(c, cur)) continue;
+      if (out.any((e) => _bytesEqual(e, c))) continue;
+      out.add(Uint8List.fromList(c));
+      if (out.length >= _maxPrevKeys) break;
+    }
+    return out;
+  }
+
+  ({Uint8List cur, List<Uint8List> prev})? _readLocalKeyring(
+    String userId,
+    LocalStore store,
+  ) {
+    final mem = _keyrings[userId];
+    if (mem != null) return mem;
+
+    final rawV2 = store.getString(_storageKeyV2(userId));
+    if (rawV2 != null && rawV2.isNotEmpty) {
+      try {
+        final decoded = jsonDecode(rawV2);
+        if (decoded is Map) {
+          final curRaw = decoded['cur'];
+          if (curRaw is String && curRaw.isNotEmpty) {
+            final curBytes = Uint8List.fromList(base64Decode(curRaw));
+            if (curBytes.length == 32 && !X25519.isAllZero(curBytes)) {
+              final prevRaw = decoded['prev'];
+              final prevList = <Uint8List>[];
+              if (prevRaw is List) {
+                for (final item in prevRaw) {
+                  if (item is String && item.isNotEmpty) {
+                    try {
+                      final b = Uint8List.fromList(base64Decode(item));
+                      if (b.length == 32) prevList.add(b);
+                    } catch (_) {}
+                  }
+                }
+              }
+              final ring = (
+                cur: curBytes,
+                prev: _dedupPrev(curBytes, prevList),
+              );
+              _keyrings[userId] = ring;
+              _localScalars[userId] = ring.cur;
+              _localPubs[userId] = X25519.publicKeyFromSecret(ring.cur);
+              return ring;
+            }
+          }
+        }
+      } catch (_) {}
+    }
+
+    final storedB64 = store.getString(_storageKey(userId));
+    if (storedB64 != null && storedB64.isNotEmpty) {
+      try {
+        final decoded = base64Decode(storedB64);
+        if (decoded.length == 32) {
+          final cur = Uint8List.fromList(decoded);
+          final ring = (cur: cur, prev: <Uint8List>[]);
+          _keyrings[userId] = ring;
+          _localScalars[userId] = cur;
+          _localPubs[userId] = X25519.publicKeyFromSecret(cur);
+          return ring;
+        }
+      } catch (_) {}
+    }
+    return null;
+  }
+
+  Future<void> _saveLocalKeyring(
+    String userId,
+    Uint8List cur,
+    List<Uint8List> prev,
+    LocalStore store,
+  ) async {
+    final cleanPrev = _dedupPrev(cur, prev);
+    final ring = (cur: Uint8List.fromList(cur), prev: cleanPrev);
+    final pub = X25519.publicKeyFromSecret(ring.cur);
+    _keyrings[userId] = ring;
+    _localScalars[userId] = ring.cur;
+    _localPubs[userId] = pub;
+    final payload = jsonEncode(<String, dynamic>{
+      'v': 2,
+      'cur': base64Encode(ring.cur),
+      'prev': cleanPrev.map(base64Encode).toList(growable: false),
+    });
+    try {
+      await store.setString(_storageKeyV2(userId), payload);
+      await store.setString(_storageKey(userId), base64Encode(ring.cur));
+    } catch (_) {
+      // Best-effort persistence on restricted browser storage.
+    }
+  }
 
   /// Loads or creates the caller's X25519 identity scalar locally (never leaves device!).
   Future<({Uint8List secret, Uint8List publicKey, String publicKeyB64})> ensureLocalIdentity({
     required String userId,
     required LocalStore store,
   }) async {
-    final cachedSec = _localScalars[userId];
-    final cachedPub = _localPubs[userId];
-    if (cachedSec != null && cachedPub != null) {
-      return (secret: cachedSec, publicKey: cachedPub, publicKeyB64: base64Encode(cachedPub));
+    final existing = _readLocalKeyring(userId, store);
+    if (existing != null) {
+      // Ensure v2 format is persisted if migrated from v1.
+      if ((store.getString(_storageKeyV2(userId)) ?? '').isEmpty) {
+        await _saveLocalKeyring(userId, existing.cur, existing.prev, store);
+      }
+      final pub = _localPubs[userId]!;
+      return (secret: existing.cur, publicKey: pub, publicKeyB64: base64Encode(pub));
     }
 
-    Uint8List? loaded;
-    final storedB64 = store.getString(_storageKey(userId));
-    if (storedB64 != null && storedB64.isNotEmpty) {
-      try {
-        final decoded = base64Decode(storedB64);
-        if (decoded.length == 32) loaded = Uint8List.fromList(decoded);
-      } catch (_) {}
-    }
-
-    final secret = loaded ?? X25519.generateSecretScalar();
-    if (loaded == null) {
-      await store.setString(_storageKey(userId), base64Encode(secret));
-    }
-    final pub = X25519.publicKeyFromSecret(secret);
-    _localScalars[userId] = secret;
-    _localPubs[userId] = pub;
+    final secret = X25519.generateSecretScalar();
+    await _saveLocalKeyring(userId, secret, const <Uint8List>[], store);
+    final pub = _localPubs[userId]!;
     return (secret: secret, publicKey: pub, publicKeyB64: base64Encode(pub));
   }
 
-  /// Ensures local identity key exists and publishes the PUBLIC key to the backend once.
+  /// Async PBKDF2-HMAC-SHA256 yielding periodically so Web main thread stays responsive.
+  static Future<Uint8List> _pbkdf2Sha256({
+    required String password,
+    required Uint8List salt,
+    int iterations = _backupIterations,
+    int length = 32,
+  }) async {
+    final pwBytes = utf8.encode(password);
+    final hmac = crypto.Hmac(crypto.sha256, pwBytes);
+    final blocks = (length / 32).ceil();
+    final out = BytesBuilder(copy: false);
+
+    for (var blockIndex = 1; blockIndex <= blocks; blockIndex++) {
+      final saltBlock = Uint8List(salt.length + 4)
+        ..setAll(0, salt)
+        ..[salt.length] = (blockIndex >> 24) & 0xFF
+        ..[salt.length + 1] = (blockIndex >> 16) & 0xFF
+        ..[salt.length + 2] = (blockIndex >> 8) & 0xFF
+        ..[salt.length + 3] = blockIndex & 0xFF;
+
+      var u = Uint8List.fromList(hmac.convert(saltBlock).bytes);
+      final t = Uint8List.fromList(u);
+
+      for (var iter = 2; iter <= iterations; iter++) {
+        u = Uint8List.fromList(hmac.convert(u).bytes);
+        for (var j = 0; j < 32; j++) {
+          t[j] ^= u[j];
+        }
+        if (iter % 2000 == 0) {
+          await Future<void>.delayed(Duration.zero);
+        }
+      }
+      out.add(t);
+    }
+    return Uint8List.sublistView(out.toBytes(), 0, length);
+  }
+
+  static Future<String> _sealBackup({
+    required String userId,
+    required String password,
+    required Uint8List cur,
+    required List<Uint8List> prev,
+  }) async {
+    final rng = math.Random.secure();
+    final salt = Uint8List(16);
+    for (var i = 0; i < salt.length; i++) {
+      salt[i] = rng.nextInt(256);
+    }
+    final nonce = Uint8List(12);
+    for (var i = 0; i < nonce.length; i++) {
+      nonce[i] = rng.nextInt(256);
+    }
+    final key32 = await _pbkdf2Sha256(
+      password: password,
+      salt: salt,
+      iterations: _backupIterations,
+      length: 32,
+    );
+    final plainJson = jsonEncode(<String, dynamic>{
+      'v': 2,
+      'cur': base64Encode(cur),
+      'prev': prev.map(base64Encode).toList(growable: false),
+    });
+    final aad = Uint8List.fromList(utf8.encode('dnk-e2ee-backup-v1:$userId'));
+    final sealed = ChaCha20Poly1305.seal(
+      key32: key32,
+      nonce12: nonce,
+      plaintext: Uint8List.fromList(utf8.encode(plainJson)),
+      aad: aad,
+    );
+    return jsonEncode(<String, dynamic>{
+      'v': 1,
+      'kdf': 'pbkdf2-sha256',
+      'it': _backupIterations,
+      'salt': base64Encode(salt),
+      'nonce': base64Encode(nonce),
+      'ct': base64Encode(sealed),
+    });
+  }
+
+  static Future<({Uint8List cur, List<Uint8List> prev})?> _openBackup({
+    required String userId,
+    required String password,
+    required String rawBackup,
+  }) async {
+    try {
+      final decoded = jsonDecode(rawBackup);
+      if (decoded is! Map) return null;
+      if (decoded['kdf'] != 'pbkdf2-sha256') return null;
+      final it = (decoded['it'] as num?)?.toInt() ?? 0;
+      if (it < 1000 || it > 500000) return null;
+      final salt = Uint8List.fromList(base64Decode('${decoded['salt'] ?? ''}'));
+      final nonce = Uint8List.fromList(base64Decode('${decoded['nonce'] ?? ''}'));
+      final ct = Uint8List.fromList(base64Decode('${decoded['ct'] ?? ''}'));
+      if (salt.length < 8 || nonce.length != 12 || ct.length < 16) return null;
+
+      final key32 = await _pbkdf2Sha256(
+        password: password,
+        salt: salt,
+        iterations: it,
+        length: 32,
+      );
+      final aad = Uint8List.fromList(utf8.encode('dnk-e2ee-backup-v1:$userId'));
+      final plainBytes = ChaCha20Poly1305.open(
+        key32: key32,
+        nonce12: nonce,
+        combined: ct,
+        aad: aad,
+      );
+      if (plainBytes == null) return null;
+
+      final inner = jsonDecode(utf8.decode(plainBytes));
+      if (inner is! Map) return null;
+      final curBytes = Uint8List.fromList(base64Decode('${inner['cur'] ?? ''}'));
+      if (curBytes.length != 32 || X25519.isAllZero(curBytes)) return null;
+      final prevList = <Uint8List>[];
+      final rawPrev = inner['prev'];
+      if (rawPrev is List) {
+        for (final item in rawPrev) {
+          if (item is String && item.isNotEmpty) {
+            try {
+              final b = Uint8List.fromList(base64Decode(item));
+              if (b.length == 32) prevList.add(b);
+            } catch (_) {}
+          }
+        }
+      }
+      return (cur: curBytes, prev: _dedupPrev(curBytes, prevList));
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Restores & merges encrypted keyring backup using the user's password on
+  /// login/register/password-change, uploads updates if needed, and publishes `cur`.
+  Future<void> waitForSync(String userId) =>
+      _syncInFlight[userId] ?? Future<void>.value();
+
+  Future<void> syncBackupWithPassword({
+    required String userId,
+    required String password,
+    required ApiClient api,
+    required LocalStore store,
+  }) {
+    if (userId.isEmpty || password.isEmpty) return Future<void>.value();
+    final run = _doSyncBackupWithPassword(
+      userId: userId,
+      password: password,
+      api: api,
+      store: store,
+    ).whenComplete(() {
+      _syncInFlight.remove(userId);
+    });
+    _syncInFlight[userId] = run;
+    return run;
+  }
+
+  Future<void> _doSyncBackupWithPassword({
+    required String userId,
+    required String password,
+    required ApiClient api,
+    required LocalStore store,
+  }) async {
+    final local = _readLocalKeyring(userId, store);
+
+    String? remoteRaw;
+    try {
+      remoteRaw = await api.getE2eeBackup();
+    } catch (_) {
+      remoteRaw = null;
+    }
+
+    ({Uint8List cur, List<Uint8List> prev})? remoteRing;
+    if (remoteRaw != null && remoteRaw.isNotEmpty) {
+      remoteRing = await _openBackup(
+        userId: userId,
+        password: password,
+        rawBackup: remoteRaw,
+      );
+    }
+
+    Uint8List finalCur;
+    List<Uint8List> finalPrev;
+    bool shouldUpload = false;
+
+    if (remoteRing != null) {
+      finalCur = remoteRing.cur;
+      final candidates = <Uint8List>[
+        ...remoteRing.prev,
+        if (local != null) local.cur,
+        if (local != null) ...local.prev,
+      ];
+      finalPrev = _dedupPrev(finalCur, candidates);
+      await _saveLocalKeyring(userId, finalCur, finalPrev, store);
+      _needsRestoreUsers.remove(userId);
+
+      // Re-upload if local contributed extra prior keys not yet in remote prev.
+      if (finalPrev.length > remoteRing.prev.length ||
+          (local != null &&
+              !_bytesEqual(local.cur, remoteRing.cur) &&
+              !remoteRing.prev.any((p) => _bytesEqual(p, local.cur)))) {
+        shouldUpload = true;
+      }
+    } else {
+      final id = await ensureLocalIdentity(userId: userId, store: store);
+      final ring = _keyrings[userId] ?? (cur: id.secret, prev: const <Uint8List>[]);
+      finalCur = ring.cur;
+      finalPrev = ring.prev;
+      _needsRestoreUsers.remove(userId);
+      shouldUpload = true;
+    }
+
+    if (shouldUpload) {
+      try {
+        final sealed = await _sealBackup(
+          userId: userId,
+          password: password,
+          cur: finalCur,
+          prev: finalPrev,
+        );
+        await api.putE2eeBackup(sealed);
+      } catch (_) {
+        // Offline / rate-limit: local keyring still works and retries next login.
+      }
+    }
+
+    _publishedUsers.remove(userId);
+    final pubB64 = base64Encode(X25519.publicKeyFromSecret(finalCur));
+    try {
+      await api.registerE2eePublicKey(
+        publicKey: pubB64,
+        algorithm: kDmE2eeAlgorithm,
+      );
+      _publishedUsers.add(userId);
+    } catch (_) {}
+  }
+
+  /// Checks whether local keyring matches server public key; ONLY generates &
+  /// publishes a fresh key when the user has never registered any key on server.
   Future<String?> publishPublicKeyIfNeeded({
     required String userId,
     required ApiClient api,
     required LocalStore store,
   }) async {
     if (userId.isEmpty) return null;
+    await waitForSync(userId);
+    final local = _readLocalKeyring(userId, store);
+    if (_publishedUsers.contains(userId) && local != null) {
+      return base64Encode(X25519.publicKeyFromSecret(local.cur));
+    }
+
+    try {
+      final serverKey = await api.getE2eePublicKey(userId);
+      final serverPub = (serverKey?['publicKey'] ?? '').toString().trim();
+      if (serverPub.isNotEmpty) {
+        if (local == null) {
+          _needsRestoreUsers.add(userId);
+          return null;
+        }
+        final localPubB64 = base64Encode(X25519.publicKeyFromSecret(local.cur));
+        if (localPubB64 != serverPub) {
+          _needsRestoreUsers.add(userId);
+          return null;
+        }
+        _needsRestoreUsers.remove(userId);
+        _publishedUsers.add(userId);
+        return localPubB64;
+      }
+    } catch (_) {
+      // Server check failed (offline): fall back to local key if present without clobbering.
+      if (local != null) {
+        return base64Encode(X25519.publicKeyFromSecret(local.cur));
+      }
+      return null;
+    }
+
+    // Server has no public key yet -> safe to ensure & publish local identity.
     final id = await ensureLocalIdentity(userId: userId, store: store);
-    if (_publishedUsers.contains(userId)) return id.publicKeyB64;
+    _needsRestoreUsers.remove(userId);
     try {
       await api.registerE2eePublicKey(
         publicKey: id.publicKeyB64,
@@ -463,7 +848,7 @@ class DmE2eeVault {
       );
       _publishedUsers.add(userId);
     } catch (_) {
-      // Offline or older backend: keep local identity ready and retry later.
+      // Offline or older backend: retry later.
     }
     return id.publicKeyB64;
   }
@@ -628,6 +1013,8 @@ class DmE2eeVault {
   void clearMemoryCache() {
     _localScalars.clear();
     _localPubs.clear();
+    _keyrings.clear();
+    _needsRestoreUsers.clear();
     _publishedUsers.clear();
     _peerKeys.clear();
     _sharedKeyCache.clear();

@@ -1219,6 +1219,12 @@ export function ddlStatements(driver: DbDriver): string[] {
     )`,
     `CREATE INDEX IF NOT EXISTS idx_user_e2ee_keys_updated ON user_e2ee_keys (updated_at)`,
 
+    `CREATE TABLE IF NOT EXISTS user_e2ee_backups (
+      user_id    TEXT PRIMARY KEY,
+      backup     TEXT NOT NULL,
+      updated_at ${BIG} NOT NULL
+    )`,
+
     `CREATE TABLE IF NOT EXISTS global_broadcasts (
       id            TEXT PRIMARY KEY,
       kind          TEXT NOT NULL,
@@ -1428,6 +1434,7 @@ const ADDITIVE_COLUMNS: AdditiveColumn[] = [
   { table: 'dm_messages', column: 'ciphertext', sqlite: 'TEXT', postgres: 'TEXT' },
   { table: 'dm_messages', column: 'nonce', sqlite: 'TEXT', postgres: 'TEXT' },
   { table: 'dm_messages', column: 'sender_public_key', sqlite: 'TEXT', postgres: 'TEXT' },
+  { table: 'dm_messages', column: 'recipient_public_key', sqlite: 'TEXT', postgres: 'TEXT' },
   { table: 'dm_messages', column: 'key_version', sqlite: 'INTEGER NOT NULL DEFAULT 1', postgres: 'INTEGER NOT NULL DEFAULT 1' },
   // ---- v8.4: Family / Clan (Gia tộc) emblem crest + motto + updated_at ----
   { table: 'teams', column: 'emblem_id', sqlite: "TEXT NOT NULL DEFAULT 'phoenix_gold'", postgres: "TEXT NOT NULL DEFAULT 'phoenix_gold'" },

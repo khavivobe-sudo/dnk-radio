@@ -14,6 +14,7 @@ import {
   editMessage,
   forwardMessages,
   getConversationDetail,
+  getE2eeBackup,
   getE2eePublicKey,
   getE2eePublicKeysBatch,
   getOrCreateConversation,
@@ -22,6 +23,7 @@ import {
   listPinnedMessages,
   markRead,
   pinMessage,
+  putE2eeBackup,
   reactToMessage,
   reactToMessageById,
   registerE2eePublicKey,
@@ -55,7 +57,12 @@ const sendSchema = z.object({
   ciphertext: z.string().max(16_000).nullish(),
   nonce: z.string().max(64).nullish(),
   senderPublicKey: z.string().max(128).nullish(),
+  recipientPublicKey: z.string().max(128).nullish(),
   keyVersion: z.number().int().min(1).max(10_000).optional(),
+});
+
+const e2eeBackupSchema = z.object({
+  backup: z.string().min(1).max(16_384),
 });
 
 const e2eeKeySchema = z.object({
@@ -85,6 +92,7 @@ const editSchema = z.object({
   ciphertext: z.string().max(16_000).nullish(),
   nonce: z.string().max(64).nullish(),
   senderPublicKey: z.string().max(128).nullish(),
+  recipientPublicKey: z.string().max(128).nullish(),
 });
 const reactionBodySchema = z.object({ emoji: z.string().min(1).max(16) });
 
@@ -215,6 +223,7 @@ export function createDmRouter(deps: RouteDeps): Router {
           ciphertext: body.ciphertext,
           nonce: body.nonce,
           senderPublicKey: body.senderPublicKey,
+          recipientPublicKey: body.recipientPublicKey,
         }),
       );
     }),
@@ -308,6 +317,25 @@ export function createDmRouter(deps: RouteDeps): Router {
     h(async (req, res) => {
       const body = parse(e2eeBatchSchema, bodyOf(req));
       res.json(await getE2eePublicKeysBatch(deps.db, body.userIds));
+    }),
+  );
+
+  router.get(
+    '/e2ee/backup',
+    auth,
+    e2eeLimit,
+    h(async (req, res) => {
+      res.json(await getE2eeBackup(deps.db, currentUser(req).id));
+    }),
+  );
+
+  router.put(
+    '/e2ee/backup',
+    auth,
+    e2eeLimit,
+    h(async (req, res) => {
+      const body = parse(e2eeBackupSchema, bodyOf(req));
+      res.json(await putE2eeBackup(deps.db, currentUser(req).id, body.backup));
     }),
   );
 

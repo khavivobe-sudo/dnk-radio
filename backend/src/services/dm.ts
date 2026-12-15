@@ -99,6 +99,7 @@ export interface DmMessageDto {
   ciphertext: string | null;
   nonce: string | null;
   senderPublicKey: string | null;
+  recipientPublicKey: string | null;
   keyVersion: number;
 }
 
@@ -162,6 +163,7 @@ interface DmMessageRow {
   ciphertext?: string | null;
   nonce?: string | null;
   sender_public_key?: string | null;
+  recipient_public_key?: string | null;
   key_version?: number | null;
 }
 
@@ -241,6 +243,7 @@ function mapMessage(row: DmMessageRow, sender: DmSenderDto | null): DmMessageDto
     ciphertext: deleted ? null : (row.ciphertext ?? null),
     nonce: deleted ? null : (row.nonce ?? null),
     senderPublicKey: deleted ? null : (row.sender_public_key ?? null),
+    recipientPublicKey: deleted ? null : (row.recipient_public_key ?? null),
     keyVersion: Number(row.key_version ?? 1),
   };
 }
@@ -773,6 +776,7 @@ export async function sendMessage(
     ciphertext?: unknown;
     nonce?: unknown;
     senderPublicKey?: unknown;
+    recipientPublicKey?: unknown;
     keyVersion?: unknown;
   },
 ): Promise<{ message: DmMessageDto }> {
@@ -898,6 +902,7 @@ export async function sendMessage(
   let ciphertext: string | null = null;
   let nonce: string | null = null;
   let senderPublicKey: string | null = null;
+  let recipientPublicKey: string | null = null;
   let keyVersion = 1;
 
   if (isEncrypted) {
@@ -907,11 +912,16 @@ export async function sendMessage(
     const rawCipher = typeof input.ciphertext === 'string' ? input.ciphertext.trim() : '';
     const rawNonce = typeof input.nonce === 'string' ? input.nonce.trim() : '';
     const rawPub = typeof input.senderPublicKey === 'string' ? input.senderPublicKey.trim() : '';
+    const rawRecPub = typeof input.recipientPublicKey === 'string' ? input.recipientPublicKey.trim() : '';
     if (rawCipher.length < 24 || rawCipher.length > 16_000) {
       throw badRequest('Bản mã E2EE không hợp lệ');
     }
     validateBase64ByteLength(rawNonce, 12, 'nonce');
     validateBase64ByteLength(rawPub, 32, 'senderPublicKey');
+    if (rawRecPub.length > 0) {
+      validateBase64ByteLength(rawRecPub, 32, 'recipientPublicKey');
+      recipientPublicKey = rawRecPub;
+    }
     const rawAlgo = typeof input.encryptionAlgo === 'string' ? input.encryptionAlgo.trim() : 'x25519-chacha20poly1305-v1';
     encryptionAlgo = rawAlgo.slice(0, 64) || 'x25519-chacha20poly1305-v1';
     ciphertext = rawCipher;
@@ -944,8 +954,8 @@ export async function sendMessage(
   await db.tx(async (tx) => {
     await tx.run(
       `INSERT INTO dm_messages
-         (id, conversation_id, sender_id, type, text, media_url, duration_ms, created_at, reply_to_id, forwarded_from_id, sticker_id, shared_post_id, is_encrypted, encryption_algo, ciphertext, nonce, sender_public_key, key_version)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         (id, conversation_id, sender_id, type, text, media_url, duration_ms, created_at, reply_to_id, forwarded_from_id, sticker_id, shared_post_id, is_encrypted, encryption_algo, ciphertext, nonce, sender_public_key, recipient_public_key, key_version)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         messageId,
         conversationId,
@@ -964,6 +974,7 @@ export async function sendMessage(
         ciphertext,
         nonce,
         senderPublicKey,
+        recipientPublicKey,
         keyVersion,
       ],
     );
@@ -1180,7 +1191,7 @@ export async function editMessage(
   conversationId: string,
   messageId: string,
   text: string,
-  encrypted?: { isEncrypted?: boolean; ciphertext?: string | null; nonce?: string | null; senderPublicKey?: string | null; encryptionAlgo?: string | null },
+  encrypted?: { isEncrypted?: boolean; ciphertext?: string | null; nonce?: string | null; senderPublicKey?: string | null; recipientPublicKey?: string | null; encryptionAlgo?: string | null },
 ): Promise<{ message: DmMessageDto }> {
   const { isGroup } = await assertParticipant(db, conversationId, me.id);
   const { row } = await loadMessageForViewer(db, me.id, conversationId, messageId);
@@ -1200,14 +1211,20 @@ export async function editMessage(
     const cipher = String(encrypted.ciphertext ?? '').trim();
     const nonceVal = String(encrypted.nonce ?? '').trim();
     const pubVal = String(encrypted.senderPublicKey ?? '').trim();
+    const recValRaw = String(encrypted.recipientPublicKey ?? '').trim();
     if (cipher.length < 24 || cipher.length > 16_000) throw badRequest('Bản mã E2EE không hợp lệ');
     validateBase64ByteLength(nonceVal, 12, 'nonce');
     validateBase64ByteLength(pubVal, 32, 'senderPublicKey');
+    let recVal: string | null = null;
+    if (recValRaw.length > 0) {
+      validateBase64ByteLength(recValRaw, 32, 'recipientPublicKey');
+      recVal = recValRaw;
+    }
     await db.run(
       `UPDATE dm_messages
-          SET text = '', is_encrypted = 1, encryption_algo = ?, ciphertext = ?, nonce = ?, sender_public_key = ?, edited_at = ?
+          SET text = '', is_encrypted = 1, encryption_algo = ?, ciphertext = ?, nonce = ?, sender_public_key = ?, recipient_public_key = COALESCE(?, recipient_public_key), edited_at = ?
         WHERE id = ?`,
-      [encrypted.encryptionAlgo || row.encryption_algo || 'x25519-chacha20poly1305-v1', cipher, nonceVal, pubVal, nowMs(), messageId],
+      [encrypted.encryptionAlgo || row.encryption_algo || 'x25519-chacha20poly1305-v1', cipher, nonceVal, pubVal, recVal, nowMs(), messageId],
     );
   } else {
     if (Number(row.is_encrypted ?? 0) === 1) {
@@ -1243,7 +1260,7 @@ export async function unsendMessage(
   }
   await db.tx(async (tx) => {
     await tx.run(
-      'UPDATE dm_messages SET deleted_at = ?, text = ?, ciphertext = NULL, nonce = NULL, sender_public_key = NULL WHERE id = ?',
+      'UPDATE dm_messages SET deleted_at = ?, text = ?, ciphertext = NULL, nonce = NULL, sender_public_key = NULL, recipient_public_key = NULL WHERE id = ?',
       [nowMs(), '', messageId],
     );
     await tx.run('DELETE FROM dm_reactions WHERE message_id = ?', [messageId]);
@@ -1819,4 +1836,30 @@ export async function getE2eePublicKeysBatch(
     };
   }
   return { keys };
+}
+
+export async function getE2eeBackup(db: Db, userId: string): Promise<{ backup: string | null }> {
+  const row = await db.one<{ backup: string }>('SELECT backup FROM user_e2ee_backups WHERE user_id = ?', [userId]);
+  return { backup: row?.backup ?? null };
+}
+
+export async function putE2eeBackup(
+  db: Db,
+  userId: string,
+  rawBackup: string,
+): Promise<{ ok: true; updatedAt: string }> {
+  const backup = String(rawBackup ?? '').trim();
+  if (backup.length === 0 || backup.length > 16_384) {
+    throw badRequest('Gói sao lưu khoá E2EE không hợp lệ');
+  }
+  const now = nowMs();
+  await db.run(
+    `INSERT INTO user_e2ee_backups (user_id, backup, updated_at)
+     VALUES (?, ?, ?)
+     ON CONFLICT (user_id) DO UPDATE SET
+       backup = excluded.backup,
+       updated_at = excluded.updated_at`,
+    [userId, backup, now],
+  );
+  return { ok: true, updatedAt: iso(now) as string };
 }

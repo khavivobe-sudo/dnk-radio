@@ -186,6 +186,7 @@ class DmApi {
     String? ciphertext,
     String? nonce,
     String? senderPublicKey,
+    String? recipientPublicKey,
     int? keyVersion,
   }) async {
     final json = await api.raw(
@@ -204,6 +205,7 @@ class DmApi {
           'ciphertext': ?ciphertext,
           'nonce': ?nonce,
           'senderPublicKey': ?senderPublicKey,
+          'recipientPublicKey': ?recipientPublicKey,
           'keyVersion': ?keyVersion,
         },
       },
@@ -261,6 +263,7 @@ class DmApi {
     String? ciphertext,
     String? nonce,
     String? senderPublicKey,
+    String? recipientPublicKey,
   }) async {
     final json = await api.raw(
       'PATCH',
@@ -273,6 +276,7 @@ class DmApi {
               'ciphertext': ?ciphertext,
               'nonce': ?nonce,
               'senderPublicKey': ?senderPublicKey,
+              'recipientPublicKey': ?recipientPublicKey,
             }
           : {'text': text},
     );

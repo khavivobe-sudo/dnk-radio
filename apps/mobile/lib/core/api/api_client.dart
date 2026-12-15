@@ -1535,6 +1535,19 @@ class ApiClient {
     return raw.map((k, v) => MapEntry('$k', _asJson(v)));
   }
 
+  /// Fetches the encrypted E2EE keyring backup blob (opaque to server).
+  Future<String?> getE2eeBackup() async {
+    final r = _asJson(await _send('GET', '/api/v1/e2ee/backup'));
+    final raw = r['backup'];
+    if (raw is String && raw.trim().isNotEmpty) return raw.trim();
+    return null;
+  }
+
+  /// Stores the password-wrapped E2EE keyring backup blob.
+  Future<void> putE2eeBackup(String backup) async {
+    await _send('PUT', '/api/v1/e2ee/backup', body: {'backup': backup});
+  }
+
   // =========================================================== media
   /// Uploads raw bytes as base64 JSON (works identically on mobile and web).
   Future<UploadedMedia> uploadImage({

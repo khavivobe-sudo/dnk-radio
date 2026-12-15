@@ -53,6 +53,7 @@ class AuthState extends ChangeNotifier {
 
   User? _user;
   Pending2faChallenge? _pending2fa;
+  String? _pendingPassword;
   bool _initialized = false;
   bool _busy = false;
   String? _error;
@@ -79,6 +80,7 @@ class AuthState extends ChangeNotifier {
   }
 
   void clearPending2fa() {
+    _pendingPassword = null;
     if (_pending2fa == null) return;
     _pending2fa = null;
     notifyListeners();
@@ -298,6 +300,7 @@ class AuthState extends ChangeNotifier {
       api.clearSession();
       final cleanId = identifier.trim();
       final hasTurnstile = (cfTurnstileToken ?? '').trim().isNotEmpty;
+      var effectivePassword = password;
       AuthResult res;
       try {
         api.stageTurnstileToken(cfTurnstileToken);
@@ -319,6 +322,7 @@ class AuthState extends ChangeNotifier {
             identifier: cleanId,
             password: trimmed,
           );
+          effectivePassword = trimmed;
         } else {
           rethrow;
         }
@@ -340,6 +344,7 @@ class AuthState extends ChangeNotifier {
           devCode: res.devCode,
         );
         _pending2fa = challenge;
+        _pendingPassword = effectivePassword;
         notifyListeners();
         throw TwoFactorRequiredException(challenge);
       }
@@ -350,7 +355,18 @@ class AuthState extends ChangeNotifier {
         );
       }
       _pending2fa = null;
-      await _applyAuth(res);
+      _pendingPassword = null;
+      await _applyAuth(res, syncPublicKey: false);
+      unawaited(
+        DmE2eeVault.instance
+            .syncBackupWithPassword(
+              userId: res.user.id,
+              password: effectivePassword,
+              api: api,
+              store: store,
+            )
+            .catchError((_) {}),
+      );
     });
   }
 
@@ -362,24 +378,44 @@ class AuthState extends ChangeNotifier {
     await _run(() async {
       _authGeneration++;
       final cid = (challengeId ?? _pending2fa?.challengeId ?? '').trim();
+      final pendingPw = _pendingPassword;
       if (cid.isEmpty) {
+        _pendingPassword = null;
         throw ApiException(
           code: 'OTP_INVALID',
           message: 'Phiên xác thực 2FA đã hết hạn. Vui lòng đăng nhập lại.',
         );
       }
-      final res = await api.verifyTwoFactorLogin(
-        challengeId: cid,
-        code: code.trim(),
-      );
-      if (res.accessToken.isEmpty) {
-        throw ApiException(
-          code: 'INVALID_SESSION',
-          message: 'Phiên đăng nhập không hợp lệ. Vui lòng thử lại.',
+      try {
+        final res = await api.verifyTwoFactorLogin(
+          challengeId: cid,
+          code: code.trim(),
         );
+        if (res.accessToken.isEmpty) {
+          throw ApiException(
+            code: 'INVALID_SESSION',
+            message: 'Phiên đăng nhập không hợp lệ. Vui lòng thử lại.',
+          );
+        }
+        _pending2fa = null;
+        _pendingPassword = null;
+        final hasPw = pendingPw != null && pendingPw.isNotEmpty;
+        await _applyAuth(res, syncPublicKey: !hasPw);
+        if (hasPw) {
+          unawaited(
+            DmE2eeVault.instance
+                .syncBackupWithPassword(
+                  userId: res.user.id,
+                  password: pendingPw,
+                  api: api,
+                  store: store,
+                )
+                .catchError((_) {}),
+          );
+        }
+      } finally {
+        _pendingPassword = null;
       }
-      _pending2fa = null;
-      await _applyAuth(res);
     });
   }
 
@@ -400,7 +436,17 @@ class AuthState extends ChangeNotifier {
         password: password,
         displayName: displayName,
       );
-      await _applyAuth(res);
+      await _applyAuth(res, syncPublicKey: false);
+      unawaited(
+        DmE2eeVault.instance
+            .syncBackupWithPassword(
+              userId: res.user.id,
+              password: password,
+              api: api,
+              store: store,
+            )
+            .catchError((_) {}),
+      );
     });
   }
 
@@ -408,9 +454,22 @@ class AuthState extends ChangeNotifier {
     required String current,
     required String next,
   }) async {
-    await _run(
-      () => api.changeOwnPassword(currentPassword: current, newPassword: next),
-    );
+    await _run(() async {
+      await api.changeOwnPassword(currentPassword: current, newPassword: next);
+      final u = _user;
+      if (u != null && next.isNotEmpty) {
+        unawaited(
+          DmE2eeVault.instance
+              .syncBackupWithPassword(
+                userId: u.id,
+                password: next,
+                api: api,
+                store: store,
+              )
+              .catchError((_) {}),
+        );
+      }
+    });
   }
 
   // ------------------------------------------------------------------ session ops
@@ -465,6 +524,7 @@ class AuthState extends ChangeNotifier {
       SessionCleanup.runAll();
       _user = null;
       _pending2fa = null;
+      _pendingPassword = null;
       _busy = false;
       _initialized = true;
       notifyListeners();
@@ -502,6 +562,7 @@ class AuthState extends ChangeNotifier {
       SessionCleanup.runAll();
       _user = null;
       _pending2fa = null;
+      _pendingPassword = null;
       _busy = false;
       _initialized = true;
       notifyListeners();
@@ -589,6 +650,7 @@ class AuthState extends ChangeNotifier {
     SessionCleanup.runAll();
     _user = null;
     _pending2fa = null;
+    _pendingPassword = null;
     notifyListeners();
     AppNav.root('/login');
   }
@@ -609,7 +671,7 @@ class AuthState extends ChangeNotifier {
     }
   }
 
-  Future<void> _applyAuth(AuthResult res) async {
+  Future<void> _applyAuth(AuthResult res, {bool syncPublicKey = true}) async {
     if (_user != null && _user!.id != res.user.id) {
       DmE2eeVault.instance.clearMemoryCache();
       DmInboxState.reset();
@@ -633,15 +695,17 @@ class AuthState extends ChangeNotifier {
     try {
       _connectSocket();
     } catch (_) {}
-    try {
-      unawaited(
-        DmE2eeVault.instance.publishPublicKeyIfNeeded(
-          userId: res.user.id,
-          api: api,
-          store: store,
-        ),
-      );
-    } catch (_) {}
+    if (syncPublicKey) {
+      try {
+        unawaited(
+          DmE2eeVault.instance.publishPublicKeyIfNeeded(
+            userId: res.user.id,
+            api: api,
+            store: store,
+          ),
+        );
+      } catch (_) {}
+    }
     unawaited(api.syncTime());
   }
 
