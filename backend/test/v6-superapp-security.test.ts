@@ -11,6 +11,7 @@ let server: TestServer;
 before(async () => {
   server = await startTestServer({
     env: {
+      DECREE147_ENFORCE: 'true',
       ADMIN_PORTAL_TOTP_SECRET: 'JBSWY3DPEHPK3PXP',
       JWT_ADMIN_PORTAL_SECRET: 'test-admin-portal-isolated-jwt-secret-0123456789abcdef',
     },

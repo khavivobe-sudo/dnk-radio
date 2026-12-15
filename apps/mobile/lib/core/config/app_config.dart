@@ -98,6 +98,18 @@ class AppConfig {
     }
   }
 
+  static bool _remoteDecree147Enabled = false;
+
+  /// True when `/api/v1/config` reports `features.decree147 == true`.
+  static bool get useDecree147 => _remoteDecree147Enabled;
+
+  /// Applies `features.decree147` from `GET /config`. Safe to call repeatedly.
+  static void applyRemoteDecree147Enabled(Object? raw) {
+    if (raw is bool) {
+      _remoteDecree147Enabled = raw;
+    }
+  }
+
   /// Shows the dev-login shortcut on the login screen. Only enabled for builds
   /// that explicitly opt in AND whose server has ENABLE_DEV_LOGIN=true.
   static const bool showDevLogin =

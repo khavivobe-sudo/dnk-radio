@@ -118,6 +118,8 @@ export interface Config {
   enableDevIap: boolean;
   /** v7.2: enforce Decree 147 phone OTP on core UGC routes (createRoom/seat/chat/post/comment/story). */
   decree147Enforce: boolean;
+  /** v8.6: require email verification before login/register (default false). */
+  requireEmailVerify: boolean;
   /** v7.2: whether production booted without an SMS provider and downgraded decree147Enforce. */
   decree147DowngradedWarning: boolean;
   /** v7.2: SMS OTP provider ('none' | 'twilio' | 'esms'). */
@@ -479,13 +481,14 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       let decree147Enforce: boolean;
       let decree147DowngradedWarning = false;
       if (explicitDecree !== undefined && explicitDecree.trim() !== '') {
-        decree147Enforce = e.bool('DECREE147_ENFORCE', true);
-      } else if (isProd && smsProvider === 'none') {
-        decree147Enforce = false;
-        decree147DowngradedWarning = true;
+        decree147Enforce = e.bool('DECREE147_ENFORCE', false);
       } else {
-        decree147Enforce = true;
+        decree147Enforce = false;
+        if (isProd && smsProvider === 'none') {
+          decree147DowngradedWarning = true;
+        }
       }
+      const requireEmailVerify = e.bool('REQUIRE_EMAIL_VERIFY', false);
       const r2PublicBaseUrl = e.str('R2_PUBLIC_BASE_URL', '').replace(/\/+$/, '');
       const dataEncryptionKey = e.str('DATA_ENCRYPTION_KEY', '').trim();
       if (dataEncryptionKey && (dataEncryptionKey.length < 32 || (isProd && dataEncryptionKey.startsWith('dev-only-')))) {
@@ -534,6 +537,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
         smsProvider,
         moderationProvider,
         decree147Enforce,
+        requireEmailVerify,
         decree147DowngradedWarning,
         r2PublicBaseUrl,
         dataEncryptionKey,

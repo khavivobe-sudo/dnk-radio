@@ -305,11 +305,11 @@ describe('Tracks 1, 2, 3, 4, 6, 7 — End-to-end server regression suite (DECREE
       fanSock.disconnect();
     }
 
-    const kycBlocked = await server.api('POST', '/api/v1/v6/wallet/kyc/submit', {
+    const kycWhenOff = await server.api('POST', '/api/v1/v6/wallet/kyc/submit', {
       token: user.accessToken,
       body: { fullName: 'Nguyen Van Test', birthYear: 1995, citizenIdNumber: '079095001234' },
     });
-    assert.equal(kycBlocked.status, 403, 'submitDjKyc18Plus must remain unconditionally Decree 147 OTP protected');
+    assert.equal(kycWhenOff.status, 200, 'submitDjKyc18Plus follows DECREE147_ENFORCE=false when temporarily disabled');
   });
 
   it('CSP connect-src permits blob: and data: for Flutter Web XFile.readAsBytes() without weakening script-src', async () => {

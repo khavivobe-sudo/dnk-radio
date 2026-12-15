@@ -26,7 +26,12 @@ void applyRemoteConfig(Map<String, Object?> cfg, FeatureFlags flags) {
   }
   AppConfig.applyRemoteGoogleClientId(cfg['googleClientId']);
   final features = cfg['features'];
-  if (features is Map && features.containsKey('livekit')) {
-    AppConfig.applyRemoteLiveKitEnabled(features['livekit'] == true);
+  if (features is Map) {
+    if (features.containsKey('livekit')) {
+      AppConfig.applyRemoteLiveKitEnabled(features['livekit'] == true);
+    }
+    if (features.containsKey('decree147')) {
+      AppConfig.applyRemoteDecree147Enabled(features['decree147'] == true);
+    }
   }
 }

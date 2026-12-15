@@ -104,7 +104,12 @@ export async function getAppConfig(db: Db) {
     gifts: items,
     legalDisclaimer: legalDisclaimerText(),
     // Capabilities — what this server can do, not how the client should behave.
-    features: { webrtcMesh: true, livekit: isLiveKitConfigured() },
+    features: {
+      webrtcMesh: true,
+      livekit: isLiveKitConfigured(),
+      decree147: config.decree147Enforce,
+      requireEmailVerify: config.requireEmailVerify,
+    },
     // Rollout switches. Additive: an older client ignores the field entirely.
     featureFlags: getFeatureFlags(),
     // Public OAuth client id so an installed APK can enable Google sign-in

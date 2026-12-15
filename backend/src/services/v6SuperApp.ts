@@ -964,7 +964,7 @@ export async function submitDjKyc18Plus(
   cfg?: Config,
 ): Promise<{ kycStatus: 'verified' | 'pending'; age18Verified: boolean }> {
   const effectiveCfg = cfg ?? getConfig();
-  await assertDecree147Verified(db, user.id);
+  await assertDecree147ForCoreUgc(db, user.id, effectiveCfg);
   const age = new Date().getUTCFullYear() - input.birthYear;
   if (age < 18) {
     throw forbidden('Cổng rút Sao chỉ dành cho DJ từ đủ 18 tuổi trở lên.');
@@ -1009,6 +1009,7 @@ export async function requestStarCashout(
   starsRemaining: number;
   status: string;
 }> {
+  const effectiveCfg = cfg ?? getConfig();
   if (Number(user.is_vfx_test_account ?? 0) === 1) {
     throw forbidden('Tài khoản test hiệu ứng quà tặng không được phép rút tiền');
   }
@@ -1050,10 +1051,10 @@ export async function requestStarCashout(
         : 'SELECT stars, kyc_status, age_18_verified FROM users WHERE id = ?',
       [user.id],
     );
-    if (!uRow || uRow.kyc_status !== 'verified' || Number(uRow.age_18_verified) !== 1) {
+    if (effectiveCfg.decree147Enforce && (!uRow || uRow.kyc_status !== 'verified' || Number(uRow.age_18_verified) !== 1)) {
       throw forbidden('Tài khoản cần hoàn tất KYC 18+ trước khi rút Sao');
     }
-    if (Number(uRow.stars) < stars) {
+    if (!uRow || Number(uRow.stars) < stars) {
       throw new ApiError(402, ErrorCodes.INSUFFICIENT_FUNDS, 'Số dư Sao không đủ');
     }
 
@@ -1061,6 +1062,11 @@ export async function requestStarCashout(
     const payoutVnd = stars * STAR_RATE_VND;
     const cashoutId = uuid();
     const txnId = uuid();
+    const prior = await tx.one<{ cnt: number }>('SELECT COUNT(*) AS cnt FROM cashout_requests WHERE user_id = ?', [
+      user.id,
+    ]);
+    const isFirstOrLarge = Number(prior?.cnt ?? 0) === 0 || payoutVnd >= 100_000;
+    const initialStatus = !effectiveCfg.decree147Enforce && isFirstOrLarge ? 'held' : 'pending';
 
     const encMaskedAccount = encryptPii(maskedAccount, 'pii:bank', user.id, cfg);
     const encAccountHolder = encryptPii(input.accountHolderName.trim(), 'pii:bank', user.id, cfg);
@@ -1070,7 +1076,7 @@ export async function requestStarCashout(
       `INSERT INTO cashout_requests (
         id, user_id, stars_debited, rate_vnd_per_star, payout_vnd, bank_code,
         bank_account_masked, account_holder_name, status, idempotency_key, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)`,
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         cashoutId,
         user.id,
@@ -1080,6 +1086,7 @@ export async function requestStarCashout(
         input.bankCode.toUpperCase(),
         encMaskedAccount,
         encAccountHolder,
+        initialStatus,
         input.idempotencyKey,
         now,
       ],
@@ -1101,7 +1108,7 @@ export async function requestStarCashout(
       starsDebited: stars,
       payoutVnd,
       starsRemaining,
-      status: 'pending',
+      status: initialStatus,
     };
   }, { immediate: true });
 }
@@ -1122,9 +1129,7 @@ export async function createMoment24h(
   cfg?: Config,
 ): Promise<Record<string, unknown>> {
   const effectiveCfg = cfg ?? getConfig();
-  if (effectiveCfg.decree147Enforce || effectiveCfg.otpDevMode) {
-    await assertDecree147Verified(db, author.id);
-  }
+  await assertDecree147ForCoreUgc(db, author.id, effectiveCfg);
   const now = nowMs();
   const expiresAt = now + DAY_MS; // Strictly 24 hours
   const id = uuid();
