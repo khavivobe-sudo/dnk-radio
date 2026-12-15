@@ -259,9 +259,11 @@ class LiveKitAudioEngine implements LiveAudioEngine {
     final musicStereo = _broadcastMode == AudioBroadcastMode.djMusicStereo ||
         _voicePreset == VoicePreset.liveSinging;
     return lk.AudioCaptureOptions(
-      echoCancellation: !musicStereo,
+      echoCancellation: true,
       noiseSuppression: !musicStereo,
       autoGainControl: !musicStereo,
+      highPassFilter: !musicStereo,
+      typingNoiseDetection: false,
     );
   }
 
@@ -430,12 +432,51 @@ class LiveKitAudioEngine implements LiveAudioEngine {
       ..addAll(publisherIds);
   }
 
+  /// Marks engine failed if an outer retry controller exhausts connection attempts.
+  void markFailed() => _setState(AudioEngineState.failed);
+
+  /// Waits up to 2s for `ParticipantPermissionsUpdatedEvent` granting `canPublish`,
+  /// falling back to a clean reconnect so the server mints a publisher token.
+  Future<bool> _ensureCanPublish() async {
+    final room = _room;
+    if (_disposed || room == null) return false;
+    if (room.localParticipant?.permissions.canPublish == true) return true;
+
+    final completer = Completer<bool>();
+    final listener = room.createListener();
+    listener.on<lk.ParticipantPermissionsUpdatedEvent>((event) {
+      if (event.participant.identity == room.localParticipant?.identity &&
+          event.permissions.canPublish &&
+          !completer.isCompleted) {
+        completer.complete(true);
+      }
+    });
+    var granted = false;
+    try {
+      granted = await completer.future.timeout(
+        const Duration(seconds: 2),
+        onTimeout: () => room.localParticipant?.permissions.canPublish == true,
+      );
+    } finally {
+      await listener.dispose();
+    }
+    if (granted || _disposed) return granted;
+
+    try {
+      await reconnectToLiveEdge();
+    } catch (_) {}
+    return _room?.localParticipant?.permissions.canPublish == true;
+  }
+
   @override
   Future<void> setSelfSpeaker(bool isSpeaker) async {
     if (_disposed || _selfIsSpeaker == isSpeaker) return;
     _selfIsSpeaker = isSpeaker;
-    unawaited(_refreshToken(scheduleNext: true));
-    if (!isSpeaker && _micOn) {
+    await _refreshToken(scheduleNext: true);
+    if (_disposed) return;
+    if (isSpeaker) {
+      await _ensureCanPublish();
+    } else if (_micOn) {
       await stopMic();
     }
   }
@@ -447,8 +488,17 @@ class LiveKitAudioEngine implements LiveAudioEngine {
     if (room == null) {
       throw AudioEngineException('RTC_FAILED', 'Phòng LiveKit chưa sẵn sàng');
     }
+    final canPub = await _ensureCanPublish();
+    if (_disposed) return;
+    if (!canPub) {
+      throw AudioEngineException('RTC_FAILED', 'Chưa nhận được quyền phát micro trên LiveKit');
+    }
+    final activeRoom = _room;
+    if (activeRoom == null) {
+      throw AudioEngineException('RTC_FAILED', 'Phòng LiveKit chưa sẵn sàng');
+    }
     try {
-      await room.localParticipant?.setMicrophoneEnabled(
+      await activeRoom.localParticipant?.setMicrophoneEnabled(
         true,
         audioCaptureOptions: _buildCaptureOptions(),
       );
@@ -502,7 +552,7 @@ class LiveKitAudioEngine implements LiveAudioEngine {
 
   @override
   Future<void> setPeerVolume(String userId, double volume) async {
-    final clamped = volume.clamp(0.0, 1.5).toDouble();
+    final clamped = volume.clamp(0.0, 1.0).toDouble();
     if ((clamped - 1.0).abs() < 0.01) {
       _peerVolumes.remove(userId);
     } else {
@@ -560,7 +610,7 @@ class LiveKitAudioEngine implements LiveAudioEngine {
     for (final p in room.remoteParticipants.values) {
       final gain = _outputMuted
           ? 0.0
-          : (_outputVolume * (_peerVolumes[p.identity] ?? 1.0)).clamp(0.0, 1.5);
+          : (_outputVolume * (_peerVolumes[p.identity] ?? 1.0)).clamp(0.0, 1.0);
       for (final pub in p.audioTrackPublications) {
         final track = pub.track;
         if (track == null) continue;

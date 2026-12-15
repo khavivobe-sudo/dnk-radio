@@ -24,6 +24,7 @@ import '../../services/audio/live_audio_engine.dart';
 import '../../services/audio/livekit_audio_engine.dart';
 import '../../services/audio/audio_level_relay.dart';
 import '../../services/audio/media_engine_adapter.dart';
+import '../../services/audio/mic_permission.dart';
 import '../../services/audio/mic_profile.dart' show LatencyMode, VoicePreset;
 import '../gift/gift_audio_engine.dart';
 import '../gift/gift_config.dart';
@@ -2152,34 +2153,16 @@ class LiveRoomController extends ChangeNotifier implements LiveAudioSession, Hea
     // ordering regardless of which path joined the room.
     startLevelRelay(roomId);
     final isSpeaker = isDj || isSeated;
-    try {
-      await engine.connect(
-        roomId: roomId,
-        selfUserId: myId,
-        publisherIds: _publisherIds(),
-        isSelfSpeaker: isSpeaker,
-        preferInitiator: (auth.user?.ghostMode ?? false) && !isSpeaker,
-      );
-    } catch (e) {
-      debugPrint('LiveRoomController: engine connect failed: $e');
-      if (engine is LiveKitAudioEngine && !_disposed && !_ended) {
-        unawaited(_engineSub?.cancel());
-        _engineSub = null;
-        unawaited(engine.dispose());
-        final fallbackIce = await api.iceServers();
-        if (_disposed || _ended) {
-          await _stopAudio();
-          return;
-        }
-        engine = LiveAudioEngine(
-          socket,
-          jitterTargetMs: settings.jitterTargetMs,
-          latencyMode: settings.latencyMode,
-          iceServers: fallbackIce.isEmpty ? null : fallbackIce,
-        );
-        _engine = engine;
-        _engineSub = engine.stateStream.listen(_onEngineState);
-        needsAudioGestureNotifier.value = false;
+    if (engine is LiveKitAudioEngine) {
+      const retryDelays = <Duration>[
+        Duration(seconds: 1),
+        Duration(seconds: 2),
+        Duration(seconds: 4),
+      ];
+      Object? lastError;
+      var connectedOk = false;
+      for (var attempt = 0; attempt <= retryDelays.length; attempt++) {
+        if (_disposed || _ended) break;
         try {
           await engine.connect(
             roomId: roomId,
@@ -2188,9 +2171,33 @@ class LiveRoomController extends ChangeNotifier implements LiveAudioSession, Hea
             isSelfSpeaker: isSpeaker,
             preferInitiator: (auth.user?.ghostMode ?? false) && !isSpeaker,
           );
-        } catch (err2) {
-          debugPrint('LiveRoomController: mesh fallback connect failed: $err2');
+          connectedOk = true;
+          break;
+        } catch (e) {
+          lastError = e;
+          debugPrint('LiveRoomController: LiveKit connect attempt ${attempt + 1} failed: $e');
+          if (attempt < retryDelays.length && !_disposed && !_ended) {
+            await Future<void>.delayed(retryDelays[attempt]);
+          }
         }
+      }
+      if (!connectedOk && !_disposed && !_ended) {
+        debugPrint('LiveRoomController: LiveKit connect exhausted retries: $lastError');
+        engine.markFailed();
+        _error = 'Không kết nối được âm thanh phòng Live.';
+        _onEngineState(AudioEngineState.failed);
+      }
+    } else {
+      try {
+        await engine.connect(
+          roomId: roomId,
+          selfUserId: myId,
+          publisherIds: _publisherIds(),
+          isSelfSpeaker: isSpeaker,
+          preferInitiator: (auth.user?.ghostMode ?? false) && !isSpeaker,
+        );
+      } catch (e) {
+        debugPrint('LiveRoomController: engine connect failed: $e');
       }
     }
     if (_disposed || _ended) {
@@ -2765,11 +2772,30 @@ class LiveRoomController extends ChangeNotifier implements LiveAudioSession, Hea
   }
 
   // ------------------------------------------------------------------ seats
+  Future<bool> _warmUpMicForSeat() async {
+    final result = await MicPermission.warmUp();
+    if (_disposed) return false;
+    if (result == MicPermissionResult.denied ||
+        result == MicPermissionResult.permanentlyDenied) {
+      _micPermissionDenied = true;
+      _micPermissionGranted = false;
+      notifyListeners();
+      return false;
+    }
+    if (result == MicPermissionResult.granted) {
+      _micPermissionDenied = false;
+      _micPermissionGranted = true;
+    }
+    return true;
+  }
+
   Future<void> requestSeat(int index) async {
     if (micRequestsBlocked) {
       AppNav.snack('Phòng đang ở chế độ chỉ nghe.', isError: true);
       return;
     }
+    if (!await _warmUpMicForSeat()) return;
+    if (_disposed || _ended) return;
     try {
       final seat = await api.requestSeat(roomId, index);
       _upsertSeat(seat);
@@ -2824,6 +2850,8 @@ class LiveRoomController extends ChangeNotifier implements LiveAudioSession, Hea
   Future<void> acceptSeatInvite([SeatInvite? invite]) async {
     final target = invite ?? _pendingInvite;
     if (target == null) return;
+    if (!await _warmUpMicForSeat()) return;
+    if (_disposed || _ended) return;
     try {
       final seats = await api.acceptSeat(roomId, target.seatIndex);
       _seats = seats;
@@ -4147,7 +4175,11 @@ class LiveRoomController extends ChangeNotifier implements LiveAudioSession, Hea
       _engine?.peerDiagnostics ?? const <PeerAudioDiagnostic>[];
 
   Future<void> repairAudioMesh() async {
-    await _engine?.repairAudioMesh();
+    if (_engine == null) {
+      await _createEngineAndConnect();
+    } else {
+      await _engine!.repairAudioMesh();
+    }
     AppNav.snack('Đang làm mới kết nối âm thanh đa chiều…');
     notifyListeners();
   }

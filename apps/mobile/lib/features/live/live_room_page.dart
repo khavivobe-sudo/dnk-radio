@@ -544,6 +544,12 @@ class _LiveRoomViewState extends State<_LiveRoomView> {
 
   Future<void> _showPermissionSheet() async {
     if (!mounted) return;
+    final isIosWeb = kIsWeb && defaultTargetPlatform == TargetPlatform.iOS;
+    final guidance = isIosWeb
+        ? 'Bạn vẫn có thể nghe phòng Live bình thường. Để nói chuyện trên iPhone/iPad Safari, vào Cài đặt › Safari › Micro › Cho phép, rồi tải lại trang.'
+        : (kIsWeb
+              ? 'Bạn vẫn có thể nghe phòng Live bình thường. Để nói chuyện trên trình duyệt, bấm biểu tượng ổ khoá trên thanh địa chỉ › Micro › Cho phép rồi thử lại.'
+              : 'Bạn vẫn có thể nghe phòng Live bình thường. Để nói chuyện, hãy cho phép DNK Radio dùng micro trong phần cài đặt của thiết bị.');
     await DnkBottomSheet.show<void>(
       context,
       child: Padding(
@@ -567,28 +573,29 @@ class _LiveRoomViewState extends State<_LiveRoomView> {
               style: TextStyle(fontFamily: 'BeVietnamPro', fontSize: 16, fontWeight: FontWeight.w700),
             ),
             const SizedBox(height: 8),
-            const Text(
-              'Bạn vẫn có thể nghe phòng Live bình thường. Để nói chuyện, hãy cho phép '
-              'DNK Radio dùng micro trong phần cài đặt của thiết bị.',
+            Text(
+              guidance,
               textAlign: TextAlign.center,
-              style: TextStyle(fontSize: 13, height: 1.5, color: DnkColors.textSecondary),
+              style: const TextStyle(fontSize: 13, height: 1.5, color: DnkColors.textSecondary),
             ),
             const SizedBox(height: 18),
-            PrimaryButton(
-              label: 'Mở cài đặt',
-              icon: Icons.settings_rounded,
-              onPressed: () async {
-                Navigator.of(context).pop();
-                try {
-                  await openAppSettings();
-                } catch (_) {
-                  AppNav.snack('Không mở được cài đặt hệ thống.', isError: true);
-                }
-              },
-            ),
-            const SizedBox(height: 10),
+            if (!kIsWeb) ...[
+              PrimaryButton(
+                label: 'Mở cài đặt',
+                icon: Icons.settings_rounded,
+                onPressed: () async {
+                  Navigator.of(context).pop();
+                  try {
+                    await openAppSettings();
+                  } catch (_) {
+                    AppNav.snack('Không mở được cài đặt hệ thống.', isError: true);
+                  }
+                },
+              ),
+              const SizedBox(height: 10),
+            ],
             SecondaryButton(
-              label: 'Tiếp tục nghe',
+              label: kIsWeb ? 'Đã hiểu, tiếp tục nghe' : 'Tiếp tục nghe',
               onPressed: () => Navigator.of(context).pop(),
             ),
           ],
