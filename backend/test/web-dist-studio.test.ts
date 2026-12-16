@@ -52,7 +52,7 @@ test('Web Studio index.html serves with no-cache, strict CSP, zero inline script
   }
 });
 
-test('web-platform.js, boot-config.js, and splash-hide.js serve with no-cache and immutable Object.freeze guards', async () => {
+test('web-platform.js, boot-config.js, splash-hide.js, download.html, manifest.json, main.dart.js, flutter*.js & *.part.js serve with no-cache', async () => {
   for (const file of ['boot-config.js', 'web-platform.js', 'splash-hide.js']) {
     const res = await fetch(`${server.baseUrl}/${file}`);
     assert.equal(res.status, 200, `Expected 200 for /${file}`);
@@ -68,6 +68,25 @@ test('web-platform.js, boot-config.js, and splash-hide.js serve with no-cache an
       assert.match(body, /mediaSession/);
     }
   }
+  const partFile = fs
+    .readdirSync(WEB_DIST_DIR)
+    .find((f) => /^main\.dart\.js_\d+\.part\.js$/.test(f));
+  assert.ok(partFile, 'Expected at least one main.dart.js_*.part.js chunk');
+  for (const noCacheAsset of [
+    'download.html',
+    'index.html',
+    'version.json',
+    'manifest.json',
+    'main.dart.js',
+    'flutter.js',
+    'flutter_bootstrap.js',
+    'flutter_service_worker.js',
+    partFile,
+  ]) {
+    const res = await fetch(`${server.baseUrl}/${noCacheAsset}`);
+    assert.equal(res.status, 200, `Expected 200 for /${noCacheAsset}`);
+    assert.equal(res.headers.get('cache-control'), 'no-cache', `Expected no-cache for /${noCacheAsset}`);
+  }
 });
 
 test('PWA manifest.json is valid JSON with standalone desktop/mobile support and deep-link ?room= returns SPA shell', async () => {
@@ -78,7 +97,7 @@ test('PWA manifest.json is valid JSON with standalone desktop/mobile support and
   assert.equal(versionRes.status, 200);
   const versionInfo = (await versionRes.json()) as Record<string, unknown>;
   assert.equal(manifest.version, versionInfo.version, 'manifest.json version must stay synced with version.json');
-  assert.equal(manifest.version, '8.8.0');
+  assert.equal(manifest.version, '8.8.1');
   assert.equal(manifest.orientation, 'any');
   assert.ok(Array.isArray(manifest.shortcuts) && manifest.shortcuts.length >= 2);
 

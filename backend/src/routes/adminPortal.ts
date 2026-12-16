@@ -22,7 +22,7 @@ import { logger } from '../lib/logger.ts';
 import { verifyPassword } from '../lib/password.ts';
 import { decryptPii } from '../lib/piiVault.ts';
 import { parse } from '../lib/validate.ts';
-import { verifyEdgeOriginProofHeader } from '../middleware/edgeOriginGuard.ts';
+import { extractVerifiedCfRay } from '../middleware/edgeOriginGuard.ts';
 import { createScopedRateLimit } from '../middleware/rateLimit.ts';
 import { getFortressTelemetrySnapshot, recordSecurityStrike, unquarantineIp } from '../services/intrusionGuard.ts';
 import {
@@ -61,6 +61,7 @@ import {
   reviewDiamondCashoutFromPortal,
   revokeAdminPortalSession,
   revokeAllAdminPortalSessions,
+  runRedTeamSelfDrill,
   setEmergencyLockdownState,
   touchAdminPortalSessionAsync,
   unbanPortalIp,
@@ -144,7 +145,7 @@ export function ipBindingKey(rawIp: string): string {
   return `${full.slice(0, 4).join(':')}::/64`;
 }
 
-function computeContextHash(secret: string, label: string, rawValue: string): string {
+export function computeContextHash(secret: string, label: string, rawValue: string): string {
   const normalized = label === 'ip' ? ipBindingKey(rawValue) : rawValue;
   return createHmac('sha256', secret).update(`${label}:${normalized}`).digest('hex').slice(0, 24);
 }
@@ -153,13 +154,22 @@ function normalizedUa(req: Request): string {
   return String(req.headers['user-agent'] ?? '').trim().slice(0, 256);
 }
 
+/**
+ * RFC 6238 §5.2 monotonic TOTP replay check: rejects any matched 30s time-step
+ * equal to or older than the previously accepted step for that staff account.
+ */
+export function isTotpStepReplayBlocked(
+  matchedStep: number,
+  lastUsedStep: number | string | null | undefined,
+): boolean {
+  if (lastUsedStep === null || lastUsedStep === undefined) return false;
+  const parsed = Number(lastUsedStep);
+  if (!Number.isFinite(parsed)) return false;
+  return matchedStep <= parsed;
+}
+
 function extractAuthenticatedCfRay(req: Request, edgeSecret: string): string | null {
-  const proof = verifyEdgeOriginProofHeader(req.headers, edgeSecret);
-  const candidate =
-    proof.armed && proof.valid
-      ? String(req.headers['x-dnk-cf-ray'] ?? req.headers['cf-ray'] ?? '').trim()
-      : String(req.headers['cf-ray'] ?? '').trim();
-  return /^[a-zA-Z0-9-]{4,48}$/.test(candidate) ? candidate : null;
+  return extractVerifiedCfRay(req.headers, edgeSecret);
 }
 
 function pruneRevokedJtis(nowSec: number): void {
@@ -183,7 +193,7 @@ function signAdminPortalJwt(payload: AdminPortalJwtPayload, secret: string): str
   return `${hdr}.${bdy}.${sig}`;
 }
 
-function verifyAdminPortalJwt(token: string, secret: string): AdminPortalJwtPayload {
+export function verifyAdminPortalJwt(token: string, secret: string): AdminPortalJwtPayload {
   if (typeof token !== 'string' || token.length < 20) throw unauthorized('Token quản trị không hợp lệ');
   const parts = token.split('.');
   if (parts.length !== 3) throw unauthorized('Token quản trị không hợp lệ');
@@ -518,7 +528,7 @@ export function createAdminPortalRouter(deps: RouteDeps): Router {
           dbLastStep !== undefined && memLastStep !== undefined
             ? Math.max(dbLastStep, memLastStep)
             : (dbLastStep ?? memLastStep);
-        if (lastUsed !== undefined && Number.isFinite(lastUsed) && matchedStep <= lastUsed) {
+        if (isTotpStepReplayBlocked(matchedStep, lastUsed)) {
           await rejectLogin('Mã TOTP bị dùng lại trong cùng chu kỳ', 'Thông tin xác thực quản trị không hợp lệ');
           return;
         }
@@ -747,7 +757,7 @@ export function createAdminPortalRouter(deps: RouteDeps): Router {
         dbLastStep !== undefined && memLastStep !== undefined
           ? Math.max(dbLastStep, memLastStep)
           : (dbLastStep ?? memLastStep);
-      if (lastUsed !== undefined && Number.isFinite(lastUsed) && matchedStep <= lastUsed) {
+      if (isTotpStepReplayBlocked(matchedStep, lastUsed)) {
         recordSecurityStrike(reqIp, 'step_up_mfa_fail', req.path, {
           threshold: deps.config.intrusionQuarantineThreshold,
         });
@@ -902,6 +912,30 @@ export function createAdminPortalRouter(deps: RouteDeps): Router {
     h(async (req, res) => {
       const admin = staffOf(req);
       res.json(await getSecurityCommandCenter(deps.db, deps.config, admin.jti));
+    }),
+  );
+
+  router.post(
+    '/admin-portal/security/redteam-drill',
+    requirePortalMfa,
+    h(async (req, res) => {
+      const admin = staffOf(req);
+      const cfRay = extractAuthenticatedCfRay(req, deps.config.edgeOriginSecret);
+      res.json(
+        await runRedTeamSelfDrill(
+          deps.db,
+          deps.config,
+          admin,
+          {
+            verifyPortalJwt: verifyAdminPortalJwt,
+            computeContextHash,
+            ipBindingKey,
+            isTotpStepReplayBlocked,
+          },
+          clientIp(req),
+          cfRay,
+        ),
+      );
     }),
   );
 

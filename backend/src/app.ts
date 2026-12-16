@@ -105,7 +105,7 @@ const DEFAULT_BOOT_STATE: BootState = {
   seedCompleted: true,
   ready: true,
   dataDir: null,
-  version: '8.8.0',
+  version: '8.8.1',
 };
 
 const DEFAULT_JSON_LIMIT_MB = 2;
@@ -737,7 +737,15 @@ export function createApp(deps: CreateAppDeps): Express {
     const BLOCKED_STATIC_NAMES = /(?:^|\/)(?:package(?:-lock)?\.json|tsconfig\.json|composer\.json|dockerfile|makefile|_headers|_redirects)$/i;
     app.use((req: Request, res: Response, next: NextFunction) => {
       const reqPath = normalizeStaticReqPath(req.path || '');
-      if (reqPath === null || reqPath.includes('/.') || BLOCKED_STATIC_EXT.test(reqPath) || BLOCKED_STATIC_NAMES.test(reqPath)) {
+      if (
+        reqPath === null ||
+        reqPath.includes('..') ||
+        reqPath.includes('\\') ||
+        reqPath.includes('\0') ||
+        reqPath.includes('/.') ||
+        BLOCKED_STATIC_EXT.test(reqPath) ||
+        BLOCKED_STATIC_NAMES.test(reqPath)
+      ) {
         res.status(404).json({ error: { code: 'NOT_FOUND', message: 'Không tìm thấy tài nguyên' } });
         return;
       }
@@ -750,16 +758,18 @@ export function createApp(deps: CreateAppDeps): Express {
         fallthrough: true,
         setHeaders: (res, filePath) => {
           // Never cache unhashed entry bundles so deploys take effect immediately.
+          const baseName = path.basename(filePath).toLowerCase();
           if (
-            filePath.endsWith('index.html') ||
-            filePath.endsWith('flutter_bootstrap.js') ||
-            filePath.endsWith('flutter_service_worker.js') ||
-            filePath.endsWith('main.dart.js') ||
-            filePath.endsWith('.part.js') ||
-            filePath.endsWith('boot-config.js') ||
-            filePath.endsWith('web-platform.js') ||
-            filePath.endsWith('splash-hide.js') ||
-            filePath.endsWith('version.json')
+            baseName === 'download.html' ||
+            baseName === 'index.html' ||
+            baseName === 'version.json' ||
+            baseName === 'manifest.json' ||
+            baseName === 'main.dart.js' ||
+            baseName.endsWith('.part.js') ||
+            (baseName.startsWith('flutter') && baseName.endsWith('.js')) ||
+            baseName === 'boot-config.js' ||
+            baseName === 'web-platform.js' ||
+            baseName === 'splash-hide.js'
           ) {
             res.setHeader('Cache-Control', 'no-cache');
           } else {
@@ -849,7 +859,7 @@ export async function createRuntime(options: RuntimeOptions = {}): Promise<Runti
       }
       return cfg.uploadDir ?? null;
     })(),
-    version: '8.8.0',
+    version: '8.8.1',
   };
 
   if (options.migrate !== false) {

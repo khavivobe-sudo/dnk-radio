@@ -559,6 +559,9 @@ class _LiveRoomViewState extends State<_LiveRoomView> {
         controller: controller,
         initialStatus: initialStatus,
         onGranted: () {
+          if (controller != null && controller.canPublish && !controller.isMicOn) {
+            unawaited(controller.toggleMic(true));
+          }
           if (mounted) {
             showSnack(context, 'Đã cấp quyền micro! Bạn có thể lên ghế hoặc bật mic ngay.');
           }
@@ -1195,7 +1198,16 @@ class _LiveRoomViewState extends State<_LiveRoomView> {
     final giftSfxEnabled = context.select<AppSettings, bool>((s) => s.giftSfxEnabled);
     final hasCover = widget.coverImageOverride != null || controller.coverUrl.trim().isNotEmpty;
 
-    return Stack(
+    return Listener(
+      behavior: HitTestBehavior.translucent,
+      onPointerDown: kIsWeb
+          ? (_) {
+              if (controller.needsAudioGestureNotifier.value) {
+                unawaited(controller.resumeLiveAudio());
+              }
+            }
+          : null,
+      child: Stack(
       fit: StackFit.expand,
       children: [
         GiftEffectHost(
@@ -1486,6 +1498,7 @@ class _LiveRoomViewState extends State<_LiveRoomView> {
           ),
         ),
       ],
+      ),
     );
   }
 

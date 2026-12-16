@@ -132,7 +132,16 @@ test('Live Hours PR Payroll, Live Monitor Force-Stop, Member Deep Inspector, Rep
   const regularHost = await server.devLogin(uniqueEmail('reghost'), { displayName: 'DJ Minh' });
   const listener = await server.devLogin(uniqueEmail('listener'), { displayName: 'Thính Giả A' });
 
-  // 1. Designate prHost as CTV PR Khai Trương at 150,000 VND/hour, 2h/day target
+  const now = nowMs();
+  const VN_OFFSET_MS = 7 * 3600_000;
+  const vnTodayStartMs = Math.floor((now + VN_OFFSET_MS) / 86_400_000) * 86_400_000 - VN_OFFSET_MS;
+  const nearVnMidnight = now - vnTodayStartMs < 185 * 60_000;
+  const vnDateStr = (ts: number) => new Date(ts + VN_OFFSET_MS).toISOString().slice(0, 10);
+  const targetHoursDaily = nearVnMidnight
+    ? Number(Math.max(0.0001, ((now - vnTodayStartMs) / 3_600_000) * 0.5).toFixed(4))
+    : 2.0;
+
+  // 1. Designate prHost as CTV PR Khai Trương at 150,000 VND/hour, 2h/day target (scaled cleanly near 00:00-03:05 UTC+7)
   expectOk(
     await server.api('PUT', `/api/v1/admin-portal/pr-hosts/${prHost.user.id}`, {
       token: session.accessToken,
@@ -141,7 +150,7 @@ test('Live Hours PR Payroll, Live Monitor Force-Stop, Member Deep Inspector, Rep
         isActive: true,
         tierLabel: 'CTV PR Khai Trương Ca Tối',
         hourlyRateVnd: 150_000,
-        targetHoursDaily: 2.0,
+        targetHoursDaily,
         notes: 'Hợp đồng PR tuần lễ khai trương',
         reason: 'Bổ sung CTV PR live theo giờ đợt khai trương',
       },
@@ -152,7 +161,6 @@ test('Live Hours PR Payroll, Live Monitor Force-Stop, Member Deep Inspector, Rep
   // Seed realistic rooms today:
   //  - prHost: 1 ended session (90 min = 5400s) + 1 currently LIVE session (started 45 min = 2700s ago) => total ~8100s (2.25h)
   //  - regularHost: 1 ended session (30 min = 1800s)
-  const now = nowMs();
   const endedRoomId = uuid();
   const liveRoomId = uuid();
   const regRoomId = uuid();
@@ -174,9 +182,10 @@ test('Live Hours PR Payroll, Live Monitor Force-Stop, Member Deep Inspector, Rep
     [regRoomId, regularHost.user.id, 'Nhạc chill cuối tuần', 'Chill', now - 60 * 60_000, now - 30 * 60_000, now - 60 * 60_000],
   );
 
-  // 2. Verify Live Hours & PR Payroll Report
+  // 2. Verify Live Hours & PR Payroll Report (include yesterday when running between 00:00 and 03:05 UTC+7)
+  const rangeQs = nearVnMidnight ? `from=${vnDateStr(now - 86_400_000)}&to=${vnDateStr(now)}` : '';
   const hoursAll = expectOk(
-    await server.api('GET', '/api/v1/admin-portal/live-hours', {
+    await server.api('GET', `/api/v1/admin-portal/live-hours${rangeQs ? `?${rangeQs}` : ''}`, {
       token: session.accessToken,
       headers: authHeaders,
     }),
@@ -195,7 +204,7 @@ test('Live Hours PR Payroll, Live Monitor Force-Stop, Member Deep Inspector, Rep
 
   // Filter PR-only
   const hoursPrOnly = expectOk(
-    await server.api('GET', '/api/v1/admin-portal/live-hours?prOnly=true', {
+    await server.api('GET', `/api/v1/admin-portal/live-hours?prOnly=true${rangeQs ? `&${rangeQs}` : ''}`, {
       token: session.accessToken,
       headers: authHeaders,
     }),

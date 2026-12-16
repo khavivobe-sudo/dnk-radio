@@ -33,6 +33,7 @@ import { writeAudit } from '../services/audit.ts';
 import { assertSignupIpQuota, recordSignupIpEvent, verifyTurnstileToken } from '../services/turnstile.ts';
 import { getMe } from '../services/users.ts';
 import { bodyOf, h, param, type RouteDeps } from './helpers.ts';
+import { extractVerifiedCfRay } from '../middleware/edgeOriginGuard.ts';
 import { requireAuth } from '../middleware/auth.ts';
 import { requireAdmin } from '../middleware/admin.ts';
 import {
@@ -104,6 +105,10 @@ const verify2faSchema = z.object({
 function requestMeta(req: Request): { ip: string; userAgent: string | null; deviceId?: string } {
   const userAgent = req.headers['user-agent'];
   return { ip: clientIp(req), userAgent: typeof userAgent === 'string' ? userAgent : null };
+}
+
+function extractCfRay(req: Request, edgeSecret: string): string | null {
+  return extractVerifiedCfRay(req.headers, edgeSecret);
 }
 
 export function createAuthRouter(deps: RouteDeps): Router {
@@ -395,6 +400,7 @@ export function createAuthRouter(deps: RouteDeps): Router {
         targetId: actor.id,
         reason: 'Legacy admin API password change',
         ipAddress: normalizeIp(clientIp(req)),
+        cfRay: extractCfRay(req, deps.config.edgeOriginSecret),
         metadata: { source: 'legacy_auth_admin_change_password' },
       }).catch((err) => logger.warn('legacy_admin_audit_mirror_failed', { err: String(err) }));
       res.json(result);

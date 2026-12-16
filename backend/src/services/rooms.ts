@@ -15,7 +15,7 @@ import {
 } from '../lib/errors.ts';
 import { uuid } from '../lib/ids.ts';
 import { logger } from '../lib/logger.ts';
-import { deleteLiveKitRoom } from './livekit.ts';
+import { deleteLiveKitRoom, removeLiveKitParticipant } from './livekit.ts';
 import { isGhostUser } from '../lib/roles.ts';
 import { isSafeMediaUrlString } from '../lib/ssrf.ts';
 import {
@@ -996,6 +996,9 @@ export async function leaveRoom(db: Db, user: UserRow, roomId: string): Promise<
   }
   const delta = presence.remove(roomId, user.id);
   forgetRoomMember(roomId, user.id);
+  if ((delta.removed || seat?.state === 'occupied') && !isDj) {
+    void removeLiveKitParticipant(roomId, user.id);
+  }
   if (delta.removed && !ghost && !delta.hidden) {
     emitRoom(roomId, 'room:viewer_leave', { roomId, userId: user.id, count: delta.count });
     enqueueRoomPriority(roomId, 'room:count', { roomId, count: delta.count });
@@ -1173,6 +1176,7 @@ export async function kickFromRoom(
 
   const delta = presence.remove(roomId, input.userId);
   forgetRoomMember(roomId, input.userId);
+  void removeLiveKitParticipant(roomId, input.userId);
   if (delta.removed) {
     emitRoom(roomId, 'room:viewer_leave', { roomId, userId: input.userId, count: delta.count });
   }

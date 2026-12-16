@@ -22,10 +22,18 @@ import { after, before, test } from 'node:test';
 import { verifyAuditHashChain } from '../../apps/admin-portal/src/portal-app.js';
 import {
   ADMIN_SESSION_MAX_AGE_SEC,
+  computeContextHash,
   ipBindingKey,
+  isTotpStepReplayBlocked,
   resetPortalInMemoryTotpCacheForTest,
+  verifyAdminPortalJwt,
 } from '../src/routes/adminPortal.ts';
-import { appendHashChainedAdminAudit } from '../src/services/adminPortalService.ts';
+import { extractVerifiedCfRay } from '../src/middleware/edgeOriginGuard.ts';
+import {
+  appendHashChainedAdminAudit,
+  getSecurityCommandCenter,
+  runRedTeamSelfDrill,
+} from '../src/services/adminPortalService.ts';
 import { checkIpQuarantine, recordSecurityStrike, resetIntrusionGuardState } from '../src/services/intrusionGuard.ts';
 import { generateNodeTotp } from '../src/services/v6SuperApp.ts';
 import { expectOk, startTestServer, uniqueEmail, type TestServer } from './helpers.ts';
@@ -437,8 +445,20 @@ test('RT-10 & RT-11: SOC Command Center exposes zero secrets, live 12-vector Red
   );
 
   assert.ok(soc.posture.score >= 70 && soc.posture.score <= 100);
-  assert.equal(soc.posture.totalChecks, 12);
-  assert.equal(soc.defenseMatrix.length, 12);
+  assert.equal(soc.posture.totalChecks, 13);
+  assert.equal(soc.defenseMatrix.length, 13);
+  const hostIso = soc.defenseMatrix.find((item) => item.id === 'rt-host-isolation');
+  assert.ok(hostIso, 'defenseMatrix must include 13th vector rt-host-isolation');
+  assert.equal(hostIso.status, 'alert', 'SERVE_ADMIN_PORTAL=true default must surface alert on rt-host-isolation');
+
+  const isolatedSoc = (await getSecurityCommandCenter(
+    server.runtime.db,
+    { ...server.runtime.config, serveAdminPortal: false },
+    session.sessionJti,
+  )) as { defenseMatrix: Array<{ id: string; status: string }> };
+  const hostIsoArmed = isolatedSoc.defenseMatrix.find((item) => item.id === 'rt-host-isolation');
+  assert.equal(hostIsoArmed?.status, 'armed', 'SERVE_ADMIN_PORTAL=false must arm rt-host-isolation');
+
   assert.equal(soc.posture.auditChainOk, true);
   assert.equal(soc.posture.ledgerBalanced, true);
   assert.ok(soc.activeSessions.some((s) => s.jti === session.sessionJti && s.isCurrent && s.cfRay === '8f1234abcd56-SIN'));
@@ -661,6 +681,14 @@ test('RT-13 & RT-14: Atomic TOTP replay guard on Login & Step-Up, 8h max session
   assert.equal(pwChangeFrozen.status, 503);
   assert.equal(pwChangeFrozen.body.error.code, 'EMERGENCY_LOCKDOWN_ACTIVE');
 
+  const broadcastFrozen = await server.api<{ error: { code: string } }>('POST', '/api/v1/live/global-broadcast', {
+    token: legacyLogin.accessToken,
+    headers: edgeHeaders('198.51.100.82'),
+    body: { message: 'Should be blocked by DEFCON freezeLegacyAdminWrites' },
+  });
+  assert.equal(broadcastFrozen.status, 503);
+  assert.equal(broadcastFrozen.body.error.code, 'EMERGENCY_LOCKDOWN_ACTIVE');
+
   // Lift DEFCON cleanly
   expectOk(
     await server.api('POST', '/api/v1/admin-portal/security/lockdown', {
@@ -676,4 +704,190 @@ test('RT-13 & RT-14: Atomic TOTP replay guard on Login & Step-Up, 8h max session
     }),
     'lift DEFCON',
   );
+});
+
+test('RT-15 & RT-16: On-demand Live Red-Team Self-Probe (/security/redteam-drill) + cfRay audit propagation on legacy /rooms/:id/admin-stop & /auth/admin/change-password', async () => {
+  resetIntrusionGuardState();
+  const ip = '198.51.100.91';
+  const drillRay = '9a8877665544-SGN';
+  const session = expectOk(await loginAs(ip, { username: 'thuyduy' }), 'rt15 login');
+
+  // 1. Unauthenticated call to /security/redteam-drill MUST be rejected (401)
+  const unauthDrill = await server.api('POST', '/api/v1/admin-portal/security/redteam-drill', {
+    headers: edgeHeaders(ip),
+    body: {},
+  });
+  assert.equal(unauthDrill.status, 401);
+
+  // 2. Authenticated MFA admin runs live 8-probe Red-Team Self-Drill
+  const drill = expectOk(
+    await server.api<{
+      ranAt: number;
+      passedCount: number;
+      totalCount: number;
+      overallOk: boolean;
+      probes: Array<{
+        id: string;
+        vector: string;
+        defense: string;
+        verdict: 'blocked' | 'warn';
+        detail: string;
+        latencyMs: number;
+      }>;
+      auditHash: string;
+    }>('POST', '/api/v1/admin-portal/security/redteam-drill', {
+      token: session.accessToken,
+      headers: edgeHeaders(ip, { 'x-dnk-cf-ray': drillRay }),
+      body: {},
+    }),
+    'live redteam self-drill',
+  );
+
+  assert.equal(drill.totalCount, 8);
+  assert.equal(drill.probes.length, 8);
+  assert.ok(typeof drill.ranAt === 'number' && drill.ranAt > 0);
+  assert.match(drill.auditHash, /^[0-9a-f]{64}$/);
+  // Probes 1..7 must all be 'blocked'; probe 8 is 'warn' when SERVE_ADMIN_PORTAL=true (default in test)
+  for (const probeId of [
+    'probe-jwt-forgery',
+    'probe-jwt-context-binding',
+    'probe-totp-replay-guard',
+    'probe-json-proto-guard',
+    'probe-pii-vault-gcm',
+    'probe-ledger-invariant',
+    'probe-audit-chain',
+  ]) {
+    const p = drill.probes.find((item) => item.id === probeId);
+    assert.ok(p, `missing probe ${probeId}`);
+    assert.equal(p.verdict, 'blocked', `expected ${probeId} to be blocked, got ${p.verdict}: ${p.detail}`);
+    assert.ok(typeof p.latencyMs === 'number' && p.latencyMs >= 0);
+  }
+  const p8 = drill.probes.find((item) => item.id === 'probe-host-edge-firewall');
+  assert.ok(p8, 'missing probe-host-edge-firewall');
+  assert.equal(p8.verdict, 'warn', 'probe 8 must warn when SERVE_ADMIN_PORTAL=true');
+  assert.equal(drill.passedCount, 7);
+  assert.equal(drill.overallOk, false);
+
+  // Zero-secret leakage check across serialized drill response
+  const drillJson = JSON.stringify(drill);
+  assert.ok(!drillJson.includes(TOTP_THUYDUY));
+  assert.ok(!drillJson.includes(TOTP_CHUBOSUA));
+  assert.ok(!drillJson.includes(EDGE_SECRET));
+  assert.ok(!drillJson.includes(server.runtime.config.adminPortalJwtSecret));
+  assert.ok(!drillJson.includes(server.runtime.config.dataEncryptionKey));
+
+  // Verify immutable audit row was appended with cf_ray and valid SHA-256 chain
+  const drillAudit = await server.runtime.db.one<{ action: string; entry_hash: string; cf_ray: string | null }>(
+    "SELECT action, entry_hash, cf_ray FROM admin_audit_logs WHERE action = 'redteam_self_drill' ORDER BY created_at DESC LIMIT 1",
+  );
+  assert.equal(drillAudit?.action, 'redteam_self_drill');
+  assert.equal(drillAudit?.entry_hash, drill.auditHash);
+  assert.equal(drillAudit?.cf_ray, drillRay);
+
+  // Verify real isTotpStepReplayBlocked helper & fail-closed extractVerifiedCfRay behavior
+  assert.equal(isTotpStepReplayBlocked(100, 100), true);
+  assert.equal(isTotpStepReplayBlocked(99, 100), true);
+  assert.equal(isTotpStepReplayBlocked(101, 100), false);
+  assert.equal(isTotpStepReplayBlocked(100, null), false);
+  assert.equal(
+    extractVerifiedCfRay({ 'cf-ray': 'spoofed-ray-123', 'x-dnk-edge-origin-proof': 'wrong-secret' }, EDGE_SECRET),
+    null,
+    'extractVerifiedCfRay must fail closed and ignore spoofed cf-ray when EDGE_ORIGIN_SECRET proof is invalid',
+  );
+  assert.equal(
+    extractVerifiedCfRay({ 'x-dnk-cf-ray': drillRay, 'x-dnk-edge-origin-proof': EDGE_SECRET }, EDGE_SECRET),
+    drillRay,
+  );
+
+  // Verify serveAdminPortal=false flips probe 8 to 'blocked' & overallOk becomes true (8/8)
+  const drillIsolated = await runRedTeamSelfDrill(
+    server.runtime.db,
+    { ...server.runtime.config, serveAdminPortal: false },
+    { sub: 'staff_admin_thuyduy', username: 'thuyduy' },
+    {
+      verifyPortalJwt: verifyAdminPortalJwt,
+      computeContextHash,
+      ipBindingKey,
+      isTotpStepReplayBlocked,
+    },
+    ip,
+    drillRay,
+  );
+  assert.equal(drillIsolated.passedCount, 8);
+  assert.equal(drillIsolated.totalCount, 8);
+  assert.equal(drillIsolated.overallOk, true);
+  assert.equal(drillIsolated.probes.find((p) => p.id === 'probe-host-edge-firewall')?.verdict, 'blocked');
+  assert.match(drillIsolated.auditHash, /^[0-9a-f]{64}$/);
+
+  // 3. Verify authenticated cfRay propagation on POST /api/v1/rooms/:id/admin-stop & POST /api/v1/auth/admin/change-password
+  const legacyRayRoom = '9b1122334455-SIN';
+  const legacyRayPw = '9c6677889900-SIN';
+  const legacyLogin = expectOk(
+    await server.api<{ accessToken: string }>('POST', '/api/v1/auth/login', {
+      headers: edgeHeaders(ip),
+      body: { identifier: 'thuyduy', password: PW_THUYDUY, deviceId: 'dev-rt16-cf-ray' },
+    }),
+    'legacy admin login for cfRay audit test',
+  );
+  const roomCreated = expectOk(
+    await server.api<{ id?: string; room?: { id: string } }>('POST', '/api/v1/rooms', {
+      token: legacyLogin.accessToken,
+      headers: edgeHeaders(ip),
+      body: { title: 'RedTeam CF-Ray Audit Room' },
+    }),
+    'create room for admin-stop cfRay test',
+  );
+  const roomId = roomCreated.id ?? roomCreated.room?.id;
+  assert.ok(roomId, 'created room must return an id');
+  expectOk(
+    await server.api('POST', `/api/v1/rooms/${roomId}/admin-stop`, {
+      token: legacyLogin.accessToken,
+      headers: edgeHeaders(ip, { 'x-dnk-cf-ray': legacyRayRoom }),
+      body: { reason: 'CF-Ray audit propagation check' },
+    }),
+    'legacy admin-stop room',
+  );
+  const stopAudit = await server.runtime.db.one<{ cf_ray: string | null }>(
+    "SELECT cf_ray FROM admin_audit_logs WHERE action = 'legacy_admin_force_stop_room' AND target_id = ? ORDER BY created_at DESC LIMIT 1",
+    [roomId],
+  );
+  assert.equal(stopAudit?.cf_ray, legacyRayRoom, 'POST /rooms/:id/admin-stop must propagate authenticated cfRay');
+
+  const legacyRayBroadcast = '9d4455667788-SIN';
+  expectOk(
+    await server.api('POST', '/api/v1/live/global-broadcast', {
+      token: legacyLogin.accessToken,
+      headers: edgeHeaders(ip, { 'x-dnk-cf-ray': legacyRayBroadcast }),
+      body: { message: 'CF-Ray audit propagation check on global broadcast' },
+    }),
+    'legacy global broadcast with cfRay',
+  );
+  const broadcastAudit = await server.runtime.db.one<{ cf_ray: string | null }>(
+    "SELECT cf_ray FROM admin_audit_logs WHERE action = 'global_live_broadcast' ORDER BY created_at DESC LIMIT 1",
+  );
+  assert.equal(broadcastAudit?.cf_ray, legacyRayBroadcast, 'POST /live/global-broadcast must propagate authenticated cfRay');
+
+  const tempPw = 'ThuyDuy-RedTeam-v9-Rotated!';
+  expectOk(
+    await server.api('POST', '/api/v1/auth/admin/change-password', {
+      token: legacyLogin.accessToken,
+      headers: edgeHeaders(ip, { 'x-dnk-cf-ray': legacyRayPw }),
+      body: { currentPassword: PW_THUYDUY, newPassword: tempPw },
+    }),
+    'legacy admin change-password',
+  );
+  const pwAudit = await server.runtime.db.one<{ cf_ray: string | null }>(
+    "SELECT cf_ray FROM admin_audit_logs WHERE action = 'legacy_admin_change_password' ORDER BY created_at DESC LIMIT 1",
+  );
+  assert.equal(pwAudit?.cf_ray, legacyRayPw, 'POST /auth/admin/change-password must propagate authenticated cfRay');
+
+  // Full SHA-256 chain verification remains 100% intact across all appended drill & legacy audit entries
+  const chainVerify = expectOk(
+    await server.api<{ ok: boolean }>('GET', '/api/v1/admin-portal/audit-logs/verify', {
+      token: session.accessToken,
+      headers: edgeHeaders(ip),
+    }),
+    'post-drill full chain verify',
+  );
+  assert.equal(chainVerify.ok, true);
 });

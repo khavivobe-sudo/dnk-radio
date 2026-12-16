@@ -1,5 +1,5 @@
 /** Rooms & live routes (contract §2.4). */
-import { Router } from 'express';
+import { Router, type Request } from 'express';
 import { z } from 'zod';
 import { ApiError } from '../lib/errors.ts';
 import { clientIp, currentUser } from '../lib/http.ts';
@@ -25,6 +25,7 @@ import {
   setRoomJoinNotice,
   updateRoomCover,
 } from '../services/rooms.ts';
+import { extractVerifiedCfRay } from '../middleware/edgeOriginGuard.ts';
 import { requireAuth, optionalAuth } from '../middleware/auth.ts';
 import { requireAdmin } from '../middleware/admin.ts';
 import { bodyOf, h, param, queryOf, type RouteDeps } from './helpers.ts';
@@ -59,6 +60,10 @@ const kickSchema = z.object({
 const muteSchema = z.object({ userId: zUuid, muted: z.boolean() });
 const noticeSchema = z.object({ announceJoin: z.boolean() });
 const heartsSchema = z.object({ count: z.number().int().min(1).max(50) });
+
+function extractCfRay(req: Request, edgeSecret: string): string | null {
+  return extractVerifiedCfRay(req.headers, edgeSecret);
+}
 
 export function createRoomsRouter(deps: RouteDeps): Router {
   const router = Router();
@@ -164,6 +169,7 @@ export function createRoomsRouter(deps: RouteDeps): Router {
         targetId: roomId,
         reason: body.reason.trim().length >= 3 ? body.reason.trim() : `Force stop room (${body.reason})`,
         ipAddress: normalizeIp(clientIp(req)),
+        cfRay: extractCfRay(req, deps.config.edgeOriginSecret),
         metadata: { source: 'legacy_rooms_admin_stop' },
       }).catch((err) => logger.warn('legacy_admin_audit_mirror_failed', { err: String(err) }));
       res.json(result);

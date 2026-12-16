@@ -9,7 +9,7 @@ import { banUser, getStats, grantDiamonds, listLiveRooms, listUsers, setGhostMod
 import { appendHashChainedAdminAudit, getEmergencyLockdownState, normalizeIp } from '../services/adminPortalService.ts';
 import { adminGetReport, adminListReports, listFeedback, resolveReport } from '../services/reports.ts';
 import { listAudit, writeAudit } from '../services/audit.ts';
-import { verifyEdgeOriginProofHeader } from '../middleware/edgeOriginGuard.ts';
+import { extractVerifiedCfRay } from '../middleware/edgeOriginGuard.ts';
 import { requireAuth } from '../middleware/auth.ts';
 import { requireAdmin } from '../middleware/admin.ts';
 import { bodyOf, h, param, queryOf, type RouteDeps } from './helpers.ts';
@@ -39,12 +39,7 @@ function metaOf(req: import('express').Request): { ip: string; userAgent: string
 }
 
 function extractCfRay(req: Request, edgeSecret: string): string | null {
-  const proof = verifyEdgeOriginProofHeader(req.headers, edgeSecret);
-  const candidate =
-    proof.armed && proof.valid
-      ? String(req.headers['x-dnk-cf-ray'] ?? req.headers['cf-ray'] ?? '').trim()
-      : String(req.headers['cf-ray'] ?? '').trim();
-  return /^[a-zA-Z0-9-]{4,48}$/.test(candidate) ? candidate : null;
+  return extractVerifiedCfRay(req.headers, edgeSecret);
 }
 
 export function createAdminRouter(deps: RouteDeps): Router {

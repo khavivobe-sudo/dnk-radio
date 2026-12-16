@@ -64,7 +64,7 @@ export function createMediaRouter(deps: RouteDeps): Router {
       const contentType = String(req.headers['content-type'] ?? '');
       const testOverrides = deps.config.env === 'test' && !deps.config.isProd ? readTestModerationOverrides(req) : undefined;
       try {
-        if (contentType.startsWith('multipart/form-data')) {
+        if (contentType.toLowerCase().startsWith('multipart/form-data')) {
           const part = readMultipartFile(req);
           if (!part) throw badRequest('Thiếu trường tệp "file" trong multipart');
           const rawPurpose = (req.query?.purpose ?? '') as unknown;

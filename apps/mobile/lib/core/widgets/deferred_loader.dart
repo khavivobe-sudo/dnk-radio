@@ -78,6 +78,8 @@ class DeferredModuleLoader extends StatefulWidget {
     this.label,
     this.compact = false,
     this.eager = false,
+    @visibleForTesting this.onRecoverStaleBundle,
+    @visibleForTesting this.enableStaleRecoveryInTest = false,
   });
 
   final String moduleId;
@@ -92,6 +94,12 @@ class DeferredModuleLoader extends StatefulWidget {
   /// async loading pass.
   final bool eager;
 
+  /// Test seam for verifying stale chunk recovery without a browser runtime.
+  final Future<bool> Function({bool force})? onRecoverStaleBundle;
+
+  /// Enables automatic stale-bundle recovery in VM widget tests.
+  final bool enableStaleRecoveryInTest;
+
   @override
   State<DeferredModuleLoader> createState() => _DeferredModuleLoaderState();
 }
@@ -99,7 +107,25 @@ class DeferredModuleLoader extends StatefulWidget {
 class _DeferredModuleLoaderState extends State<DeferredModuleLoader> {
   late bool _ready;
   bool _reloadingAfterMiss = false;
+  bool _recoveringBundle = false;
   Object? _error;
+
+  bool get _supportsStaleRecovery => kIsWeb || widget.enableStaleRecoveryInTest;
+
+  Future<bool> _recoverStaleBundle({bool force = false}) {
+    final hook = widget.onRecoverStaleBundle;
+    if (hook != null) return hook(force: force);
+    return WebPlatformBridge.recoverFromStaleBundle(force: force);
+  }
+
+  static bool _isDeferredChunkError(Object err) {
+    if (err is DeferredLoadException) return true;
+    final msg = '$err'.toLowerCase();
+    return msg.contains('deferred') ||
+        msg.contains('part.js') ||
+        msg.contains('script') ||
+        msg.contains('chunk');
+  }
 
   @override
   void initState() {
@@ -116,6 +142,7 @@ class _DeferredModuleLoaderState extends State<DeferredModuleLoader> {
     if (oldWidget.moduleId != widget.moduleId || oldWidget.eager != widget.eager) {
       _error = null;
       _reloadingAfterMiss = false;
+      _recoveringBundle = false;
       _ready = widget.eager || DeferredModuleRegistry.isLoaded(widget.moduleId);
       if (!_ready) {
         unawaited(_load());
@@ -123,7 +150,7 @@ class _DeferredModuleLoaderState extends State<DeferredModuleLoader> {
     }
   }
 
-  Future<void> _load() async {
+  Future<void> _load({bool fromDeferredException = false}) async {
     final targetId = widget.moduleId;
     if (mounted && _error != null) {
       setState(() => _error = null);
@@ -134,13 +161,54 @@ class _DeferredModuleLoaderState extends State<DeferredModuleLoader> {
       setState(() {
         _ready = true;
         _reloadingAfterMiss = false;
+        _recoveringBundle = false;
         _error = null;
       });
     } catch (err) {
       if (!mounted || widget.moduleId != targetId) return;
+      if (_supportsStaleRecovery && !fromDeferredException) {
+        // One brief automatic retry absorbs transient 502/network blips.
+        await Future<void>.delayed(const Duration(milliseconds: 220));
+        if (!mounted || widget.moduleId != targetId) return;
+        try {
+          DeferredModuleRegistry.invalidate(targetId);
+          await DeferredModuleRegistry.ensureLoaded(targetId, widget.loadLibrary);
+          if (!mounted || widget.moduleId != targetId) return;
+          setState(() {
+            _ready = true;
+            _reloadingAfterMiss = false;
+            _recoveringBundle = false;
+            _error = null;
+          });
+          return;
+        } catch (retryErr) {
+          if (!mounted || widget.moduleId != targetId) return;
+          if (_isDeferredChunkError(err) || _isDeferredChunkError(retryErr)) {
+            setState(() => _recoveringBundle = true);
+            final reloading = await _recoverStaleBundle(force: false);
+            if (!mounted || widget.moduleId != targetId) return;
+            if (reloading) return;
+          }
+          setState(() {
+            _ready = false;
+            _reloadingAfterMiss = false;
+            _recoveringBundle = false;
+            _error = retryErr;
+          });
+          return;
+        }
+      }
+      if (_supportsStaleRecovery &&
+          (fromDeferredException || _isDeferredChunkError(err))) {
+        setState(() => _recoveringBundle = true);
+        final reloading = await _recoverStaleBundle(force: false);
+        if (!mounted || widget.moduleId != targetId) return;
+        if (reloading) return;
+      }
       setState(() {
         _ready = false;
         _reloadingAfterMiss = false;
+        _recoveringBundle = false;
         _error = err;
       });
     }
@@ -161,7 +229,7 @@ class _DeferredModuleLoaderState extends State<DeferredModuleLoader> {
           WidgetsBinding.instance.addPostFrameCallback((_) {
             if (mounted) {
               setState(() => _ready = false);
-              unawaited(_load());
+              unawaited(_load(fromDeferredException: true));
             }
           });
         }
@@ -169,15 +237,19 @@ class _DeferredModuleLoaderState extends State<DeferredModuleLoader> {
     }
 
     final palette = DayPhaseScope.paletteOf(context);
-    final body = _error != null
+    final body = _error != null && !_recoveringBundle
         ? _DeferredErrorPane(
             moduleId: widget.moduleId,
             label: widget.label,
-            onRetry: _load,
+            onRetry: () => unawaited(_load()),
+            showHardReload: _supportsStaleRecovery,
+            onHardReload: () => unawaited(_recoverStaleBundle(force: true)),
           )
         : _DeferredLoadingPane(
             moduleId: widget.moduleId,
-            label: widget.label,
+            label: _recoveringBundle
+                ? 'Đang cập nhật phiên bản mới nhất…'
+                : widget.label,
           );
 
     if (widget.compact) {
@@ -251,11 +323,15 @@ class _DeferredErrorPane extends StatelessWidget {
     required this.moduleId,
     required this.onRetry,
     this.label,
+    this.showHardReload = false,
+    this.onHardReload,
   });
 
   final String moduleId;
   final VoidCallback onRetry;
   final String? label;
+  final bool showHardReload;
+  final VoidCallback? onHardReload;
 
   @override
   Widget build(BuildContext context) {
@@ -307,10 +383,11 @@ class _DeferredErrorPane extends StatelessWidget {
                 icon: const Icon(Icons.refresh_rounded, size: 18),
                 label: const Text('Thử lại'),
               ),
-              if (kIsWeb) ...[
+              if (showHardReload || kIsWeb) ...[
                 const SizedBox(height: 8),
                 TextButton(
-                  onPressed: WebPlatformBridge.reloadPage,
+                  key: ValueKey<String>('deferred-hard-reload-$moduleId'),
+                  onPressed: onHardReload ?? WebPlatformBridge.reloadPage,
                   child: const Text(
                     'Tải lại phiên bản mới nhất',
                     style: TextStyle(color: DnkColors.gold, fontSize: 12.5),

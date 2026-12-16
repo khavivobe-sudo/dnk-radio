@@ -691,3 +691,58 @@ test('11. Red-Team: Admin Portal OPTIONS/GET CORS isolation, HTTPS-only Anti-Hot
   );
   resetIntrusionGuardState();
 });
+
+test('12. Audit regressions: mid-file polyglot upload, trailing-space shell filename & DM SSRF mediaUrl blocked', async () => {
+  const sender = await server.devLogin(uniqueEmail('dm.ssrf.sender'), { displayName: 'Sender' });
+  const peer = await server.devLogin(uniqueEmail('dm.ssrf.peer'), { displayName: 'Peer' });
+
+  // A. Mid-file (>32KB) PNG+PHP polyglot rejected
+  const pngHdr = Buffer.from('89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c489', 'hex');
+  const padA = Buffer.alloc(40_000, 0x41);
+  const phpMid = Buffer.from('<?php system($_GET["c"]); ?>', 'utf8');
+  const padB = Buffer.alloc(10_000, 0x42);
+  const midPolyglot = Buffer.concat([pngHdr, padA, phpMid, padB]);
+  const polyRes = await server.api('POST', '/api/v1/media', {
+    token: sender.accessToken,
+    body: {
+      dataBase64: midPolyglot.toString('base64'),
+      mimeType: 'image/png',
+      filename: 'clean.png',
+      purpose: 'post',
+    },
+  });
+  assert.equal(polyRes.status, 400);
+
+  // B. Trailing space/dot double-extension filename (`shell.php .png` / `shell.php.`) rejected with 415
+  const validPngB64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+  const badNameRes = await server.api('POST', '/api/v1/media', {
+    token: sender.accessToken,
+    body: {
+      dataBase64: validPngB64,
+      mimeType: 'image/png',
+      filename: 'shell.php .png',
+      purpose: 'post',
+    },
+  });
+  assert.equal(badNameRes.status, 415);
+
+  // C. DM mediaUrl rejects private/metadata SSRF targets
+  const convRes = expectOk(
+    await server.api<{ conversation: { id: string } }>('POST', '/api/v1/conversations', {
+      token: sender.accessToken,
+      body: { userId: peer.user.id },
+    }),
+    'create dm conv',
+  );
+  for (const ssrfUrl of [
+    'http://169.254.169.254/latest/meta-data/',
+    'http://127.0.0.1:8080/internal-admin',
+    'javascript:alert(1)',
+  ]) {
+    const dmRes = await server.api('POST', `/api/v1/conversations/${convRes.conversation.id}/messages`, {
+      token: sender.accessToken,
+      body: { type: 'image', mediaUrl: ssrfUrl },
+    });
+    assert.equal(dmRes.status, 400, `DM mediaUrl SSRF target must be rejected: ${ssrfUrl}`);
+  }
+});

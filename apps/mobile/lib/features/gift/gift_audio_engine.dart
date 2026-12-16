@@ -36,9 +36,9 @@ Duration get _kAudioLoadTimeout =>
 /// WebRTC-safe AudioContext: `AndroidAudioFocus.none` + `inCommunication`
 /// preserves the active live-room voice session and loudspeaker routing so
 /// playing a gift SFX never steals audio focus or collides with WebRTC HAL.
-AudioContext _giftSfxAudioContext() => AudioContext(
-      android: const AudioContextAndroid(
-        isSpeakerphoneOn: true,
+AudioContext _giftSfxAudioContext({bool speakerphoneOn = true}) => AudioContext(
+      android: AudioContextAndroid(
+        isSpeakerphoneOn: speakerphoneOn,
         audioMode: AndroidAudioMode.inCommunication,
         stayAwake: false,
         contentType: AndroidContentType.sonification,
@@ -86,6 +86,13 @@ abstract class GiftPlayer {
 }
 
 class _AudioplayersGiftPlayer implements GiftPlayer {
+  _AudioplayersGiftPlayer({
+    this.isSpeakerphonePreferred,
+    this.onAudioContextApplied,
+  });
+
+  final bool Function()? isSpeakerphonePreferred;
+  final VoidCallback? onAudioContextApplied;
   AudioPlayer? _p;
   String? _loadedAsset;
   bool _contextApplied = false;
@@ -138,7 +145,11 @@ class _AudioplayersGiftPlayer implements GiftPlayer {
       _contextApplied = true;
       if (!kIsWeb) {
         try {
-          await p.setAudioContext(_giftSfxAudioContext()).timeout(_kAudioOpTimeout);
+          final preferSpeaker = isSpeakerphonePreferred?.call() ?? true;
+          await p
+              .setAudioContext(_giftSfxAudioContext(speakerphoneOn: preferSpeaker))
+              .timeout(_kAudioOpTimeout);
+          onAudioContextApplied?.call();
         } catch (_) {
           // Desktop platforms may not implement setAudioContext.
         }
@@ -257,7 +268,13 @@ class GiftAudioEngine {
     GiftPlayer Function()? playerFactory,
     this.voiceActive,
     bool? singleSharedPlayer,
-  })  : _factory = playerFactory ?? _AudioplayersGiftPlayer.new,
+    bool Function()? isSpeakerphonePreferred,
+    VoidCallback? onAudioContextApplied,
+  })  : _factory = playerFactory ??
+            (() => _AudioplayersGiftPlayer(
+                  isSpeakerphonePreferred: isSpeakerphonePreferred,
+                  onAudioContextApplied: onAudioContextApplied,
+                )),
         _singleSharedPlayer = singleSharedPlayer ?? kIsWeb;
 
   final GiftPlayer Function() _factory;

@@ -1,9 +1,12 @@
+import 'dart:async';
+
 import 'package:dnk_radio/core/api/api_client.dart';
 import 'package:dnk_radio/core/api/clock_sync.dart';
 import 'package:dnk_radio/core/api/socket_client.dart';
 import 'package:dnk_radio/core/config/app_config.dart';
 import 'package:dnk_radio/core/config/feature_flags.dart';
 import 'package:dnk_radio/core/config/remote_config.dart';
+import 'package:dnk_radio/services/audio/audio_level_relay.dart';
 import 'package:dnk_radio/services/audio/live_audio_engine.dart';
 import 'package:dnk_radio/services/audio/livekit_audio_engine.dart';
 import 'package:dnk_radio/services/audio/media_engine_adapter.dart'
@@ -127,5 +130,47 @@ void main() {
     expect(MicPermissionResult.values, contains(status));
     final warm = await MicPermission.warmUp();
     expect(MicPermissionResult.values, contains(warm));
+  });
+
+  test('AudioLevelRelay.replaceLocalLevels clears silent peers instead of leaving stale glow', () {
+    final socket = SocketClient(clock: ClockSync());
+    final relay = AudioLevelRelay(socket: socket, selfUserId: 'me');
+
+    relay.replaceLocalLevels(<String, double>{'peer-a': 0.72, 'peer-b': 0.41});
+    expect(relay.snapshot['peer-a'], 0.72);
+    expect(relay.snapshot['peer-b'], 0.41);
+
+    // peer-b stops speaking -> vanishes from snapshot; peer-a quiet -> dropped
+    relay.replaceLocalLevels(<String, double>{'peer-a': 0.0, 'peer-c': 0.55});
+    expect(relay.snapshot.containsKey('peer-a'), isFalse);
+    expect(relay.snapshot.containsKey('peer-b'), isFalse);
+    expect(relay.snapshot['peer-c'], 0.55);
+
+    relay.dispose();
+    socket.dispose();
+  });
+
+  test('LiveKitAudioEngine exposes gesture/mic callbacks and LiveAudioEngine previewOnly is safe', () async {
+    final socket = SocketClient(clock: ClockSync());
+    final preview = LiveAudioEngine(socket, previewOnly: true);
+    expect(preview.state, AudioEngineState.idle);
+    await preview.dispose();
+
+    final gestureStates = <bool>[];
+    final micStates = <bool>[];
+    final lk = LiveKitAudioEngine(
+      socket,
+      tokenFetcher: (_) async => null,
+    )
+      ..onAudioGestureNeededChanged = gestureStates.add
+      ..onMicStateChanged = micStates.add;
+
+    await lk.resumeAudio();
+    expect(lk.needsUserGestureForAudio, isFalse);
+    await lk.stopMic();
+    expect(lk.micOn, isFalse);
+    unawaited(lk.reconnectToLiveEdge());
+    await lk.dispose();
+    socket.dispose();
   });
 }

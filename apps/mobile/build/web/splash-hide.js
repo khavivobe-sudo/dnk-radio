@@ -44,6 +44,12 @@
 
   if (reloadBtn) {
     reloadBtn.addEventListener('click', function () {
+      try {
+        if (window.__dnkWebBridge && typeof window.__dnkWebBridge.recoverFromStaleBundle === 'function') {
+          window.__dnkWebBridge.recoverFromStaleBundle(true);
+          return;
+        }
+      } catch (_e) {}
       window.location.reload();
     });
   }

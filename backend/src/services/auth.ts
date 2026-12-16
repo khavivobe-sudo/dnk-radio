@@ -91,6 +91,7 @@ interface RefreshTokenRow {
 const MAX_ACCOUNTS_PER_DEVICE_PER_DAY = 3;
 const MAX_SESSIONS_PER_USER = 5;
 const LOCKOUT_WINDOW_MS = 30 * 60_000;
+const DUMMY_AUTH_SCRYPT_HASH = `scrypt$16384$8$1$${'a1'.repeat(16)}$${'b2'.repeat(64)}`;
 const accountLockouts = new Map<string, { fails: number; firstAt: number; lockedUntil: number }>();
 
 export function resetAccountLockoutsForTest(): void {
@@ -524,6 +525,7 @@ export async function loginAdmin(
   const meta: SessionMeta = { ...input, deviceId };
   const user = await db.one<UserRow>('SELECT * FROM users WHERE username = ?', [username]);
   if (!user || (user.role !== 'admin' && user.role !== 'superadmin') || !user.password_hash) {
+    await verifyPassword(input.password, DUMMY_AUTH_SCRYPT_HASH);
     if (config.isProd) prodAdminThrottle.fail(input.ip ?? 'unknown', username);
     await writeAudit(db, {
       action: 'login_failed',
@@ -642,6 +644,7 @@ export async function loginWithPassword(
     : await db.one<UserRow>('SELECT * FROM users WHERE username = ?', [lookupKey]);
 
   if (!user || !user.password_hash) {
+    await verifyPassword(input.password, DUMMY_AUTH_SCRYPT_HASH);
     if (config.isProd) prodLoginThrottle.fail(input.ip ?? 'unknown', lookupKey);
     await writeAudit(db, {
       action: 'login_failed',

@@ -15,6 +15,7 @@ import {
   classifyAuditActionGroup,
   combineAuditVerificationVerdicts,
   computeRowEconomics,
+  computeSocGaugeArc,
   describeAuditChainFailureReason,
   fetchWithTimeout,
   formatDurationHms,
@@ -571,9 +572,34 @@ test('Admin Portal v9.0 SOC: posture formatter, PII masking, CSV formula neutral
   assert.ok(htmlSource.includes('id="privacy-lock-overlay"'), 'Missing Privacy Lock Screen overlay');
   assert.ok(htmlSource.includes('id="lockdown-active-banner"'), 'Missing DEFCON Lockdown banner');
   assert.match(jsSource, /\/api\/v1\/admin-portal\/security\/command-center/);
+  assert.match(jsSource, /\/api\/v1\/admin-portal\/security\/redteam-drill/);
   assert.match(jsSource, /\/api\/v1\/admin-portal\/security\/lockdown/);
   assert.match(jsSource, /\/api\/v1\/admin-portal\/security\/sessions\/revoke-all/);
   assert.match(jsSource, /\/api\/v1\/admin-portal\/auth\/refresh/);
+  assert.ok(htmlSource.includes('id="soc-score-ring-svg"'), 'Missing CSP-safe SVG ring host #soc-score-ring-svg');
+  assert.ok(htmlSource.includes('id="soc-run-redteam-drill-btn"'), 'Missing Red-Team Self-Probe button');
+  assert.ok(htmlSource.includes('id="soc-drill-tbody"'), 'Missing Red-Team Self-Probe results table');
+  assert.match(jsSource, /http:\/\/www\.w3\.org\/2000\/svg/);
+  assert.match(jsSource, /document\.createElementNS\(/);
+  assert.doesNotMatch(jsSource, /\.style\.[a-zA-Z]+\s*=/, 'Must not mutate inline .style properties under strict style-src self CSP');
+
+  // CSP-safe SVG gauge arc geometry
+  const arc0 = computeSocGaugeArc(0, 40);
+  const arc50 = computeSocGaugeArc(50, 40);
+  const arc100 = computeSocGaugeArc(100, 40);
+  assert.equal(arc0.score, 0);
+  assert.equal(arc0.dashOffset, arc0.circumference);
+  assert.ok(Math.abs(arc50.dashOffset - arc50.circumference / 2) < 0.05);
+  assert.equal(arc100.dashOffset, 0);
+
+  // Red-Team drill audit classification & session cleanup / reentrancy / PII masking guards
+  assert.equal(classifyAuditActionGroup('redteam_self_drill'), 'security');
+  assert.match(jsSource, /let isRedTeamDrillRunning = false;/);
+  assert.match(jsSource, /const drillMeta = document\.getElementById\('soc-drill-meta'\);/);
+  assert.match(jsSource, /maskPiiDisplay\(session\.ipAddress, 'ip'\)/);
+  assert.match(jsSource, /maskPiiDisplay\(ban\.ip, 'ip'\)/);
+  assert.match(jsSource, /maskPiiDisplay\(item\.bankAccountNumber, 'bank'\)/);
+  assert.match(jsSource, /maskPiiDisplay\(item\.accountHolderName, 'generic'\)/);
 
   // Security posture meta
   assert.equal(formatSecurityPostureMeta(96, 0).badgeVariant, 'emerald');

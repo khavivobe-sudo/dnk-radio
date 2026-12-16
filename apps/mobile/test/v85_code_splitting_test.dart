@@ -230,4 +230,90 @@ void main() {
     TurnstileBridge.reset();
     TurnstileBridge.destroy();
   });
+
+  testWidgets('DeferredModuleLoader auto-retries chunk error once and triggers stale-bundle recovery callback', (tester) async {
+    var attempts = 0;
+    var recovered = 0;
+
+    await tester.pumpWidget(
+      DayPhaseScope(
+        state: DayPhaseState.instance,
+        child: MaterialApp(
+          home: DeferredModuleLoader(
+            moduleId: 'shell_heal_ok',
+            label: 'Đang mở DNK Radio…',
+            enableStaleRecoveryInTest: true,
+            onRecoverStaleBundle: ({bool force = false}) async {
+              recovered++;
+              return false;
+            },
+            loadLibrary: () async {
+              attempts++;
+              if (attempts == 1) {
+                throw StateError('DeferredLoadException: loading main.dart.js_1.part.js failed');
+              }
+            },
+            builder: (_) => const Scaffold(body: Text('Healed Shell Ready')),
+          ),
+        ),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 280));
+    await tester.pump();
+    await tester.pump();
+
+    expect(attempts, 2);
+    expect(recovered, 0);
+    expect(find.text('Healed Shell Ready'), findsOneWidget);
+
+    // Persistent chunk failure invokes stale recovery once; when rate-limited (returns false),
+    // it renders the branded retry pane with hard-reload action.
+    await tester.pumpWidget(
+      DayPhaseScope(
+        state: DayPhaseState.instance,
+        child: MaterialApp(
+          home: DeferredModuleLoader(
+            moduleId: 'shell_heal_fail',
+            label: 'Đang mở DNK Radio…',
+            enableStaleRecoveryInTest: true,
+            onRecoverStaleBundle: ({bool force = false}) async {
+              recovered++;
+              return false;
+            },
+            loadLibrary: () async {
+              throw StateError('DeferredLoadException: chunk 404');
+            },
+            builder: (_) => const Scaffold(body: Text('Never')),
+          ),
+        ),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 280));
+    await tester.pump();
+    await tester.pump();
+
+    expect(recovered, 1);
+    expect(find.byKey(const ValueKey<String>('deferred-hard-reload-shell_heal_fail')), findsOneWidget);
+  });
+
+  test('Web boot scripts enforce zero inline JS and expose SW + LiveKit audio recovery hooks', () {
+    final indexHtml = File('web/index.html').readAsStringSync();
+    final downloadHtml = File('web/download.html').readAsStringSync();
+    final webPlatformJs = File('web/web-platform.js').readAsStringSync();
+    final splashHideJs = File('web/splash-hide.js').readAsStringSync();
+
+    // Strict CSP: zero inline <script> blocks (every script tag must carry src=).
+    final inlineScriptRe = RegExp(r'<script(?![^>]*\bsrc=)[^>]*>', caseSensitive: false);
+    final inlineHandlerRe = RegExp(r'\son[a-z]+\s*=', caseSensitive: false);
+    expect(inlineScriptRe.hasMatch(indexHtml), isFalse, reason: 'web/index.html must not contain inline scripts');
+    expect(inlineHandlerRe.hasMatch(indexHtml), isFalse, reason: 'web/index.html must not contain inline on* handlers');
+    expect(inlineScriptRe.hasMatch(downloadHtml), isFalse, reason: 'web/download.html must not contain inline scripts');
+    expect(inlineHandlerRe.hasMatch(downloadHtml), isFalse, reason: 'web/download.html must not contain inline on* handlers');
+
+    expect(webPlatformJs, contains('purgeStaleServiceWorkersAndCaches'));
+    expect(webPlatformJs, contains('recoverFromStaleBundle'));
+    expect(webPlatformJs, contains('unlockLiveKitAudio'));
+    expect(webPlatformJs, contains('setLiveKitAudioOutput'));
+    expect(splashHideJs, contains('recoverFromStaleBundle'));
+  });
 }

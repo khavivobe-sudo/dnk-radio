@@ -514,6 +514,112 @@
       }
     },
 
+    recoverFromStaleBundle: function (force) {
+      var isForce = Boolean(force);
+      try {
+        var now = Date.now();
+        var rawState = '';
+        try {
+          rawState = window.sessionStorage ? window.sessionStorage.getItem('dnk_chunk_heal') || '' : '';
+        } catch (_ssErr) {
+          rawState = '';
+        }
+        var prevTs = 0;
+        var prevCount = 0;
+        if (rawState) {
+          try {
+            var parsed = JSON.parse(rawState);
+            prevTs = Number(parsed && parsed.ts) || 0;
+            prevCount = Number(parsed && parsed.count) || 0;
+          } catch (_parseErr) {
+            prevTs = 0;
+            prevCount = 0;
+          }
+        }
+        var withinWindow = prevTs > 0 && now - prevTs < 60000;
+        var nextCount = withinWindow ? prevCount + 1 : 1;
+        if (!isForce && withinWindow && prevCount >= 2) {
+          return Promise.resolve(false);
+        }
+        try {
+          if (window.sessionStorage) {
+            window.sessionStorage.setItem(
+              'dnk_chunk_heal',
+              JSON.stringify({ ts: now, count: nextCount }),
+            );
+          }
+        } catch (_ssWriteErr) {
+          // ignore private mode storage failure
+        }
+        return purgeStaleServiceWorkersAndCaches(true).then(function () {
+          try {
+            var nextUrl = new URL(window.location.href);
+            nextUrl.searchParams.set('_dnk_r', String(now));
+            window.location.replace(nextUrl.toString());
+          } catch (_locErr) {
+            window.location.reload();
+          }
+          return true;
+        });
+      } catch (_e) {
+        try {
+          window.location.reload();
+        } catch (_reloadErr) {}
+        return Promise.resolve(true);
+      }
+    },
+
+    unlockLiveKitAudio: function () {
+      try {
+        var elements = document.querySelectorAll('#livekit_audio_container audio, audio[id^="livekit_audio_"]');
+        var tasks = [];
+        var blocked = false;
+        for (var i = 0; i < elements.length; i++) {
+          var el = elements[i];
+          if (el && typeof el.play === 'function') {
+            try {
+              var p = el.play();
+              if (p && typeof p.then === 'function') {
+                tasks.push(
+                  p.catch(function (err) {
+                    var name = err && err.name ? String(err.name) : '';
+                    var msg = err && err.message ? String(err.message) : '';
+                    if (name === 'NotAllowedError' || msg.indexOf('NotAllowedError') !== -1) {
+                      blocked = true;
+                    }
+                  }),
+                );
+              }
+            } catch (syncErr) {
+              var sName = syncErr && syncErr.name ? String(syncErr.name) : '';
+              if (sName === 'NotAllowedError') blocked = true;
+            }
+          }
+        }
+        return Promise.all(tasks).then(function () {
+          return !blocked;
+        });
+      } catch (_e) {
+        return Promise.resolve(false);
+      }
+    },
+
+    setLiveKitAudioOutput: function (cid, volume, muted) {
+      try {
+        var idStr = String(cid || '').trim();
+        if (!idStr) return false;
+        var el = document.getElementById('livekit_audio_' + idStr);
+        if (!el || typeof el.volume !== 'number') return false;
+        var v = Number(volume);
+        if (!Number.isFinite(v)) v = 1;
+        el.volume = Math.max(0, Math.min(1, v));
+        el.muted = Boolean(muted);
+        return true;
+      } catch (_e) {
+        return false;
+      }
+    },
+
     isStandalone: function () {
       try {
         if (typeof window.matchMedia === 'function') {
@@ -800,6 +906,74 @@
     window.__dnkWebBridge = bridge;
   }
 
+  function purgeStaleServiceWorkersAndCaches(clearAllCaches) {
+    var tasks = [];
+    try {
+      if (navigator && navigator.serviceWorker && typeof navigator.serviceWorker.getRegistrations === 'function') {
+        tasks.push(
+          navigator.serviceWorker
+            .getRegistrations()
+            .then(function (regs) {
+              if (!regs || !regs.length) return;
+              var unregs = [];
+              for (var i = 0; i < regs.length; i++) {
+                var reg = regs[i];
+                if (reg && typeof reg.unregister === 'function') {
+                  unregs.push(reg.unregister().catch(function () {}));
+                }
+              }
+              return Promise.all(unregs);
+            })
+            .catch(function () {}),
+        );
+      }
+    } catch (_swErr) {}
+    try {
+      if (window.caches && typeof window.caches.keys === 'function') {
+        tasks.push(
+          window.caches
+            .keys()
+            .then(function (keys) {
+              if (!keys || !keys.length) return;
+              var deletes = [];
+              for (var i = 0; i < keys.length; i++) {
+                var key = String(keys[i] || '');
+                if (clearAllCaches || key.indexOf('flutter') !== -1 || key.indexOf('workbox') !== -1) {
+                  deletes.push(window.caches.delete(key).catch(function () {}));
+                }
+              }
+              return Promise.all(deletes);
+            })
+            .catch(function () {}),
+        );
+      }
+    } catch (_cacheErr) {}
+    if (tasks.length === 0) return Promise.resolve();
+    return new Promise(function (resolve) {
+      var settled = false;
+      var done = function () {
+        if (settled) return;
+        settled = true;
+        resolve();
+      };
+      var timer = typeof setTimeout === 'function' ? setTimeout(done, 1500) : null;
+      Promise.all(tasks).then(
+        function () {
+          if (timer !== null) clearTimeout(timer);
+          done();
+        },
+        function () {
+          if (timer !== null) clearTimeout(timer);
+          done();
+        },
+      );
+    });
+  }
+
+  // Proactively retire any legacy flutter_service_worker.js on boot so old SW
+  // caches can never serve mismatched .part.js chunks across deploys.
+  purgeStaleServiceWorkersAndCaches(false);
+
   // Unlock WebAudio on first user gesture for iPhone/iPad Safari & mobile Chrome.
   (function installSafariAudioUnlock() {
     var unlocked = false;
@@ -822,6 +996,9 @@
           osc.stop(ctx.currentTime + 0.01);
         }
       } catch (_e) {}
+      try {
+        bridge.unlockLiveKitAudio();
+      } catch (_lkErr) {}
       window.removeEventListener('touchend', unlock, true);
       window.removeEventListener('pointerdown', unlock, true);
     }

@@ -15,6 +15,7 @@ import { isAdmin, isGhostUser } from '../lib/roles.ts';
 import { loadUserForToken } from '../middleware/auth.ts';
 import { extractVerifiedEdgeClientIp } from '../middleware/edgeOriginGuard.ts';
 import { cancelSeatDisconnectGrace, presence, scheduleSeatDisconnectGrace } from './presence.ts';
+import { updateLiveKitParticipantPermission } from '../services/livekit.ts';
 import { registerAudioLevelHandler } from './audioLevel.ts';
 import { sanitiseRequestId, trackSocketConnection } from '../middleware/observability.ts';
 import { uuid } from '../lib/ids.ts';
@@ -1103,6 +1104,7 @@ export function registerRealtimeHandlers(io: Server, deps: { db: Db; config: Con
                     return seatNow.seat_index;
                   }, { immediate: true });
                   if (freedIdx !== null) {
+                    void updateLiveKitParticipantPermission(roomId, user.id, false);
                     await emitSeatUpdate(db, roomId, 'leave', user.id, null, freedIdx);
                     await emitRtcPeers(db, roomId);
                   }

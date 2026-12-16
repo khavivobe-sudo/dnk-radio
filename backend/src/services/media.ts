@@ -91,11 +91,11 @@ const DANGEROUS_DECLARED_MIMES = new Set([
 export function assertSafeUploadFilename(filename: string | null | undefined): void {
   if (typeof filename !== 'string' || filename.trim().length === 0) return;
   const clean = filename.trim();
-  if (clean.includes('\0') || clean.includes('..') || clean.includes('/') || clean.includes('\\')) {
+  if (clean.includes('\0') || clean.includes('..') || clean.includes('/') || clean.includes('\\') || clean.endsWith('.')) {
     throw new ApiError(415, ErrorCodes.VALIDATION_ERROR, 'Tên tệp tải lên không hợp lệ');
   }
   const lower = clean.toLowerCase();
-  const segments = lower.split('.').filter(Boolean);
+  const segments = lower.split('.').map((s) => s.trim()).filter(Boolean);
   // Check every dot segment after the base stem (and full basename for `.htaccess`)
   if (lower === '.htaccess' || lower === '.htpasswd') {
     throw new ApiError(415, ErrorCodes.VALIDATION_ERROR, 'Loại tệp tải lên không được phép');
@@ -235,8 +235,8 @@ export function sniffAudioMime(buffer: Buffer): string | null {
  * trigger false positives on legitimate user photos.
  */
 export function looksLikeDangerousPolyglot(buffer: Buffer): boolean {
-  const head = buffer.subarray(0, Math.min(buffer.length, 16_384)).toString('latin1').toLowerCase();
-  const tailStart = Math.max(0, buffer.length - 4096);
+  const head = buffer.subarray(0, Math.min(buffer.length, 32_768)).toString('latin1').toLowerCase();
+  const tailStart = Math.max(0, buffer.length - 8192);
   const tail = tailStart > 0 ? buffer.subarray(tailStart).toString('latin1').toLowerCase() : '';
   const sample = tail ? `${head}\n${tail}` : head;
   if (
@@ -263,6 +263,25 @@ export function looksLikeDangerousPolyglot(buffer: Buffer): boolean {
     /<%[a-z_@$][\x20-\x7e\r\n\t]{2,240}%>/.test(sample)
   ) {
     return true;
+  }
+  // Scan interior of medium/large files (up to 12 MB) in overlapping chunks for explicit script/PHP/SVG tags
+  if (buffer.length > 32_768 && buffer.length <= 12 * 1024 * 1024) {
+    const CHUNK = 65_536;
+    const OVERLAP = 64;
+    for (let offset = 32_768 - OVERLAP; offset < tailStart; offset += CHUNK - OVERLAP) {
+      const end = Math.min(buffer.length, offset + CHUNK);
+      const chunk = buffer.subarray(offset, end).toString('latin1').toLowerCase();
+      if (
+        chunk.includes('<script') ||
+        chunk.includes('</script') ||
+        chunk.includes('<!doctype html') ||
+        chunk.includes('<svg') ||
+        chunk.includes('<?php')
+      ) {
+        return true;
+      }
+      if (end >= buffer.length) break;
+    }
   }
   return false;
 }

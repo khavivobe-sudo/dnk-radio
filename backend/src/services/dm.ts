@@ -10,9 +10,11 @@
  */
 import { createHash } from 'node:crypto';
 import type { Db } from '../db/types.ts';
+import { getConfig } from '../config.ts';
 import { iso, nowMs } from '../lib/clock.ts';
 import { badRequest, badRequestCode, forbidden, notFound } from '../lib/errors.ts';
 import { uuid } from '../lib/ids.ts';
+import { isSafeMediaUrlString } from '../lib/ssrf.ts';
 import { decodeCursor, encodeCursor, parsePageQuery } from '../lib/validate.ts';
 import { loadUserPublic, loadUserPublics, loadUserRows, type PostRow, type UserPublicDto, type UserRow } from '../lib/shapes.ts';
 import { emitUser } from '../realtime/broadcast.ts';
@@ -939,8 +941,17 @@ export async function sendMessage(
     throw badRequest('Tin nhắn đính kèm cần có mediaUrl');
   }
   if (mediaUrl.length > 2048) throw badRequest('mediaUrl quá dài');
-  if (mediaUrl.length > 0 && !/^(https?:\/\/|\/uploads\/)/.test(mediaUrl)) {
-    throw badRequest('mediaUrl phải là URL http(s) hoặc đường dẫn /uploads/');
+  if (mediaUrl.length > 0) {
+    const ownOrigin = (() => {
+      try {
+        return getConfig().publicBaseUrl;
+      } catch {
+        return undefined;
+      }
+    })();
+    if (!isSafeMediaUrlString(mediaUrl, { allowRelativeUploads: true, allowHttpInDev: true, ownOrigin })) {
+      throw badRequest('mediaUrl phải là URL http(s) công khai hợp lệ hoặc đường dẫn /uploads/');
+    }
   }
   if (type === 'text' && !isEncrypted && text.length === 0) throw badRequest('Tin nhắn văn bản không được rỗng');
   if (input.durationMs !== undefined && input.durationMs !== null && !forwardFrom) {

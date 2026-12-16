@@ -48,6 +48,23 @@ export function verifyEdgeOriginProofHeader(
   return { armed: true, valid };
 }
 
+/**
+ * Extracts a validated Cloudflare Ray ID for forensic audit logs.
+ * Fail-closed when `EDGE_ORIGIN_SECRET` is armed: if proof is invalid/missing,
+ * NEVER trust a client-supplied `cf-ray` header.
+ */
+export function extractVerifiedCfRay(
+  headers: IncomingHttpHeaders,
+  expectedSecret: string,
+): string | null {
+  const proof = verifyEdgeOriginProofHeader(headers, expectedSecret);
+  if (proof.armed && !proof.valid) return null;
+  const candidate = proof.armed
+    ? readSingleHeader(headers, 'x-dnk-cf-ray') || readSingleHeader(headers, 'cf-ray')
+    : readSingleHeader(headers, 'cf-ray');
+  return /^[a-zA-Z0-9-]{4,48}$/.test(candidate) ? candidate : null;
+}
+
 function normalizeEdgeIp(raw: string): string {
   const trimmed = raw.trim();
   if (!trimmed || trimmed.length > 64) return '';

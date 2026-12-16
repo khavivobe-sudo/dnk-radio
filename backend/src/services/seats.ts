@@ -357,7 +357,7 @@ export async function acceptSeat(
   }, { immediate: true });
 
   cancelSeatDisconnectGrace(roomId, seatedUserId);
-  void updateLiveKitParticipantPermission(roomId, seatedUserId, true);
+  await updateLiveKitParticipantPermission(roomId, seatedUserId, true);
   const seats = await emitSeatUpdate(db, roomId, 'accept', seatedUserId, null, index);
   await emitRtcPeers(db, roomId);
   return { seats, seatVersion };
@@ -390,7 +390,7 @@ export async function leaveSeat(
   }
   cancelSeatDisconnectGrace(roomId, user.id);
   presence.setLiveMic(roomId, user.id, false);
-  void updateLiveKitParticipantPermission(roomId, user.id, false);
+  await updateLiveKitParticipantPermission(roomId, user.id, false);
   const seats = await emitSeatUpdate(db, roomId, 'leave', user.id, null, index);
   await emitRtcPeers(db, roomId);
   return { seats, seatVersion: result.seatVersion };
@@ -432,7 +432,7 @@ export async function removeSeat(
     cancelSeatDisconnectGrace(roomId, result.removedUserId);
     presence.setLiveMic(roomId, result.removedUserId, false);
     if (result.prevState === 'occupied') {
-      void updateLiveKitParticipantPermission(roomId, result.removedUserId, false);
+      await updateLiveKitParticipantPermission(roomId, result.removedUserId, false);
     }
   }
   // Declining a pending request uses 'cancel' so it doesn't announce "X đã rời ghế".
@@ -547,6 +547,7 @@ export async function setSeatHostMute(
   if (muted) {
     presence.setLiveMic(roomId, targetUserId, false);
   }
+  await updateLiveKitParticipantPermission(roomId, targetUserId, !muted);
   const seats = await emitSeatUpdate(db, roomId, muted ? 'host_mute' : 'host_unmute', targetUserId, null, index);
   emitUser(targetUserId, 'seat:host_muted', { roomId, seatIndex: index, muted });
   await emitRtcPeers(db, roomId);

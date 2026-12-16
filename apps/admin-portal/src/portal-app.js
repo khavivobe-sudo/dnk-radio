@@ -672,12 +672,38 @@ export function maskPiiDisplay(value, kind = 'generic') {
 }
 
 /**
+ * Computes CSP-safe SVG circular progress gauge geometry (`stroke-dasharray` / `stroke-dashoffset`).
+ */
+export function computeSocGaugeArc(score, radius = 40) {
+  const safeScore = Math.max(0, Math.min(100, Math.round(Number(score) || 0)));
+  const r = Math.max(1, Number(radius) || 40);
+  const circumference = 2 * Math.PI * r;
+  const dashOffset = circumference * (1 - safeScore / 100);
+  return {
+    score: safeScore,
+    radius: r,
+    circumference: Number(circumference.toFixed(2)),
+    dashOffset: Number(dashOffset.toFixed(2)),
+  };
+}
+
+/**
  * Classifies an audit action name into a filterable executive category.
  */
 export function classifyAuditActionGroup(action) {
   const a = String(action || '').toLowerCase();
   if (a.includes('login') || a.includes('logout') || a.includes('session')) return 'auth';
-  if (a.includes('ip_ban') || a.includes('unban_ip') || a.includes('fortress') || a.includes('lockdown') || a.includes('hijack') || a.includes('panic')) {
+  if (
+    a.includes('ip_ban') ||
+    a.includes('unban_ip') ||
+    a.includes('fortress') ||
+    a.includes('lockdown') ||
+    a.includes('hijack') ||
+    a.includes('panic') ||
+    a.includes('redteam') ||
+    a.includes('drill') ||
+    a.includes('step_up')
+  ) {
     return 'security';
   }
   if (a.includes('diamond') || a.includes('cashout') || a.includes('pr_host') || a.includes('vip')) return 'finance';
@@ -831,6 +857,7 @@ if (typeof document !== 'undefined') {
   let autoRefreshTimerId = null;
   let idleTimerId = null;
   let isRefreshing = false;
+  let isRedTeamDrillRunning = false;
 
   let idleLockMs = 15 * 60 * 1000;
 
@@ -1185,6 +1212,26 @@ if (typeof document !== 'undefined') {
     closeCommandPalette();
     const lockOverlay = document.getElementById('privacy-lock-overlay');
     if (lockOverlay) lockOverlay.hidden = true;
+    const drillBanner = document.getElementById('soc-drill-banner');
+    const drillWrap = document.getElementById('soc-drill-table-wrap');
+    const drillBody = document.getElementById('soc-drill-tbody');
+    const drillBadge = document.getElementById('soc-drill-badge');
+    const drillMeta = document.getElementById('soc-drill-meta');
+    if (drillBanner) {
+      drillBanner.hidden = true;
+      drillBanner.textContent = '';
+    }
+    if (drillWrap) drillWrap.hidden = true;
+    if (drillBody) drillBody.replaceChildren();
+    if (drillBadge) {
+      drillBadge.textContent = 'Sẵn sàng';
+      drillBadge.className = 'badge badge-muted';
+    }
+    if (drillMeta) {
+      drillMeta.textContent =
+        'Bấm nút để chạy 8 bài diễn tập mật mã & kiểm soát trực tiếp trên runtime thực (không sửa dữ liệu người dùng, tự động ghi dấu kiểm toán SHA-256).';
+    }
+    isRedTeamDrillRunning = false;
     const lockdownRibbon = document.getElementById('lockdown-active-banner');
     if (lockdownRibbon) lockdownRibbon.hidden = true;
     resetAuditVerificationUi();
@@ -1724,14 +1771,18 @@ if (typeof document !== 'undefined') {
     if (o.emergencyLockdown) {
       syncLockdownBanner(o.emergencyLockdown);
     }
-    const socAlerts =
-      (o.ledgerBalanced ? 0 : 1) +
-      (o.emergencyLockdown &&
+    const cachedSocAlertCount = Number(cachedSocData?.posture?.alertCount || 0);
+    const lockdownActiveFlag =
+      o.emergencyLockdown &&
       (o.emergencyLockdown.freezeDiamondGrants ||
         o.emergencyLockdown.freezeCashouts ||
         o.emergencyLockdown.freezeLegacyAdminWrites)
         ? 1
-        : 0);
+        : 0;
+    const socAlerts = Math.max(
+      cachedSocAlertCount + lockdownActiveFlag,
+      (o.ledgerBalanced ? 0 : 1) + lockdownActiveFlag,
+    );
     setNavBadge('badge-soc-alerts', socAlerts);
   }
 
@@ -2848,7 +2899,12 @@ if (typeof document !== 'undefined') {
       el(
         'div',
         { className: 'kyc-review-meta' },
-        el('span', { text: `Họ tên KYC: ${member.kycFullName || 'Chưa nộp hồ sơ'}` }),
+        el(
+          'span',
+          {},
+          'Họ tên KYC: ',
+          el('span', { className: member.kycFullName ? 'pii-value' : '', text: member.kycFullName || 'Chưa nộp hồ sơ' }),
+        ),
         el('span', { text: `· 18+: ${member.age18Verified ? 'Đã xác nhận ✓' : 'Chưa xác nhận'}` }),
         member.kycVerifiedAt ? el('span', { className: 'mono', text: `· Duyệt: ${formatVnDateTime(member.kycVerifiedAt)}` }) : null,
       ),
@@ -3917,9 +3973,10 @@ if (typeof document !== 'undefined') {
 
   function openCashoutReviewModal(c, decision) {
     const isApprove = decision === 'approved';
+    const bankAcctDisplay = privacyModeEnabled ? maskPiiDisplay(c.bankAccountMasked, 'bank') : c.bankAccountMasked;
     openActionModal({
       title: isApprove ? 'Duyệt Chi Lệnh Rút Sao DJ' : 'Từ Chối Lệnh Rút Sao DJ',
-      subtitle: `DJ @${c.username || c.userId} · ${fmtNum(c.starsDebited)} ⭐ = ${fmtVnd(c.payoutVnd)} · ${c.bankCode} ${c.bankAccountMasked}`,
+      subtitle: `DJ @${c.username || c.userId} · ${fmtNum(c.starsDebited)} ⭐ = ${fmtVnd(c.payoutVnd)} · ${c.bankCode} ${bankAcctDisplay}`,
       warning: isApprove
         ? 'Xác nhận đã đối soát sổ cái Sao và thông tin KYC 18+ hợp lệ trước khi duyệt chuyển khoản.'
         : 'Khi từ chối, hệ thống sẽ tự động hoàn lại toàn bộ số Sao vào ví DJ trong giao dịch nguyên tử.',
@@ -4046,9 +4103,10 @@ if (typeof document !== 'undefined') {
   // =========================================================================
 
   function openQuickBanIpModal(ip, defaultReason = '') {
+    const ipDisplay = privacyModeEnabled ? maskPiiDisplay(ip, 'ip') : ip;
     openActionModal({
       title: `Chặn Vĩnh Viễn Địa Chỉ IP`,
-      subtitle: `IP mục tiêu: ${ip}`,
+      subtitle: `IP mục tiêu: ${ipDisplay}`,
       warning: 'IP này sẽ lập tức bị chặn HTTP 403 trên toàn bộ cổng quản trị và hệ thống DNK Radio (bao gồm ngắt mọi kết nối realtime).',
       submitLabel: 'Chặn IP Vĩnh Viễn',
       submitVariant: 'danger',
@@ -4068,16 +4126,18 @@ if (typeof document !== 'undefined') {
           method: 'POST',
           body: JSON.stringify({ ip, reason: values.reason.trim() }),
         });
-        showToast(`Đã chặn vĩnh viễn IP ${res.ip}`, `Audit Hash: ${String(res.auditHash).slice(0, 14)}…`);
+        const shownIp = privacyModeEnabled ? maskPiiDisplay(res.ip, 'ip') : res.ip;
+        showToast(`Đã chặn vĩnh viễn IP ${shownIp}`, `Audit Hash: ${String(res.auditHash).slice(0, 14)}…`);
         await Promise.all([loadOverview(), activeTab === 'firewall' ? loadFirewall() : Promise.resolve()]);
       },
     });
   }
 
   function openUnbanIpModal(ban) {
+    const ipDisplay = privacyModeEnabled ? maskPiiDisplay(ban.ip, 'ip') : ban.ip;
     openActionModal({
       title: 'Gỡ Chặn Vĩnh Viễn Địa Chỉ IP',
-      subtitle: `IP: ${ban.ip} · Bị chặn bởi: ${ban.bannedBy}`,
+      subtitle: `IP: ${ipDisplay} · Bị chặn bởi: ${ban.bannedBy}`,
       warning: 'Gỡ chặn sẽ cho phép địa chỉ IP này truy cập lại trang đăng nhập cổng quản trị và xóa bộ đếm đăng nhập sai trước đó.',
       submitLabel: 'Xác nhận Gỡ chặn IP',
       submitVariant: 'emerald',
@@ -4096,7 +4156,8 @@ if (typeof document !== 'undefined') {
           method: 'POST',
           body: JSON.stringify({ reason: values.reason.trim() }),
         });
-        showToast(`Đã gỡ chặn IP ${res.ip}`, `Audit Hash: ${String(res.auditHash).slice(0, 14)}…`);
+        const shownIp = privacyModeEnabled ? maskPiiDisplay(res.ip, 'ip') : res.ip;
+        showToast(`Đã gỡ chặn IP ${shownIp}`, `Audit Hash: ${String(res.auditHash).slice(0, 14)}…`);
         await Promise.all([loadOverview(), loadFirewall()]);
       },
     });
@@ -4197,8 +4258,9 @@ if (typeof document !== 'undefined') {
   }
 
   function openUnquarantineIpModal(ip) {
+    const ipDisplay = privacyModeEnabled ? maskPiiDisplay(ip, 'ip') : ip;
     openActionModal({
-      title: `Gỡ cách ly APT cho IP ${ip}`,
+      title: `Gỡ cách ly APT cho IP ${ipDisplay}`,
       subtitle: 'Hành động được ghi nhận vào sổ cái SHA-256 admin_audit_logs.',
       submitLabel: 'Gỡ cách ly IP',
       submitVariant: 'gold',
@@ -4217,7 +4279,8 @@ if (typeof document !== 'undefined') {
           method: 'POST',
           body: JSON.stringify({ ip, reason: values.reason.trim() }),
         });
-        showToast(`Đã gỡ cách ly IP ${ip}`, 'Trạng thái APT Fortress đã được cập nhật.');
+        const shownIp = privacyModeEnabled ? maskPiiDisplay(ip, 'ip') : ip;
+        showToast(`Đã gỡ cách ly IP ${shownIp}`, 'Trạng thái APT Fortress đã được cập nhật.');
         await loadFirewall();
       },
     });
@@ -4524,9 +4587,10 @@ if (typeof document !== 'undefined') {
   // =========================================================================
 
   function openRevokeAdminSessionModal(session) {
+    const ipDisplay = privacyModeEnabled ? maskPiiDisplay(session.ipAddress, 'ip') : session.ipAddress;
     openActionModal({
       title: `Thu hồi phiên Admin · @${session.adminUsername}`,
-      subtitle: `JTI: ${session.jtiPreview} · IP: ${session.ipAddress}`,
+      subtitle: `JTI: ${session.jtiPreview} · IP: ${ipDisplay}`,
       warning: session.isCurrent
         ? 'CẢNH BÁO: Đây là phiên bạn đang sử dụng! Thu hồi sẽ lập tức đăng xuất bạn ra khỏi màn hình Console.'
         : 'Phiên này sẽ bị thu hồi JTI vĩnh viễn trên máy chủ ngay lập tức.',
@@ -4698,6 +4762,141 @@ if (typeof document !== 'undefined') {
     });
   }
 
+  function renderSocScoreGaugeSvg(hostEl, score) {
+    if (!hostEl) return;
+    const SVG_NS = 'http://www.w3.org/2000/svg';
+    const arcGeom = computeSocGaugeArc(score, 40);
+
+    const svg = document.createElementNS(SVG_NS, 'svg');
+    svg.setAttribute('viewBox', '0 0 96 96');
+    svg.setAttribute('class', 'soc-ring-svg');
+    svg.setAttribute('aria-hidden', 'true');
+
+    const track = document.createElementNS(SVG_NS, 'circle');
+    track.setAttribute('cx', '48');
+    track.setAttribute('cy', '48');
+    track.setAttribute('r', String(arcGeom.radius));
+    track.setAttribute('class', 'soc-ring-track');
+
+    const arc = document.createElementNS(SVG_NS, 'circle');
+    arc.setAttribute('cx', '48');
+    arc.setAttribute('cy', '48');
+    arc.setAttribute('r', String(arcGeom.radius));
+    arc.setAttribute('class', 'soc-ring-progress');
+    arc.setAttribute('stroke-dasharray', String(arcGeom.circumference));
+    arc.setAttribute('stroke-dashoffset', String(arcGeom.dashOffset));
+    arc.setAttribute('transform', 'rotate(-90 48 48)');
+
+    svg.appendChild(track);
+    svg.appendChild(arc);
+    hostEl.replaceChildren(svg);
+  }
+
+  function renderRedTeamDrillReport(report) {
+    const badgeEl = document.getElementById('soc-drill-badge');
+    const metaEl = document.getElementById('soc-drill-meta');
+    const bannerEl = document.getElementById('soc-drill-banner');
+    const wrapEl = document.getElementById('soc-drill-table-wrap');
+    const tbody = document.getElementById('soc-drill-tbody');
+
+    const probes = Array.isArray(report?.probes) ? report.probes : [];
+    const passed = Number(report?.passedCount || 0);
+    const total = Number(report?.totalCount || probes.length);
+    const ok = Boolean(report?.overallOk);
+
+    if (badgeEl) {
+      badgeEl.textContent = ok ? `ĐẠT ${passed}/${total} ✓` : `CẢNH BÁO ${passed}/${total}`;
+      badgeEl.className = `badge badge-${ok ? 'emerald' : 'amber'}`;
+    }
+    if (metaEl) {
+      const hashPreview = report?.auditHash ? `${String(report.auditHash).slice(0, 14)}…` : '—';
+      metaEl.textContent = `Diễn tập gần nhất lúc ${formatVnDateTime(report?.ranAt || nowServerMs(), true)} · Audit Hash (redteam_self_drill): ${hashPreview}`;
+    }
+    if (bannerEl) {
+      bannerEl.hidden = false;
+      bannerEl.className = `verdict-banner ${ok ? 'verdict-ok' : 'verdict-warn'}`;
+      bannerEl.textContent = ok
+        ? `✓ PHÁO ĐÀI VỮNG CHẮC: ${passed}/${total} kịch bản tấn công Đội Đỏ đều bị chặn trực tiếp trên runtime thực (Audit SHA-256: ${String(report?.auditHash || '').slice(0, 16)}…).`
+        : `⚠ PHÁT HIỆN ${total - passed}/${total} HẠNG MỤC CẦN SIẾT CHẶT (${passed}/${total} đạt) — xem bảng chi tiết bên dưới để cấu hình bổ sung.`;
+    }
+    if (wrapEl) wrapEl.hidden = false;
+    if (tbody) {
+      if (probes.length === 0) {
+        tbody.replaceChildren(makeEmptyRow(5, 'Không có kết quả diễn tập Đội Đỏ.'));
+      } else {
+        tbody.replaceChildren(
+          ...probes.map((pr) => {
+            const isBlocked = pr.verdict === 'blocked';
+            return el(
+              'tr',
+              { className: isBlocked ? '' : 'row-alert' },
+              el(
+                'td',
+                {},
+                el(
+                  'div',
+                  { className: 'cell-stack' },
+                  el('span', { className: 'cell-primary', text: pr.vector }),
+                  el('code', { className: 'cell-secondary', text: pr.id }),
+                ),
+              ),
+              el('td', { className: 'mono cell-secondary', text: pr.defense }),
+              el('td', {}, makeBadge(isBlocked ? 'ĐÃ CHẶN ✓' : 'CẢNH BÁO !', isBlocked ? 'emerald' : 'amber')),
+              el('td', { className: 'num mono cell-secondary', text: `${Number(pr.latencyMs || 0).toFixed(1)} ms` }),
+              el('td', { className: 'cell-wrap cell-secondary', text: pr.detail }),
+            );
+          }),
+        );
+      }
+    }
+  }
+
+  async function runRedTeamSelfDrill() {
+    if (!adminToken || isRedTeamDrillRunning) return;
+    isRedTeamDrillRunning = true;
+    const topBtn = document.getElementById('soc-run-redteam-drill-btn');
+    const cardBtn = document.getElementById('soc-drill-card-run-btn');
+    const prevTopLabel = topBtn ? topBtn.textContent : '';
+    const prevCardLabel = cardBtn ? cardBtn.textContent : '';
+    if (topBtn) {
+      topBtn.disabled = true;
+      topBtn.textContent = 'Đang diễn tập Đội Đỏ...';
+    }
+    if (cardBtn) {
+      cardBtn.disabled = true;
+      cardBtn.textContent = 'Đang chạy 8 bài Self-Probe...';
+    }
+    try {
+      const report = await apiFetch('/api/v1/admin-portal/security/redteam-drill', {
+        method: 'POST',
+        body: '{}',
+      });
+      renderRedTeamDrillReport(report);
+      showToast(
+        report.overallOk
+          ? `Diễn tập Đội Đỏ ĐẠT ${report.passedCount}/${report.totalCount}`
+          : `Diễn tập Đội Đỏ: ${report.passedCount}/${report.totalCount} đạt`,
+        `Đã ghi sổ kiểm toán SHA-256: ${String(report.auditHash || '').slice(0, 14)}…`,
+        report.overallOk ? 'ok' : 'warn',
+      );
+      void loadSecurityCommandCenter().catch(() => undefined);
+    } catch (err) {
+      if (err.status !== 401 && err.code !== 'IP_PERMANENTLY_BANNED') {
+        showToast('Không thể chạy Diễn tập Đội Đỏ', err.message, 'error');
+      }
+    } finally {
+      isRedTeamDrillRunning = false;
+      if (topBtn) {
+        topBtn.disabled = false;
+        topBtn.textContent = prevTopLabel || '⚔️ Chạy Diễn Tập Đội Đỏ';
+      }
+      if (cardBtn) {
+        cardBtn.disabled = false;
+        cardBtn.textContent = prevCardLabel || '⚔️ Chạy Diễn Tập Đội Đỏ (Live Self-Probe)';
+      }
+    }
+  }
+
   function renderSecurityCommandCenter(data) {
     cachedSocData = data;
     const p = data?.posture || {};
@@ -4707,15 +4906,20 @@ if (typeof document !== 'undefined') {
     const staffs = Array.isArray(data?.staffAdmins) ? data.staffAdmins : [];
 
     syncLockdownBanner(ld);
+    const anyArmed = Boolean(ld.freezeDiamondGrants || ld.freezeCashouts || ld.freezeLegacyAdminWrites);
+    const socBadgeAlerts = Number(p.alertCount || 0) + (anyArmed ? 1 : 0);
+    setNavBadge('badge-soc-alerts', socBadgeAlerts);
 
     const meta = formatSecurityPostureMeta(p.score, p.alertCount);
     const scoreEl = document.getElementById('soc-posture-score');
     const ringEl = document.getElementById('soc-score-ring');
+    const ringSvgHost = document.getElementById('soc-score-ring-svg');
     const gradeEl = document.getElementById('soc-posture-grade');
     const progEl = document.getElementById('soc-posture-progress');
     const summaryEl = document.getElementById('soc-posture-summary');
     if (scoreEl) scoreEl.textContent = String(meta.score);
     if (ringEl) ringEl.className = meta.ringClass;
+    renderSocScoreGaugeSvg(ringSvgHost, meta.score);
     if (gradeEl) {
       gradeEl.textContent = meta.grade;
       gradeEl.className = `badge badge-${meta.badgeVariant}`;
@@ -4757,7 +4961,6 @@ if (typeof document !== 'undefined') {
 
     // DEFCON Lockdown 3 Tiles
     const ldMeta = document.getElementById('soc-lockdown-meta');
-    const anyArmed = Boolean(ld.freezeDiamondGrants || ld.freezeCashouts || ld.freezeLegacyAdminWrites);
     if (ldMeta) {
       ldMeta.textContent = anyArmed
         ? `🚨 ĐANG KÍCH HOẠT DEFCON bởi @${ld.updatedBy || 'admin'} lúc ${formatVnDateTime(ld.updatedAt, true)} · Lý do: ${ld.reason || '—'}`
@@ -5014,7 +5217,8 @@ if (typeof document !== 'undefined') {
 
   function buildQuickCommands() {
     return [
-      { label: '🛡 8. Trung Tâm SOC & Ma Trận Đội Đỏ', sub: 'Posture score, DEFCON, phiên Admin đang sống', run: () => void switchTab('security') },
+      { label: '🛡 8. Trung Tâm SOC & Ma Trận Đội Đỏ', sub: 'Posture score 13 vector, DEFCON, phiên Admin đang sống', run: () => void switchTab('security') },
+      { label: '⚔️ Chạy Diễn Tập Đội Đỏ (Live Self-Probe)', sub: 'Chạy 8 bài kiểm định mật mã & tường lửa trực tiếp, ghi sổ SHA-256', run: () => { void switchTab('security').then(() => runRedTeamSelfDrill()); } },
       { label: '🚨 Mở Công tắc Đóng băng Khẩn cấp (DEFCON)', sub: 'Yêu cầu Step-Up TOTP 6 số đơn dụng', run: () => openConfigureLockdownModal() },
       { label: '⚡ Panic Kill-Switch: Thu hồi toàn bộ phiên Admin khác', sub: 'Yêu cầu Step-Up TOTP 6 số đơn dụng', run: () => openPanicRevokeAllSessionsModal() },
       { label: '🔐 Chạy Kiểm định Kép SHA-256 (Server + Web Crypto)', sub: 'Tải đầy đủ nhật ký mới nhất rồi kiểm định toàn bảng', run: () => { void switchTab('audit').then(() => runDualAuditVerification()); } },
@@ -5091,11 +5295,17 @@ if (typeof document !== 'undefined') {
 
   function openReviewDiamondCashoutModal(item, decision) {
     const isApprove = decision === 'approved';
+    const displayBankAcct = privacyModeEnabled
+      ? maskPiiDisplay(item.bankAccountNumber, 'bank')
+      : item.bankAccountNumber;
+    const displayAccountHolder = privacyModeEnabled
+      ? maskPiiDisplay(item.accountHolderName, 'generic')
+      : item.accountHolderName;
     openActionModal({
       title: isApprove ? 'Xác nhận ĐÃ CHUYỂN KHOẢN (70%)' : 'Từ chối & Hoàn đủ 100% Kim Cương',
       subtitle: `${item.displayName} (@${item.username}) · ${fmtNum(item.diamondsGross)} 💎 -> ${fmtVnd(item.netPayoutVnd)}`,
       warning: isApprove
-        ? `Xác nhận bạn đã chuyển khoản đúng ${fmtVnd(item.netPayoutVnd)} tới ${item.bankName} · STK ${item.bankAccountNumber} (${item.accountHolderName}).`
+        ? `Xác nhận bạn đã chuyển khoản đúng ${fmtVnd(item.netPayoutVnd)} tới ${item.bankName} · STK ${displayBankAcct} (${displayAccountHolder}).`
         : `Từ chối lệnh thu hồi này sẽ HOÀN NGAY LẬP TỨC ${fmtNum(item.diamondsGross)} 💎 về lại ví của @${item.username} trong giao dịch nguyên tử.`,
       warningVariant: isApprove ? 'amber' : 'crimson',
       submitLabel: isApprove ? 'Xác nhận đã chi trả' : 'Từ chối & Hoàn Kim Cương',
@@ -5455,9 +5665,16 @@ if (typeof document !== 'undefined') {
     try {
       await loadOverview();
       if (activeTab === 'overview') {
-        await Promise.all([loadOnlineConnections(), loadLiveMonitor(), loadGlobalBroadcasts()]);
+        await Promise.all([
+          loadOnlineConnections(),
+          loadLiveMonitor(),
+          loadGlobalBroadcasts(),
+          loadSecurityCommandCenter().catch(() => undefined),
+        ]);
+      } else if (activeTab === 'security') {
+        await loadTabData('security');
       } else {
-        await loadTabData(activeTab);
+        await Promise.all([loadTabData(activeTab), loadSecurityCommandCenter().catch(() => undefined)]);
       }
       if (!silent) showToast('Đã đồng bộ dữ liệu mới nhất', formatVnClock(nowServerMs()));
     } catch (err) {
@@ -5660,7 +5877,13 @@ if (typeof document !== 'undefined') {
       applyLiveHoursPreset('today');
       startRealtimeTimers();
       resetIdleAutoLock();
-      await Promise.all([loadOverview(), loadOnlineConnections(), loadLiveMonitor(), loadGlobalBroadcasts()]);
+      await Promise.all([
+        loadOverview(),
+        loadOnlineConnections(),
+        loadLiveMonitor(),
+        loadGlobalBroadcasts(),
+        loadSecurityCommandCenter().catch(() => undefined),
+      ]);
       showToast('Đăng nhập Zero-Trust thành công', `Xin chào ${currentAdmin.displayName || currentAdmin.username}`);
     } catch (err) {
       if (errBox) {
@@ -5740,6 +5963,13 @@ if (typeof document !== 'undefined') {
   });
 
   // Tab 10 SOC controls
+  renderSocScoreGaugeSvg(document.getElementById('soc-score-ring-svg'), 0);
+  document.getElementById('soc-run-redteam-drill-btn')?.addEventListener('click', () => {
+    void runRedTeamSelfDrill();
+  });
+  document.getElementById('soc-drill-card-run-btn')?.addEventListener('click', () => {
+    void runRedTeamSelfDrill();
+  });
   document.getElementById('soc-reload-btn')?.addEventListener('click', () => {
     void loadSecurityCommandCenter().then(() => showToast('Đã cập nhật dữ liệu Trung tâm SOC & Đội Đỏ'));
   });

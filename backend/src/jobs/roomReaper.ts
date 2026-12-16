@@ -26,6 +26,7 @@ import { clearRoomBatcher, emitRoom } from '../realtime/broadcast.ts';
 import { emitLiveEnded, rememberRoomEnded } from '../realtime/liveLifecycle.ts';
 import { cancelSeatDisconnectGrace, presence } from '../realtime/presence.ts';
 import { clearEphemeralRoom } from '../services/liveChat.ts';
+import { deleteLiveKitRoom, updateLiveKitParticipantPermission } from '../services/livekit.ts';
 
 /** How long a DJ may be silent before the room counts as abandoned. */
 export const DJ_OFFLINE_AFTER_MS = 120_000;
@@ -125,6 +126,7 @@ export async function sweepStaleRooms(db: Db): Promise<StaleRoomRow[]> {
       }
     }
     presence.clear(room.id);
+    void deleteLiveKitRoom(room.id);
     clearEphemeralRoom(room.id);
     clearRoomBatcher(room.id);
 
@@ -230,6 +232,7 @@ export async function sweepStaleSeats(db: Db, staleAfterMs = SEAT_HEARTBEAT_STAL
     if (changed > 0) {
       freed += 1;
       cancelSeatDisconnectGrace(row.room_id, row.user_id);
+      void updateLiveKitParticipantPermission(row.room_id, row.user_id, false);
       try {
         roomHelpers ??= await import('../services/rooms.ts');
         await roomHelpers.emitSeatUpdate(db, row.room_id, 'leave', row.user_id);

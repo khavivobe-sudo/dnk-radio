@@ -9,7 +9,7 @@
  *  - Reports & User Feedback Inbox Management
  *  - Real Gift Catalog Telemetry & Immutable SHA-256 Hash-Chained Audit Ledger
  */
-import { createHash } from 'node:crypto';
+import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { isIP } from 'node:net';
 import type { Config } from '../config.ts';
 import type { Db } from '../db/types.ts';
@@ -17,8 +17,10 @@ import { DAY_MS, nowMs } from '../lib/clock.ts';
 import { ApiError, badRequest, forbidden, notFound } from '../lib/errors.ts';
 import { uuid } from '../lib/ids.ts';
 import { logger } from '../lib/logger.ts';
-import { decryptPii } from '../lib/piiVault.ts';
+import { decryptPii, encryptPii } from '../lib/piiVault.ts';
 import { flag, type UserRow } from '../lib/shapes.ts';
+import { verifyEdgeOriginProofHeader } from '../middleware/edgeOriginGuard.ts';
+import { inspectAndSanitizeObject } from '../middleware/requestFirewall.ts';
 import { presence } from '../realtime/presence.ts';
 import { clearHttpUserPresence, getOnlinePlatformBreakdown, getUserLivePresenceMeta } from '../realtime/userPresence.ts';
 import { disconnectIpSockets, disconnectUserSockets, emitUser } from '../realtime/broadcast.ts';
@@ -38,6 +40,7 @@ import {
   type GlobalBroadcastPayload,
   type GlobalBroadcastStyle,
 } from './liveAnnouncements.ts';
+import { generateNodeTotp } from './v6SuperApp.ts';
 import { VIP_TIERS, vipProfileFor } from './vip.ts';
 
 export const ADMIN_LOGIN_MAX_FAILURES = 5;
@@ -3114,6 +3117,16 @@ export async function getSecurityCommandCenter(
         ? `Turnstile Fail-Closed ARMED · Giới hạn ${fortress.shields.signupIpDailyLimit} TK/IP/24h · Anti-Hotlink & Upload Quota đang bật.`
         : `Anti-Hotlink & Upload Quota đang bật (${fortress.shields.signupIpDailyLimit} TK/IP/24h) · Turnstile chờ TURNSTILE_SECRET.`,
     },
+    {
+      id: 'rt-host-isolation',
+      vector: 'Tách biệt máy chủ giao diện Admin Portal khỏi API/DB (SERVE_ADMIN_PORTAL=false)',
+      severity: 'critical',
+      layer: 'Network Isolation · Dedicated Edge Host (admin.dunukha.store)',
+      status: adminIsolatedHost ? 'armed' : 'alert',
+      detail: adminIsolatedHost
+        ? 'Đã cô lập hoàn toàn: Backend API tắt SERVE_ADMIN_PORTAL=false, giao diện quản trị chỉ phục vụ độc lập trên Cloudflare Edge (admin.dunukha.store).'
+        : 'CẢNH BÁO ĐỎ: Backend API đang bật SERVE_ADMIN_PORTAL=true — cần tắt trên production để cô lập hoàn toàn bề mặt quản trị khỏi máy chủ API/DB!',
+    },
   ];
 
   // Compute honest 0..100 Security Posture Score directly from live checks (no hardcoded fake score)
@@ -3177,5 +3190,438 @@ export async function getSecurityCommandCenter(
       totalStrikesRecorded: fortress.intrusion.totalStrikesRecorded,
       vectorCounts: fortress.intrusion.vectorCounts,
     },
+  };
+}
+
+export interface RedTeamProbeResult {
+  id: string;
+  vector: string;
+  defense: string;
+  verdict: 'blocked' | 'warn';
+  detail: string;
+  latencyMs: number;
+}
+
+export interface RedTeamDrillHooks {
+  verifyPortalJwt: (token: string, secret: string) => unknown;
+  computeContextHash: (secret: string, label: string, rawValue: string) => string;
+  ipBindingKey: (rawIp: string) => string;
+  isTotpStepReplayBlocked: (matchedStep: number, lastUsedStep: number | string | null | undefined) => boolean;
+}
+
+export interface RedTeamDrillReport {
+  ranAt: number;
+  passedCount: number;
+  totalCount: number;
+  overallOk: boolean;
+  probes: RedTeamProbeResult[];
+  auditHash: string;
+}
+
+/**
+ * Executes 8 non-destructive, live in-process cryptographic & control-plane
+ * Red-Team self-probes against the running runtime and records an immutable
+ * SHA-256 hash-chained `redteam_self_drill` audit entry.
+ */
+export async function runRedTeamSelfDrill(
+  db: Db,
+  config: Config,
+  admin: StaffAdminIdentity,
+  hooks: RedTeamDrillHooks,
+  ipAddress: string,
+  cfRay: string | null = null,
+): Promise<RedTeamDrillReport> {
+  const runProbe = async (
+    id: string,
+    vector: string,
+    defense: string,
+    fn: () => Promise<{ blocked: boolean; detail: string }> | { blocked: boolean; detail: string },
+  ): Promise<RedTeamProbeResult> => {
+    const startNs = process.hrtime.bigint();
+    try {
+      const outcome = await fn();
+      const elapsedMs = Math.round(Number(process.hrtime.bigint() - startNs) / 1e5) / 10;
+      return {
+        id,
+        vector,
+        defense,
+        verdict: outcome.blocked ? 'blocked' : 'warn',
+        detail: outcome.detail,
+        latencyMs: Math.max(0, elapsedMs),
+      };
+    } catch {
+      const elapsedMs = Math.round(Number(process.hrtime.bigint() - startNs) / 1e5) / 10;
+      return {
+        id,
+        vector,
+        defense,
+        verdict: 'warn',
+        detail: 'Bài kiểm định gặp ngoại lệ nội bộ — cần kiểm tra nhật ký máy chủ.',
+        latencyMs: Math.max(0, elapsedMs),
+      };
+    }
+  };
+
+  const probes: RedTeamProbeResult[] = [];
+
+  // Probe 1: Forged JWT (alg:none / wrong HMAC signature / cross-audience mobile token)
+  probes.push(
+    await runProbe(
+      'probe-jwt-forgery',
+      'Giả mạo Admin JWT (alg:none, sai chữ ký HMAC, sai audience mobile)',
+      'verifyAdminPortalJwt() · HS256 Strict + Timing-Safe HMAC + Audience Lock',
+      () => {
+        const nowSec = Math.floor(Date.now() / 1000);
+        const basePayload = {
+          iss: 'dnk-admin-control-plane',
+          sub: 'redteam_probe_actor',
+          aud: 'dnk-admin-portal',
+          username: 'redteam_probe',
+          mfaVerified: true,
+          ipHash: 'a'.repeat(24),
+          uaHash: 'b'.repeat(24),
+          authTime: nowSec,
+          jti: randomBytes(16).toString('hex'),
+          iat: nowSec,
+          exp: nowSec + 300,
+        };
+        const b64u = (v: unknown) => Buffer.from(JSON.stringify(v)).toString('base64url');
+        const payloadB64 = b64u(basePayload);
+
+        // 1a. alg: none token
+        const algNoneToken = `${b64u({ alg: 'none', typ: 'JWT' })}.${payloadB64}.`;
+        // 1b. HS256 token signed with attacker key
+        const hsHdr = b64u({ alg: 'HS256', typ: 'JWT' });
+        const wrongSig = createHmac('sha256', `attacker-key-${randomBytes(8).toString('hex')}`)
+          .update(`${hsHdr}.${payloadB64}`)
+          .digest('base64url');
+        const wrongSigToken = `${hsHdr}.${payloadB64}.${wrongSig}`;
+        // 1c. Valid signature but cross-audience mobile token
+        const mobilePayloadB64 = b64u({ ...basePayload, aud: 'dnk-mobile-app' });
+        const mobileSig = createHmac('sha256', config.adminPortalJwtSecret)
+          .update(`${hsHdr}.${mobilePayloadB64}`)
+          .digest('base64url');
+        const wrongAudToken = `${hsHdr}.${mobilePayloadB64}.${mobileSig}`;
+        // 1d. Valid signature but expired token
+        const expiredPayloadB64 = b64u({ ...basePayload, exp: nowSec - 60 });
+        const expiredSig = createHmac('sha256', config.adminPortalJwtSecret)
+          .update(`${hsHdr}.${expiredPayloadB64}`)
+          .digest('base64url');
+        const expiredToken = `${hsHdr}.${expiredPayloadB64}.${expiredSig}`;
+        // 1e. Valid signature but mfaVerified=false (MFA bypass attempt)
+        const noMfaPayloadB64 = b64u({ ...basePayload, mfaVerified: false });
+        const noMfaSig = createHmac('sha256', config.adminPortalJwtSecret)
+          .update(`${hsHdr}.${noMfaPayloadB64}`)
+          .digest('base64url');
+        const noMfaToken = `${hsHdr}.${noMfaPayloadB64}.${noMfaSig}`;
+
+        const mustReject = (tok: string): boolean => {
+          try {
+            hooks.verifyPortalJwt(tok, config.adminPortalJwtSecret);
+            return false;
+          } catch {
+            return true;
+          }
+        };
+
+        const rNone = mustReject(algNoneToken);
+        const rSig = mustReject(wrongSigToken);
+        const rAud = mustReject(wrongAudToken);
+        const rExp = mustReject(expiredToken);
+        const rNoMfa = mustReject(noMfaToken);
+        const allRejected = rNone && rSig && rAud && rExp && rNoMfa;
+        return {
+          blocked: allRejected,
+          detail: allRejected
+            ? 'Đã chặn 5/5 mẫu JWT giả mạo trên runtime thực: alg:none, sai chữ ký HMAC, sai audience mobile, token hết hạn, và mfaVerified=false.'
+            : `Cảnh báo: alg:none=${rNone ? 'chặn' : 'LỌT'}, wrongSig=${rSig ? 'chặn' : 'LỌT'}, wrongAud=${rAud ? 'chặn' : 'LỌT'}, expired=${rExp ? 'chặn' : 'LỌT'}, noMfa=${rNoMfa ? 'chặn' : 'LỌT'}.`,
+        };
+      },
+    ),
+  );
+
+  // Probe 2: Stolen JWT cross-IP / IPv6 /64 / cross-UA context binding rejection
+  probes.push(
+    await runProbe(
+      'probe-jwt-context-binding',
+      'Phát lại JWT bị đánh cắp từ IP khác, IPv6 khác /64 hoặc thiết bị khác',
+      'HMAC-SHA256 IP+UA Context Binding (IPv4 Exact · IPv6 /64 Prefix)',
+      () => {
+        const secret = config.adminPortalJwtSecret;
+        const v4Origin = hooks.computeContextHash(secret, 'ip', '198.51.100.10');
+        const v4Mapped = hooks.computeContextHash(secret, 'ip', '::ffff:198.51.100.10');
+        const v4Thief = hooks.computeContextHash(secret, 'ip', '203.0.113.99');
+        const v6KeyA = hooks.ipBindingKey('2001:db8:abcd:0012::10');
+        const v6KeyRotated = hooks.ipBindingKey('2001:db8:abcd:12:99ff::cafe');
+        const v6HashA = hooks.computeContextHash(secret, 'ip', '2001:db8:abcd:0012::10');
+        const v6HashOtherSubnet = hooks.computeContextHash(secret, 'ip', '2001:db8:abcd:0099::10');
+        const uaBrowser = hooks.computeContextHash(secret, 'ua', 'DNK-Admin-Browser/9.0');
+        const uaScript = hooks.computeContextHash(secret, 'ua', 'python-requests/2.32.0');
+
+        const ipv4Blocked = v4Origin !== v4Thief;
+        const ipv4MappedCanonical = v4Origin === v4Mapped;
+        const ipv6Same64Allowed = v6KeyA === v6KeyRotated;
+        const ipv6Diff64Blocked = v6HashA !== v6HashOtherSubnet;
+        const uaBlocked = uaBrowser !== uaScript;
+        const allOk = ipv4Blocked && ipv4MappedCanonical && ipv6Same64Allowed && ipv6Diff64Blocked && uaBlocked;
+        return {
+          blocked: allOk,
+          detail: allOk
+            ? 'Ràng buộc ngữ cảnh mật mã chính xác 5/5: chặn IPv4 khác, chuẩn hóa ::ffff:IPv4, cho phép xoay privacy cùng IPv6 /64, chặn IPv6 khác /64, chặn User-Agent khác.'
+            : 'Phát hiện sai lệch trong hàm băm ràng buộc ngữ cảnh IP/User-Agent.',
+        };
+      },
+    ),
+  );
+
+  // Probe 3: RFC 6238 §5.2 TOTP replay guard & per-staff TOTP enforcement
+  probes.push(
+    await runProbe(
+      'probe-totp-replay-guard',
+      'Phát lại mã TOTP 6 số (RFC 6238 §5.2) & Kiểm tra 2FA bắt buộc từng Staff',
+      'Atomic DB staff_admins.last_totp_step + Per-Staff TOTP Enforcement',
+      async () => {
+        const probeSeed = 'JBSWY3DPEHPK3PXP';
+        const stepMs = Math.floor(Date.now() / 30_000) * 30_000;
+        const code1 = generateNodeTotp(probeSeed, stepMs);
+        const code2 = generateNodeTotp(probeSeed, stepMs);
+        const bogusCode = code1 === '000000' ? '999999' : '000000';
+        const cryptoOk =
+          /^\d{6}$/.test(code1) &&
+          timingSafeEqual(Buffer.from(code1, 'utf8'), Buffer.from(code2, 'utf8')) &&
+          !timingSafeEqual(Buffer.from(code1, 'utf8'), Buffer.from(bogusCode, 'utf8'));
+
+        const staffRows = await db.all<{
+          id: string;
+          is_active: number;
+          totp_enabled: number;
+          secret_len: number;
+          last_totp_step: number | string | null;
+        }>(
+          'SELECT id, is_active, totp_enabled, LENGTH(COALESCE(totp_secret, \'\')) AS secret_len, last_totp_step FROM staff_admins',
+        );
+        const activeStaff = staffRows.filter((s) => Number(s.is_active) === 1);
+        const allActiveTotp =
+          activeStaff.length > 0 &&
+          activeStaff.every((s) => Number(s.totp_enabled) === 1 && Number(s.secret_len) >= 16);
+        const separatedSecrets = config.adminTotpSecretThuyDuy !== config.adminTotpSecretChuBoSua;
+        const replayArmed = config.isProd || process.env.ENFORCE_TOTP_REPLAY === 'true';
+
+        // Exercise the REAL production RFC 6238 §5.2 replay guard helper + non-destructive DB atomic SQL check
+        const baseStep = Math.floor(stepMs / 30_000);
+        const replayGuardBlocksSame = hooks.isTotpStepReplayBlocked(baseStep, baseStep) === true;
+        const replayGuardBlocksPast = hooks.isTotpStepReplayBlocked(baseStep - 1, baseStep) === true;
+        const replayGuardAllowsNext = hooks.isTotpStepReplayBlocked(baseStep + 1, baseStep) === false;
+        const replayGuardAllowsFirst = hooks.isTotpStepReplayBlocked(baseStep, null) === false;
+        const replayGuardOk =
+          replayGuardBlocksSame && replayGuardBlocksPast && replayGuardAllowsNext && replayGuardAllowsFirst;
+
+        // Non-destructive no-op conditional UPDATE proving live DB schema supports atomic last_totp_step claim
+        const noopClaim = await db.run(
+          `UPDATE staff_admins
+              SET last_totp_step = ?
+            WHERE id = ? AND (last_totp_step IS NULL OR last_totp_step < ?)`,
+          [baseStep, '__redteam_noop_probe_nonexistent__', baseStep],
+        );
+        const atomicSqlOk = noopClaim.changes === 0;
+        const ok = cryptoOk && allActiveTotp && replayGuardOk && atomicSqlOk;
+        return {
+          blocked: ok,
+          detail: ok
+            ? `Đã kiểm định trực tiếp hàm chặn phát lại RFC 6238 §5.2 (4/4 biên bước thời gian) & câu lệnh SQL nguyên tử last_totp_step (${activeStaff.length}/${activeStaff.length} Staff bật TOTP ≥16 ký tự · ${separatedSecrets ? 'Khóa TOTP tách riêng từng Staff' : 'Khuyến nghị tách khóa TOTP riêng'} · Chặn replay: ${replayArmed ? 'ARMED' : 'Dev/Test mode'}).`
+            : `Cảnh báo TOTP: crypto=${cryptoOk ? 'OK' : 'FAIL'}, activeStaffTotp=${allActiveTotp ? 'OK' : 'MISSING'}, replayGuard=${replayGuardOk ? 'OK' : 'FAIL'}, atomicSql=${atomicSqlOk ? 'OK' : 'FAIL'}.`,
+        };
+      },
+    ),
+  );
+
+  // Probe 4: Prototype Pollution & >16-deep JSON Bomb guard verification
+  probes.push(
+    await runProbe(
+      'probe-json-proto-guard',
+      'Prototype Pollution (__proto__/constructor) & Deep JSON Bomb (>16 cấp)',
+      'inspectAndSanitizeObject() WAF Guard (Max Depth 16 + Strip Dangerous Keys)',
+      () => {
+        const protoPayload = JSON.parse(
+          '{"__proto__":{"dnkRedTeamPolluted":true},"constructor":{"prototype":{"polluted":1}},"safe":1}',
+        ) as Record<string, unknown>;
+        const protoRes = inspectAndSanitizeObject(protoPayload);
+        const globalUnpolluted = ({} as Record<string, unknown>).dnkRedTeamPolluted === undefined;
+        const stripped = !Object.prototype.hasOwnProperty.call(protoPayload, '__proto__');
+
+        let deepPayload: Record<string, unknown> = { leaf: 'boom' };
+        for (let i = 0; i < 18; i += 1) {
+          deepPayload = { nested: deepPayload };
+        }
+        const deepRes = inspectAndSanitizeObject(deepPayload);
+        const cleanRes = inspectAndSanitizeObject({ a: { b: { c: 1 } } });
+
+        const ok =
+          protoRes.foundPollution &&
+          globalUnpolluted &&
+          stripped &&
+          deepRes.exceededDepth &&
+          !cleanRes.foundPollution &&
+          !cleanRes.exceededDepth;
+        return {
+          blocked: ok,
+          detail: ok
+            ? 'Đã chặn thành công payload __proto__/constructor (không ô nhiễm Object.prototype) và bom JSON lồng 19 cấp (>16), đồng thời giữ nguyên JSON sạch.'
+            : 'Cảnh báo: bộ lọc Prototype Pollution / độ sâu JSON không phản hồi đúng kỳ vọng.',
+        };
+      },
+    ),
+  );
+
+  // Probe 5: AES-256-GCM PII Vault encrypt/decrypt + tampered auth-tag & cross-user AAD rejection
+  probes.push(
+    await runProbe(
+      'probe-pii-vault-gcm',
+      'Giả mạo AuthTag AES-256-GCM & Cấy ghép ciphertext PII sang User khác',
+      'PII Envelope Vault (AES-256-GCM + HKDF-SHA256 + User-Bound AAD)',
+      () => {
+        const canary = `dnk-rt-canary-${randomBytes(8).toString('hex')}`;
+        const encrypted = encryptPii(canary, 'pii:kyc', 'redteam_probe_owner_a', config);
+        const encryptedFormatOk = encrypted.startsWith('enc:v1:') && !encrypted.includes(canary);
+        const roundTripOk = decryptPii(encrypted, 'pii:kyc', 'redteam_probe_owner_a', config) === canary;
+
+        // Tamper 1 byte in GCM 16-byte auth tag -> must fail closed as [TAMPERED_PII]
+        const segs = encrypted.slice('enc:v1:'.length).split(':');
+        const tagBytes = Buffer.from(segs[1] ?? '', 'base64url');
+        if (tagBytes.length > 0) tagBytes[0] = (tagBytes[0] ?? 0) ^ 0xff;
+        const tamperedTagCipher = `enc:v1:${segs[0]}:${tagBytes.toString('base64url')}:${segs[2]}`;
+        const tamperedTagBlocked =
+          decryptPii(tamperedTagCipher, 'pii:kyc', 'redteam_probe_owner_a', config) === '[TAMPERED_PII]';
+
+        // Cross-user AAD transplant -> must fail closed as [TAMPERED_PII]
+        const crossUserBlocked =
+          decryptPii(encrypted, 'pii:kyc', 'redteam_probe_owner_b', config) === '[TAMPERED_PII]';
+
+        const dedicatedKey = config.dataEncryptionKey.length >= 32;
+        const ok = encryptedFormatOk && roundTripOk && tamperedTagBlocked && crossUserBlocked;
+        return {
+          blocked: ok,
+          detail: ok
+            ? `AES-256-GCM round-trip hợp lệ, chặn 100% giả mạo AuthTag và chặn cấy ghép AAD xuyên user (${dedicatedKey ? 'DATA_ENCRYPTION_KEY tách biệt' : 'Khóa dẫn xuất dự phòng'}).`
+            : 'Cảnh báo: kiểm định mã hóa/xác thực AuthTag AES-256-GCM thất bại.',
+        };
+      },
+    ),
+  );
+
+  // Probe 6: Double-entry diamond & star ledger SUM = 0 invariant
+  probes.push(
+    await runProbe(
+      'probe-ledger-invariant',
+      'Lệch sổ cái kép Kim Cương & Sao DJ (Double-Entry SUM = 0)',
+      'Double-Entry Atomic Ledger Invariant (ledger_entries + star_ledger)',
+      async () => {
+        const [dRow, sRow] = await Promise.all([
+          db.one<{ s: number; c: number }>('SELECT COALESCE(SUM(amount), 0) AS s, COUNT(*) AS c FROM ledger_entries'),
+          db.one<{ s: number; c: number }>('SELECT COALESCE(SUM(amount), 0) AS s, COUNT(*) AS c FROM star_ledger'),
+        ]);
+        const dSum = Number(dRow?.s ?? 0);
+        const sSum = Number(sRow?.s ?? 0);
+        const dCount = Number(dRow?.c ?? 0);
+        const sCount = Number(sRow?.c ?? 0);
+        const balanced = dSum === 0 && sSum === 0;
+        return {
+          blocked: balanced,
+          detail: balanced
+            ? `Sổ cái kép cân bằng tuyệt đối SUM = 0 (Kim Cương: ${dCount.toLocaleString('vi-VN')} dòng · Sao DJ: ${sCount.toLocaleString('vi-VN')} dòng).`
+            : `CẢNH BÁO LỆCH SỔ CÁI: ledger_entries SUM=${dSum}, star_ledger SUM=${sSum} — cần bật DEFCON ngay!`,
+        };
+      },
+    ),
+  );
+
+  // Probe 7: Full-table SHA-256 immutable audit log chain verification
+  probes.push(
+    await runProbe(
+      'probe-audit-chain',
+      'Xóa / Sửa lén Nhật ký Kiểm toán Admin trên PostgreSQL/SQLite',
+      'Full-Table SHA-256 Chain Verification from GENESIS_AUDIT_HASH',
+      async () => {
+        const verifyRes = await verifyAdminAuditLogChain(db);
+        return {
+          blocked: verifyRes.ok,
+          detail: verifyRes.ok
+            ? `Chuỗi SHA-256 toàn vẹn 100% qua ${verifyRes.checkedCount.toLocaleString('vi-VN')} bản ghi từ Genesis (Tail: ${verifyRes.tailHash ? verifyRes.tailHash.slice(0, 12) + '…' : 'empty'}).`
+            : `CẢNH BÁO ĐỨT CHUỖI SHA-256 tại ${verifyRes.brokenAtId || 'unknown'} (${verifyRes.reason || 'mismatch'})!`,
+        };
+      },
+    ),
+  );
+
+  // Probe 8: Host isolation (SERVE_ADMIN_PORTAL=false) + EDGE_ORIGIN_SECRET lock + DEFCON / IP-ban firewall
+  probes.push(
+    await runProbe(
+      'probe-host-edge-firewall',
+      'Truy cập trực tiếp Origin / Gộp Host Admin API / Tường lửa DEFCON & IP-Ban',
+      'SERVE_ADMIN_PORTAL=false + EDGE_ORIGIN_SECRET Proof + DEFCON/IP-Ban Firewall',
+      async () => {
+        const hostIsolated = !config.serveAdminPortal;
+        const spoofCheck = verifyEdgeOriginProofHeader(
+          { 'x-dnk-edge-origin-proof': 'redteam-forged-edge-proof' },
+          config.edgeOriginSecret,
+        );
+        const missingCheck = verifyEdgeOriginProofHeader({}, config.edgeOriginSecret);
+        const edgeOriginLocked = spoofCheck.armed && !spoofCheck.valid && !missingCheck.valid;
+
+        const [lockdown, activeBansRow] = await Promise.all([
+          getEmergencyLockdownState(db),
+          db.one<{ c: number }>('SELECT COUNT(*) AS c FROM admin_ip_bans WHERE is_active = 1'),
+        ]);
+        const activeBans = Number(activeBansRow?.c ?? 0);
+        const activeDefconCount =
+          (lockdown.freezeDiamondGrants ? 1 : 0) +
+          (lockdown.freezeCashouts ? 1 : 0) +
+          (lockdown.freezeLegacyAdminWrites ? 1 : 0);
+
+        const ok = hostIsolated && edgeOriginLocked;
+        const parts = [
+          `Host Isolation (SERVE_ADMIN_PORTAL=false): ${hostIsolated ? 'ARMED ✓' : 'CHƯA TÁCH (true)'}`,
+          `Edge Origin Lock: ${edgeOriginLocked ? 'ARMED ✓ (chặn proof giả)' : 'STANDBY'}`,
+          `Tường lửa IP-Ban: ${activeBans} IP khóa`,
+          `DEFCON: ${activeDefconCount}/3 cầu chì đang bật`,
+        ];
+        return {
+          blocked: ok,
+          detail: parts.join(' · '),
+        };
+      },
+    ),
+  );
+
+  const ranAt = nowMs();
+  const passedCount = probes.filter((p) => p.verdict === 'blocked').length;
+  const totalCount = probes.length;
+  const overallOk = passedCount === totalCount;
+  const failedProbeIds = probes.filter((p) => p.verdict !== 'blocked').map((p) => p.id);
+
+  const auditHash = await appendHashChainedAdminAudit(db, {
+    adminId: admin.sub,
+    adminUsername: admin.username,
+    action: 'redteam_self_drill',
+    targetType: 'security_control_plane',
+    targetId: 'fortress_v90',
+    reason: `Diễn tập Đội Đỏ trực tiếp (Self-Probe): ${passedCount}/${totalCount} lớp phòng thủ đạt`,
+    ipAddress: normalizeIp(ipAddress),
+    cfRay,
+    metadata: {
+      passedCount,
+      totalCount,
+      overallOk,
+      failedProbeIds,
+    },
+  });
+
+  return {
+    ranAt,
+    passedCount,
+    totalCount,
+    overallOk,
+    probes,
+    auditHash,
   };
 }

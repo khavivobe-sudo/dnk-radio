@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:dnk_radio/core/api/api_client.dart';
 import 'package:dnk_radio/core/api/clock_sync.dart';
@@ -23,6 +24,7 @@ import 'package:dnk_radio/features/live/live_room_page.dart';
 import 'package:dnk_radio/features/live/widgets/connection_banner.dart';
 import 'package:dnk_radio/services/audio/live_audio_engine.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -64,6 +66,14 @@ class _ControllableSocket extends SocketClient {
 
   void push(String event, Map<String, dynamic> payload) {
     _streams[event]?.add(payload);
+  }
+
+  int ensureConnectedCalls = 0;
+
+  @override
+  void ensureConnected() {
+    ensureConnectedCalls++;
+    super.ensureConnected();
   }
 
   void pushStatus(SocketStatus next) => debugSetStatusForTest(next);
@@ -110,6 +120,47 @@ class _CountingGiftPlayer implements GiftPlayer {
   Future<void> dispose() async {
     disposeCalls++;
   }
+}
+
+class _ControllableAudioEngine extends LiveAudioEngine {
+  _ControllableAudioEngine(super.socket) : super(previewOnly: true);
+
+  int repairCalls = 0;
+  int startMicCalls = 0;
+  int stopMicCalls = 0;
+
+  @override
+  bool get connected => true;
+
+  @override
+  AudioEngineState get state => AudioEngineState.live;
+
+  @override
+  Future<void> connect({
+    required String roomId,
+    required String selfUserId,
+    required List<String> publisherIds,
+    bool isSelfSpeaker = false,
+    bool preferInitiator = false,
+  }) async {}
+
+  @override
+  Future<void> repairAudioMesh() async {
+    repairCalls++;
+  }
+
+  @override
+  Future<void> startMic() async {
+    startMicCalls++;
+  }
+
+  @override
+  Future<void> stopMic() async {
+    stopMicCalls++;
+  }
+
+  @override
+  Future<void> dispose() async {}
 }
 
 void main() {
@@ -718,5 +769,162 @@ void main() {
         socket.dispose();
       },
     );
+
+    test('LiveRoomController.retry repairs audio when joined and blocks/stops mic while seat is hostMuted', () async {
+      const pathChannel = MethodChannel('plugins.flutter.io/path_provider');
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(
+        pathChannel,
+        (call) async => Directory.systemTemp.path,
+      );
+      addTearDown(
+        () => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(pathChannel, null),
+      );
+      SharedPreferences.setMockInitialValues(<String, Object>{});
+      final prefs = await SharedPreferences.getInstance();
+      final store = LocalStore(prefs);
+      final settings = AppSettings(store);
+      final socket = _ControllableSocket();
+      var joinCalls = 0;
+
+      final api = ApiClient(
+        baseUrl: 'https://api.dnkradio.test',
+        store: store,
+        clock: ClockSync(),
+        httpClient: MockClient((req) async {
+          if (req.url.path.endsWith('/join')) {
+            joinCalls++;
+            return http.Response(
+              jsonEncode(<String, dynamic>{
+                'room': <String, dynamic>{
+                  'id': 'room-hm',
+                  'title': 'Host Mute Room',
+                  'topic': 'tam_su',
+                  'status': 'live',
+                  'djOnline': true,
+                  'listenerCount': 2,
+                  'seatCount': 4,
+                  'dj': <String, dynamic>{
+                    'id': 'dj-hm',
+                    'username': 'dj_hm',
+                    'displayName': 'DJ HM',
+                  },
+                  'seats': <dynamic>[
+                    <String, dynamic>{
+                      'index': 0,
+                      'state': 'occupied',
+                      'micMuted': false,
+                      'hostMuted': true,
+                      'user': <String, dynamic>{
+                        'id': 'u-seat-hm',
+                        'username': 'guest_hm',
+                        'displayName': 'Guest HM',
+                      },
+                    },
+                  ],
+                },
+                'messages': const <dynamic>[],
+                'iceServers': const <dynamic>[],
+              }),
+              200,
+            );
+          }
+          if (req.url.path.endsWith('/leave')) {
+            return http.Response(jsonEncode(<String, dynamic>{'ok': true}), 200);
+          }
+          return http.Response(jsonEncode(<String, dynamic>{'ok': true, 'items': const <dynamic>[]}), 200);
+        }),
+      );
+      api.applySession(accessToken: 'tok-hm', refreshToken: 'ref-hm');
+
+      final auth = AuthState(
+        api: api,
+        socket: socket,
+        store: store,
+        settings: settings,
+      );
+      await auth.applyUser(const User(
+        id: 'u-seat-hm',
+        username: 'guest_hm',
+        displayName: 'Guest HM',
+      ));
+
+      final mini = MiniPlayerState();
+      final fakeEngine = _ControllableAudioEngine(socket);
+      final controller = LiveRoomController(
+        args: const LiveRoomArgs(roomId: 'room-hm', isHost: false),
+        api: api,
+        socket: socket,
+        auth: auth,
+        settings: settings,
+        miniPlayer: mini,
+        engine: fakeEngine,
+      );
+
+      await controller.start();
+      expect(joinCalls, 1);
+      expect(controller.joined, isTrue);
+      expect(controller.canPublish, isTrue);
+
+      // While seated with hostMuted=true, toggling mic ON must be blocked cleanly.
+      await controller.toggleMic(true);
+      expect(controller.isMicOn, isFalse);
+      expect(fakeEngine.startMicCalls, 0);
+
+      // Calling retry() while already joined must repair audio mesh instead of re-joining REST.
+      await controller.retry();
+      expect(joinCalls, 1);
+      expect(socket.ensureConnectedCalls, 1);
+      expect(fakeEngine.repairCalls, 1);
+
+      // Simulate seat unmuted by host -> mic can start; subsequent seat:update with hostMuted=true stops it.
+      socket.push('seat:update', <String, dynamic>{
+        'roomId': 'room-hm',
+        'seatVersion': 2,
+        'seats': <dynamic>[
+          <String, dynamic>{
+            'index': 0,
+            'state': 'occupied',
+            'micMuted': false,
+            'hostMuted': false,
+            'user': <String, dynamic>{
+              'id': 'u-seat-hm',
+              'username': 'guest_hm',
+              'displayName': 'Guest HM',
+            },
+          },
+        ],
+      });
+      await Future<void>.delayed(Duration.zero);
+      await controller.toggleMic(true);
+      expect(controller.isMicOn, isTrue);
+      expect(fakeEngine.startMicCalls, 1);
+
+      socket.push('seat:update', <String, dynamic>{
+        'roomId': 'room-hm',
+        'seatVersion': 3,
+        'seats': <dynamic>[
+          <String, dynamic>{
+            'index': 0,
+            'state': 'occupied',
+            'micMuted': true,
+            'hostMuted': true,
+            'user': <String, dynamic>{
+              'id': 'u-seat-hm',
+              'username': 'guest_hm',
+              'displayName': 'Guest HM',
+            },
+          },
+        ],
+      });
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(controller.isMicOn, isFalse);
+      expect(fakeEngine.stopMicCalls, greaterThanOrEqualTo(1));
+
+      await controller.leaveRoom();
+      controller.dispose();
+      mini.dispose();
+      socket.dispose();
+    });
   });
 }

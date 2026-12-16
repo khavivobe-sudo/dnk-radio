@@ -35,6 +35,17 @@ bool openTrustedExternal(String url) => false;
 
 void reloadPage() {}
 
+Future<bool> recoverFromStaleBundle({bool force = false}) async => false;
+
+Future<bool> unlockLiveKitAudio() async => true;
+
+bool setLiveKitAudioOutput(
+  String cid, {
+  required double volume,
+  required bool muted,
+}) =>
+    false;
+
 Future<({Uint8List bytes, String mimeType})?> normalizeImageForUpload(
   Uint8List bytes, {
   String mimeType = 'image/jpeg',

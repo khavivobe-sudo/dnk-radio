@@ -2,11 +2,12 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { clientIp, currentUser } from '../lib/http.ts';
-import { forbidden, rateLimited } from '../lib/errors.ts';
+import { ApiError, forbidden, rateLimited } from '../lib/errors.ts';
 import { isAdminRole } from '../lib/roles.ts';
 import { RateLimiter } from '../lib/rateLimit.ts';
 import { parse } from '../lib/validate.ts';
-import { appendHashChainedAdminAudit, normalizeIp } from '../services/adminPortalService.ts';
+import { extractVerifiedCfRay } from '../middleware/edgeOriginGuard.ts';
+import { appendHashChainedAdminAudit, getEmergencyLockdownState, normalizeIp } from '../services/adminPortalService.ts';
 import { writeAudit } from '../services/audit.ts';
 import { listActiveGlobalBroadcasts, publishAdminGlobalBroadcast } from '../services/liveAnnouncements.ts';
 import { getModeration, setModeration } from '../services/moderation.ts';
@@ -259,6 +260,14 @@ export function createLiveExtrasRouter(deps: RouteDeps): Router {
       if (!isAdminRole(actor.role)) {
         throw forbidden('Chỉ tài khoản quản trị mới có quyền phát thông báo toàn phòng live');
       }
+      const lockdown = await getEmergencyLockdownState(deps.db);
+      if (lockdown.freezeLegacyAdminWrites) {
+        throw new ApiError(
+          503,
+          'EMERGENCY_LOCKDOWN_ACTIVE',
+          'Phát thông báo toàn phòng live qua API phụ đang bị khóa bởi Chế độ Đóng băng Khẩn cấp (DEFCON Lockdown) — chỉ thao tác qua Zero-Trust Admin Portal (TOTP 2FA).',
+        );
+      }
       const rl = globalBroadcastLimiter.check(actor.id);
       if (!rl.allowed) {
         throw rateLimited(rl.retryAfterSec);
@@ -279,6 +288,7 @@ export function createLiveExtrasRouter(deps: RouteDeps): Router {
         targetId: broadcast.id,
         reason: `Admin 15s Global Live Broadcast: ${broadcast.message.slice(0, 120)}`,
         ipAddress: normalizeIp(clientIp(req)),
+        cfRay: extractVerifiedCfRay(req.headers, deps.config.edgeOriginSecret),
         metadata: {
           message: broadcast.message,
           durationMs: broadcast.durationMs,

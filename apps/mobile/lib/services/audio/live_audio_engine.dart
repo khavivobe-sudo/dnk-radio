@@ -331,6 +331,7 @@ class LiveAudioEngine {
     List<Map<String, dynamic>>? iceServers,
     LatencyMode latencyMode = LatencyMode.balanced,
     ReconnectPolicy? reconnectPolicy,
+    bool previewOnly = false,
   })  : _jitterTargetMs = (latencyMode == LatencyMode.balanced
                 ? jitterTargetMs
                 : latencyMode.jitterTargetMs)
@@ -345,10 +346,12 @@ class LiveAudioEngine {
         _micProfiles = MicProfile.constraintChain(latencyMode),
         _iceServers = iceServers ?? _resolveIceServers(),
         _reconnectPolicy = reconnectPolicy ?? defaultReconnectPolicy {
-    _subs.add(_socket.onMap('rtc:signal').listen(_onSignal));
-    _subs.add(_socket.onMap('rtc:peers').listen(_onPeers));
-    _subs.add(_socket.statusStream.listen(_onSocketStatus));
-    _subs.add(_socket.authenticated.listen((_) => _onSocketAuthenticated()));
+    if (!previewOnly) {
+      _subs.add(_socket.onMap('rtc:signal').listen(_onSignal));
+      _subs.add(_socket.onMap('rtc:peers').listen(_onPeers));
+      _subs.add(_socket.statusStream.listen(_onSocketStatus));
+      _subs.add(_socket.authenticated.listen((_) => _onSocketAuthenticated()));
+    }
   }
 
   /// The default schedule used by every production engine.

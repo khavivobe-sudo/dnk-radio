@@ -174,6 +174,10 @@ class _MicTestSheetState extends State<MicTestSheet> {
   }
 
   void _startSampling() {
+    _sub?.cancel();
+    _sub = null;
+    _countdownTimer?.cancel();
+    _countdownTimer = null;
     _remaining = widget.sampleDuration;
     _samples.clear();
 

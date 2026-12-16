@@ -121,7 +121,7 @@ test('Edge Anti-Hotlink blocks cross-site embeds (403 HOTLINK_BLOCKED) and allow
   assert.equal(originCalls, 2);
 });
 
-test('Zero-Egress Edge Cache caches static assets & split chunks, serves HIT with 0 origin egress, never caches /api or index.html', async () => {
+test('Zero-Egress Edge Cache caches /canvaskit, /assets, /icons, /gift-assets & /uploads while ALWAYS bypassing unhashed Flutter Web JS/HTML/manifests', async () => {
   let originCalls = 0;
   const cache = createMemoryCache();
   const mockFetch = async (req) => {
@@ -130,68 +130,91 @@ test('Zero-Egress Edge Cache caches static assets & split chunks, serves HIT wit
     return new Response(`payload:${u.pathname}:${originCalls}`, {
       status: 200,
       headers: {
-        'Content-Type': u.pathname.endsWith('.js') ? 'application/javascript' : 'application/json',
+        'Content-Type': u.pathname.endsWith('.js')
+          ? 'application/javascript'
+          : u.pathname.endsWith('.wasm')
+            ? 'application/wasm'
+            : 'application/json',
+        'Cache-Control': 'public, max-age=3600',
         Server: 'railway-edge',
         'X-Powered-By': 'Express',
       },
     });
   };
 
-  // First GET /main.dart.js_2.part.js -> MISS (1 origin hit)
+  // First GET /assets/app/bundle.m4a -> MISS (1 origin hit)
   const r1 = await handleEdgeShieldRequest(
-    new Request('https://app.dunukha.store/main.dart.js_2.part.js'),
-    { ASSET_CACHE_EPOCH: 'v850-test' },
+    new Request('https://app.dunukha.store/assets/app/bundle.m4a'),
+    { ASSET_CACHE_EPOCH: 'v881-b97-fortress' },
     undefined,
     { fetchImpl: mockFetch, cache },
   );
   assert.equal(r1.status, 200);
   assert.equal(r1.headers.get('x-dnk-edge-cache'), 'MISS');
-  assert.equal(r1.headers.get('cache-control'), 'public, max-age=0, s-maxage=86400, must-revalidate');
-  assert.doesNotMatch(r1.headers.get('cache-control') || '', /immutable|31536000/);
+  assert.equal(r1.headers.get('cache-control'), 'public, max-age=3600, s-maxage=86400, stale-while-revalidate=300');
   assert.equal(r1.headers.get('server'), null);
   assert.equal(r1.headers.get('x-powered-by'), null);
   assert.equal(r1.headers.get('cross-origin-resource-policy'), 'same-site');
   assert.equal(r1.headers.get('x-frame-options'), 'DENY');
   assert.match(r1.headers.get('strict-transport-security') || '', /max-age=63072000/);
-  assert.equal(await r1.text(), 'payload:/main.dart.js_2.part.js:1');
+  assert.equal(await r1.text(), 'payload:/assets/app/bundle.m4a:1');
 
-  // Second GET -> HIT (0 new origin hits!) with safe browser revalidation Cache-Control
+  // Second GET -> HIT (0 new origin hits!)
   const r2 = await handleEdgeShieldRequest(
-    new Request('https://app.dunukha.store/main.dart.js_2.part.js'),
-    { ASSET_CACHE_EPOCH: 'v850-test' },
+    new Request('https://app.dunukha.store/assets/app/bundle.m4a'),
+    { ASSET_CACHE_EPOCH: 'v881-b97-fortress' },
     undefined,
     { fetchImpl: mockFetch, cache },
   );
   assert.equal(r2.status, 200);
   assert.equal(r2.headers.get('x-dnk-edge-cache'), 'HIT');
   assert.equal(r2.headers.get('cf-cache-status'), 'HIT');
-  assert.equal(r2.headers.get('cache-control'), 'public, max-age=0, s-maxage=86400, must-revalidate');
-  assert.equal(await r2.text(), 'payload:/main.dart.js_2.part.js:1');
-  assert.equal(originCalls, 1, 'second static fetch must be served entirely from Cloudflare Edge cache');
+  assert.equal(await r2.text(), 'payload:/assets/app/bundle.m4a:1');
+  assert.equal(originCalls, 1, 'second static /assets/ fetch must be served from Cloudflare Edge cache');
 
-  // ETag conditional revalidation on cached chunk returns 304 Not Modified at Edge (0 origin hits, 0 body bytes)
+  // Bumping epoch busts versioned /canvaskit/, /assets/, /icons/, /gift-assets/ cache cleanly
+  const r3 = await handleEdgeShieldRequest(
+    new Request('https://app.dunukha.store/assets/app/bundle.m4a'),
+    { ASSET_CACHE_EPOCH: 'v882-next' },
+    undefined,
+    { fetchImpl: mockFetch, cache },
+  );
+  assert.equal(r3.status, 200);
+  assert.equal(r3.headers.get('x-dnk-edge-cache'), 'MISS');
+  assert.equal(originCalls, 2);
+
+  // /canvaskit/, /icons/, /gift-assets/, /uploads/ remain edge-cacheable
+  for (const cacheablePath of ['/canvaskit/canvaskit.wasm', '/icons/Icon-192.png', '/gift-assets/fireworks.m4a', '/uploads/uuid-1.png']) {
+    assert.equal(
+      classifyEdgeCachePolicy(new Request(`https://app.dunukha.store${cacheablePath}`), cacheablePath).cacheable,
+      true,
+      `${cacheablePath} must remain edge-cacheable`,
+    );
+  }
+
+  // ETag conditional revalidation on cached /canvaskit/ asset returns 304 Not Modified at Edge (0 new origin hits)
   const etagCache = createMemoryCache();
   let etagOriginCalls = 0;
   const etagFetch = async () => {
     etagOriginCalls += 1;
-    return new Response('chunk-bytes', {
+    return new Response('wasm-bytes', {
       status: 200,
-      headers: { 'Content-Type': 'application/javascript', ETag: 'W/"abc123"' },
+      headers: { 'Content-Type': 'application/wasm', ETag: 'W/"abc123"' },
     });
   };
   const e1 = await handleEdgeShieldRequest(
-    new Request('https://app.dunukha.store/main.dart.js_3.part.js'),
-    { ASSET_CACHE_EPOCH: 'v853-test' },
+    new Request('https://app.dunukha.store/canvaskit/canvaskit.wasm'),
+    { ASSET_CACHE_EPOCH: 'v881-b97-fortress' },
     undefined,
     { fetchImpl: etagFetch, cache: etagCache },
   );
   assert.equal(e1.status, 200);
   assert.equal(e1.headers.get('x-dnk-edge-cache'), 'MISS');
   const e2 = await handleEdgeShieldRequest(
-    new Request('https://app.dunukha.store/main.dart.js_3.part.js', {
+    new Request('https://app.dunukha.store/canvaskit/canvaskit.wasm', {
       headers: { 'If-None-Match': 'W/"abc123"' },
     }),
-    { ASSET_CACHE_EPOCH: 'v853-test' },
+    { ASSET_CACHE_EPOCH: 'v881-b97-fortress' },
     undefined,
     { fetchImpl: etagFetch, cache: etagCache },
   );
@@ -199,11 +222,53 @@ test('Zero-Egress Edge Cache caches static assets & split chunks, serves HIT wit
   assert.equal(e2.headers.get('x-dnk-edge-cache'), 'HIT');
   assert.equal(etagOriginCalls, 1);
 
-  // /api/v1/health and /index.html MUST NEVER be cached
-  assert.equal(classifyEdgeCachePolicy(new Request('https://app.dunukha.store/api/v1/health'), '/api/v1/health').cacheable, false);
-  assert.equal(classifyEdgeCachePolicy(new Request('https://app.dunukha.store/index.html'), '/index.html').cacheable, false);
-  assert.equal(classifyEdgeCachePolicy(new Request('https://app.dunukha.store/version.json'), '/version.json').cacheable, false);
+  // Unhashed Flutter Web JS bundles, deferred *.part.js chunks, HTML & manifests MUST NEVER be edge-cached
+  // and MUST force Cache-Control: no-cache + X-DNK-Edge-Cache: BYPASS (even if origin sends max-age=3600 or request carries Cookie)
+  const unhashedPaths = [
+    '/',
+    '/index.html',
+    '/download.html',
+    '/version.json',
+    '/manifest.json',
+    '/boot-config.js',
+    '/splash-hide.js',
+    '/web-platform.js',
+    '/flutter.js',
+    '/flutter_bootstrap.js',
+    '/flutter_service_worker.js',
+    '/main.dart.js',
+    '/main.dart.js_1.part.js',
+    '/main.dart.js_64.part.js',
+    '/custom.part.js',
+  ];
+  for (const p of unhashedPaths) {
+    const req = new Request(`https://app.dunukha.store${p}`, {
+      headers: { Cookie: '__cf_bm=test' },
+    });
+    const policy = classifyEdgeCachePolicy(req, p);
+    assert.equal(policy.cacheable, false, `${p} must NOT be edge-cached`);
+    assert.equal(policy.overrideCacheControl, 'no-cache', `${p} must enforce Cache-Control: no-cache`);
 
+    const callsBefore = originCalls;
+    const res1 = await handleEdgeShieldRequest(req, {}, undefined, { fetchImpl: mockFetch, cache });
+    const res2 = await handleEdgeShieldRequest(
+      new Request(`https://app.dunukha.store${p}`),
+      {},
+      undefined,
+      { fetchImpl: mockFetch, cache },
+    );
+    assert.equal(res1.status, 200);
+    assert.equal(res1.headers.get('x-dnk-edge-cache'), 'BYPASS', `${p} must return BYPASS`);
+    assert.equal(res1.headers.get('cache-control'), 'no-cache', `${p} must override upstream max-age to no-cache`);
+    assert.equal(res2.headers.get('x-dnk-edge-cache'), 'BYPASS', `${p} repeat GET must still BYPASS`);
+    assert.equal(res2.headers.get('cache-control'), 'no-cache');
+    assert.equal(originCalls, callsBefore + 2, `${p} must always hit origin (no stale 24h edge cache)`);
+  }
+
+  // /api/v1/health MUST NEVER be cached
+  assert.equal(classifyEdgeCachePolicy(new Request('https://app.dunukha.store/api/v1/health'), '/api/v1/health').cacheable, false);
+
+  const callsBeforeApi = originCalls;
   const api1 = await handleEdgeShieldRequest(
     new Request('https://app.dunukha.store/api/v1/health'),
     {},
@@ -218,7 +283,7 @@ test('Zero-Egress Edge Cache caches static assets & split chunks, serves HIT wit
   );
   assert.equal(api1.headers.get('x-dnk-edge-cache'), 'BYPASS');
   assert.equal(api2.headers.get('x-dnk-edge-cache'), 'BYPASS');
-  assert.equal(originCalls, 3);
+  assert.equal(originCalls, callsBeforeApi + 2);
 });
 
 test('Edge Origin Proof secret injection strips spoofed client proof and forwards WebSocket upgrades transparently', async () => {
@@ -443,9 +508,9 @@ test('Red-Team: Percent-encoded static paths, insecure http:// Origin/Referer, A
   }
   assert.equal(originCalls, 0);
 
-  // 3. Same-origin /%6dain.dart.js shares canonical Edge cache with /main.dart.js, and http:// Origin NEVER receives ACAO on HIT
+  // 3. Same-origin /%67ift-assets/fireworks.m4a shares canonical Edge cache with /gift-assets/fireworks.m4a, and http:// Origin NEVER receives ACAO on HIT
   const miss = await handleEdgeShieldRequest(
-    new Request('https://app.dunukha.store/main.dart.js', {
+    new Request('https://app.dunukha.store/gift-assets/fireworks.m4a', {
       headers: { Referer: 'https://app.dunukha.store/', 'Sec-Fetch-Site': 'same-origin' },
     }),
     {},
@@ -457,7 +522,7 @@ test('Red-Team: Percent-encoded static paths, insecure http:// Origin/Referer, A
   assert.equal(originCalls, 1);
 
   const encodedHit = await handleEdgeShieldRequest(
-    new Request('https://app.dunukha.store/%6dain.dart.js', {
+    new Request('https://app.dunukha.store/%67ift-assets/fireworks.m4a', {
       headers: { Origin: 'https://app.dunukha.store', 'Sec-Fetch-Site': 'same-origin' },
     }),
     {},
@@ -468,6 +533,20 @@ test('Red-Team: Percent-encoded static paths, insecure http:// Origin/Referer, A
   assert.equal(encodedHit.headers.get('x-dnk-edge-cache'), 'HIT');
   assert.equal(encodedHit.headers.get('access-control-allow-origin'), 'https://app.dunukha.store');
   assert.equal(originCalls, 1, 'percent-encoded static path must hit canonical Edge cache');
+
+  // Unhashed /%6dain.dart.js still normalizes path & bypasses Edge cache with Cache-Control: no-cache
+  const encodedMainJs = await handleEdgeShieldRequest(
+    new Request('https://app.dunukha.store/%6dain.dart.js', {
+      headers: { Origin: 'https://app.dunukha.store', 'Sec-Fetch-Site': 'same-origin' },
+    }),
+    {},
+    undefined,
+    { fetchImpl: mockFetch, cache },
+  );
+  assert.equal(encodedMainJs.status, 200);
+  assert.equal(encodedMainJs.headers.get('x-dnk-edge-cache'), 'BYPASS');
+  assert.equal(encodedMainJs.headers.get('cache-control'), 'no-cache');
+  assert.equal(originCalls, 2);
 
   const httpOriginHit = await handleEdgeShieldRequest(
     new Request('https://app.dunukha.store/main.dart.js', {
@@ -725,4 +804,277 @@ test('Red-Team v9.0: Admin Control-Plane Edge Gate blocks cross-origin/oversized
   );
   assert.equal(evilRef.status, 403);
   assert.equal(originCalls, callsBeforeChunked, 'Chunked 413, bad Content-Length, cross-site & evil Referer must cost ZERO origin hits');
+
+  // 7. Regression: Buffered admin body strips Transfer-Encoding, rewrites exact Content-Length, and rejects mismatched Content-Length (400 CONTENT_LENGTH_MISMATCH)
+  const callsBeforeSmuggleCl = originCalls;
+  const mismatchedBodyBytes = new TextEncoder().encode('{"ok":true}');
+  const mismatchStream = new ReadableStream({
+    start(controller) {
+      controller.enqueue(mismatchedBodyBytes);
+      controller.close();
+    },
+  });
+  const clMismatchRes = await handleEdgeShieldRequest(
+    new Request('https://app.dunukha.store/api/v1/admin-portal/broadcasts/global', {
+      method: 'POST',
+      headers: {
+        Origin: 'https://admin.dunukha.store',
+        'Content-Type': 'application/json',
+        'Content-Length': '999',
+      },
+      body: mismatchStream,
+      duplex: 'half',
+    }),
+    {},
+    undefined,
+    { fetchImpl: mockFetch, cache: createMemoryCache() },
+  );
+  assert.equal(clMismatchRes.status, 400);
+  const clMismatchJson = await clMismatchRes.json();
+  assert.equal(clMismatchJson.error.code, 'CONTENT_LENGTH_MISMATCH');
+  assert.equal(clMismatchRes.headers.get('x-dnk-admin-gate'), 'blocked');
+  assert.equal(originCalls, callsBeforeSmuggleCl, 'Mismatched Content-Length must cost ZERO origin hits');
+
+  // Empty body claiming non-zero Content-Length -> 400 CONTENT_LENGTH_MISMATCH (0 origin hits)
+  const emptyClMismatch = await handleEdgeShieldRequest(
+    new Request('https://app.dunukha.store/api/v1/admin-portal/broadcasts/global', {
+      method: 'POST',
+      headers: {
+        Origin: 'https://admin.dunukha.store',
+        'Content-Type': 'application/json',
+        'Content-Length': '42',
+      },
+    }),
+    {},
+    undefined,
+    { fetchImpl: mockFetch, cache: createMemoryCache() },
+  );
+  assert.equal(emptyClMismatch.status, 400);
+  assert.equal((await emptyClMismatch.json()).error.code, 'CONTENT_LENGTH_MISMATCH');
+  assert.equal(originCalls, callsBeforeSmuggleCl);
+
+  // Valid chunked admin POST with Transfer-Encoding: chunked -> TE stripped, exact Content-Length set on upstream request
+  const chunkPayloadBytes = new TextEncoder().encode('{"message":"fortress-ok"}');
+  const validChunkedStream = new ReadableStream({
+    start(controller) {
+      controller.enqueue(chunkPayloadBytes.slice(0, 10));
+      controller.enqueue(chunkPayloadBytes.slice(10));
+      controller.close();
+    },
+  });
+  let capturedChunkedBodyText = '';
+  const chunkedMockFetch = async (req) => {
+    originCalls += 1;
+    capturedReq = req;
+    capturedChunkedBodyText = await req.text();
+    return new Response(JSON.stringify({ ok: true }), {
+      status: 200,
+      headers: {
+        'Content-Type': 'application/json',
+        'Access-Control-Allow-Origin': 'https://admin.dunukha.store',
+      },
+    });
+  };
+  const chunkedOk = await handleEdgeShieldRequest(
+    new Request('https://app.dunukha.store/api/v1/admin-portal/broadcasts/global', {
+      method: 'POST',
+      headers: {
+        Origin: 'https://admin.dunukha.store',
+        'Content-Type': 'application/json',
+        'Transfer-Encoding': 'chunked',
+      },
+      body: validChunkedStream,
+      duplex: 'half',
+    }),
+    { EDGE_ORIGIN_SECRET: 'edge-sec-123' },
+    undefined,
+    { fetchImpl: chunkedMockFetch, cache: createMemoryCache() },
+  );
+  assert.equal(chunkedOk.status, 200);
+  assert.equal(capturedReq.headers.get('transfer-encoding'), null, 'Transfer-Encoding must be deleted when admin body is buffered');
+  assert.equal(capturedReq.headers.get('content-length'), String(chunkPayloadBytes.byteLength), 'Content-Length must equal exact buffered byteLength');
+  assert.equal(capturedChunkedBodyText, '{"message":"fortress-ok"}');
+
+  // 8. Regression: Early 413 includes Admin Gate headers; CL+TE dual-header smuggling & OPTIONS body smuggling blocked with 0 origin hits
+  const callsBeforeDual = originCalls;
+  assert.equal(hugeAdmin.headers.get('x-dnk-admin-gate'), 'blocked');
+  assert.match(hugeAdmin.headers.get('x-robots-tag') || '', /noindex/);
+
+  const clTeAdmin = await handleEdgeShieldRequest(
+    new Request('https://app.dunukha.store/api/v1/admin-portal/broadcasts/global', {
+      method: 'POST',
+      headers: {
+        Origin: 'https://admin.dunukha.store',
+        'Content-Type': 'application/json',
+        'Content-Length': '11',
+        'Transfer-Encoding': 'chunked',
+      },
+      body: '{"ok":true}',
+    }),
+    {},
+    undefined,
+    { fetchImpl: mockFetch, cache: createMemoryCache() },
+  );
+  assert.equal(clTeAdmin.status, 400);
+  assert.equal((await clTeAdmin.json()).error.code, 'HEADER_SMUGGLING_BLOCKED');
+  assert.equal(clTeAdmin.headers.get('x-dnk-admin-gate'), 'blocked');
+
+  const clTePublic = await handleEdgeShieldRequest(
+    new Request('https://app.dunukha.store/api/v1/auth/login', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Content-Length': '2',
+        'Transfer-Encoding': 'chunked',
+      },
+      body: '{}',
+    }),
+    {},
+    undefined,
+    { fetchImpl: mockFetch, cache: createMemoryCache() },
+  );
+  assert.equal(clTePublic.status, 400);
+  assert.equal((await clTePublic.json()).error.code, 'HEADER_SMUGGLING_BLOCKED');
+
+  const optionsSmuggleStream = new ReadableStream({
+    start(controller) {
+      controller.enqueue(new Uint8Array(150 * 1024));
+      controller.close();
+    },
+  });
+  const optionsWithBody = await handleEdgeShieldRequest(
+    new Request('https://app.dunukha.store/api/v1/admin-portal/overview', {
+      method: 'OPTIONS',
+      headers: {
+        Origin: 'https://admin.dunukha.store',
+        'Transfer-Encoding': 'chunked',
+      },
+      body: optionsSmuggleStream,
+      duplex: 'half',
+    }),
+    {},
+    undefined,
+    { fetchImpl: mockFetch, cache: createMemoryCache() },
+  );
+  assert.equal(optionsWithBody.status, 400);
+  assert.equal((await optionsWithBody.json()).error.code, 'HEADER_SMUGGLING_BLOCKED');
+  assert.equal(optionsWithBody.headers.get('x-dnk-admin-gate'), 'blocked');
+
+  const getWithCl = await handleEdgeShieldRequest(
+    new Request('https://app.dunukha.store/api/v1/admin-portal/overview', {
+      method: 'GET',
+      headers: {
+        Origin: 'https://admin.dunukha.store',
+        'Content-Length': '16',
+      },
+    }),
+    {},
+    undefined,
+    { fetchImpl: mockFetch, cache: createMemoryCache() },
+  );
+  assert.equal(getWithCl.status, 400);
+  assert.equal((await getWithCl.json()).error.code, 'HEADER_SMUGGLING_BLOCKED');
+  assert.equal(originCalls, callsBeforeDual, 'CL+TE and GET/OPTIONS body smuggling must cost ZERO origin hits');
+
+  // Clean CORS preflight OPTIONS on /api/v1/admin-portal/* passes cleanly with no body
+  const cleanOptions = await handleEdgeShieldRequest(
+    new Request('https://app.dunukha.store/api/v1/admin-portal/overview', {
+      method: 'OPTIONS',
+      headers: {
+        Origin: 'https://admin.dunukha.store',
+        'Access-Control-Request-Method': 'POST',
+      },
+    }),
+    {},
+    undefined,
+    { fetchImpl: mockFetch, cache: createMemoryCache() },
+  );
+  assert.equal(cleanOptions.status, 200);
+  assert.equal(capturedReq.body, null);
+});
+
+test('Upload 22 MB cap, CSP preservation, and default cache epoch v881-b97-fortress enforcement', async () => {
+  let originCalls = 0;
+  const cache = createMemoryCache();
+  const mockFetch = async () => {
+    originCalls += 1;
+    return new Response(JSON.stringify({ ok: true }), {
+      status: 200,
+      headers: {
+        'Content-Type': 'application/json',
+        'Content-Security-Policy': "default-src 'self'; frame-ancestors 'none'",
+      },
+    });
+  };
+
+  // > 22 MB Content-Length blocked at Edge with 413 PAYLOAD_TOO_LARGE (0 origin hits)
+  const over22Mb = await handleEdgeShieldRequest(
+    new Request('https://app.dunukha.store/api/v1/media/upload', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'multipart/form-data',
+        'Content-Length': String(22 * 1024 * 1024 + 1),
+      },
+    }),
+    {},
+    undefined,
+    { fetchImpl: mockFetch, cache },
+  );
+  assert.equal(over22Mb.status, 413);
+  assert.equal((await over22Mb.json()).error.code, 'PAYLOAD_TOO_LARGE');
+  assert.equal(over22Mb.headers.get('content-security-policy'), "default-src 'none'; frame-ancestors 'none'");
+  assert.equal(originCalls, 0);
+
+  // <= 22 MB allowed through and preserves upstream CSP
+  const under22Mb = await handleEdgeShieldRequest(
+    new Request('https://app.dunukha.store/api/v1/media/upload', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'multipart/form-data',
+        'Content-Length': String(22 * 1024 * 1024),
+      },
+      body: 'ok',
+    }),
+    {},
+    undefined,
+    { fetchImpl: mockFetch, cache },
+  );
+  assert.equal(under22Mb.status, 200);
+  assert.equal(under22Mb.headers.get('content-security-policy'), "default-src 'self'; frame-ancestors 'none'");
+  assert.equal(originCalls, 1);
+
+  // Flutter HTML CSP with script-src/connect-src allows Cloudflare Web Analytics beacon without duplicating
+  const htmlFetch = async () =>
+    new Response('<html></html>', {
+      status: 200,
+      headers: {
+        'Content-Type': 'text/html',
+        'Content-Security-Policy':
+          "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' https://challenges.cloudflare.com; connect-src 'self' wss: https://*.livekit.cloud",
+      },
+    });
+  const htmlRes = await handleEdgeShieldRequest(
+    new Request('https://app.dunukha.store/'),
+    {},
+    undefined,
+    { fetchImpl: htmlFetch, cache },
+  );
+  assert.equal(htmlRes.status, 200);
+  const htmlCsp = htmlRes.headers.get('content-security-policy') || '';
+  assert.match(htmlCsp, /script-src[^;]*https:\/\/static\.cloudflareinsights\.com/);
+  assert.match(htmlCsp, /connect-src[^;]*https:\/\/cloudflareinsights\.com/);
+
+  // Default epoch key uses v881-b97-fortress when env.ASSET_CACHE_EPOCH is omitted
+  const assetMiss = await handleEdgeShieldRequest(
+    new Request('https://app.dunukha.store/assets/fonts/roboto.woff2'),
+    {},
+    undefined,
+    { fetchImpl: mockFetch, cache },
+  );
+  assert.equal(assetMiss.status, 200);
+  assert.equal(assetMiss.headers.get('x-dnk-edge-cache'), 'MISS');
+  assert.ok(
+    [...cache.store.keys()].some((k) => k.includes('__dnk_epoch=v881-b97-fortress')),
+    'default cache key must include v881-b97-fortress epoch',
+  );
 });

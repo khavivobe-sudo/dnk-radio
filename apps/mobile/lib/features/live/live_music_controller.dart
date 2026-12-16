@@ -31,11 +31,16 @@ abstract class RoomMusicPlayer {
 
 /// Production implementation: a dedicated `audioplayers` player.
 class AudioplayersMusicPlayer implements RoomMusicPlayer {
-  AudioplayersMusicPlayer() {
+  AudioplayersMusicPlayer({
+    this.isSpeakerphonePreferred,
+    this.onAudioContextApplied,
+  }) {
     _player = AudioPlayer(playerId: 'dnk-room-music');
     _prepare();
   }
 
+  final bool Function()? isSpeakerphonePreferred;
+  final VoidCallback? onAudioContextApplied;
   late final AudioPlayer _player;
 
   /// Audio-session configuration runs in the background: it must never gate the
@@ -43,15 +48,16 @@ class AudioplayersMusicPlayer implements RoomMusicPlayer {
   /// not stop playback.
   Future<void> _prepare() async {
     try {
-      // Play through the media stream so it mixes with (and does not steal focus
-      // from) the WebRTC voice session. `AndroidAudioFocus.none` is deliberate:
-      // taking focus would pause the room audio we are singing along to.
+      // Align AndroidAudioMode with LiveKit VoIP (`inCommunication`) and mirror
+      // the active speakerphone preference so starting background music never
+      // yanks voice output back to earpiece or disables hardware AEC.
       await _player.setReleaseMode(ReleaseMode.stop);
+      final preferSpeaker = isSpeakerphonePreferred?.call() ?? true;
       await _player.setAudioContext(
         AudioContext(
-          android: const AudioContextAndroid(
-            isSpeakerphoneOn: false,
-            audioMode: AndroidAudioMode.normal,
+          android: AudioContextAndroid(
+            isSpeakerphoneOn: preferSpeaker,
+            audioMode: AndroidAudioMode.inCommunication,
             stayAwake: false,
             contentType: AndroidContentType.music,
             usageType: AndroidUsageType.media,
@@ -63,6 +69,7 @@ class AudioplayersMusicPlayer implements RoomMusicPlayer {
           ),
         ),
       );
+      onAudioContextApplied?.call();
     } catch (e) {
       debugPrint('LiveMusicController: audio context not applied (ignored): $e');
     }
@@ -234,7 +241,12 @@ class RoomMusicState {
 /// Local-only controls ([setEnabled], [setLocalVolume]) never reach the server:
 /// whether *this phone* plays the music is nobody else's business.
 class LiveMusicController extends ChangeNotifier {
-  LiveMusicController({this.clock, RoomMusicPlayer? player}) : _injectedPlayer = player;
+  LiveMusicController({
+    this.clock,
+    RoomMusicPlayer? player,
+    this.isSpeakerphonePreferred,
+    this.onAudioContextApplied,
+  }) : _injectedPlayer = player;
 
   /// Server clock used to convert `startedAtMs` into a local position.
   ///
@@ -246,6 +258,8 @@ class LiveMusicController extends ChangeNotifier {
   /// Test seam: when null, a real [AudioplayersMusicPlayer] is created lazily on
   /// the first track. Injected players are never replaced.
   final RoomMusicPlayer? _injectedPlayer;
+  final bool Function()? isSpeakerphonePreferred;
+  final VoidCallback? onAudioContextApplied;
 
   RoomMusicPlayer? _player;
 
@@ -434,7 +448,11 @@ class LiveMusicController extends ChangeNotifier {
   Future<RoomMusicPlayer> _ensurePlayer() async {
     final existing = _player;
     if (existing != null) return existing;
-    final player = _injectedPlayer ?? AudioplayersMusicPlayer();
+    final player = _injectedPlayer ??
+        AudioplayersMusicPlayer(
+          isSpeakerphonePreferred: isSpeakerphonePreferred,
+          onAudioContextApplied: onAudioContextApplied,
+        );
     _player = player;
     return player;
   }

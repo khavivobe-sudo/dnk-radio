@@ -1042,11 +1042,12 @@
           <div class="pane-head">
             <div>
               <h2>Trung Tâm An Ninh Zero-Trust (SOC) &amp; Phòng Thủ Đội Đỏ</h2>
-              <p class="hint">Giám sát toàn diện 12 mũi tấn công Red-Team, quản lý phiên Admin đang sống, kiểm soát Staff RBAC và công tắc Đóng băng Khẩn cấp DEFCON.</p>
+              <p class="hint">Giám sát toàn diện 13 mũi tấn công Red-Team, diễn tập tự kiểm định mật mã trực tiếp, quản lý phiên Admin đang sống, Staff RBAC và công tắc Đóng băng Khẩn cấp DEFCON.</p>
             </div>
             <div class="toolbar-actions">
+              <button type="button" id="soc-run-redteam-drill-btn" class="btn btn-gold btn-sm">⚔️ Chạy Diễn Tập Đội Đỏ</button>
               <button type="button" id="soc-run-dual-audit-btn" class="btn btn-emerald btn-sm">Kiểm định SHA-256</button>
-              <button type="button" id="soc-reload-btn" class="btn btn-gold btn-sm">Quét lại SOC</button>
+              <button type="button" id="soc-reload-btn" class="btn btn-ghost btn-sm">Quét lại SOC</button>
             </div>
           </div>
 
@@ -1054,8 +1055,11 @@
             <div class="soc-hero-layout">
               <div class="soc-score-box">
                 <div class="soc-score-ring" id="soc-score-ring">
-                  <span class="soc-score-value" id="soc-posture-score">--</span>
-                  <span class="soc-score-max">/ 100</span>
+                  <div class="soc-ring-svg-host" id="soc-score-ring-svg" aria-hidden="true"></div>
+                  <div class="soc-score-center">
+                    <span class="soc-score-value" id="soc-posture-score">--</span>
+                    <span class="soc-score-max">/ 100</span>
+                  </div>
                 </div>
                 <div>
                   <div class="title-with-pill">
@@ -1088,10 +1092,38 @@
             <div class="lockdown-grid" id="soc-lockdown-grid"></div>
           </div>
 
+          <div class="card" id="soc-redteam-drill-card">
+            <div class="card-head">
+              <div>
+                <div class="title-with-pill">
+                  <h3>⚔️ Diễn Tập Tự Kiểm Định Đội Đỏ Trực Tiếp (Live Self-Probe · 8 Mũi Tấn Công)</h3>
+                  <span class="badge badge-muted" id="soc-drill-badge">Sẵn sàng</span>
+                </div>
+                <p class="hint" id="soc-drill-meta">Bấm nút để chạy 8 bài diễn tập mật mã &amp; kiểm soát trực tiếp trên runtime thực (không sửa dữ liệu người dùng, tự động ghi dấu kiểm toán SHA-256).</p>
+              </div>
+              <button type="button" id="soc-drill-card-run-btn" class="btn btn-gold btn-sm">⚔️ Chạy Diễn Tập Đội Đỏ (Live Self-Probe)</button>
+            </div>
+            <div id="soc-drill-banner" class="verdict-banner" hidden></div>
+            <div class="table-wrap" id="soc-drill-table-wrap" hidden>
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Kịch bản Tấn công Đội Đỏ (Live Self-Probe)</th>
+                    <th>Cơ chế Phòng thủ Thực thi</th>
+                    <th>Kết quả</th>
+                    <th class="num">Độ trễ</th>
+                    <th>Bằng chứng Kiểm định Trực tiếp</th>
+                  </tr>
+                </thead>
+                <tbody id="soc-drill-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+
           <div class="card">
             <div class="card-head">
               <div>
-                <h3>🛡 Ma Trận Phòng Thủ 12 Mũi Tấn Công Đội Đỏ (Red-Team Live Matrix)</h3>
+                <h3>🛡 Ma Trận Phòng Thủ 13 Mũi Tấn Công Đội Đỏ (Red-Team Live Matrix)</h3>
                 <p class="hint">Đánh giá trực tiếp từ cấu hình máy chủ, CSDL và tường lửa thời gian thực (không dùng số liệu tĩnh).</p>
               </div>
             </div>

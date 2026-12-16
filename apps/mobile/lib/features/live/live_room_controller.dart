@@ -447,9 +447,7 @@ class LiveRoomController extends ChangeNotifier implements LiveAudioSession, Hea
   void _publishPeerLevels(Map<String, double> levels) {
     final relay = _levelRelay;
     if (relay == null) return;
-    for (final entry in levels.entries) {
-      relay.setLocalLevel(entry.key, entry.value);
-    }
+    relay.replaceLocalLevels(levels);
     relay.tick();
   }
 
@@ -535,6 +533,13 @@ class LiveRoomController extends ChangeNotifier implements LiveAudioSession, Hea
     if (speakerOn == on) return;
     await _engine?.setSpeakerOn(on);
     if (!_disposed) notifyListeners();
+  }
+
+  void _resyncAudioOutputRoute() {
+    if (_disposed || _ended) return;
+    final e = _engine;
+    if (e == null || !e.speakerSwitchSupported) return;
+    unawaited(e.setSpeakerOn(speakerOn));
   }
 
   /// Applies a latency mode chosen in settings to the running room.
@@ -695,7 +700,11 @@ class LiveRoomController extends ChangeNotifier implements LiveAudioSession, Hea
   /// while the sheet is closed and must survive the route being backgrounded
   /// into the mini-player, exactly like the voice engine.
   LiveMusicController? _music;
-  LiveMusicController get music => _music ??= LiveMusicController(clock: socket.clock);
+  LiveMusicController get music => _music ??= LiveMusicController(
+        clock: socket.clock,
+        isSpeakerphonePreferred: () => speakerOn,
+        onAudioContextApplied: _resyncAudioOutputRoute,
+      );
 
   /// Extracts the music state from a socket payload.
   ///
@@ -976,13 +985,21 @@ class LiveRoomController extends ChangeNotifier implements LiveAudioSession, Hea
     }
   }
 
-  /// Retry after a failed join.
+  /// Retry after a failed join or stalled audio/socket link.
   Future<void> retry() async {
     _fatal = false;
     _error = null;
     _ended = false;
     _voluntaryLeave = false;
     _endMessage = null;
+    if (_joined) {
+      _reconnecting = !socket.isConnected;
+      _syncConnectionState();
+      notifyListeners();
+      socket.ensureConnected();
+      await repairAudioMesh();
+      return;
+    }
     notifyListeners();
     await start();
   }
@@ -1668,14 +1685,23 @@ class LiveRoomController extends ChangeNotifier implements LiveAudioSession, Hea
       }
     }
     final previousSeat = _mySeatIndex;
+    final wasHostMuted = _isMySeatHostMuted();
     _seats = Seat.listFrom(raw);
     _computeMySeat();
+    final isNowHostMuted = _isMySeatHostMuted();
     // Always sync speaker topology BEFORE opening mic so newly seated guests
     // expand their mesh to all room peers and fellow seated speakers cleanly.
     _syncMesh();
     if (_mySeatIndex < 0 && previousSeat >= 0) {
       // We were removed / left our seat: stop publishing immediately.
-      unawaited(_stopMicInternal());
+      unawaited(_stopMicInternal(syncServer: false));
+    } else if (_mySeatIndex >= 0 && isNowHostMuted) {
+      if (_micOn) {
+        unawaited(_stopMicInternal(syncServer: false));
+      }
+      if (!wasHostMuted) {
+        AppNav.snack('DJ đã tạm tắt micro ghế của bạn.');
+      }
     } else if (_mySeatIndex >= 0 && previousSeat < 0 && !_micOn) {
       // The DJ just accepted our request (or we accepted an invite): go on air.
       unawaited(_startMicInternal());
@@ -2146,6 +2172,14 @@ class LiveRoomController extends ChangeNotifier implements LiveAudioSession, Hea
       lkEngine.onAudioGestureNeededChanged = (needed) {
         if (!_disposed) needsAudioGestureNotifier.value = needed;
       };
+      lkEngine.onMicStateChanged = (micOn) {
+        if (_disposed) return;
+        if (_micOn != micOn) {
+          _micOn = micOn;
+          syncLevelRelayMute(!micOn);
+          notifyListeners();
+        }
+      };
       engine = lkEngine;
     } else {
       engine = LiveAudioEngine(
@@ -2259,9 +2293,21 @@ class LiveRoomController extends ChangeNotifier implements LiveAudioSession, Hea
 
   Future<bool> _ensureMicPermission() => _warmUpMicForSeat();
 
+  bool _isMySeatHostMuted() {
+    final idx = _mySeatIndex;
+    if (idx < 0) return false;
+    for (final seat in _seats) {
+      if (seat.index == idx) return seat.isOccupied && seat.hostMuted;
+    }
+    return false;
+  }
+
   /// Flexible re-check / re-request of microphone access from inside the room.
   Future<MicPermissionResult> retryMicPermission() async {
-    await _warmUpMicForSeat();
+    final granted = await _warmUpMicForSeat();
+    if (granted && !_disposed && !_ended && canPublish && !_micOn && !_isMySeatHostMuted()) {
+      await _startMicInternal();
+    }
     return _lastMicPermissionResult;
   }
 
@@ -2274,6 +2320,9 @@ class LiveRoomController extends ChangeNotifier implements LiveAudioSession, Hea
       _micPermissionDenied = false;
       _micPermissionGranted = true;
       notifyListeners();
+      if (!_ended && canPublish && !_micOn && !_isMySeatHostMuted()) {
+        unawaited(_startMicInternal());
+      }
     }
     return result;
   }
@@ -2282,6 +2331,11 @@ class LiveRoomController extends ChangeNotifier implements LiveAudioSession, Hea
     if (_disposed || _ended) return false;
     if (micRequestsBlocked && !fromDjStart) {
       // Listen-only mode: only the DJ may publish.
+      notifyListeners();
+      return false;
+    }
+    if (!fromDjStart && _isMySeatHostMuted()) {
+      AppNav.snack('DJ đã tạm tắt micro ghế của bạn.', isError: true);
       notifyListeners();
       return false;
     }
@@ -2315,7 +2369,18 @@ class LiveRoomController extends ChangeNotifier implements LiveAudioSession, Hea
       syncLevelRelayMute(false);
       if (syncServer && _mySeatIndex >= 0) {
         final index = _mySeatIndex;
-        unawaited(api.setSeatMic(roomId, index, false).catchError((Object _) => _seatFallback(index)));
+        unawaited(
+          api.setSeatMic(roomId, index, false).catchError((Object err) {
+            if (err is ApiException && (err.statusCode == 403 || err.code == 'HOST_MUTED')) {
+              if (!_disposed && !_ended) {
+                unawaited(_stopMicInternal(syncServer: false));
+                AppNav.snack(err.friendly, isError: true);
+              }
+              return _seatFallback(index);
+            }
+            return _seatFallback(index);
+          }),
+        );
       }
       final bg = _background;
       bg?.updateRoom(
@@ -2984,8 +3049,12 @@ class LiveRoomController extends ChangeNotifier implements LiveAudioSession, Hea
     }
   }
 
-  late final GiftAudioEngine giftAudio =
-      _providedGiftAudio ?? GiftAudioEngine(voiceActive: _anyoneSpeaking);
+  late final GiftAudioEngine giftAudio = _providedGiftAudio ??
+      GiftAudioEngine(
+        voiceActive: _anyoneSpeaking,
+        isSpeakerphonePreferred: () => speakerOn,
+        onAudioContextApplied: _resyncAudioOutputRoute,
+      );
 
   late final GiftSender giftSender = GiftSender(
     roomId: roomId,

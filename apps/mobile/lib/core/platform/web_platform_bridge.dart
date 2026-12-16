@@ -51,6 +51,24 @@ abstract final class WebPlatformBridge {
 
   static void reloadPage() => impl.reloadPage();
 
+  /// Unregisters stale Service Workers, purges old Flutter caches, and reloads
+  /// with a cache-busting query parameter while preserving `#/...` hash routes.
+  /// Returns `false` if automatic recovery already ran recently (preventing loops).
+  static Future<bool> recoverFromStaleBundle({bool force = false}) =>
+      impl.recoverFromStaleBundle(force: force);
+
+  /// Plays all active LiveKit `<audio>` elements on Web after a user gesture.
+  /// Returns `true` when playback is unlocked (no `NotAllowedError`).
+  static Future<bool> unlockLiveKitAudio() => impl.unlockLiveKitAudio();
+
+  /// Sets volume (`0..1`) and mute flag on a Web LiveKit `<audio>` element.
+  static bool setLiveKitAudioOutput(
+    String cid, {
+    required double volume,
+    required bool muted,
+  }) =>
+      impl.setLiveKitAudioOutput(cid, volume: volume, muted: muted);
+
   /// On Web, downscales and normalizes browser-picked photos (including large
   /// camera shots, HEIC on Safari, AVIF, BMP, PNG) into crisp upload-safe JPEG
   /// bytes via HTML5 Canvas. Returns `null` on native platforms or if unchanged.

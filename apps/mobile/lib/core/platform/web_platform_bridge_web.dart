@@ -30,6 +30,9 @@ extension type _DnkJsBridge(JSObject _) implements JSObject {
   external bool openTrustedExternal(String url);
   external String getOrigin();
   external bool isStandalone();
+  external JSPromise<JSBoolean> recoverFromStaleBundle(bool force);
+  external JSPromise<JSBoolean> unlockLiveKitAudio();
+  external bool setLiveKitAudioOutput(String cid, double volume, bool muted);
   external JSPromise<JSAny?> normalizeImageBytes(
     JSUint8Array bytes,
     String mimeType,
@@ -227,8 +230,50 @@ bool openTrustedExternal(String url) {
 
 void reloadPage() {
   try {
+    final b = _jsBridge;
+    if (b != null) {
+      unawaited(b.recoverFromStaleBundle(true).toDart);
+      return;
+    }
     _windowLocationReload();
   } catch (_) {}
+}
+
+Future<bool> recoverFromStaleBundle({bool force = false}) async {
+  try {
+    final b = _jsBridge;
+    if (b == null) {
+      if (force) _windowLocationReload();
+      return force;
+    }
+    final ok = await b.recoverFromStaleBundle(force).toDart;
+    return ok.toDart;
+  } catch (_) {
+    return false;
+  }
+}
+
+Future<bool> unlockLiveKitAudio() async {
+  try {
+    final b = _jsBridge;
+    if (b == null) return true;
+    final ok = await b.unlockLiveKitAudio().toDart;
+    return ok.toDart;
+  } catch (_) {
+    return false;
+  }
+}
+
+bool setLiveKitAudioOutput(
+  String cid, {
+  required double volume,
+  required bool muted,
+}) {
+  try {
+    return _jsBridge?.setLiveKitAudioOutput(cid, volume, muted) ?? false;
+  } catch (_) {
+    return false;
+  }
 }
 
 Future<({Uint8List bytes, String mimeType})?> normalizeImageForUpload(

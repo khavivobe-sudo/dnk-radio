@@ -5,6 +5,7 @@ import { AccessToken, TokenVerifier } from 'livekit-server-sdk';
 import { reloadConfig } from '../src/config.ts';
 import { clearAllCaches } from '../src/middleware/cacheInvalidation.ts';
 import { _setLiveKitRoomClientForTest, type LiveKitClientLike } from '../src/services/livekit.ts';
+import { sweepStaleRooms, sweepStaleSeats } from '../src/jobs/roomReaper.ts';
 import { startTestServer } from './helpers.ts';
 
 const TEST_KEY = 'API_test_key_01';
@@ -218,4 +219,207 @@ test('LiveKit audio-only SFU: config toggle, 15m audio-only JWTs, seat permissio
   assert.equal(goodWh.status, 200);
   const goodBody = (await goodWh.json()) as { ok?: boolean };
   assert.equal(goodBody.ok, true);
+});
+
+test('LiveKit signaling syncs host-mute, unseated managers, kick/leave eviction, Twirp 404 resilience, webhook reconcile & reaper teardown', async (t) => {
+  const permCalls: Array<{ room: string; identity: string; canPublish?: boolean }> = [];
+  const removedParticipants: Array<{ room: string; identity: string }> = [];
+  const deletedRooms: string[] = [];
+  let simulateNotFound = false;
+
+  const makeTwirp404 = (msg: string) =>
+    Object.assign(new Error(msg), { status: 404, code: 'not_found' });
+
+  const mockClient: LiveKitClientLike = {
+    async updateParticipant(room, identity, options) {
+      if (simulateNotFound) throw makeTwirp404('participant does not exist');
+      permCalls.push({
+        room,
+        identity,
+        canPublish: options?.permission?.canPublish,
+      });
+    },
+    async removeParticipant(room, identity) {
+      if (simulateNotFound) throw makeTwirp404('participant does not exist');
+      removedParticipants.push({ room, identity });
+    },
+    async deleteRoom(room) {
+      if (simulateNotFound) throw makeTwirp404('room does not exist');
+      deletedRooms.push(room);
+    },
+  };
+
+  clearAllCaches();
+  const srv = await startTestServer({
+    env: {
+      LIVEKIT_URL: TEST_URL,
+      LIVEKIT_API_KEY: TEST_KEY,
+      LIVEKIT_API_SECRET: TEST_SECRET,
+    },
+  });
+  reloadConfig();
+  _setLiveKitRoomClientForTest(mockClient);
+  t.after(async () => {
+    _setLiveKitRoomClientForTest(null);
+    await srv.close();
+  });
+
+  const dj = await srv.devLogin('lk_sync_dj@dnkradio.test');
+  const mgr = await srv.devLogin('lk_sync_mgr@dnkradio.test');
+  const guest = await srv.devLogin('lk_sync_guest@dnkradio.test');
+  const leaver = await srv.devLogin('lk_sync_leaver@dnkradio.test');
+
+  const created = await srv.api<{ id: string }>('POST', '/api/v1/rooms', {
+    token: dj.accessToken,
+    body: { title: 'LiveKit Sync Room', genre: 'chill' },
+  });
+  assert.equal(created.status, 200);
+  const roomId = created.body.id;
+
+  // 1) Unseated room manager must get canPublish=false (only DJ or occupied unmuted seats publish)
+  const addMgr = await srv.api('POST', `/api/v1/rooms/${roomId}/managers/${mgr.user.id}`, {
+    token: dj.accessToken,
+  });
+  assert.equal(addMgr.status, 200);
+  const mgrTok = await srv.api<{ canPublish: boolean }>('POST', '/api/v1/rtc/livekit/token', {
+    token: mgr.accessToken,
+    body: { roomId },
+  });
+  assert.equal(mgrTok.status, 200);
+  assert.equal(mgrTok.body.canPublish, false, 'unseated room manager must not get canPublish=true');
+
+  // 2) Twirp 404/not_found ('participant does not exist') while seating must NOT throw or fail seat acceptance
+  simulateNotFound = true;
+  assert.equal(
+    (await srv.api('POST', `/api/v1/rooms/${roomId}/seats/0/request`, { token: guest.accessToken, body: {} })).status,
+    200,
+  );
+  assert.equal(
+    (
+      await srv.api('POST', `/api/v1/rooms/${roomId}/seats/0/accept`, {
+        token: dj.accessToken,
+        body: { userId: guest.user.id },
+      })
+    ).status,
+    200,
+  );
+  simulateNotFound = false;
+
+  // 3) Webhook participant_joined reconciles a stale listener token (canPublish:false) up to true when DB says seated!
+  const whJoinBody = JSON.stringify({
+    event: 'participant_joined',
+    room: { name: roomId },
+    participant: { identity: guest.user.id, permission: { canPublish: false } },
+  });
+  const whJoinTok = new AccessToken(TEST_KEY, TEST_SECRET, { ttl: '5m' });
+  whJoinTok.sha256 = createHash('sha256').update(whJoinBody).digest('base64');
+  const whJoinRes = await srv.fetchRaw('/api/v1/rtc/livekit/webhook', {
+    method: 'POST',
+    headers: { 'content-type': 'application/webhook+json', authorization: await whJoinTok.toJwt() },
+    body: whJoinBody,
+  });
+  assert.equal(whJoinRes.status, 200);
+  await new Promise((r) => setTimeout(r, 20));
+  assert.ok(
+    permCalls.some((c) => c.room === roomId && c.identity === guest.user.id && c.canPublish === true),
+    'participant_joined webhook must reconcile stale canPublish:false up to true for seated guest',
+  );
+
+  // 4) Host mute revokes LiveKit canPublish & token minting, host unmute restores both
+  permCalls.length = 0;
+  const hostMuteRes = await srv.api('POST', `/api/v1/rooms/${roomId}/seats/0/host-mute`, {
+    token: dj.accessToken,
+    body: { muted: true },
+  });
+  assert.equal(hostMuteRes.status, 200);
+  assert.ok(
+    permCalls.some((c) => c.room === roomId && c.identity === guest.user.id && c.canPublish === false),
+    'host-mute must revoke LiveKit canPublish=false',
+  );
+  const mutedTok = await srv.api<{ canPublish: boolean }>('POST', '/api/v1/rtc/livekit/token', {
+    token: guest.accessToken,
+    body: { roomId },
+  });
+  assert.equal(mutedTok.body.canPublish, false, 'host-muted guest token must have canPublish=false');
+
+  permCalls.length = 0;
+  const hostUnmuteRes = await srv.api('POST', `/api/v1/rooms/${roomId}/seats/0/host-mute`, {
+    token: dj.accessToken,
+    body: { muted: false },
+  });
+  assert.equal(hostUnmuteRes.status, 200);
+  assert.ok(
+    permCalls.some((c) => c.room === roomId && c.identity === guest.user.id && c.canPublish === true),
+    'host-unmute must restore LiveKit canPublish=true',
+  );
+
+  // 5) Kick immediately evicts participant from LiveKit SFU
+  removedParticipants.length = 0;
+  const kickRes = await srv.api('POST', `/api/v1/rooms/${roomId}/kick`, {
+    token: dj.accessToken,
+    body: { userId: guest.user.id, ban: true },
+  });
+  assert.equal(kickRes.status, 200);
+  assert.ok(
+    removedParticipants.some((p) => p.room === roomId && p.identity === guest.user.id),
+    'kickFromRoom must evict participant from LiveKit SFU',
+  );
+
+  // 6) Seated user calling leaveRoom is evicted from LiveKit SFU
+  assert.equal(
+    (await srv.api('POST', `/api/v1/rooms/${roomId}/seats/1/request`, { token: leaver.accessToken, body: {} })).status,
+    200,
+  );
+  assert.equal(
+    (
+      await srv.api('POST', `/api/v1/rooms/${roomId}/seats/1/accept`, {
+        token: dj.accessToken,
+        body: { userId: leaver.user.id },
+      })
+    ).status,
+    200,
+  );
+  removedParticipants.length = 0;
+  assert.equal(
+    (await srv.api('POST', `/api/v1/rooms/${roomId}/leave`, { token: leaver.accessToken, body: {} })).status,
+    200,
+  );
+  assert.ok(
+    removedParticipants.some((p) => p.room === roomId && p.identity === leaver.user.id),
+    'leaveRoom must evict seated user from LiveKit SFU',
+  );
+
+  // 7) Stale seat reaper revokes LiveKit canPublish & stale room reaper deletes LiveKit room
+  const staleSpeaker = await srv.devLogin('lk_sync_stale@dnkradio.test');
+  assert.equal(
+    (await srv.api('POST', `/api/v1/rooms/${roomId}/seats/2/request`, { token: staleSpeaker.accessToken, body: {} }))
+      .status,
+    200,
+  );
+  assert.equal(
+    (
+      await srv.api('POST', `/api/v1/rooms/${roomId}/seats/2/accept`, {
+        token: dj.accessToken,
+        body: { userId: staleSpeaker.user.id },
+      })
+    ).status,
+    200,
+  );
+  await srv.runtime.db.run('UPDATE seats SET last_heartbeat_at = ? WHERE room_id = ? AND seat_index = 2', [
+    Date.now() - 120_000,
+    roomId,
+  ]);
+  permCalls.length = 0;
+  const freed = await sweepStaleSeats(srv.runtime.db, 45_000);
+  assert.equal(freed, 1);
+  assert.ok(
+    permCalls.some((c) => c.room === roomId && c.identity === staleSpeaker.user.id && c.canPublish === false),
+    'sweepStaleSeats must revoke LiveKit canPublish=false',
+  );
+
+  await srv.runtime.db.run('UPDATE rooms SET dj_heartbeat_at = ? WHERE id = ?', [Date.now() - 300_000, roomId]);
+  deletedRooms.length = 0;
+  const reaped = await sweepStaleRooms(srv.runtime.db);
+  assert.equal(reaped.length, 1);
+  assert.ok(deletedRooms.includes(roomId), 'sweepStaleRooms must delete LiveKit room');
 });

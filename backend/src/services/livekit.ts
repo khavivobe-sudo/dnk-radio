@@ -1,6 +1,8 @@
 import { AccessToken, RoomServiceClient, TrackSource, WebhookReceiver } from 'livekit-server-sdk';
 import { config } from '../config.ts';
+import type { Db } from '../db/types.ts';
 import { logger } from '../lib/logger.ts';
+import { flag } from '../lib/shapes.ts';
 
 export interface LiveKitTokenResult {
   url: string;
@@ -24,10 +26,12 @@ export interface LiveKitClientLike {
       };
     },
   ): Promise<unknown>;
+  removeParticipant?(room: string, identity: string): Promise<unknown>;
   deleteRoom(room: string): Promise<unknown>;
 }
 
 const TOKEN_TTL_SEC = 15 * 60; // 15 minutes
+const SYNC_TIMEOUT_MS = 1_500;
 let _clientOverride: LiveKitClientLike | null = null;
 let _cachedClientKey = '';
 let _cachedClient: RoomServiceClient | null = null;
@@ -101,9 +105,53 @@ export async function createLiveKitRoomToken(params: {
   };
 }
 
+function isLiveKitNotFoundError(err: unknown): boolean {
+  if (err && typeof err === 'object') {
+    const status = (err as { status?: unknown }).status;
+    if (status === 404) return true;
+    const code = (err as { code?: unknown }).code;
+    if (typeof code === 'string' && code.toLowerCase() === 'not_found') return true;
+  }
+  const msg = err instanceof Error ? err.message : String(err);
+  return /404|not[_ ]found|does not exist/i.test(msg);
+}
+
+async function withBoundedLiveKitSync<T>(promise: Promise<T>): Promise<T | undefined> {
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<undefined>((resolve) => {
+        timer = setTimeout(() => resolve(undefined), SYNC_TIMEOUT_MS);
+        timer.unref?.();
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 /**
- * Best-effort server-side permission sync when a user takes/leaves a mic seat.
- * Never throws so seat transactions never fail due to transient LiveKit HTTP latency.
+ * Authoritative DB check for whether `userId` may publish microphone audio in
+ * `roomId`: only the room DJ or an occupied, non-host-muted guest seat holder.
+ */
+export async function resolveLiveKitCanPublish(db: Db, roomId: string, userId: string): Promise<boolean> {
+  const room = await db.one<{ dj_id: string; status: string }>('SELECT dj_id, status FROM rooms WHERE id = ?', [roomId]);
+  if (!room || room.status !== 'live') return false;
+  const banned = await db.one('SELECT 1 AS x FROM role_bans WHERE room_id = ? AND user_id = ?', [roomId, userId]);
+  if (banned) return false;
+  if (room.dj_id === userId) return true;
+  const seat = await db.one<{ host_muted: number | boolean | null }>(
+    "SELECT host_muted FROM seats WHERE room_id = ? AND user_id = ? AND state = 'occupied'",
+    [roomId, userId],
+  );
+  return Boolean(seat) && !flag(seat?.host_muted);
+}
+
+/**
+ * Best-effort server-side permission sync when a user takes/leaves a mic seat
+ * or is host-muted. Bounded to 1.5s and never throws so seat transactions never
+ * fail or stall due to transient LiveKit HTTP latency.
  */
 export async function updateLiveKitParticipantPermission(
   roomId: string,
@@ -113,18 +161,41 @@ export async function updateLiveKitParticipantPermission(
   const client = getRoomClient();
   if (!client) return;
   try {
-    await client.updateParticipant(roomId, userId, {
-      permission: {
-        canPublish,
-        canSubscribe: true,
-        canPublishData: false,
-        canPublishSources: canPublish ? [TrackSource.MICROPHONE] : [],
-      },
-    });
+    await withBoundedLiveKitSync(
+      client.updateParticipant(roomId, userId, {
+        permission: {
+          canPublish,
+          canSubscribe: true,
+          canPublishData: false,
+          canPublishSources: canPublish ? [TrackSource.MICROPHONE] : [],
+        },
+      }),
+    );
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    if (!/404|not found/i.test(msg)) {
+    if (!isLiveKitNotFoundError(err)) {
+      const msg = err instanceof Error ? err.message : String(err);
       logger.warn('livekit.updateParticipant_failed', { roomId, userId, canPublish, err: msg });
+    }
+  }
+}
+
+/**
+ * Best-effort eviction of a kicked, banned, or departed participant from the
+ * LiveKit SFU room (falls back to revoking `canPublish` on minimal mocks).
+ */
+export async function removeLiveKitParticipant(roomId: string, userId: string): Promise<void> {
+  const client = getRoomClient();
+  if (!client) return;
+  if (typeof client.removeParticipant !== 'function') {
+    await updateLiveKitParticipantPermission(roomId, userId, false);
+    return;
+  }
+  try {
+    await withBoundedLiveKitSync(client.removeParticipant(roomId, userId));
+  } catch (err) {
+    if (!isLiveKitNotFoundError(err)) {
+      const msg = err instanceof Error ? err.message : String(err);
+      logger.warn('livekit.removeParticipant_failed', { roomId, userId, err: msg });
     }
   }
 }
@@ -134,10 +205,10 @@ export async function deleteLiveKitRoom(roomId: string): Promise<void> {
   const client = getRoomClient();
   if (!client) return;
   try {
-    await client.deleteRoom(roomId);
+    await withBoundedLiveKitSync(client.deleteRoom(roomId));
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    if (!/404|not found/i.test(msg)) {
+    if (!isLiveKitNotFoundError(err)) {
+      const msg = err instanceof Error ? err.message : String(err);
       logger.warn('livekit.deleteRoom_failed', { roomId, err: msg });
     }
   }

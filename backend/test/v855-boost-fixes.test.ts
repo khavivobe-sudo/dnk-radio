@@ -321,6 +321,8 @@ describe('Tracks 1, 2, 3, 4, 6, 7 — End-to-end server regression suite (DECREE
     assert.match(connectSrc, /\bblob:/, 'connect-src must include blob: for Flutter Web XHR/fetch file reads');
     assert.match(connectSrc, /\bdata:/, 'connect-src must include data: for Flutter Web media/image decoders');
     assert.match(connectSrc, /https:\/\/challenges\.cloudflare\.com/);
+    assert.match(connectSrc, /https:\/\/cloudflareinsights\.com/);
+    assert.match(scriptSrc, /https:\/\/static\.cloudflareinsights\.com/);
     assert.doesNotMatch(scriptSrc, /\bblob:|\bdata:|'unsafe-inline'/, 'script-src must never allow blob:/data:/unsafe-inline');
     assert.match(csp, /object-src 'none'/);
     assert.match(csp, /frame-ancestors 'none'/);

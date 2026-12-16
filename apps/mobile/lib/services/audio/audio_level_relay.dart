@@ -127,7 +127,25 @@ class AudioLevelRelay {
   /// always beats a relayed one for the same peer.
   void setLocalLevel(String userId, double level) {
     if (_disposed) return;
-    _local[userId] = level.clamp(0.0, 1.0);
+    final clamped = level.clamp(0.0, 1.0);
+    if (clamped <= 0.01) {
+      _local.remove(userId);
+    } else {
+      _local[userId] = clamped;
+    }
+  }
+
+  /// Replaces the locally measured peer map (excluding [selfUserId] if any)
+  /// so silent or disconnected peers never remain stuck glowing.
+  void replaceLocalLevels(Map<String, double> levels) {
+    if (_disposed) return;
+    _local.clear();
+    for (final entry in levels.entries) {
+      final clamped = entry.value.clamp(0.0, 1.0);
+      if (clamped > 0.01) {
+        _local[entry.key] = clamped;
+      }
+    }
   }
 
   /// Records the local microphone level, which is what gets published.

@@ -17,8 +17,15 @@ import { logger } from '../lib/logger.ts';
 import { assertSafeOutboundUrl } from '../lib/ssrf.ts';
 import { parse } from '../lib/validate.ts';
 import { optionalAuth, requireAuth } from '../middleware/auth.ts';
-import { assertRoomLive, getRoomRowOrThrow, isRoomManager } from '../services/rooms.ts';
-import { createLiveKitRoomToken, isLiveKitConfigured, verifyLiveKitWebhook } from '../services/livekit.ts';
+import { assertRoomLive, assertRoomOnAir, getRoomRowOrThrow, isRoomManager } from '../services/rooms.ts';
+import {
+  createLiveKitRoomToken,
+  isLiveKitConfigured,
+  removeLiveKitParticipant,
+  resolveLiveKitCanPublish,
+  updateLiveKitParticipantPermission,
+  verifyLiveKitWebhook,
+} from '../services/livekit.ts';
 import { bodyOf, h, type RouteDeps } from './helpers.ts';
 
 function userIdOrAnonymous(req: Request): string {
@@ -436,25 +443,14 @@ export function createRtcRouter(deps: RouteDeps): Router {
       const user = currentUser(req)!;
       const input = parse(livekitTokenSchema, bodyOf(req));
       const room = await getRoomRowOrThrow(deps.db, input.roomId);
-      assertRoomLive(room);
+      assertRoomOnAir(room, user.id);
       const banned = await deps.db.one('SELECT 1 AS x FROM role_bans WHERE room_id = ? AND user_id = ?', [
         input.roomId,
         user.id,
       ]);
       if (banned) throw forbidden('Bạn đã bị chặn khỏi phòng này');
 
-      const isHost = room.dj_id === user.id;
-      const isMgr = isHost ? false : await isRoomManager(deps.db, room.id, user.id);
-      const isSeated =
-        isHost || isMgr
-          ? true
-          : Boolean(
-              await deps.db.one(
-                "SELECT 1 AS x FROM seats WHERE room_id = ? AND user_id = ? AND state = 'occupied'",
-                [input.roomId, user.id],
-              ),
-            );
-      const canPublish = isHost || isMgr || isSeated;
+      const canPublish = await resolveLiveKitCanPublish(deps.db, room.id, user.id);
       const result = await createLiveKitRoomToken({
         roomId: input.roomId,
         userId: user.id,
@@ -481,6 +477,25 @@ export function createRtcRouter(deps: RouteDeps): Router {
           room: evt.room?.name,
           participant: evt.participant?.identity,
         });
+        // Reconcile seat/ban permissions when a participant finishes joining LiveKit
+        // so concurrent acceptSeat/removeSeat/hostMute/kick calls never leave desynced grants.
+        if (evt.event === 'participant_joined' && evt.room?.name && evt.participant?.identity) {
+          const roomId = evt.room.name;
+          const identity = evt.participant.identity;
+          const banned = await deps.db.one('SELECT 1 AS x FROM role_bans WHERE room_id = ? AND user_id = ?', [
+            roomId,
+            identity,
+          ]);
+          if (banned) {
+            void removeLiveKitParticipant(roomId, identity);
+          } else {
+            const shouldPublish = await resolveLiveKitCanPublish(deps.db, roomId, identity);
+            const currentCanPublish = evt.participant.permission?.canPublish;
+            if (typeof currentCanPublish === 'boolean' && currentCanPublish !== shouldPublish) {
+              void updateLiveKitParticipantPermission(roomId, identity, shouldPublish);
+            }
+          }
+        }
         res.json({ ok: true });
       } catch (err) {
         logger.warn('livekit.webhook_invalid', { err: err instanceof Error ? err.message : String(err) });

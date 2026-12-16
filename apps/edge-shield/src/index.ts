@@ -25,7 +25,7 @@ interface EdgeCache {
 }
 
 const DEFAULT_ORIGIN_BASE_URL = 'https://dnk-api-production.up.railway.app';
-const DEFAULT_CACHE_EPOCH = 'v855-b93-fortress-r3';
+const DEFAULT_CACHE_EPOCH = 'v881-b97-fortress';
 const SHIELD_HEADER_VALUE = 'cloudflare-fortress-v85';
 const MAX_UPLOAD_BODY_BYTES = 22 * 1024 * 1024; // 22 MB safety ceiling (covers 15 MB music + multipart framing)
 const MAX_ADMIN_PORTAL_BODY_BYTES = 128 * 1024; // 128 KB strict cap for Zero-Trust Admin Control Plane API
@@ -241,6 +241,29 @@ export function isHotlinkBlocked(request: Request, pathname: string, requestHost
   return false;
 }
 
+const UNHASHED_WEB_NO_CACHE_PATHS = new Set([
+  '/',
+  '/index.html',
+  '/download.html',
+  '/version.json',
+  '/manifest.json',
+  '/boot-config.js',
+  '/splash-hide.js',
+  '/web-platform.js',
+  '/flutter.js',
+  '/flutter_bootstrap.js',
+  '/flutter_service_worker.js',
+  '/main.dart.js',
+]);
+
+function isUnhashedWebNoCachePath(canonicalLower: string): boolean {
+  return (
+    UNHASHED_WEB_NO_CACHE_PATHS.has(canonicalLower) ||
+    /^\/main\.dart\.js_\d+\.part\.js$/i.test(canonicalLower) ||
+    /\.part\.js$/i.test(canonicalLower)
+  );
+}
+
 /**
  * Determines whether a GET/HEAD request is eligible for Cloudflare Edge `caches.default` storage
  * and what Cache-Control TTL policy applies.
@@ -249,11 +272,23 @@ export function classifyEdgeCachePolicy(
   request: Request,
   pathname: string,
 ):
-  | { cacheable: false }
+  | { cacheable: false; overrideCacheControl?: string }
   | { cacheable: true; cacheControl: string; edgeCacheControl: string; versionedKey: boolean } {
   if (request.method !== 'GET' && request.method !== 'HEAD') {
     return { cacheable: false };
   }
+
+  const canonical = canonicalizePathname(pathname);
+  if (canonical === null) return { cacheable: false };
+  const lower = canonical.toLowerCase();
+
+  // Never edge-cache unhashed Flutter Web JS bundles, deferred `.part.js` chunks, HTML shells,
+  // or manifests: a 24h edge HIT on `/main.dart.js` or `*.part.js` after a deploy causes chunk
+  // hash mismatches (`DeferredLoadException`) and traps browsers on stale builds.
+  if (isUnhashedWebNoCachePath(lower)) {
+    return { cacheable: false, overrideCacheControl: 'no-cache' };
+  }
+
   if (request.headers.has('authorization') || request.headers.has('cookie') || request.headers.has('range')) {
     return { cacheable: false };
   }
@@ -274,20 +309,8 @@ export function classifyEdgeCachePolicy(
     return { cacheable: false };
   }
 
-  const canonical = canonicalizePathname(pathname);
-  if (canonical === null) return { cacheable: false };
-  const lower = canonical.toLowerCase();
-
-  // Never cache API, Socket.IO, health, HTML shell, or manifest/bootstrap version manifests
+  // Never cache API, Socket.IO, health, or metrics endpoints
   if (
-    lower === '/' ||
-    lower === '/index.html' ||
-    lower === '/version.json' ||
-    lower === '/manifest.json' ||
-    lower === '/boot-config.js' ||
-    lower === '/splash-hide.js' ||
-    lower === '/web-platform.js' ||
-    lower === '/flutter_service_worker.js' ||
     lower.startsWith('/api/') ||
     lower === '/api' ||
     lower.startsWith('/rt') ||
@@ -304,27 +327,6 @@ export function classifyEdgeCachePolicy(
       cacheControl: 'public, max-age=31536000, s-maxage=31536000, immutable',
       edgeCacheControl: 'public, max-age=31536000, s-maxage=31536000, immutable',
       versionedKey: false,
-    };
-  }
-
-  // Unhashed Flutter Web JS bundles & deferred `.part.js` chunks:
-  // CRITICAL: `.part.js` filenames (`main.dart.js_3.part.js`) are NOT content-hashed!
-  // Never send `max-age=31536000, immutable` to browsers or a new deploy will collide with
-  // stale chunks in Chrome's disk cache and throw `DeferredLoadException`.
-  // Instead: browsers always revalidate quickly (`max-age=0, must-revalidate` -> 304 HIT at Edge)
-  // while Cloudflare Edge caches for 24h keyed by `ASSET_CACHE_EPOCH` (0 Railway origin egress!).
-  if (
-    lower === '/main.dart.js' ||
-    /^\/main\.dart\.js_\d+\.part\.js$/i.test(lower) ||
-    /\.part\.js$/i.test(lower) ||
-    lower === '/flutter.js' ||
-    lower === '/flutter_bootstrap.js'
-  ) {
-    return {
-      cacheable: true,
-      cacheControl: 'public, max-age=0, s-maxage=86400, must-revalidate',
-      edgeCacheControl: 'public, max-age=86400, s-maxage=86400',
-      versionedKey: true,
     };
   }
 
@@ -364,6 +366,28 @@ function buildCanonicalCacheKey(
     keyUrl.searchParams.set('__dnk_epoch', epoch);
   }
   return new Request(keyUrl.toString(), { method: 'GET' });
+}
+
+function augmentCloudflareInsightsCsp(csp: string): string {
+  return csp
+    .split(';')
+    .map((part) => {
+      const trimmed = part.trim();
+      if (!trimmed) return '';
+      if (/^script-src\s+/i.test(trimmed) && !trimmed.includes("'none'")) {
+        return trimmed.includes('https://static.cloudflareinsights.com')
+          ? trimmed
+          : `${trimmed} https://static.cloudflareinsights.com`;
+      }
+      if (/^connect-src\s+/i.test(trimmed) && !trimmed.includes("'none'")) {
+        return trimmed.includes('https://cloudflareinsights.com')
+          ? trimmed
+          : `${trimmed} https://cloudflareinsights.com`;
+      }
+      return trimmed;
+    })
+    .filter(Boolean)
+    .join('; ');
 }
 
 export function applyFortressHeaders(
@@ -441,6 +465,11 @@ export function applyFortressHeaders(
   headers.set('X-Permitted-Cross-Domain-Policies', 'none');
   headers.set('X-DNK-Shield', SHIELD_HEADER_VALUE);
 
+  const existingCsp = headers.get('content-security-policy');
+  if (existingCsp) {
+    headers.set('Content-Security-Policy', augmentCloudflareInsightsCsp(existingCsp));
+  }
+
   if (opts.overrideCacheControl) {
     headers.set('Cache-Control', opts.overrideCacheControl);
   }
@@ -463,6 +492,7 @@ function jsonErrorResponse(
   const baseHeaders = new Headers({
     'Content-Type': 'application/json; charset=utf-8',
     'Cache-Control': 'no-store',
+    'Content-Security-Policy': "default-src 'none'; frame-ancestors 'none'",
     ...(extraHeaders ?? {}),
   });
   const headers = applyFortressHeaders(baseHeaders, {
@@ -595,6 +625,7 @@ export async function handleEdgeShieldRequest(
     }
 
     const contentLengthRaw = request.headers.get('content-length');
+    const hasTransferEncoding = request.headers.has('transfer-encoding');
     if (contentLengthRaw !== null) {
       const trimmedCl = contentLengthRaw.trim();
       if (!/^\d+$/.test(trimmedCl)) {
@@ -637,12 +668,31 @@ export async function handleEdgeShieldRequest(
     const canonicalLower = canonicalPath.toLowerCase();
     const isAdminControlPlanePath =
       canonicalLower === '/api/v1/admin-portal' || canonicalLower.startsWith('/api/v1/admin-portal/');
+
+    // RFC 9112 §6.3 HTTP Request Smuggling guard: NEVER allow both Content-Length and Transfer-Encoding
+    if (contentLengthRaw !== null && hasTransferEncoding) {
+      return jsonErrorResponse(
+        400,
+        'HEADER_SMUGGLING_BLOCKED',
+        'Simultaneous Content-Length and Transfer-Encoding headers are forbidden',
+        isAdminControlPlanePath
+          ? {
+              'X-Robots-Tag': 'noindex, nofollow, noarchive',
+              'X-DNK-Admin-Gate': 'blocked',
+            }
+          : undefined,
+      );
+    }
+
     let bufferedAdminBody: Uint8Array<ArrayBuffer> | undefined;
     if (isAdminControlPlanePath) {
       if (contentLengthRaw !== null) {
         const adminLen = Number(contentLengthRaw.trim());
         if (Number.isSafeInteger(adminLen) && adminLen > MAX_ADMIN_PORTAL_BODY_BYTES) {
-          return jsonErrorResponse(413, 'PAYLOAD_TOO_LARGE', 'Admin Control Plane payload exceeds 128 KB ceiling');
+          return jsonErrorResponse(413, 'PAYLOAD_TOO_LARGE', 'Admin Control Plane payload exceeds 128 KB ceiling', {
+            'X-Robots-Tag': 'noindex, nofollow, noarchive',
+            'X-DNK-Admin-Gate': 'blocked',
+          });
         }
       }
       const rawOrigin = request.headers.get('origin')?.trim() ?? '';
@@ -685,13 +735,40 @@ export async function handleEdgeShieldRequest(
           'X-DNK-Admin-Gate': 'blocked',
         });
       }
-      if (request.method !== 'GET' && request.method !== 'HEAD' && request.method !== 'OPTIONS') {
+      if (request.method === 'GET' || request.method === 'HEAD' || request.method === 'OPTIONS') {
+        const nonZeroCl = contentLengthRaw !== null && Number(contentLengthRaw.trim()) > 0;
+        if (hasTransferEncoding || nonZeroCl || request.body !== null) {
+          return jsonErrorResponse(
+            400,
+            'HEADER_SMUGGLING_BLOCKED',
+            'Request body or Transfer-Encoding is forbidden on GET/HEAD/OPTIONS Admin Control Plane requests',
+            {
+              'X-Robots-Tag': 'noindex, nofollow, noarchive',
+              'X-DNK-Admin-Gate': 'blocked',
+            },
+          );
+        }
+      } else {
         const readRes = await readBoundedBodyBytes(request.body, MAX_ADMIN_PORTAL_BODY_BYTES);
         if (readRes.exceeded) {
           return jsonErrorResponse(413, 'PAYLOAD_TOO_LARGE', 'Admin Control Plane payload exceeds 128 KB ceiling', {
             'X-Robots-Tag': 'noindex, nofollow, noarchive',
             'X-DNK-Admin-Gate': 'blocked',
           });
+        }
+        if (contentLengthRaw !== null) {
+          const declaredLen = Number(contentLengthRaw.trim());
+          if (declaredLen !== readRes.buffer.byteLength) {
+            return jsonErrorResponse(
+              400,
+              'CONTENT_LENGTH_MISMATCH',
+              'Content-Length does not match actual Admin Control Plane payload size',
+              {
+                'X-Robots-Tag': 'noindex, nofollow, noarchive',
+                'X-DNK-Admin-Gate': 'blocked',
+              },
+            );
+          }
         }
         bufferedAdminBody = readRes.buffer;
       }
@@ -718,6 +795,14 @@ export async function handleEdgeShieldRequest(
     }
 
     const originHeaders = buildOriginHeaders(request, url, env);
+    const hasBody = request.method !== 'GET' && request.method !== 'HEAD' && request.method !== 'OPTIONS';
+    if (!hasBody) {
+      originHeaders.delete('transfer-encoding');
+      originHeaders.delete('content-length');
+    } else if (bufferedAdminBody !== undefined) {
+      originHeaders.delete('transfer-encoding');
+      originHeaders.set('Content-Length', String(bufferedAdminBody.byteLength));
+    }
 
     // Layer 3: WebSocket (`/rt`) transparent pass-through (never touch caches.default or wrap 101!)
     if ((request.headers.get('upgrade') ?? '').toLowerCase() === 'websocket') {
@@ -783,13 +868,14 @@ export async function handleEdgeShieldRequest(
     }
 
     // Layer 5: Stream proxy to Railway origin (never buffer large responses into memory)
-    const hasBody = request.method !== 'GET' && request.method !== 'HEAD';
+    const upstreamBody = hasBody ? (bufferedAdminBody !== undefined ? bufferedAdminBody : request.body) : undefined;
     const upstreamReq = new Request(upstreamUrl.toString(), {
       method: request.method,
       headers: originHeaders,
-      body: hasBody ? (bufferedAdminBody !== undefined ? bufferedAdminBody : request.body) : undefined,
+      body: upstreamBody,
+      ...(upstreamBody != null && bufferedAdminBody === undefined ? { duplex: 'half' } : {}),
       redirect: 'manual',
-    });
+    } as RequestInit);
 
     const upstreamRes = await fetchImpl(upstreamReq);
     const upstreamCc = (upstreamRes.headers.get('cache-control') ?? '').toLowerCase();
@@ -804,6 +890,15 @@ export async function handleEdgeShieldRequest(
       !upstreamCc.includes('no-store') &&
       !upstreamCc.includes('private');
 
+    const bypassOverrideCacheControl =
+      !cachePolicy.cacheable &&
+      cachePolicy.overrideCacheControl &&
+      (upstreamRes.status === 200 || upstreamRes.status === 304) &&
+      !upstreamCc.includes('no-store') &&
+      !upstreamCc.includes('private')
+        ? cachePolicy.overrideCacheControl
+        : undefined;
+
     const responseHeaders = applyFortressHeaders(upstreamRes.headers, {
       clientOrigin: request.headers.get('origin'),
       requestHost,
@@ -812,7 +907,7 @@ export async function handleEdgeShieldRequest(
         ? cachePolicy.cacheControl
         : isAdminControlPlanePath
           ? 'no-store, no-cache, must-revalidate, max-age=0'
-          : undefined,
+          : bypassOverrideCacheControl,
     });
     if (isAdminControlPlanePath) {
       responseHeaders.set('X-Robots-Tag', 'noindex, nofollow, noarchive');
