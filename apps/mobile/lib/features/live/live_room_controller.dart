@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart' show BuildContext;
@@ -473,8 +472,14 @@ class LiveRoomController extends ChangeNotifier implements LiveAudioSession, Hea
     // loopback so `MicTestSheet` measures real hardware microphone RMS instead
     // of dead silence while the listener's room mic is still off.
     _micPermissionGranted = await _ensureMicPermission();
+    if (!_micPermissionGranted || _disposed) {
+      // Permission denied/permanentlyDenied: `_warmUpMicForSeat` already
+      // flipped `micPermissionDenied` so `LiveRoomPage` presents the flexible
+      // permission sheet without stacking a second MicTestSheet on top.
+      return false;
+    }
     var previewStarted = false;
-    if (_micPermissionGranted && !_micOn) {
+    if (!_micOn) {
       try {
         previewStarted = await (_engine?.startMicPreview() ?? Future<bool>.value(false));
       } catch (_) {
@@ -1134,7 +1139,9 @@ class LiveRoomController extends ChangeNotifier implements LiveAudioSession, Hea
     _resyncFallbackTimer = null;
     _musicUnduckTimer?.cancel();
     _musicUnduckTimer = null;
-    _musicGiftDepth = 0;
+    _musicDuckUntil = null;
+    _musicTimerDucking = false;
+    _vfxOverlayDucking = false;
     _flushWalletPersist();
     for (final timer in _pendingVoiceTimers.values) {
       timer.cancel();
@@ -2258,6 +2265,19 @@ class LiveRoomController extends ChangeNotifier implements LiveAudioSession, Hea
     return _lastMicPermissionResult;
   }
 
+  /// Silent check (no OS prompt) used when returning from OS App Settings.
+  Future<MicPermissionResult> refreshMicPermissionFromResume() async {
+    final result = await MicPermission.checkStatus();
+    if (_disposed) return result;
+    _lastMicPermissionResult = result;
+    if (result == MicPermissionResult.granted) {
+      _micPermissionDenied = false;
+      _micPermissionGranted = true;
+      notifyListeners();
+    }
+    return result;
+  }
+
   Future<bool> _startMicInternal({bool fromDjStart = false, bool syncServer = true}) async {
     if (_disposed || _ended) return false;
     if (micRequestsBlocked && !fromDjStart) {
@@ -3105,8 +3125,9 @@ class LiveRoomController extends ChangeNotifier implements LiveAudioSession, Hea
   void _ingestGift(GiftEvent event) {
     if (_disposed) return;
     if (!giftCoordinator.ingest(event)) return; // dedupe: REST echo + socket
-    if (event.gift.renderType != kRenderComboToast) {
-      _duckMusicFor(Duration(milliseconds: event.gift.durationMs.clamp(500, 20000)));
+    final resolved = resolveGift(event.gift);
+    if (resolved.renderType != kRenderComboToast) {
+      _duckMusicFor(Duration(milliseconds: resolved.durationMs.clamp(500, 20000)));
     }
   }
 
@@ -3115,24 +3136,54 @@ class LiveRoomController extends ChangeNotifier implements LiveAudioSession, Hea
   void ingestGiftReceivedForTest(Map<String, dynamic> payload) => _onGiftReceived(payload);
 
   Timer? _musicUnduckTimer;
-  int _musicGiftDepth = 0;
+  DateTime? _musicDuckUntil;
+  bool _musicTimerDucking = false;
+  bool _vfxOverlayDucking = false;
 
-  /// Lowers the music while any gift effect is on screen.
-  ///
-  /// Ref-counted because a combo fires several `gift:event`s in a row: without
-  /// the counter the first one's restore timer would bring the music back up in
-  /// the middle of the second one's animation.
+  void _syncMusicDuck() {
+    final controller = _music;
+    if (controller == null || !controller.hasTrack) return;
+    unawaited(controller.setDucked(_vfxOverlayDucking || _musicTimerDucking));
+  }
+
+  /// Driven by `GiftEffectHost.onEffectStart` / `onEffectEnd` so background
+  /// music stays ducked cleanly across sequential queued gifts and always
+  /// restores when the queue drains.
+  void setGiftVfxDucking(bool active) {
+    if (_disposed) return;
+    _vfxOverlayDucking = active;
+    if (!active) {
+      _musicDuckUntil = null;
+      _musicTimerDucking = false;
+      _musicUnduckTimer?.cancel();
+      _musicUnduckTimer = null;
+    }
+    _syncMusicDuck();
+  }
+
+  /// Lowers the music while any gift effect is on screen using a monotonic
+  /// deadline rather than a single-timer refcount (which could previously leak
+  /// `> 0` and leave music stuck at 35% volume on consecutive gifts).
   void _duckMusicFor(Duration tail) {
     final controller = _music;
     if (controller == null || !controller.hasTrack) return;
-    _musicGiftDepth += 1;
-    unawaited(controller.setDucked(true));
-    _musicUnduckTimer?.cancel();
-    _musicUnduckTimer = Timer(tail, () {
-      _musicUnduckTimer = null;
-      _musicGiftDepth = math.max(0, _musicGiftDepth - 1);
-      if (_musicGiftDepth == 0) unawaited(_music?.setDucked(false));
-    });
+    final now = DateTime.now();
+    final candidate = now.add(tail);
+    _musicTimerDucking = true;
+    final shouldReschedule = _musicDuckUntil == null ||
+        candidate.isAfter(_musicDuckUntil!) ||
+        _musicUnduckTimer == null;
+    if (shouldReschedule) {
+      _musicDuckUntil = candidate;
+      _musicUnduckTimer?.cancel();
+      _musicUnduckTimer = Timer(tail, () {
+        _musicUnduckTimer = null;
+        _musicDuckUntil = null;
+        _musicTimerDucking = false;
+        _syncMusicDuck();
+      });
+    }
+    _syncMusicDuck();
   }
 
   // ------------------------------------------------------------------ room music (DJ)

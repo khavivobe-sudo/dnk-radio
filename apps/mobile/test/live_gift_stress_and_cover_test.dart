@@ -871,5 +871,82 @@ void main() {
         expect(tester.takeException(), isNull);
       },
     );
+
+    testWidgets(
+      'consecutive non-toast gifts duck room music and ALWAYS restore volume cleanly (zero refcount leak)',
+      (tester) async {
+        final h = await _buildLiveHarness(
+          roomId: 'room-duck-1',
+          coverUrl: null,
+        );
+        // Seed an active music track in roomMusic without invoking platform AudioPlayer channel.
+        h.socket.push('room:music', <String, dynamic>{
+          'roomId': 'room-duck-1',
+          'track': <String, dynamic>{
+            'roomId': 'room-duck-1',
+            'url': 'https://cdn.dnkradio.test/lofi.mp3',
+            'title': 'Đêm Lofi',
+            'durationMs': 180000,
+            'startedAtMs': DateTime.now().millisecondsSinceEpoch,
+            'positionMs': 0,
+            'playing': true,
+            'volume': 0.8,
+            'djId': 'u-dj',
+            'djName': 'DJ Minh Anh',
+            'updatedAtMs': DateTime.now().millisecondsSinceEpoch,
+          },
+        });
+        await tester.pump();
+        expect(h.controller.music.hasTrack, isTrue);
+        expect(h.controller.music.isDucked, isFalse);
+
+        // Fire 3 consecutive non-toast gifts within 100 ms (previously leaked _musicGiftDepth > 0!).
+        for (var i = 1; i <= 3; i++) {
+          h.controller.ingestGiftReceivedForTest(<String, dynamic>{
+            'roomId': 'room-duck-1',
+            'eventId': 'duck-ev-$i',
+            'giftId': kGiftRaindrop,
+            'sender': <String, dynamic>{'id': 'u-sender', 'displayName': 'Thính Giả VIP'},
+            'receiver': <String, dynamic>{'id': 'u-dj', 'displayName': 'DJ Minh Anh'},
+            'quantity': 1,
+            'comboKey': 'ck-duck',
+            'comboCount': i,
+          });
+          await tester.pump(const Duration(milliseconds: 50));
+        }
+        expect(h.controller.music.isDucked, isTrue);
+
+        // Simulate GiftEffectHost overlay active & draining, plus deadline expiry.
+        h.controller.setGiftVfxDucking(true);
+        expect(h.controller.music.isDucked, isTrue);
+        h.controller.setGiftVfxDucking(false);
+        expect(h.controller.music.isDucked, isFalse);
+
+        // Also verify deadline-only path (without GiftEffectHost) restores cleanly!
+        h.controller.ingestGiftReceivedForTest(<String, dynamic>{
+          'roomId': 'room-duck-1',
+          'eventId': 'duck-ev-4',
+          'giftId': kGiftRaindrop,
+          'sender': <String, dynamic>{'id': 'u-sender', 'displayName': 'Thính Giả VIP'},
+          'receiver': <String, dynamic>{'id': 'u-dj', 'displayName': 'DJ Minh Anh'},
+          'quantity': 1,
+        });
+        h.controller.ingestGiftReceivedForTest(<String, dynamic>{
+          'roomId': 'room-duck-1',
+          'eventId': 'duck-ev-5',
+          'giftId': kGiftRaindrop,
+          'sender': <String, dynamic>{'id': 'u-sender', 'displayName': 'Thính Giả VIP'},
+          'receiver': <String, dynamic>{'id': 'u-dj', 'displayName': 'DJ Minh Anh'},
+          'quantity': 1,
+        });
+        expect(h.controller.music.isDucked, isTrue);
+        await tester.pump(const Duration(milliseconds: 2600));
+        expect(h.controller.music.isDucked, isFalse);
+
+        await h.controller.giftAudio.dispose();
+        h.controller.dispose();
+        await tester.pump(const Duration(seconds: 2));
+      },
+    );
   });
 }

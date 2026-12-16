@@ -10,7 +10,7 @@ library;
 import 'dart:async';
 import 'dart:math' as math;
 
-import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/foundation.dart' show ValueListenable, kIsWeb;
 import 'package:flutter/material.dart';
 
 import '../../core/app_services.dart' show Haptics;
@@ -35,6 +35,7 @@ class GiftEffectHost extends StatefulWidget {
     this.muted = false,
     this.localUserId,
     this.roomTitle,
+    this.audioLevelListenable,
     this.onEffectStart,
     this.onEffectEnd,
   });
@@ -47,6 +48,7 @@ class GiftEffectHost extends StatefulWidget {
   /// Used to pick the "send button" spot (bottom centre) for own gifts.
   final String? localUserId;
   final String? roomTitle;
+  final ValueListenable<double>? audioLevelListenable;
   final void Function(GiftVfxItem item)? onEffectStart;
   final void Function(GiftVfxItem item)? onEffectEnd;
 
@@ -258,6 +260,8 @@ class _GiftEffectHostState extends State<GiftEffectHost> with TickerProviderStat
         progress: _vfx,
         durationMs: safeDurationMs,
         sceneContext: sceneCtx,
+        audioLevelListenable:
+            item.giftId == kGiftAuroraSymphony ? widget.audioLevelListenable : null,
       ),
     );
     setState(() {
@@ -426,6 +430,18 @@ class _GiftEffectHostState extends State<GiftEffectHost> with TickerProviderStat
     if (giftTierOf(e.gift.code) > 2) return;
     if (!kComboEvolutionMilestones.contains(c)) return;
     Haptics.impact();
+    if (c >= 99) {
+      _seatAuras[e.receiver.id] = _SeatAura(
+        userId: e.receiver.id,
+        color: e.gift.code == kGiftDewRose || e.gift.code == kGiftFlower
+            ? const Color(0xFFFF88BA)
+            : const Color(0xFFFFD872),
+        icon: e.gift.emoji,
+        expiresAt: DateTime.now().add(const Duration(seconds: 10)),
+      );
+      _aurasVersion.value = _aurasVersion.value + 1;
+      _scheduleAuraPrune();
+    }
     setState(() {
       _comboMilestone = c;
       _comboTargetLocal = to;

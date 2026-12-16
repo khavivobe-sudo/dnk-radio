@@ -47,7 +47,10 @@ Future<MicPermissionResult> warmUp() async {
     if (msg.contains('notallowed') ||
         msg.contains('permission') ||
         msg.contains('denied')) {
-      return MicPermissionResult.permanentlyDenied;
+      final actual = await checkStatus();
+      return actual == MicPermissionResult.permanentlyDenied
+          ? MicPermissionResult.permanentlyDenied
+          : MicPermissionResult.denied;
     }
     return MicPermissionResult.denied;
   }

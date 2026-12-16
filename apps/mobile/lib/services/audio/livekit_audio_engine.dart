@@ -64,6 +64,7 @@ class LiveKitAudioEngine implements LiveAudioEngine {
   LatencyMode _latencyMode;
   AudioBroadcastMode _broadcastMode = AudioBroadcastMode.speechMono;
   VoicePreset _voicePreset = VoicePreset.radioWarm;
+  VoicePreset? _publishedPreset;
   bool _pushToTalkEnabled = false;
   bool _pushToTalkPressed = false;
   bool _needsAudioPlaybackGesture = false;
@@ -428,6 +429,7 @@ class LiveKitAudioEngine implements LiveAudioEngine {
   }
 
   Future<void> _connectRoomWithToken(LiveKitTokenInfo tokenInfo) async {
+    _publishedPreset = null;
     final options = _buildRoomOptions();
     final room = _roomFactory?.call(options) ?? lk.Room(roomOptions: options);
     _room = room;
@@ -582,11 +584,29 @@ class LiveKitAudioEngine implements LiveAudioEngine {
     if (activeRoom == null) {
       throw AudioEngineException('RTC_FAILED', 'Phòng LiveKit chưa sẵn sàng');
     }
+    final lp = activeRoom.localParticipant;
+    if (lp == null) {
+      throw AudioEngineException('RTC_FAILED', 'Chưa có kết nối phiên LiveKit');
+    }
     try {
-      await activeRoom.localParticipant?.setMicrophoneEnabled(
-        true,
-        audioCaptureOptions: _buildCaptureOptions(),
-      );
+      final existingPub = lp.getTrackPublicationBySource(lk.TrackSource.microphone);
+      if (existingPub != null && _publishedPreset == _voicePreset) {
+        await lp.setMicrophoneEnabled(
+          true,
+          audioCaptureOptions: _buildCaptureOptions(),
+        );
+      } else {
+        if (existingPub != null) {
+          await lp.removePublishedTrack(existingPub.sid);
+          _publishedPreset = null;
+        }
+        final track = await lk.LocalAudioTrack.create(_buildCaptureOptions());
+        await lp.publishAudioTrack(
+          track,
+          publishOptions: _buildPublishOptions(),
+        );
+        _publishedPreset = _voicePreset;
+      }
       _micOn = true;
       if (_pushToTalkEnabled) {
         _setLocalTracksEnabled(_pushToTalkPressed);
@@ -607,6 +627,9 @@ class LiveKitAudioEngine implements LiveAudioEngine {
       await _room?.localParticipant?.setMicrophoneEnabled(false);
     } catch (_) {}
   }
+
+  /// Note: `_publishedPreset` resets on disconnect/reconnect since room options
+  /// are rebuilt cleanly.
 
   @override
   void setPushToTalkMode(bool enabled) {
@@ -732,7 +755,7 @@ class LiveKitAudioEngine implements LiveAudioEngine {
     _broadcastMode = preset.isStereoMusic
         ? AudioBroadcastMode.djMusicStereo
         : AudioBroadcastMode.speechMono;
-    await _restartMicIfActive();
+    await _restartMicIfActive(republishIfPublishOptionsChanged: true);
   }
 
   @override
@@ -742,13 +765,32 @@ class LiveKitAudioEngine implements LiveAudioEngine {
     _voicePreset = mode == AudioBroadcastMode.djMusicStereo
         ? VoicePreset.liveSinging
         : VoicePreset.radioWarm;
-    await _restartMicIfActive();
+    await _restartMicIfActive(republishIfPublishOptionsChanged: true);
   }
 
-  Future<void> _restartMicIfActive() async {
+  Future<void> _restartMicIfActive({bool republishIfPublishOptionsChanged = false}) async {
     if (!_micOn || _room == null) return;
     try {
-      final pubs = _room!.localParticipant?.audioTrackPublications ?? const [];
+      final lp = _room!.localParticipant;
+      if (lp == null) return;
+      if (republishIfPublishOptionsChanged && _publishedPreset != _voicePreset) {
+        final existingPub = lp.getTrackPublicationBySource(lk.TrackSource.microphone);
+        if (existingPub != null) {
+          await lp.removePublishedTrack(existingPub.sid);
+          _publishedPreset = null;
+        }
+        final track = await lk.LocalAudioTrack.create(_buildCaptureOptions());
+        await lp.publishAudioTrack(
+          track,
+          publishOptions: _buildPublishOptions(),
+        );
+        _publishedPreset = _voicePreset;
+        if (_pushToTalkEnabled) {
+          _setLocalTracksEnabled(_pushToTalkPressed);
+        }
+        return;
+      }
+      final pubs = lp.audioTrackPublications;
       for (final pub in pubs) {
         final track = pub.track;
         if (track is lk.LocalAudioTrack) {

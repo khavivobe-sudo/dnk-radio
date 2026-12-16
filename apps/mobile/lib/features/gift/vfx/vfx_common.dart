@@ -4,7 +4,7 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
-import 'package:flutter/foundation.dart' show kIsWeb, kProfileMode, kReleaseMode;
+import 'package:flutter/foundation.dart' show ValueListenable, kIsWeb, kProfileMode, kReleaseMode;
 import 'package:flutter/widgets.dart';
 
 const double kVfxFadeInMs = 500;
@@ -463,6 +463,7 @@ class VfxSceneContext {
     this.senderOffset,
     this.receiverOffset,
     this.comboCount = 1,
+    this.audioLevel = 0.0,
   });
 
   final String senderName;
@@ -475,6 +476,21 @@ class VfxSceneContext {
   final Offset? senderOffset;
   final Offset? receiverOffset;
   final int comboCount;
+  final double audioLevel;
+
+  VfxSceneContext withAudioLevel(double level) => VfxSceneContext(
+        senderName: senderName,
+        receiverName: receiverName,
+        senderAvatarUrl: senderAvatarUrl,
+        receiverAvatarUrl: receiverAvatarUrl,
+        senderInitials: senderInitials,
+        receiverInitials: receiverInitials,
+        roomName: roomName,
+        senderOffset: senderOffset,
+        receiverOffset: receiverOffset,
+        comboCount: comboCount,
+        audioLevel: level.clamp(0.0, 1.0),
+      );
 
   String shortSender([int max = 14]) => _truncateName(senderName, max);
   String shortReceiver([int max = 14]) => _truncateName(receiverName, max);
@@ -757,12 +773,18 @@ class VfxPainter extends CustomPainter {
     required this.progress,
     required this.durationMs,
     this.sceneContext,
-  }) : super(repaint: progress);
+    this.audioLevelListenable,
+  }) : super(
+          repaint: audioLevelListenable == null
+              ? progress
+              : Listenable.merge(<Listenable>[progress, audioLevelListenable]),
+        );
 
   final VfxScene scene;
   final Animation<double> progress;
   final int durationMs;
   final VfxSceneContext? sceneContext;
+  final ValueListenable<double>? audioLevelListenable;
   final Paint _layer = Paint();
   late final Paint _mask = _makeMask();
 
@@ -784,14 +806,19 @@ class VfxPainter extends CustomPainter {
     final t = rawT.clamp(0.0, 1.0);
     final env = vfxEnvelope(t, durationMs);
     if (env <= 0.001) return;
+    final effectiveCtx = (audioLevelListenable != null && sceneContext != null)
+        ? sceneContext!.withAudioLevel(audioLevelListenable!.value)
+        : (audioLevelListenable != null
+            ? VfxSceneContext(audioLevel: audioLevelListenable!.value.clamp(0.0, 1.0))
+            : sceneContext);
     final bypassSteadySaveLayer = kIsWeb || kReleaseMode || kProfileMode;
     if (bypassSteadySaveLayer && env >= 0.985) {
-      scene.paintWithContext(canvas, size, t, sceneContext);
+      scene.paintWithContext(canvas, size, t, effectiveCtx);
       return;
     }
     final rect = Offset.zero & size;
     canvas.saveLayer(rect, _layer..color = withA(const Color(0xFFFFFFFF), env));
-    scene.paintWithContext(canvas, size, t, sceneContext);
+    scene.paintWithContext(canvas, size, t, effectiveCtx);
     if (!bypassSteadySaveLayer) {
       // vignette: erase towards edges
       canvas.save();
@@ -806,6 +833,9 @@ class VfxPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant VfxPainter old) =>
-      old.scene != scene || old.durationMs != durationMs || old.sceneContext != sceneContext;
+      old.scene != scene ||
+      old.durationMs != durationMs ||
+      old.sceneContext != sceneContext ||
+      old.audioLevelListenable != audioLevelListenable;
 }
 

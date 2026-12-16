@@ -497,15 +497,16 @@ class AuroraSymphonyScene extends VfxScene {
       );
     }
 
-    // 1. Flowing Emerald, Lavender & Rose Aurora Borealis Ribbons across upper sky
-    final pulse = 0.85 + 0.15 * math.sin(sec * 5.2);
+    // 1. Audio-reactive Emerald, Lavender & Rose Aurora Borealis Ribbons across upper sky
+    final audioAmp = (ctx?.audioLevel ?? 0.0).clamp(0.0, 1.0);
+    final pulse = 0.85 + 0.15 * math.sin(sec * 5.2) + audioAmp * 0.42;
     for (var band = 0; band < 3; band++) {
       final path = Path();
       final baseY = h * (0.14 + band * 0.065);
       path.moveTo(0, baseY);
       for (var k = 1; k <= 12; k++) {
         final x = w * k / 12.0;
-        final y = baseY + math.sin(k * 0.65 + sec * (1.4 + band * 0.35) + band) * 24 * sc;
+        final y = baseY + math.sin(k * 0.65 + sec * (1.4 + band * 0.35) + band) * (24 + audioAmp * 14) * sc;
         path.lineTo(x, y);
       }
       final col = band == 0
@@ -517,28 +518,28 @@ class AuroraSymphonyScene extends VfxScene {
           ..blendMode = BlendMode.plus
           ..style = PaintingStyle.stroke
           ..strokeWidth = (28 - band * 5) * sc * pulse
-          ..color = withA(col, 0.24),
+          ..color = withA(col, (0.24 + audioAmp * 0.18).clamp(0.0, 0.5)),
       );
       canvas.drawPath(
         path,
         pooledPaint()
           ..blendMode = BlendMode.plus
           ..style = PaintingStyle.stroke
-          ..strokeWidth = (6 - band) * sc
-          ..color = withA(col, 0.65),
+          ..strokeWidth = (6 - band + audioAmp * 2.5) * sc
+          ..color = withA(col, (0.65 + audioAmp * 0.25).clamp(0.0, 0.95)),
       );
     }
     // Vertical aurora light pillars shimmer across the northern horizon
     for (var p = 0; p < 8; p++) {
       final px = w * (0.08 + p * 0.12) + math.sin(sec * 1.1 + p) * 14 * sc;
-      final ph = (68 + 26 * math.sin(sec * 2.4 + p * 1.7)) * sc;
+      final ph = (68 + 26 * math.sin(sec * 2.4 + p * 1.7) + audioAmp * 34) * sc;
       streak(
         canvas,
         Offset(px, h * 0.08),
         Offset(px, h * 0.08 + ph),
-        10.0 * sc,
+        (10.0 + audioAmp * 4.0) * sc,
         p.isEven ? const Color(0xFF52FFB8) : const Color(0xFFC096FF),
-        0.16,
+        (0.16 + audioAmp * 0.18).clamp(0.0, 0.42),
       );
     }
 

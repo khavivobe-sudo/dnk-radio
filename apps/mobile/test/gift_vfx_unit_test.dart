@@ -206,6 +206,39 @@ void main() {
     expect(out[11], inInclusiveRange(1, 254));
     expect(out[8], lessThanOrEqualTo(out[11])); // premultiplied
   });
+
+  test('AuroraSymphonyScene reacts to live audioLevel', () async {
+    final scene = vfxSceneFor('gift_aurora_symphony')!;
+    final p = AnimationController(vsync: const TestVSync(), value: 0.5);
+    final level = ValueNotifier<double>(0.0);
+    Future<ByteData> renderLevel(double v) async {
+      level.value = v;
+      final rec = ui.PictureRecorder();
+      VfxPainter(
+        scene: scene,
+        progress: p,
+        durationMs: 8500,
+        sceneContext: const VfxSceneContext(
+          senderName: 'Lan',
+          receiverName: 'Minh',
+          senderOffset: Offset(50, 200),
+          receiverOffset: Offset(220, 200),
+        ),
+        audioLevelListenable: level,
+      ).paint(Canvas(rec), const Size(270, 480));
+      final img = await rec.endRecording().toImage(270, 480);
+      return (await img.toByteData())!;
+    }
+
+    final quiet = await renderLevel(0.0);
+    final loud = await renderLevel(0.95);
+    var diffs = 0;
+    for (var i = 0; i < quiet.lengthInBytes; i += 4) {
+      if (quiet.getUint32(i) != loud.getUint32(i)) diffs++;
+    }
+    expect(diffs, greaterThan(500));
+    level.dispose();
+  });
 }
 
 

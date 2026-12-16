@@ -341,9 +341,14 @@ class FireflyLampScene extends VfxScene {
 /// 5. Hộp Nhạc Ký Ức (`gift_music_box`, 4.0 s)
 class MusicBoxScene extends VfxScene {
   final SpriteBatch _batch = SpriteBatch(160);
+  ui.Paragraph? _para;
+  String _paraKey = '';
 
   @override
-  void paint(Canvas canvas, Size size, double t) {
+  void paint(Canvas canvas, Size size, double t) => paintWithContext(canvas, size, t, null);
+
+  @override
+  void paintWithContext(Canvas canvas, Size size, double t, VfxSceneContext? ctx) {
     if (size.isEmpty || !size.isFinite || !t.isFinite) return;
     final w = size.width;
     final h = size.height;
@@ -422,6 +427,39 @@ class MusicBoxScene extends VfxScene {
       }
       _batch.addColor(mx, my, (5.5 + 4 * hash(i + 9)) * sc, const Color(0xFFFFD885), a * 0.8, tile: VfxGlowSprites.tileStar);
     }
+
+    if (ctx != null) {
+      final textAlpha = smoothstep(0.18, 0.32, t) * (1.0 - smoothstep(0.76, 0.96, t));
+      if (textAlpha > 0.02) {
+        final sName = ctx.shortSender(10);
+        final rName = ctx.shortReceiver(10);
+        final aStep = (textAlpha * 8).round().clamp(1, 8);
+        final quantA = aStep / 8.0;
+        final key = '$sName|$rName|${w.round()}|$aStep';
+        if (_paraKey != key) {
+          _paraKey = key;
+          _para = buildVfxParagraph(
+            '$sName ♪ $rName',
+            maxWidth: w * 0.72,
+            fontSize: 13.0 * sc,
+            color: withA(const Color(0xFFFFF4DA), quantA),
+            shadowColor: withA(const Color(0xCC241028), quantA),
+            glowColor: withA(const Color(0xAAFFD078), quantA),
+          );
+        }
+        if (_para != null) {
+          final ty = c.dy + 64 * sc;
+          canvas.drawRRect(
+            RRect.fromRectAndRadius(
+              Rect.fromCenter(center: Offset(w * 0.5, ty + _para!.height * 0.5), width: w * 0.68, height: _para!.height + 10 * sc),
+              Radius.circular(14 * sc),
+            ),
+            pooledPaint()..color = withA(const Color(0xAA1C1226), textAlpha),
+          );
+          canvas.drawParagraph(_para!, Offset(w * 0.14, ty));
+        }
+      }
+    }
     _batch.flush(canvas);
   }
 }
@@ -429,9 +467,14 @@ class MusicBoxScene extends VfxScene {
 /// 6. Bức Thư Tình Gấp Hạc (`gift_paper_crane`, 4.2 s)
 class PaperCraneScene extends VfxScene {
   final SpriteBatch _batch = SpriteBatch(160);
+  ui.Paragraph? _para;
+  String _paraKey = '';
 
   @override
-  void paint(Canvas canvas, Size size, double t) {
+  void paint(Canvas canvas, Size size, double t) => paintWithContext(canvas, size, t, null);
+
+  @override
+  void paintWithContext(Canvas canvas, Size size, double t, VfxSceneContext? ctx) {
     if (size.isEmpty || !size.isFinite || !t.isFinite) return;
     final w = size.width;
     final h = size.height;
@@ -507,6 +550,39 @@ class PaperCraneScene extends VfxScene {
         tile: i % 3 == 0 ? VfxGlowSprites.tileStar : VfxGlowSprites.tilePetal,
         rotation: i * 0.5 + t * 3.0,
       );
+    }
+
+    if (ctx != null) {
+      final textAlpha = smoothstep(0.22, 0.38, t) * (1.0 - smoothstep(0.78, 0.96, t));
+      if (textAlpha > 0.02) {
+        final sName = ctx.shortSender(10);
+        final rName = ctx.shortReceiver(10);
+        final aStep = (textAlpha * 8).round().clamp(1, 8);
+        final quantA = aStep / 8.0;
+        final key = '$sName|$rName|${w.round()}|$aStep';
+        if (_paraKey != key) {
+          _paraKey = key;
+          _para = buildVfxParagraph(
+            'Thư tình $sName → $rName 💌',
+            maxWidth: w * 0.76,
+            fontSize: 13.0 * sc,
+            color: withA(const Color(0xFFFFF4EC), quantA),
+            shadowColor: withA(const Color(0xCC241028), quantA),
+            glowColor: withA(const Color(0xAAFF9ECD), quantA),
+          );
+        }
+        if (_para != null) {
+          final ty = h * 0.62;
+          canvas.drawRRect(
+            RRect.fromRectAndRadius(
+              Rect.fromCenter(center: Offset(w * 0.5, ty + _para!.height * 0.5), width: w * 0.72, height: _para!.height + 10 * sc),
+              Radius.circular(14 * sc),
+            ),
+            pooledPaint()..color = withA(const Color(0xAA241228), textAlpha),
+          );
+          canvas.drawParagraph(_para!, Offset(w * 0.12, ty));
+        }
+      }
     }
     _batch.flush(canvas);
   }

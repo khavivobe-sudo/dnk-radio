@@ -1,6 +1,6 @@
 import 'dart:async';
 
-import 'package:flutter/foundation.dart' show kIsWeb, kProfileMode, kReleaseMode;
+import 'package:flutter/foundation.dart' show ValueListenable, kIsWeb, kProfileMode, kReleaseMode;
 import 'package:flutter/widgets.dart';
 
 import 'scenes_bicycle_fireworks.dart';
@@ -91,6 +91,7 @@ Widget buildGiftVfx({
   required Animation<double> progress,
   required int durationMs,
   VfxSceneContext? sceneContext,
+  ValueListenable<double>? audioLevelListenable,
 }) {
   if (!giftHasVfx(giftId)) return const SizedBox.shrink();
   return _CachedGiftVfx(
@@ -98,6 +99,7 @@ Widget buildGiftVfx({
     progress: progress,
     durationMs: durationMs,
     sceneContext: sceneContext,
+    audioLevelListenable: audioLevelListenable,
   );
 }
 
@@ -107,12 +109,14 @@ class _CachedGiftVfx extends StatefulWidget {
     required this.progress,
     required this.durationMs,
     this.sceneContext,
+    this.audioLevelListenable,
   });
 
   final String giftId;
   final Animation<double> progress;
   final int durationMs;
   final VfxSceneContext? sceneContext;
+  final ValueListenable<double>? audioLevelListenable;
 
   @override
   State<_CachedGiftVfx> createState() => _CachedGiftVfxState();
@@ -187,6 +191,7 @@ class _CachedGiftVfxState extends State<_CachedGiftVfx> {
             progress: widget.progress,
             durationMs: widget.durationMs,
             sceneContext: widget.sceneContext,
+            audioLevelListenable: widget.audioLevelListenable,
           ),
         ),
       ),

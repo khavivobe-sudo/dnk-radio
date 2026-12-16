@@ -240,4 +240,35 @@ void main() {
     await tester.pumpWidget(const SizedBox());
     balance.dispose();
   });
+
+  testWidgets('switching tier tabs auto-selects visible gift when previous gift is in another tier', (tester) async {
+    phone(tester);
+    final sentCodes = <String>[];
+    final balance = ValueNotifier<int>(1000);
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: SingleChildScrollView(
+          child: LuxuryGiftDrawer(
+            gifts: const [],
+            targets: targets,
+            balance: balance,
+            onSend: (g, t) async {
+              sentCodes.add(g.code);
+              return const GiftSendOutcome(GiftSendStatus.ok);
+            },
+          ),
+        ),
+      ),
+    ));
+    await tester.pump(const Duration(milliseconds: 80));
+    // Initially gift_flower (Tier 1) is selected. Switch to Tier 3 -> must auto-select a Tier 3 gift!
+    await tester.tap(find.byKey(const ValueKey('gift-tier-tab-3')));
+    await tester.pump(const Duration(milliseconds: 80));
+    await tester.tap(find.text('Tặng'));
+    await tester.pump(const Duration(milliseconds: 80));
+    expect(sentCodes, isNotEmpty);
+    expect(giftTierOf(sentCodes.single), 3);
+    await tester.pumpWidget(const SizedBox());
+    balance.dispose();
+  });
 }

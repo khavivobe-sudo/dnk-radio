@@ -238,17 +238,15 @@ class RainUmbrellaScene extends VfxScene {
         );
       }
       if (_para != null) {
-        canvas.save();
         final ty = focus.dy + 64 * sc;
         canvas.drawRRect(
           RRect.fromRectAndRadius(
-            Rect.fromCenter(center: Offset(w * 0.5, ty + _para!.height * 0.5), width: w * 0.78, height: _para!.height + 12 * sc),
+            Rect.fromCenter(center: Offset(w * 0.5, ty + _para!.height * 0.5), width: w * 0.84, height: _para!.height + 12 * sc),
             Radius.circular(18 * sc),
           ),
           pooledPaint()..color = withA(const Color(0xAA16142C), textAlpha),
         );
         canvas.drawParagraph(_para!, Offset(w * 0.10, ty));
-        canvas.restore();
       }
     }
 
@@ -610,6 +608,62 @@ class DalatFirefliesScene extends VfxScene {
     final offsetDist = lerp(64.0, 17.0, mergeT) * sc;
     final leftMoon = center.translate(-offsetDist, 0);
     final rightMoon = center.translate(offsetDist, 0);
+
+    // Cherry-blossom branch & delicate swaying swing silhouette behind the couple
+    final swingAlpha = smoothstep(0.9, 1.8, sec) * (1.0 - smoothstep(6.0, 6.9, sec));
+    if (swingAlpha > 0.02) {
+      final sway = math.sin(sec * 1.9) * 0.045;
+      final branchP = pooledPaint()
+        ..style = PaintingStyle.stroke
+        ..strokeCap = StrokeCap.round
+        ..strokeWidth = 2.6 * sc
+        ..color = withA(const Color(0xAA4D3448), swingAlpha);
+      canvas.drawPath(
+        Path()
+          ..moveTo(w * 0.12, center.dy - 92 * sc)
+          ..quadraticBezierTo(w * 0.42, center.dy - 108 * sc, w * 0.82, center.dy - 88 * sc),
+        branchP,
+      );
+      canvas.save();
+      canvas.translate(center.dx, center.dy - 94 * sc);
+      canvas.rotate(sway);
+      final ropeP = pooledPaint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.4 * sc
+        ..color = withA(const Color(0xBBFFE6AE), swingAlpha * 0.75);
+      canvas.drawLine(Offset(-32 * sc, 0), Offset(-32 * sc, 126 * sc), ropeP);
+      canvas.drawLine(Offset(32 * sc, 0), Offset(32 * sc, 126 * sc), ropeP);
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(Rect.fromLTWH(-38 * sc, 124 * sc, 76 * sc, 6 * sc), Radius.circular(3 * sc)),
+        pooledPaint()..color = withA(const Color(0xCCFFE5A8), swingAlpha * 0.85),
+      );
+      canvas.restore();
+    }
+
+    // Twin glowing crescent moon halves fusing into the full moon at 3.6s
+    final moonBodyA = smoothstep(0.8, 1.5, sec) * (1.0 - smoothstep(6.0, 6.9, sec));
+    if (mergeT <= 0.92 && moonBodyA > 0.02) {
+      final crescentStroke = pooledPaint()
+        ..blendMode = BlendMode.plus
+        ..style = PaintingStyle.stroke
+        ..strokeCap = StrokeCap.round
+        ..strokeWidth = 3.2 * sc
+        ..color = withA(const Color(0xFFFFEE9E), moonBodyA * (1.0 - mergeT * 0.35));
+      canvas.drawArc(
+        Rect.fromCircle(center: leftMoon, radius: 26 * sc),
+        math.pi * 0.52,
+        math.pi * 0.96,
+        false,
+        crescentStroke,
+      );
+      canvas.drawArc(
+        Rect.fromCircle(center: rightMoon, radius: 26 * sc),
+        -math.pi * 0.48,
+        math.pi * 0.96,
+        false,
+        crescentStroke,
+      );
+    }
     if (mergeT > 0.85) {
       final fullA = smoothstep(0.85, 1.0, mergeT);
       softGlow(canvas, center, 92 * sc, 92 * sc, const Color(0xFFFFF4C8), 0.45 * fullA);

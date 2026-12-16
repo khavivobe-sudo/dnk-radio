@@ -34,6 +34,7 @@ Future<bool?> showMicTestSheet(
   String? seatLabel,
   String? confirmLabel,
   AudioDeviceRouter? deviceRouter,
+  VoidCallback? onDeviceChanged,
 }) {
   return showModalBottomSheet<bool>(
     context: context,
@@ -48,6 +49,7 @@ Future<bool?> showMicTestSheet(
       seatLabel: seatLabel,
       confirmLabel: confirmLabel,
       deviceRouter: deviceRouter,
+      onDeviceChanged: onDeviceChanged,
     ),
   );
 }
@@ -64,6 +66,7 @@ class MicTestSheet extends StatefulWidget {
     this.sampleDuration = kMicTestSampleDuration,
     this.onConfirmed,
     this.deviceRouter,
+    this.onDeviceChanged,
   });
 
   /// Mic level samples, 0..1, ~10 Hz. The sheet never opens a device itself.
@@ -86,6 +89,10 @@ class MicTestSheet extends StatefulWidget {
 
   /// Optional audio input router to display & switch wired/Bluetooth headset mics.
   final AudioDeviceRouter? deviceRouter;
+
+  /// Invoked after the user picks a different input device so the caller can
+  /// restart an active mic preview or capture stream.
+  final VoidCallback? onDeviceChanged;
 
   @override
   State<MicTestSheet> createState() => _MicTestSheetState();
@@ -147,7 +154,10 @@ class _MicTestSheetState extends State<MicTestSheet> {
     final picked = await showModalBottomSheet<AudioInputDevice>(
       context: context,
       backgroundColor: DnkColors.surface,
-      builder: (_) => MicInputSelectorSheet(router: router),
+      builder: (_) => MicInputSelectorSheet(
+        router: router,
+        onDeviceSelected: widget.onDeviceChanged,
+      ),
     );
     if (picked != null && mounted) {
       setState(() => _activeDevice = picked);

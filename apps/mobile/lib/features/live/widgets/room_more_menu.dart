@@ -295,7 +295,10 @@ class _RoomMoreMenuSheetState extends State<_RoomMoreMenuSheet> {
                 () => showModalBottomSheet<void>(
                   context: context,
                   backgroundColor: DnkColors.surface,
-                  builder: (_) => MicInputSelectorSheet(router: _c.audioDeviceRouter),
+                  builder: (_) => MicInputSelectorSheet(
+                    router: _c.audioDeviceRouter,
+                    onDeviceSelected: () => unawaited(_c.refreshAudioInput()),
+                  ),
                 ),
               ),
             ),

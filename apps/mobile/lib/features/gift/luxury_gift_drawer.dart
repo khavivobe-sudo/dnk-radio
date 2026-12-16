@@ -336,7 +336,13 @@ class _LuxuryGiftDrawerState extends State<LuxuryGiftDrawer> with SingleTickerPr
                         padding: EdgeInsets.only(right: tab.$1 == 4 ? 0 : 5),
                         child: GestureDetector(
                           key: ValueKey('gift-tier-tab-${tab.$1}'),
-                          onTap: () => setState(() => _selectedTier = tab.$1),
+                          onTap: () => setState(() {
+                            _selectedTier = tab.$1;
+                            final visible = _visibleGifts;
+                            if (visible.isNotEmpty && !visible.any((g) => g.code == _giftId)) {
+                              _giftId = visible.first.code;
+                            }
+                          }),
                           child: AnimatedContainer(
                             duration: const Duration(milliseconds: 160),
                             height: 28,
