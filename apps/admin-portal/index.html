@@ -17,10 +17,18 @@
       <div class="auth-header">
         <div class="emblem" aria-hidden="true">DNK</div>
         <div>
-          <p class="eyebrow">ZERO-TRUST CONTROL PLANE · INTERNAL ONLY</p>
-          <h1>DNK Radio · Founder Console</h1>
-          <p class="subtitle">Cloudflare Access + Staff RBAC + TOTP 2FA · Tuân thủ NĐ 147/2024/NĐ-CP</p>
+          <p class="eyebrow">ZERO-TRUST CONTROL PLANE · FORTRESS SOC</p>
+          <h1>DNK Radio · Founder Command Center</h1>
+          <p class="subtitle">Cloudflare Access + IP/UA Bound JWT + Staff RBAC + TOTP 2FA · Tuân thủ NĐ 147/2024/NĐ-CP</p>
         </div>
+      </div>
+
+      <div class="shield-strip" aria-label="Các lớp phòng thủ đang kích hoạt">
+        <span class="shield-pill"><span class="shield-dot"></span>Cloudflare Edge Gate</span>
+        <span class="shield-pill"><span class="shield-dot"></span>IP+UA Token Lock</span>
+        <span class="shield-pill"><span class="shield-dot"></span>DB TOTP Replay Guard</span>
+        <span class="shield-pill"><span class="shield-dot"></span>Botnet + 5-Fail IP Ban</span>
+        <span class="shield-pill"><span class="shield-dot"></span>SHA-256 Audit Chain</span>
       </div>
 
       <div class="firewall-warning" role="alert">
@@ -59,9 +67,9 @@
 
       <div class="auth-footer">
         <span class="chip chip-muted">aud: dnk-admin-portal</span>
-        <span class="chip chip-muted">Token chỉ lưu trên RAM</span>
-        <span class="chip chip-muted">SHA-256 Audit Chain</span>
-        <span class="chip chip-muted">v8.5.0</span>
+        <span class="chip chip-muted">IP+UA Bound RAM Token</span>
+        <span class="chip chip-muted">Step-Up TOTP DEFCON</span>
+        <span class="chip chip-gold">v9.0.0 Fortress</span>
       </div>
     </div>
   </div>
@@ -76,28 +84,44 @@
         <div>
           <div class="brand-title-row">
             <h1>DNK Radio</h1>
-            <span class="chip chip-gold">Founder Console · v8.5.0</span>
+            <span class="chip chip-gold">Founder SOC · v9.0.0</span>
           </div>
-          <p class="subtitle">Zero-Trust Operations · Live Attendance &amp; Compliance</p>
+          <p class="subtitle">Zero-Trust Control Plane · Red-Team Hardened Operations</p>
         </div>
       </div>
 
       <div class="topbar-actions">
+        <button type="button" id="cmd-palette-btn" class="btn btn-ghost btn-sm cmd-trigger-btn" title="Mở bảng lệnh nhanh (Ctrl+K)">
+          <span>⌘K · Lệnh nhanh</span>
+        </button>
+        <button type="button" id="privacy-mode-btn" class="btn btn-ghost btn-sm" aria-pressed="false" title="Che mờ Email, SĐT, STK ngân hàng và IP khi chia sẻ màn hình">
+          👁 Che PII
+        </button>
         <div class="clock-pill" id="topbar-clock" aria-label="Giờ Việt Nam">--:--:-- · --/--/----</div>
-        <label class="toggle-pill" title="Tự động cập nhật số liệu mỗi 30 giây">
-          <input type="checkbox" id="auto-refresh-toggle" checked />
-          <span>Tự làm mới 30s</span>
-        </label>
-        <button type="button" id="refresh-all-btn" class="btn btn-ghost btn-sm">Làm mới tất cả</button>
+        <button type="button" id="session-ttl-btn" class="ttl-pill" title="Bấm để xoay vòng & gia hạn token Zero-Trust tức thì">
+          Phiên: --:-- · Gia hạn
+        </button>
+        <button type="button" id="refresh-all-btn" class="btn btn-ghost btn-sm">Làm mới</button>
         <div class="session-pill" id="session-pill">MFA Verified</div>
+        <button type="button" id="lock-screen-btn" class="btn btn-ghost btn-sm" title="Che màn hình khẩn cấp (Alt+L)">🔒 Khóa</button>
         <button type="button" id="logout-btn" class="btn btn-danger-outline btn-sm">Đăng xuất</button>
       </div>
     </header>
+
+    <!-- Emergency DEFCON Lockdown Active Ribbon -->
+    <div class="lockdown-ribbon" id="lockdown-active-banner" role="alert" hidden>
+      <div class="lockdown-ribbon-content">
+        <span class="lockdown-pulse" aria-hidden="true"></span>
+        <strong id="lockdown-banner-text">CHẾ ĐỘ ĐÓNG BĂNG KHẨN CẤP (DEFCON) ĐANG KÍCH HOẠT</strong>
+      </div>
+      <button type="button" id="lockdown-banner-manage-btn" class="btn btn-danger btn-xs">Quản lý DEFCON</button>
+    </div>
 
     <div class="workspace-layout">
       <!-- Navigation Sidebar / Mobile Bar -->
       <aside class="sidebar" aria-label="Điều hướng cổng quản trị">
         <nav class="nav-list" role="tablist">
+          <div class="nav-group-label">Vận hành trực tiếp</div>
           <button type="button" class="nav-tab active" role="tab" aria-selected="true" data-tab="overview">
             <span class="nav-tab-label">1. Tổng quan &amp; Phòng Live</span>
             <span class="nav-badge badge-emerald" id="badge-live-rooms" hidden>0</span>
@@ -113,6 +137,8 @@
             <span class="nav-tab-label">4. Báo Cáo &amp; Góp Ý</span>
             <span class="nav-badge badge-amber" id="badge-inbox-open" hidden>0</span>
           </button>
+
+          <div class="nav-group-label">Tài chính &amp; Kinh tế</div>
           <button type="button" class="nav-tab" role="tab" aria-selected="false" data-tab="cashouts">
             <span class="nav-tab-label">5. Duyệt Rút Sao DJ</span>
             <span class="nav-badge badge-amber" id="badge-cashouts-pending" hidden>0</span>
@@ -121,21 +147,41 @@
             <span class="nav-tab-label">6. Dòng Tiền MB &amp; Chống Bug</span>
             <span class="nav-badge badge-crimson" id="badge-finance-alerts" hidden>0</span>
           </button>
+          <button type="button" class="nav-tab" role="tab" aria-selected="false" data-tab="economics">
+            <span class="nav-tab-label">7. Kinh Tế &amp; Quà Thật</span>
+          </button>
+
+          <div class="nav-group-label">An ninh SOC &amp; Pháp lý</div>
+          <button type="button" class="nav-tab" role="tab" aria-selected="false" data-tab="security">
+            <span class="nav-tab-label">🛡 8. Trung Tâm SOC &amp; Đội Đỏ</span>
+            <span class="nav-badge badge-crimson" id="badge-soc-alerts" hidden>0</span>
+          </button>
           <button type="button" class="nav-tab" role="tab" aria-selected="false" data-tab="firewall">
-            <span class="nav-tab-label">7. Tường Lửa Chặn IP</span>
+            <span class="nav-tab-label">9. Tường Lửa &amp; APT Fortress</span>
             <span class="nav-badge badge-crimson" id="badge-ip-bans" hidden>0</span>
           </button>
-          <button type="button" class="nav-tab" role="tab" aria-selected="false" data-tab="economics">
-            <span class="nav-tab-label">8. Kinh Tế &amp; Quà Thật</span>
-          </button>
           <button type="button" class="nav-tab" role="tab" aria-selected="false" data-tab="audit">
-            <span class="nav-tab-label">9. Nhật Ký SHA-256 &amp; NĐ147</span>
+            <span class="nav-tab-label">10. Nhật Ký SHA-256 &amp; NĐ147</span>
           </button>
         </nav>
 
         <div class="sidebar-meta">
-          <div class="sidebar-meta-title">An toàn phiên Zero-Trust</div>
-          <p class="sidebar-meta-copy">Mọi thao tác sửa dữ liệu bắt buộc lý do kiểm toán và ghi nối chuỗi SHA-256 không thể sửa xóa.</p>
+          <div class="sidebar-meta-title">An toàn phiên Zero-Trust v9</div>
+          <div class="sidebar-controls">
+            <label class="inline-select-pill" title="Tự khóa và thu hồi phiên khi không thao tác">
+              <span>Tự khóa</span>
+              <select id="idle-timeout-select" aria-label="Thời gian tự động khóa phiên">
+                <option value="5">5p</option>
+                <option value="10">10p</option>
+                <option value="15" selected>15p</option>
+              </select>
+            </label>
+            <label class="toggle-pill" title="Tự động cập nhật số liệu mỗi 30 giây">
+              <input type="checkbox" id="auto-refresh-toggle" checked />
+              <span>Tự làm mới 30s</span>
+            </label>
+          </div>
+          <p class="sidebar-meta-copy">Token khóa cứng IP+UA chỉ lưu trên RAM (tối đa 8h). Thao tác DEFCON yêu cầu Step-Up TOTP 6 số đơn dụng.</p>
         </div>
       </aside>
 
@@ -385,6 +431,7 @@
                   <option value="all">Tất cả thành viên</option>
                   <option value="live">Đang Live</option>
                   <option value="pr">CTV PR Khai Trương</option>
+                  <option value="kyc_pending">Chờ duyệt KYC 18+</option>
                   <option value="verified">Đã xác thực OTP (+84)</option>
                   <option value="banned">Đang bị khóa</option>
                   <option value="minor">Dưới 16 tuổi (NĐ 147)</option>
@@ -398,6 +445,7 @@
                 </select>
               </div>
               <div class="toolbar-actions">
+                <button type="button" id="members-export-csv-btn" class="btn btn-ghost btn-sm">Xuất CSV</button>
                 <button type="button" id="members-search-btn" class="btn btn-gold btn-sm">Lọc dữ liệu</button>
               </div>
             </div>
@@ -600,6 +648,7 @@
               <div class="toolbar-actions">
                 <button type="button" id="finance-sync-mb-btn" class="btn btn-gold btn-sm">Đồng bộ MB Bank ngay</button>
                 <button type="button" id="finance-test-tg-btn" class="btn btn-emerald btn-sm">Gửi Test Telegram</button>
+                <button type="button" id="finance-export-csv-btn" class="btn btn-ghost btn-sm">Xuất CSV Đối Soát</button>
                 <button type="button" id="finance-reload-btn" class="btn btn-ghost btn-sm">Tải lại</button>
               </div>
             </div>
@@ -920,14 +969,24 @@
           <div class="card">
             <div class="card-head">
               <div class="toolbar-inputs">
-                <input type="search" id="audit-search" class="input-search" placeholder="Lọc theo admin, hành động, đối tượng, lý do, IP..." />
+                <input type="search" id="audit-search" class="input-search" placeholder="Lọc theo admin, hành động, đối tượng, lý do, IP, CF-Ray..." />
+                <select id="audit-action-filter" aria-label="Lọc nhóm hành động kiểm toán">
+                  <option value="all">Tất cả nhóm hành động</option>
+                  <option value="auth">Đăng nhập &amp; Phiên Admin</option>
+                  <option value="security">Bảo mật · IP Ban · DEFCON</option>
+                  <option value="finance">Tài chính · Kim Cương · Rút tiền</option>
+                  <option value="moderation">Kiểm duyệt · Thành viên · Phòng Live</option>
+                </select>
                 <button type="button" id="audit-reload-btn" class="btn btn-ghost btn-sm">Tải lại</button>
               </div>
               <div class="toolbar-actions">
                 <button type="button" id="verify-chain-btn" class="btn btn-gold btn-sm">Kiểm định Kép SHA-256 (Server + Client)</button>
+                <button type="button" id="audit-export-json-btn" class="btn btn-ghost btn-sm">Xuất JSON Audit</button>
                 <button type="button" id="export-nd147-btn" class="btn btn-emerald btn-sm">Xuất Báo cáo Nghị định 147</button>
               </div>
             </div>
+
+            <p class="hint audit-window-meta" id="audit-window-label">Đang tải cửa sổ bản ghi kiểm toán gần nhất...</p>
 
             <div id="chain-verdict" class="verdict-banner">Chưa chạy kiểm định chuỗi băm SHA-256 — bấm nút bên trên để xác minh toàn bảng máy chủ và chuỗi Web Crypto tại trình duyệt.</div>
 
@@ -966,11 +1025,137 @@
                     <th>Hành động</th>
                     <th>Đối tượng</th>
                     <th>Lý do kiểm toán</th>
-                    <th>IP</th>
+                    <th>IP / CF-Ray</th>
                     <th>Prev Hash → Entry Hash</th>
                   </tr>
                 </thead>
                 <tbody id="audit-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <!-- =============================================================== -->
+        <!-- TAB 10: v9.0 ZERO-TRUST SOC & RED-TEAM COMMAND CENTER           -->
+        <!-- =============================================================== -->
+        <section class="tab-pane" id="tab-security" hidden>
+          <div class="pane-head">
+            <div>
+              <h2>Trung Tâm An Ninh Zero-Trust (SOC) &amp; Phòng Thủ Đội Đỏ</h2>
+              <p class="hint">Giám sát toàn diện 12 mũi tấn công Red-Team, quản lý phiên Admin đang sống, kiểm soát Staff RBAC và công tắc Đóng băng Khẩn cấp DEFCON.</p>
+            </div>
+            <div class="toolbar-actions">
+              <button type="button" id="soc-run-dual-audit-btn" class="btn btn-emerald btn-sm">Kiểm định SHA-256</button>
+              <button type="button" id="soc-reload-btn" class="btn btn-gold btn-sm">Quét lại SOC</button>
+            </div>
+          </div>
+
+          <div class="card soc-hero-card">
+            <div class="soc-hero-layout">
+              <div class="soc-score-box">
+                <div class="soc-score-ring" id="soc-score-ring">
+                  <span class="soc-score-value" id="soc-posture-score">--</span>
+                  <span class="soc-score-max">/ 100</span>
+                </div>
+                <div>
+                  <div class="title-with-pill">
+                    <h3>Chỉ Số Phòng Thủ Đầu Não (Security Posture)</h3>
+                    <span class="badge badge-gold" id="soc-posture-grade">Đang phân tích</span>
+                  </div>
+                  <p class="hint" id="soc-posture-summary">Đang đối chiếu trực tiếp Edge Shield, IP+UA Token Lock, TOTP Replay Guard, Sổ cái kép và Chuỗi kiểm toán SHA-256...</p>
+                  <progress class="soc-posture-progress" id="soc-posture-progress" max="100" value="0"></progress>
+                </div>
+              </div>
+              <div class="soc-hero-actions">
+                <button type="button" id="soc-open-lockdown-btn" class="btn btn-danger btn-sm">🚨 Công tắc Đóng băng DEFCON</button>
+                <button type="button" id="soc-panic-revoke-btn" class="btn btn-danger-outline btn-sm">⚡ Thu hồi toàn bộ phiên Admin khác</button>
+              </div>
+            </div>
+            <div class="kpi-grid kpi-grid-4 soc-kpi-grid" id="soc-kpi-grid"></div>
+          </div>
+
+          <div class="card" id="soc-lockdown-card">
+            <div class="card-head">
+              <div>
+                <div class="title-with-pill">
+                  <h3>🚨 Công Tắc Đóng Băng Khẩn Cấp (DEFCON Circuit Breakers)</h3>
+                  <span class="chip chip-crimson">Bắt buộc Step-Up TOTP 6 số</span>
+                </div>
+                <p class="hint" id="soc-lockdown-meta">Chưa có lệnh đóng băng khẩn cấp nào đang bật — mọi dịch vụ vận hành bình thường.</p>
+              </div>
+              <button type="button" id="soc-configure-lockdown-btn" class="btn btn-danger btn-sm">Điều chỉnh DEFCON (TOTP)</button>
+            </div>
+            <div class="lockdown-grid" id="soc-lockdown-grid"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h3>🛡 Ma Trận Phòng Thủ 12 Mũi Tấn Công Đội Đỏ (Red-Team Live Matrix)</h3>
+                <p class="hint">Đánh giá trực tiếp từ cấu hình máy chủ, CSDL và tường lửa thời gian thực (không dùng số liệu tĩnh).</p>
+              </div>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Mũi tấn công Đội Đỏ (Red-Team Vector)</th>
+                    <th>Mức độ</th>
+                    <th>Lớp phòng thủ</th>
+                    <th>Trạng thái</th>
+                    <th>Chi tiết kiểm định thực tế</th>
+                  </tr>
+                </thead>
+                <tbody id="soc-redteam-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h3>🔑 Phiên Quản Trị Đang Hoạt Động (IP + User-Agent Bound)</h3>
+                <p class="hint">Mọi phiên phát lại từ IP hoặc trình duyệt khác đều tự hủy JTI ngay lập tức và cộng +6 điểm APT Strike.</p>
+              </div>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Quản trị viên</th>
+                    <th>Mã phiên (JTI)</th>
+                    <th>IP ràng buộc &amp; CF-Ray</th>
+                    <th>Trình duyệt / Thiết bị</th>
+                    <th>Đăng nhập &amp; Hoạt động cuối</th>
+                    <th>Hết hạn</th>
+                    <th>Hành động</th>
+                  </tr>
+                </thead>
+                <tbody id="soc-sessions-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h3>👥 Danh Bạ Tài Khoản Staff Admin RBAC (Ẩn tuyệt đối mật khẩu &amp; TOTP Seed)</h3>
+                <p class="hint">Chỉ các tài khoản trong bảng tách biệt <code>staff_admins</code> mới được phép đăng nhập cổng này.</p>
+              </div>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Tài khoản Staff</th>
+                    <th>Trạng thái</th>
+                    <th>TOTP 2FA</th>
+                    <th>Đăng nhập gần nhất</th>
+                    <th>IP đăng nhập gần nhất</th>
+                    <th>Ngày khởi tạo</th>
+                  </tr>
+                </thead>
+                <tbody id="soc-staff-tbody"></tbody>
               </table>
             </div>
           </div>
@@ -1050,6 +1235,40 @@
           <button type="submit" id="action-modal-submit" class="btn btn-gold">Xác nhận thực thi</button>
         </div>
       </form>
+    </div>
+  </div>
+
+  <!-- ===================================================================== -->
+  <!-- QUICK COMMAND PALETTE (Ctrl+K)                                        -->
+  <!-- ===================================================================== -->
+  <div class="modal-backdrop" id="cmd-palette-backdrop" hidden>
+    <div class="modal cmd-palette-modal" id="cmd-palette-modal" role="dialog" aria-modal="true" aria-labelledby="cmd-palette-title">
+      <div class="modal-head">
+        <div>
+          <h3 id="cmd-palette-title">Bảng Lệnh Nhanh Founder SOC</h3>
+          <p class="hint">Gõ từ khóa để nhảy tức thì tới tab, công tắc DEFCON, kiểm định SHA-256 hoặc thao tác bảo mật (Esc để đóng).</p>
+        </div>
+        <button type="button" id="cmd-palette-close" class="btn btn-ghost btn-sm" aria-label="Đóng bảng lệnh">✕</button>
+      </div>
+      <div class="modal-body">
+        <input type="search" id="cmd-palette-input" class="cmd-palette-input" placeholder="Tìm tab hoặc lệnh: SOC, DEFCON, tường lửa, kiểm định, che PII, khóa màn hình..." autocomplete="off" />
+        <div class="cmd-palette-list" id="cmd-palette-list" role="listbox"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ===================================================================== -->
+  <!-- PRIVACY SCREEN LOCK OVERLAY (Alt+L)                                   -->
+  <!-- ===================================================================== -->
+  <div class="privacy-lock-overlay" id="privacy-lock-overlay" role="dialog" aria-modal="true" aria-labelledby="privacy-lock-title" hidden>
+    <div class="privacy-lock-card">
+      <div class="emblem" aria-hidden="true">DNK</div>
+      <h2 id="privacy-lock-title">Màn Hình Quản Trị Đang Che Bảo Mật</h2>
+      <p class="subtitle">Toàn bộ dữ liệu thành viên, sao kê ngân hàng và nhật ký kiểm toán đã được ẩn khỏi màn hình. Đồng hồ tự khóa phiên vẫn đang chạy.</p>
+      <div class="action-group privacy-lock-actions">
+        <button type="button" id="privacy-unlock-btn" class="btn btn-gold">Tiếp tục phiên làm việc</button>
+        <button type="button" id="privacy-logout-btn" class="btn btn-danger-outline">Đăng xuất &amp; Hủy Token JTI</button>
+      </div>
     </div>
   </div>
 

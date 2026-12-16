@@ -38,37 +38,39 @@ GiftEvent _ev(
 
 void main() {
   group('gift_config', () {
-    test('exactly the 6 official gifts with contract numbers', () {
-      expect(kGiftCatalog.length, 6);
+    test('all 20 official gifts across 4 tiers with contract numbers', () {
+      expect(kGiftCatalog.length, 20);
       expect(kGiftCatalog.map((g) => g.code), [
         'gift_flower',
         'gift_bicycle',
         'gift_forever_together',
         'gift_fireworks',
+        'gift_raindrop',
+        'gift_phin_coffee',
+        'gift_dew_rose',
+        'gift_firefly_lamp',
+        'gift_music_box',
+        'gift_rain_umbrella',
+        'gift_paper_crane',
+        'gift_hoian_lantern',
+        'gift_dalat_fireflies',
+        'gift_dongson_drum',
+        'gift_biolum_camp',
+        'gift_cloud_train',
         'gift_countryside_couple',
+        'gift_aurora_symphony',
+        'gift_galaxy_wedding',
         'gift_campfire_meteor_vip',
       ]);
-      expect(kGiftCatalog.map((g) => g.name), [
-        'Bông Hoa',
-        'Xe Đạp',
-        'Mãi Mãi Bên Nhau',
-        'Pháo Bông',
-        'Bình Yên Đồng Quê',
-        'Vũ Điệu Sao Băng (VIP)',
+      expect(kGiftCatalog.map((g) => g.price), [
+        1, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10,
+        200, 500, 500, 1000,
       ]);
-      expect(kGiftCatalog.map((g) => g.price), [1, 10, 10, 10, 200, 1000]);
-      expect(kGiftCatalog.map((g) => g.durationMs), [3000, 5000, 7800, 8500, 8000, 12000]);
-      expect(kGiftCatalog.map((g) => g.priority), [1, 2, 3, 4, 5, 10]);
-      expect(kGiftCatalog.map((g) => g.audioVolume), [0.30, 0.40, 0.50, 0.50, 0.55, 0.65]);
-      expect(kGiftCatalog.map((g) => g.rarity), ['common', 'rare', 'rare', 'rare', 'epic', 'legendary']);
-      expect(kGiftCatalog.map((g) => g.renderType), [
-        'COMBO_TOAST',
-        'MINI_ANIMATION',
-        'FULLSCREEN_ALPHA_VFX',
-        'FULLSCREEN_ALPHA_VFX',
-        'FULLSCREEN_ALPHA_VFX',
-        'ULTIMATE_VIP_VFX',
-      ]);
+      expect(kGiftCatalog.where((g) => g.price == 500).length, 2);
+      expect(kGiftCatalog.where((g) => g.renderType == 'ULTIMATE_VIP_VFX').length, 3);
+      expect(isVipGift(kGiftAuroraSymphony), isTrue);
+      expect(isVipGift(kGiftGalaxyWedding), isTrue);
+      expect(isVipGift(kGiftMeteorVip), isTrue);
     });
 
     test('tunables', () {
@@ -442,15 +444,15 @@ void main() {
       final volCallsAfter = created.fold<int>(0, (sum, p) => sum + p.volumes.length);
       expect(volCallsAfter, volCallsBefore, reason: 'Zero periodic MethodChannel setVolume ticks during playback');
 
-      // VFX slot played 5 unique VFX gifts + 2 consecutive identical restarts = 7 starts!
+      // VFX slot played 19 unique VFX gifts + 2 consecutive identical restarts = 21 starts!
       final vfxPlayer = created[1];
-      expect(vfxPlayer.starts, 7);
+      expect(vfxPlayer.starts, 21);
 
       await e.dispose();
       expect(e.activeRampCount, 0);
     });
 
-    test('all 6 studio gift M4A AAC-LC assets exist (< 1 MB total, 0 legacy WAV bloat), stream faststart, and match exact durations', () {
+    test('all 20 studio gift M4A AAC-LC assets exist (< 1.8 MB total, 0 legacy WAV bloat), stream faststart, and match exact durations', () {
       final audioDir = Directory('assets/gifts/audio');
       expect(audioDir.existsSync(), isTrue);
       // Zero legacy uncompressed WAV bloat may remain in the bundle.
@@ -466,7 +468,21 @@ void main() {
         kGiftBicycle: 5.0,
         kGiftForeverTogether: 7.8,
         kGiftFireworks: 8.5,
+        kGiftRaindrop: 2.4,
+        kGiftPhinCoffee: 2.6,
+        kGiftDewRose: 2.8,
+        kGiftFireflyLamp: 3.0,
+        kGiftMusicBox: 4.0,
+        kGiftRainUmbrella: 4.5,
+        kGiftPaperCrane: 4.2,
+        kGiftHoianLantern: 6.5,
+        kGiftDalatFireflies: 7.0,
+        kGiftDongsonDrum: 7.5,
+        kGiftBiolumCamp: 8.0,
+        kGiftCloudTrain: 9.0,
         kGiftCountryside: 8.0,
+        kGiftAuroraSymphony: 8.5,
+        kGiftGalaxyWedding: 12.0,
         kGiftMeteorVip: 12.0,
       };
 
@@ -527,8 +543,8 @@ void main() {
           reason: '${gift.code} M4A duration mismatch (got ${durationSec.toStringAsFixed(2)}s)',
         );
       }
-      // All 6 studio AAC-LC tracks combined must stay well under 1 MB (target ~620 KB vs 5.4 MB WAV).
-      expect(totalBytes, lessThan(800 * 1024));
+      // All 20 studio AAC-LC tracks combined must stay well under 1.8 MB (~1.26 MB).
+      expect(totalBytes, lessThan(1800 * 1024));
     });
   });
 

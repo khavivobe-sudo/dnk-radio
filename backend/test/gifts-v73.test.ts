@@ -60,10 +60,10 @@ const send = (f: { sender: { accessToken: string }; dj: { user: { id: string } }
     body: { roomId: f.roomId, receiverId: f.dj.user.id, giftId: 'gift_flower', quantity: 1, ...body },
   });
 
-test('catalog is exactly the six contract gifts (GET /gifts and /config)', async () => {
+test('catalog is all contract gifts (GET /gifts and /config)', async () => {
   const ids = GIFT_CATALOG.map((g) => g.id);
   const gifts = expectOk(await server.api<{ items: any[] }>('GET', '/api/v1/gifts'), 'gifts').items;
-  assert.equal(gifts.length, 6);
+  assert.equal(gifts.length, GIFT_CATALOG.length);
   assert.deepEqual(gifts.map((g) => g.id), ids);
   const cfg = expectOk(await server.api<any>('GET', '/api/v1/config'), 'config');
   assert.deepEqual(cfg.gifts.map((g: any) => g.code), ids);
@@ -231,5 +231,5 @@ test('old gifts are disabled by the migration on an existing database', async ()
   assert.equal(Number(forever.sort_order), 3);
   assert.equal(Number(forever.enabled), 1);
   const gifts = expectOk(await server.api<{ items: any[] }>('GET', '/api/v1/gifts'), 'gifts').items;
-  assert.equal(gifts.length, 6);
+  assert.equal(gifts.length, GIFT_CATALOG.length);
 });

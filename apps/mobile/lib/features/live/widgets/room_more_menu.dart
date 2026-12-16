@@ -2,10 +2,12 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
 
 import '../../../core/app_services.dart';
 import '../../../core/platform/live_pip.dart';
 import '../../../core/router/routes.dart';
+import '../../../core/state/app_settings.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/widgets/brand.dart';
@@ -262,6 +264,29 @@ class _RoomMoreMenuSheetState extends State<_RoomMoreMenuSheet> {
               icon: Icons.emoji_events_outlined,
               label: 'Bảng quà tặng',
               onTap: () => _closeThen(() => showGiftLeaderboardSheet(context, controller: _c)),
+            ),
+            Builder(
+              builder: (ctx) {
+                final settings = ctx.watch<AppSettings?>();
+                if (settings == null) return const SizedBox.shrink();
+                return SwitchListTile.adaptive(
+                  value: settings.giftSfxEnabled,
+                  onChanged: (v) => unawaited(settings.setGiftSfx(v)),
+                  activeThumbColor: DnkColors.gold,
+                  dense: true,
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 20),
+                  secondary: Icon(
+                    settings.giftSfxEnabled ? Icons.music_note_rounded : Icons.music_off_rounded,
+                    size: 20,
+                    color: DnkColors.gold,
+                  ),
+                  title: const Text('Âm thanh quà tặng', style: TextStyle(fontSize: 13.5)),
+                  subtitle: Text(
+                    settings.giftSfxEnabled ? 'Đang bật tiếng hiệu ứng quà' : 'Đã tắt tiếng quà, chỉ xem hiệu ứng',
+                    style: const TextStyle(fontSize: 11, color: DnkColors.textTertiary),
+                  ),
+                );
+              },
             ),
             _ActionTile(
               icon: Icons.headset_mic_rounded,

@@ -595,6 +595,190 @@ export function buildLiveHoursCsv(report) {
   return `\uFEFF${rows.join('\r\n')}`;
 }
 
+/**
+ * Sanitizes a browser download filename to safe ASCII/alphanumeric characters.
+ */
+export function sanitizeDownloadFilename(raw, fallback = 'export.txt') {
+  const cleaned = String(raw || '')
+    .trim()
+    .replace(/[^a-zA-Z0-9._-]/g, '-')
+    .replace(/-{2,}/g, '-')
+    .replace(/^[.-]+|[.-]+$/g, '')
+    .slice(0, 120);
+  return cleaned || fallback;
+}
+
+/**
+ * Formats remaining JWT session TTL in `MM:SS` (or `Xh MMp` when >= 1 hour).
+ */
+export function formatSessionCountdown(remainingSec) {
+  const safe = Math.max(0, Math.floor(Number(remainingSec) || 0));
+  const m = Math.floor(safe / 60);
+  const s = safe % 60;
+  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+}
+
+/**
+ * Maps a live SOC Security Posture Score (0-100) + alert count into consistent Vietnamese metadata.
+ */
+export function formatSecurityPostureMeta(score, alertCount = 0) {
+  const safeScore = Math.max(0, Math.min(100, Math.round(Number(score) || 0)));
+  const alerts = Math.max(0, Math.floor(Number(alertCount) || 0));
+  if (alerts > 0 || safeScore < 65) {
+    return {
+      score: safeScore,
+      grade: 'CẢNH BÁO ĐỎ',
+      badgeVariant: 'crimson',
+      ringClass: 'soc-score-ring soc-score-ring-alert',
+    };
+  }
+  if (safeScore < 90) {
+    return {
+      score: safeScore,
+      grade: 'AN TOÀN CAO (CÓ LỚP CHỜ)',
+      badgeVariant: 'amber',
+      ringClass: 'soc-score-ring soc-score-ring-warn',
+    };
+  }
+  return {
+    score: safeScore,
+    grade: 'PHÁO ĐÀI TỐI THƯỢNG',
+    badgeVariant: 'emerald',
+    ringClass: 'soc-score-ring',
+  };
+}
+
+/**
+ * Masks sensitive PII strings cleanly for privacy-safe display.
+ */
+export function maskPiiDisplay(value, kind = 'generic') {
+  const text = String(value || '').trim();
+  if (!text) return '—';
+  if (kind === 'email' && text.includes('@')) {
+    const [local, domain] = text.split('@');
+    const visible = local.length <= 2 ? local.slice(0, 1) : local.slice(0, 2);
+    return `${visible}***@${domain}`;
+  }
+  if (kind === 'phone' || kind === 'bank') {
+    if (text.length <= 4) return '****';
+    return `${'*'.repeat(Math.min(8, text.length - 4))}${text.slice(-4)}`;
+  }
+  if (kind === 'ip') {
+    const parts = text.split('.');
+    if (parts.length === 4) return `${parts[0]}.${parts[1]}.*.*`;
+    return `${text.slice(0, 8)}…`;
+  }
+  return text.length <= 4 ? '****' : `${text.slice(0, 2)}***${text.slice(-2)}`;
+}
+
+/**
+ * Classifies an audit action name into a filterable executive category.
+ */
+export function classifyAuditActionGroup(action) {
+  const a = String(action || '').toLowerCase();
+  if (a.includes('login') || a.includes('logout') || a.includes('session')) return 'auth';
+  if (a.includes('ip_ban') || a.includes('unban_ip') || a.includes('fortress') || a.includes('lockdown') || a.includes('hijack') || a.includes('panic')) {
+    return 'security';
+  }
+  if (a.includes('diamond') || a.includes('cashout') || a.includes('pr_host') || a.includes('vip')) return 'finance';
+  return 'moderation';
+}
+
+/**
+ * Generates an Excel-friendly UTF-8 BOM CSV for the Finance Watchdog Diamond Holders table
+ * with strict OWASP CWE-1236 formula-injection neutralization.
+ */
+export function buildFinanceHoldersCsv(holders) {
+  const list = Array.isArray(holders) ? holders : [];
+  const headers = [
+    'User ID',
+    'Username',
+    'Tên hiển thị',
+    'VIP Tier',
+    'Trạng thái',
+    'Đang giữ (KC)',
+    'Giá trị quy đổi (VNĐ)',
+    'Tổng nạp (KC)',
+    'Quà & Hoa nhận (KC)',
+    'Admin cấp (KC)',
+    'Đã chi (KC)',
+    'Đã thu hồi (KC)',
+    'Lệch sổ cái (KC)',
+    'Cảnh báo bất thường',
+  ];
+  const rows = [headers.map(csvEscapeCell).join(',')];
+  for (const h of list) {
+    rows.push(
+      [
+        h.userId ?? '',
+        h.username ?? '',
+        h.displayName ?? '',
+        Number(h.vipTier) || 0,
+        h.isBanned ? 'Đang bị khóa' : 'Hoạt động',
+        Number(h.diamonds) || 0,
+        Number(h.diamondsValueVnd) || 0,
+        Number(h.totalTopup) || 0,
+        Number(h.totalGiftReceived) || 0,
+        Number(h.totalAdminGrant) || 0,
+        Number(h.totalSpent) || 0,
+        Number(h.totalCashedOut) || 0,
+        Number(h.ledgerDrift) || 0,
+        h.isAnomaly ? (h.anomalyReason || 'Bất thường') : 'Khớp sổ cái',
+      ]
+        .map(csvEscapeCell)
+        .join(','),
+    );
+  }
+  return `\uFEFF${rows.join('\r\n')}`;
+}
+
+/**
+ * Generates an Excel-friendly UTF-8 BOM CSV for the Members directory with CWE-1236 neutralization.
+ */
+export function buildMembersCsv(items) {
+  const list = Array.isArray(items) ? items : [];
+  const headers = [
+    'User ID',
+    'Username',
+    'Tên hiển thị',
+    'Email',
+    'SĐT (+84)',
+    'OTP NĐ147',
+    'KYC 18+',
+    'VIP',
+    'Kim Cương',
+    'Sao DJ',
+    'Số phiên Live',
+    'Tổng giờ Live',
+    'Trạng thái',
+    'IP gần nhất',
+  ];
+  const rows = [headers.map(csvEscapeCell).join(',')];
+  for (const u of list) {
+    rows.push(
+      [
+        u.id ?? '',
+        u.username ?? '',
+        u.displayName ?? '',
+        u.email ?? '',
+        u.phoneE164 ?? '',
+        u.phoneVerified ? 'Đã xác thực' : 'Chưa OTP',
+        u.kycStatus ?? 'unverified',
+        Number(u.vipTier) || 0,
+        u.isUnlimitedDiamonds ? 'Vô hạn' : Number(u.diamonds) || 0,
+        Number(u.stars) || 0,
+        Number(u.totalRoomsCount) || 0,
+        formatDurationHoursMin(u.totalLiveSeconds),
+        u.isBanned ? `Bị khóa: ${u.banReason || ''}` : 'Hoạt động',
+        u.lastIp ?? '',
+      ]
+        .map(csvEscapeCell)
+        .join(','),
+    );
+  }
+  return `\uFEFF${rows.join('\r\n')}`;
+}
+
 // ===========================================================================
 // BROWSER CONTROLLER (strictly DOM APIs — zero HTML string sinks)
 // ===========================================================================
@@ -620,18 +804,27 @@ if (typeof document !== 'undefined') {
   let apiBase = defaultApiBase;
   let adminToken = '';
   let currentAdmin = null;
+  let sessionExpiresAtMs = 0;
+  let maxSessionExpiresAtMs = 0;
+  let sessionExpiryWarned = false;
   let serverClockOffsetMs = 0;
 
   let activeTab = 'overview';
   let activeInboxSubtab = 'reports';
   let activeModalConfig = null;
   let activeDrawerUserId = null;
+  let privacyModeEnabled = false;
+  let privacyScreenLocked = false;
+  let cmdPaletteSelectedIdx = 0;
 
   let cachedOverview = null;
   let cachedLiveHours = null;
+  let cachedMembers = [];
   let cachedCashouts = [];
   let cachedFinance = null;
   let cachedAuditEntries = [];
+  let cachedAuditMeta = { totalCount: 0, windowStartSeqNo: 1, limit: 300 };
+  let cachedSocData = null;
   let membersState = { offset: 0, limit: 50, total: 0 };
 
   let tickTimerId = null;
@@ -639,7 +832,7 @@ if (typeof document !== 'undefined') {
   let idleTimerId = null;
   let isRefreshing = false;
 
-  const IDLE_LOCK_MS = 15 * 60 * 1000;
+  let idleLockMs = 15 * 60 * 1000;
 
   // ---- Zero-Trust Client Hardening & Self-XSS Shield (zero console.log in production) ----
 
@@ -677,19 +870,22 @@ if (typeof document !== 'undefined') {
   );
 
   function resetIdleAutoLock() {
+    if (privacyScreenLocked) return;
     if (idleTimerId) {
       window.clearTimeout(idleTimerId);
       idleTimerId = null;
     }
     if (!adminToken) return;
+    const minsLabel = Math.max(1, Math.round(idleLockMs / 60_000));
     idleTimerId = window.setTimeout(() => {
-      void serverLogoutAndClear('Phiên quản trị tự động khóa sau 15 phút không thao tác.');
-    }, IDLE_LOCK_MS);
+      void serverLogoutAndClear(`Phiên quản trị tự động khóa sau ${minsLabel} phút không thao tác.`);
+    }, idleLockMs);
   }
 
-  for (const evtName of ['pointerdown', 'keydown', 'scroll']) {
+  for (const evtName of ['pointerdown', 'keydown']) {
     document.addEventListener(evtName, resetIdleAutoLock, { passive: true });
   }
+  document.addEventListener('scroll', resetIdleAutoLock, { passive: true, capture: true });
 
   async function serverLogoutAndClear(noticeMsg) {
     const tokenSnapshot = adminToken;
@@ -743,6 +939,9 @@ if (typeof document !== 'undefined') {
       if (has(opts.min)) node.min = String(opts.min);
       if (has(opts.max)) node.max = String(opts.max);
       if (has(opts.step)) node.step = String(opts.step);
+      if (has(opts.maxLength)) node.maxLength = Number(opts.maxLength);
+      if (has(opts.inputMode)) node.inputMode = String(opts.inputMode);
+      if (has(opts.autocomplete)) node.autocomplete = String(opts.autocomplete);
       if (has(opts.ariaLabel)) node.setAttribute('aria-label', opts.ariaLabel);
       if (opts.dataset) {
         for (const [k, v] of Object.entries(opts.dataset)) {
@@ -765,7 +964,19 @@ if (typeof document !== 'undefined') {
   }
 
   function makeBadge(text, variant = 'muted') {
-    return el('span', { className: `badge badge-${variant}`, text });
+    const safeVariant = variant === 'rose' ? 'crimson' : variant === 'sky' ? 'cyan' : variant;
+    return el('span', { className: `badge badge-${safeVariant}`, text });
+  }
+
+  function makeKpiCard(label, value, sub = '', variant = '') {
+    const safeVariant = variant === 'rose' ? 'crimson' : variant === 'sky' ? 'cyan' : variant;
+    return el(
+      'div',
+      { className: `kpi-card${safeVariant ? ` kpi-card-${safeVariant}` : ''}` },
+      el('div', { className: 'kpi-label', text: label }),
+      el('div', { className: `kpi-value${safeVariant ? ` kpi-value-${safeVariant}` : ''}`, text: value }),
+      sub ? el('div', { className: 'kpi-sub', text: sub }) : null,
+    );
   }
 
   function makeEmptyRow(colSpan, message) {
@@ -941,11 +1152,18 @@ if (typeof document !== 'undefined') {
   function clearSessionState() {
     adminToken = '';
     currentAdmin = null;
+    sessionExpiresAtMs = 0;
+    maxSessionExpiresAtMs = 0;
+    sessionExpiryWarned = false;
+    privacyScreenLocked = false;
     cachedOverview = null;
     cachedLiveHours = null;
+    cachedMembers = [];
     cachedCashouts = [];
     cachedFinance = null;
     cachedAuditEntries = [];
+    cachedAuditMeta = { totalCount: 0, windowStartSeqNo: 1, limit: 300 };
+    cachedSocData = null;
     activeDrawerUserId = null;
 
     if (tickTimerId) {
@@ -964,6 +1182,11 @@ if (typeof document !== 'undefined') {
     closeMemberDrawer();
     closeSessionsModal();
     closeActionModal();
+    closeCommandPalette();
+    const lockOverlay = document.getElementById('privacy-lock-overlay');
+    if (lockOverlay) lockOverlay.hidden = true;
+    const lockdownRibbon = document.getElementById('lockdown-active-banner');
+    if (lockdownRibbon) lockdownRibbon.hidden = true;
     resetAuditVerificationUi();
 
     const pwEl = document.getElementById('admin-password');
@@ -1006,7 +1229,10 @@ if (typeof document !== 'undefined') {
         clearSessionState();
         const errBox = document.getElementById('login-error');
         if (errBox) {
-          errBox.textContent = 'Phiên quản trị đã hết hạn — vui lòng đăng nhập lại bằng TOTP 2FA.';
+          errBox.textContent =
+            code === 'SESSION_CONTEXT_MISMATCH' || code === 'SESSION_MAX_LIFETIME_REACHED'
+              ? msg
+              : 'Phiên quản trị đã hết hạn hoặc bị thu hồi — vui lòng đăng nhập lại bằng TOTP 2FA.';
           errBox.hidden = false;
         }
       }
@@ -1125,6 +1351,7 @@ if (typeof document !== 'undefined') {
         });
       } else {
         ctrl = el('input', {
+          className: f.inputClass || '',
           type: f.type || 'text',
           name: f.name,
           value: f.value ?? '',
@@ -1133,7 +1360,16 @@ if (typeof document !== 'undefined') {
           min: f.min,
           max: f.max,
           step: f.step,
+          maxLength: f.maxLength,
+          inputMode: f.inputMode,
+          autocomplete: f.autocomplete,
         });
+        if (f.digitsOnly) {
+          ctrl.addEventListener('input', () => {
+            const cap = Number(f.maxLength || 6);
+            ctrl.value = ctrl.value.replace(/\D/g, '').slice(0, cap);
+          });
+        }
       }
 
       const wrapper = el(
@@ -1328,7 +1564,7 @@ if (typeof document !== 'undefined') {
       pane.hidden = !match;
       pane.classList.toggle('active', match);
     });
-    void loadTabData(tabName);
+    return loadTabData(tabName);
   }
 
   function switchInboxSubtab(subtab) {
@@ -1484,6 +1720,35 @@ if (typeof document !== 'undefined') {
     const subFb = document.getElementById('subbadge-feedback');
     if (subRep) subRep.textContent = String(o.pendingReports ?? 0);
     if (subFb) subFb.textContent = String(o.openFeedbackCount ?? 0);
+
+    if (o.emergencyLockdown) {
+      syncLockdownBanner(o.emergencyLockdown);
+    }
+    const socAlerts =
+      (o.ledgerBalanced ? 0 : 1) +
+      (o.emergencyLockdown &&
+      (o.emergencyLockdown.freezeDiamondGrants ||
+        o.emergencyLockdown.freezeCashouts ||
+        o.emergencyLockdown.freezeLegacyAdminWrites)
+        ? 1
+        : 0);
+    setNavBadge('badge-soc-alerts', socAlerts);
+  }
+
+  function syncLockdownBanner(lockdown) {
+    const ribbon = document.getElementById('lockdown-active-banner');
+    const textEl = document.getElementById('lockdown-banner-text');
+    if (!ribbon || !textEl) return;
+    const flags = [];
+    if (lockdown?.freezeDiamondGrants) flags.push('ĐÓNG BĂNG CẤP KIM CƯƠNG');
+    if (lockdown?.freezeCashouts) flags.push('ĐÓNG BĂNG DUYỆT CHI RÚT TIỀN');
+    if (lockdown?.freezeLegacyAdminWrites) flags.push('KHÓA API QUẢN TRỊ PHỤ');
+    if (flags.length === 0) {
+      ribbon.hidden = true;
+      return;
+    }
+    textEl.textContent = `🚨 DEFCON ĐANG BẬT: ${flags.join(' · ')}${lockdown?.updatedBy ? ` (Bởi @${lockdown.updatedBy})` : ''}`;
+    ribbon.hidden = false;
   }
 
   function openForceStopRoomModal(room) {
@@ -1747,7 +2012,7 @@ if (typeof document !== 'undefined') {
               u.viaSocket
                 ? makeBadge(`${fmtNum(u.socketCount || 1)} socket online`, 'emerald')
                 : makeBadge('Phiên HTTP hoạt động', 'amber'),
-              el('span', { className: 'cell-secondary mono', text: u.ip ? `IP: ${u.ip}` : 'IP: —' }),
+              el('span', { className: 'cell-secondary mono pii-value', text: u.ip ? `IP: ${u.ip}` : 'IP: —' }),
             ),
           ),
           el(
@@ -2076,7 +2341,8 @@ if (typeof document !== 'undefined') {
                 text: h.displayName,
                 onClick: () => openMemberDrawer(h.userId),
               }),
-              el('span', { className: 'cell-secondary mono', text: `@${h.username}${h.phoneE164 ? ` · ${h.phoneE164}` : ''}` }),
+              el('span', { className: 'cell-secondary mono', text: `@${h.username}` }),
+              h.phoneE164 ? el('span', { className: 'cell-secondary mono pii-value', text: h.phoneE164 }) : null,
               h.isPrHost
                 ? el(
                     'div',
@@ -2164,10 +2430,46 @@ if (typeof document !== 'undefined') {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `cham-cong-live-${cachedLiveHours.fromDate || 'report'}_den_${cachedLiveHours.toDate || 'today'}.csv`;
+    a.download = sanitizeDownloadFilename(
+      `cham-cong-live-${cachedLiveHours.fromDate || 'report'}_den_${cachedLiveHours.toDate || 'today'}.csv`,
+      'cham-cong-live.csv',
+    );
     a.click();
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
     showToast('Đã xuất tệp CSV Excel (UTF-8 BOM)', a.download);
+  }
+
+  function exportMembersCsv() {
+    if (!Array.isArray(cachedMembers) || cachedMembers.length === 0) {
+      showToast('Chưa có danh sách thành viên', 'Vui lòng tải trang thành viên trước khi xuất CSV.', 'warn');
+      return;
+    }
+    const csvText = buildMembersCsv(cachedMembers);
+    const blob = new Blob([csvText], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = sanitizeDownloadFilename(`thanh-vien-dnk-${formatVnYmd(nowServerMs())}.csv`, 'thanh-vien.csv');
+    a.click();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    showToast('Đã xuất CSV danh sách thành viên', a.download);
+  }
+
+  function exportFinanceHoldersCsv() {
+    const holders = cachedFinance?.holders || [];
+    if (holders.length === 0) {
+      showToast('Chưa có dữ liệu đối soát dòng tiền', 'Vui lòng tải tab Dòng Tiền trước khi xuất CSV.', 'warn');
+      return;
+    }
+    const csvText = buildFinanceHoldersCsv(holders);
+    const blob = new Blob([csvText], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = sanitizeDownloadFilename(`doi-soat-kim-cuong-${formatVnYmd(nowServerMs())}.csv`, 'doi-soat-kim-cuong.csv');
+    a.click();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    showToast('Đã xuất CSV Đối Soát Kim Cương (UTF-8 BOM)', a.download);
   }
 
   // =========================================================================
@@ -2176,6 +2478,7 @@ if (typeof document !== 'undefined') {
 
   function renderMembers(data) {
     const items = Array.isArray(data?.items) ? data.items : [];
+    cachedMembers = items;
     membersState.total = Number(data?.total ?? 0);
 
     const totalLabel = document.getElementById('members-total-label');
@@ -2256,7 +2559,7 @@ if (typeof document !== 'undefined') {
               el(
                 'div',
                 { className: 'title-with-pill' },
-                el('span', { className: 'cell-primary mono', text: u.email || 'Chưa có email' }),
+                el('span', { className: 'cell-primary mono pii-value', text: u.email || 'Chưa có email' }),
                 u.email
                   ? el('button', {
                       type: 'button',
@@ -2265,14 +2568,14 @@ if (typeof document !== 'undefined') {
                       title: 'Sao chép email đăng ký',
                       onClick: () => {
                         navigator.clipboard?.writeText(u.email).then(
-                          () => showToast('Đã sao chép email', u.email),
+                          () => showToast('Đã sao chép email', maskPiiDisplay(u.email, 'email')),
                           () => showToast('Không thể sao chép vào clipboard', 'Trình duyệt từ chối quyền clipboard.', 'warn'),
                         );
                       },
                     })
                   : null,
               ),
-              el('span', { className: 'mono cell-secondary', text: u.phoneE164 || 'Chưa liên kết SĐT' }),
+              el('span', { className: 'mono cell-secondary pii-value', text: u.phoneE164 || 'Chưa liên kết SĐT' }),
               complianceBadges,
             ),
           ),
@@ -2313,7 +2616,7 @@ if (typeof document !== 'undefined') {
                   : formatVnDateTime(u.lastSeenAt),
               }),
               el('span', {
-                className: 'cell-secondary mono',
+                className: 'cell-secondary mono pii-value',
                 text: `${u.lastIp || 'Chưa có IP'} · ${fmtNum(u.devicesCount)} thiết bị`,
               }),
             ),
@@ -2405,12 +2708,12 @@ if (typeof document !== 'undefined') {
     if (drawer) drawer.hidden = true;
   }
 
-  function makeInfoItem(label, value, isMono = false) {
+  function makeInfoItem(label, value, isMono = false, isPii = false) {
     return el(
       'div',
       { className: 'info-item' },
       el('span', { className: 'info-item-label', text: label }),
-      el('span', { className: `info-item-value${isMono ? ' mono' : ''}`, text: value ?? '—' }),
+      el('span', { className: `info-item-value${isMono ? ' mono' : ''}${isPii ? ' pii-value' : ''}`, text: value ?? '—' }),
     );
   }
 
@@ -2861,11 +3164,69 @@ if (typeof document !== 'undefined') {
       el('div', { className: 'action-group' }, vipBtn),
     );
 
+    // 4. Force Logout & Sever All Active Sockets (Incident Response)
+    const forceLogoutCard = el(
+      'div',
+      { className: 'drawer-form-card' },
+      el('h4', { text: 'Đuổi Khỏi Mọi Thiết Bị (Thu Hồi Token + Ngắt Socket)' }),
+      el('p', {
+        className: 'hint',
+        text: 'Thu hồi ngay toàn bộ refresh token đang sống và ngắt kết nối WebSocket thời gian thực của tài khoản mà không khóa nick.',
+      }),
+      el(
+        'div',
+        { className: 'action-group' },
+        el('button', {
+          type: 'button',
+          className: 'btn btn-danger-outline btn-sm',
+          text: '⚡ Đá đăng xuất toàn bộ thiết bị',
+          onClick: () => openForceLogoutMemberModal(member),
+        }),
+      ),
+    );
+
     const orderedForms =
       member.kycStatus === 'pending'
-        ? [kycForm, diamForm, vipForm, prForm, banForm]
-        : [diamForm, kycForm, vipForm, prForm, banForm];
+        ? [kycForm, diamForm, vipForm, prForm, forceLogoutCard, banForm]
+        : [diamForm, kycForm, vipForm, prForm, forceLogoutCard, banForm];
     return el('div', { className: 'drawer-actions-grid' }, ...orderedForms);
+  }
+
+  function openForceLogoutMemberModal(member) {
+    openActionModal({
+      title: `Đá đăng xuất toàn thiết bị · @${member.username}`,
+      subtitle: `${member.displayName || member.username} · ID: ${member.id}`,
+      warningVariant: 'amber',
+      warning:
+        'Thu hồi toàn bộ refresh token và ngắt ngay các kết nối Socket.IO hiện tại của thành viên này. Hành động được ghi chuỗi SHA-256.',
+      submitLabel: 'Thực thi Đá đăng xuất',
+      submitVariant: 'danger',
+      fields: [
+        {
+          name: 'reason',
+          label: 'Lý do kiểm toán bắt buộc (>= 3 ký tự)',
+          type: 'textarea',
+          required: true,
+          minLength: 3,
+          placeholder: 'Ví dụ: Nghi ngờ tài khoản bị đăng nhập trái phép, buộc đăng nhập lại',
+        },
+      ],
+      onSubmit: async (values) => {
+        const res = await apiFetch(`/api/v1/admin-portal/members/${encodeURIComponent(member.id)}/force-logout`, {
+          method: 'POST',
+          body: JSON.stringify({ reason: String(values.reason || '').trim() }),
+        });
+        showToast(
+          `Đã thu hồi phiên @${member.username}`,
+          `${fmtNum(res.revokedTokens)} token thu hồi · ${fmtNum(res.disconnectedSockets)} socket đã ngắt · Hash ${String(res.auditHash).slice(0, 12)}…`,
+        );
+        await Promise.all([
+          activeDrawerUserId === member.id ? openMemberDrawer(member.id) : Promise.resolve(),
+          loadOverview(),
+          activeTab === 'overview' ? loadOnlineConnections() : Promise.resolve(),
+        ]);
+      },
+    });
   }
 
   function renderDrawerTable(headers, rows, emptyMsg) {
@@ -2945,7 +3306,7 @@ if (typeof document !== 'undefined') {
           'div',
           { className: 'title-with-pill' },
           el('span', {
-            className: 'info-item-value mono',
+            className: 'info-item-value mono pii-value',
             text: uniqueIps.length > 1
               ? `${lastSessionIp} (+${uniqueIps.length - 1} IP khác) · ${devices.length} thiết bị`
               : `${lastSessionIp} · ${devices.length} thiết bị`,
@@ -2957,7 +3318,7 @@ if (typeof document !== 'undefined') {
                 text: 'Sao chép IP',
                 onClick: () => {
                   navigator.clipboard?.writeText(lastSessionIp).then(
-                    () => showToast('Đã sao chép địa chỉ IP thật', lastSessionIp),
+                    () => showToast('Đã sao chép địa chỉ IP thật', maskPiiDisplay(lastSessionIp, 'ip')),
                     () => showToast('Không thể sao chép vào clipboard', 'Trình duyệt từ chối quyền clipboard.', 'warn'),
                   );
                 },
@@ -2968,24 +3329,7 @@ if (typeof document !== 'undefined') {
                 type: 'button',
                 className: 'btn btn-danger btn-xs',
                 text: 'Chặn IP này',
-                onClick: async () => {
-                  try {
-                    const res = await apiFetch('/api/v1/admin-portal/ip-bans', {
-                      method: 'POST',
-                      body: JSON.stringify({
-                        ip: lastSessionIp,
-                        reason: `Chặn IP thành viên @${m.username} (${m.id}) từ hồ sơ quản trị`,
-                      }),
-                    });
-                    showToast(
-                      'Đã chặn vĩnh viễn địa chỉ IP toàn hệ thống',
-                      `IP ${res.ip} đã bị khóa toàn hệ thống (đăng nhập, API, phòng Live & ngắt kết nối) · Hash ${String(res.auditHash).slice(0, 12)}…`,
-                    );
-                    await loadOverview();
-                  } catch (err) {
-                    showToast('Không thể chặn IP', err.message, 'error');
-                  }
-                },
+                onClick: () => openQuickBanIpModal(lastSessionIp, `Chặn IP thành viên @${m.username} (${m.id}) từ hồ sơ quản trị`),
               })
             : null,
         ),
@@ -2998,7 +3342,7 @@ if (typeof document !== 'undefined') {
         el(
           'div',
           { className: 'title-with-pill' },
-          el('span', { className: 'info-item-value mono', text: m.email || 'Chưa đăng ký email' }),
+          el('span', { className: 'info-item-value mono pii-value', text: m.email || 'Chưa đăng ký email' }),
           m.email
             ? el('button', {
                 type: 'button',
@@ -3006,7 +3350,7 @@ if (typeof document !== 'undefined') {
                 text: 'Sao chép',
                 onClick: () => {
                   navigator.clipboard?.writeText(m.email).then(
-                    () => showToast('Đã sao chép Email đăng ký', m.email),
+                    () => showToast('Đã sao chép Email đăng ký', maskPiiDisplay(m.email, 'email')),
                     () => showToast('Không thể sao chép vào clipboard', 'Trình duyệt từ chối quyền clipboard.', 'warn'),
                   );
                 },
@@ -3041,9 +3385,9 @@ if (typeof document !== 'undefined') {
               : `Cuối: ${formatVnDateTime(m.lastSeenAt, true)} (chưa ghi nhận đăng xuất)`,
             true,
           ),
-          makeInfoItem('Số điện thoại (+84)', m.phoneE164 ? `${m.phoneE164}${m.phoneVerifiedAt ? ` · OTP ${formatVnDateTime(m.phoneVerifiedAt)}` : ''}` : 'Chưa xác thực', true),
-          makeInfoItem('KYC 18+', `${m.kycStatus}${m.kycFullName ? ` · ${m.kycFullName}` : ''}${m.age18Verified ? ' (18+ ✓)' : ''}${m.kycVerifiedAt ? ` · ${formatVnDateTime(m.kycVerifiedAt)}` : ''}`),
-          makeInfoItem('Giám hộ (<16 tuổi)', m.isMinorUnder16 ? `${m.guardianPhoneE164 || 'Chưa có'} ${m.guardianVerifiedAt ? '(Đã duyệt)' : '(Chưa duyệt)'}` : 'Không áp dụng (>=16)'),
+          makeInfoItem('Số điện thoại (+84)', m.phoneE164 ? `${m.phoneE164}${m.phoneVerifiedAt ? ` · OTP ${formatVnDateTime(m.phoneVerifiedAt)}` : ''}` : 'Chưa xác thực', true, true),
+          makeInfoItem('KYC 18+', `${m.kycStatus}${m.kycFullName ? ` · ${m.kycFullName}` : ''}${m.age18Verified ? ' (18+ ✓)' : ''}${m.kycVerifiedAt ? ` · ${formatVnDateTime(m.kycVerifiedAt)}` : ''}`, false, true),
+          makeInfoItem('Giám hộ (<16 tuổi)', m.isMinorUnder16 ? `${m.guardianPhoneE164 || 'Chưa có'} ${m.guardianVerifiedAt ? '(Đã duyệt)' : '(Chưa duyệt)'}` : 'Không áp dụng (>=16)', false, Boolean(m.isMinorUnder16)),
           makeInfoItem('Ví Kim cương & Sao', `${m.isUnlimitedDiamonds ? '∞ Vô hạn' : fmtNum(m.diamonds)} 💎 · ${fmtNum(m.stars)} ⭐${m.isVfxTestAccount ? ' (Tài khoản test VFX 0 xu)' : ''}`),
           makeInfoItem('Cấp độ & VIP', `Lv.${m.level} (${fmtNum(m.xp)} XP) · VIP ${m.vipTier} (Nạp ${fmtNum(m.vipRechargedDiamonds || m.vipPoints)} 💎 · Tiêu ${fmtNum(m.vipLifetimeSpent || 0)} 💎)`),
           makeInfoItem('Mã hóa DM Đầu cuối (E2EE)', m.e2eeEnabled ? `🔒 Đã bật (v${m.e2eeKeyVersion || 1}) · ${String(m.e2eeKeyFingerprint || '').slice(0, 16)}…` : 'Chưa tạo khóa E2EE', true),
@@ -3135,7 +3479,7 @@ if (typeof document !== 'undefined') {
             el(
               'tr',
               {},
-              el('td', { className: 'mono cell-primary', text: ip }),
+              el('td', { className: 'mono cell-primary pii-value', text: ip }),
               el('td', {}, idx === 0 ? makeBadge('IP mới nhất / Đang dùng', 'emerald') : makeBadge('IP lịch sử', 'muted')),
               el(
                 'td',
@@ -3149,7 +3493,7 @@ if (typeof document !== 'undefined') {
                     text: 'Sao chép',
                     onClick: () => {
                       navigator.clipboard?.writeText(ip).then(
-                        () => showToast('Đã sao chép IP', ip),
+                        () => showToast('Đã sao chép IP', maskPiiDisplay(ip, 'ip')),
                         () => showToast('Không thể sao chép vào clipboard', 'Trình duyệt từ chối quyền clipboard.', 'warn'),
                       );
                     },
@@ -3173,7 +3517,7 @@ if (typeof document !== 'undefined') {
             el(
               'tr',
               {},
-              el('td', { className: 'mono cell-primary', text: s.ip || '—' }),
+              el('td', { className: 'mono cell-primary pii-value', text: s.ip || '—' }),
               el(
                 'td',
                 {},
@@ -3205,7 +3549,7 @@ if (typeof document !== 'undefined') {
               'tr',
               {},
               el('td', {}, makeBadge(a.action || 'login', 'cyan')),
-              el('td', { className: 'mono cell-primary', text: a.ip || '—' }),
+              el('td', { className: 'mono cell-primary pii-value', text: a.ip || '—' }),
               el('td', { className: 'cell-secondary', text: (a.userAgent || '—').slice(0, 64) }),
               el('td', { className: 'mono cell-secondary', text: formatVnDateTime(a.createdAt, true) }),
               el(
@@ -3519,8 +3863,8 @@ if (typeof document !== 'undefined') {
                   })
                 : el('span', { className: 'cell-primary', text: f.displayName }),
               f.username ? el('span', { className: 'cell-secondary mono', text: `@${f.username}` }) : null,
-              f.email ? el('span', { className: 'cell-secondary', text: f.email }) : null,
-              f.contact ? el('span', { className: 'cell-secondary', text: `Liên hệ: ${f.contact}` }) : null,
+              f.email ? el('span', { className: 'cell-secondary pii-value', text: f.email }) : null,
+              f.contact ? el('span', { className: 'cell-secondary pii-value', text: `Liên hệ: ${f.contact}` }) : null,
             ),
           ),
           el(
@@ -3662,7 +4006,7 @@ if (typeof document !== 'undefined') {
           ),
           el('td', { className: 'num', text: `${fmtNum(c.starsDebited)} ⭐` }),
           el('td', { className: 'num cell-highlight', text: fmtVnd(c.payoutVnd) }),
-          el('td', { className: 'mono', text: `${c.bankCode} · ${c.bankAccountMasked}` }),
+          el('td', { className: 'mono pii-value', text: `${c.bankCode} · ${c.bankAccountMasked}` }),
           el('td', {}, makeBadge(c.status, stVariant)),
           el(
             'td',
@@ -3701,11 +4045,11 @@ if (typeof document !== 'undefined') {
   // TAB 6: PERMANENT IP BAN FIREWALL
   // =========================================================================
 
-  function openQuickBanIpModal(ip) {
+  function openQuickBanIpModal(ip, defaultReason = '') {
     openActionModal({
       title: `Chặn Vĩnh Viễn Địa Chỉ IP`,
       subtitle: `IP mục tiêu: ${ip}`,
-      warning: 'IP này sẽ lập tức bị chặn HTTP 403 trên toàn bộ cổng quản trị (/admin-portal/* và /api/v1/admin-portal/*).',
+      warning: 'IP này sẽ lập tức bị chặn HTTP 403 trên toàn bộ cổng quản trị và hệ thống DNK Radio (bao gồm ngắt mọi kết nối realtime).',
       submitLabel: 'Chặn IP Vĩnh Viễn',
       submitVariant: 'danger',
       fields: [
@@ -3715,6 +4059,7 @@ if (typeof document !== 'undefined') {
           type: 'textarea',
           required: true,
           minLength: 3,
+          value: defaultReason,
           placeholder: 'Ví dụ: Phát hiện dò quét mật khẩu / truy cập trái phép',
         },
       ],
@@ -3724,7 +4069,7 @@ if (typeof document !== 'undefined') {
           body: JSON.stringify({ ip, reason: values.reason.trim() }),
         });
         showToast(`Đã chặn vĩnh viễn IP ${res.ip}`, `Audit Hash: ${String(res.auditHash).slice(0, 14)}…`);
-        await Promise.all([loadOverview(), loadFirewall()]);
+        await Promise.all([loadOverview(), activeTab === 'firewall' ? loadFirewall() : Promise.resolve()]);
       },
     });
   }
@@ -3777,7 +4122,7 @@ if (typeof document !== 'undefined') {
             el(
               'tr',
               {},
-              el('td', {}, el('code', { text: b.ip })),
+              el('td', {}, el('code', { className: 'pii-value', text: b.ip })),
               el('td', {}, b.isActive ? makeBadge('ĐANG CHẶN VĨNH VIỄN', 'crimson') : makeBadge('Đã gỡ chặn', 'muted')),
               el('td', { className: 'num', text: fmtNum(b.failedAttempts) }),
               el('td', { className: 'mono cell-secondary', text: b.lastUsername || '—' }),
@@ -3831,7 +4176,7 @@ if (typeof document !== 'undefined') {
               'tr',
               {},
               el('td', { className: 'mono cell-secondary', text: formatVnDateTime(f.createdAt, true) }),
-              el('td', {}, el('code', { text: f.ip })),
+              el('td', {}, el('code', { className: 'pii-value', text: f.ip })),
               el('td', { className: 'mono', text: f.username }),
               el('td', { className: 'cell-secondary', text: f.reason }),
               el(
@@ -3887,7 +4232,7 @@ if (typeof document !== 'undefined') {
       kpiGrid.replaceChildren(
         makeKpiCard('IP Đang Cách Ly APT', String(summary.activeQuarantined), 'Tự động cách ly lũy tiến (15m → 60m → 24h)', summary.activeQuarantined > 0 ? 'rose' : 'emerald'),
         makeKpiCard('Tổng Đòn Tấn Công Bị Chặn', String(summary.totalStrikes), `Ngưỡng cách ly: ${Number(shields.intrusionQuarantineThreshold || 8)} điểm`, summary.totalStrikes > 0 ? 'amber' : 'emerald'),
-        makeKpiCard('Tải Lên 24h (Anti-Leech)', `${summary.uploadsCount24h} tệp`, `${summary.uploadsMb24h} · Giới hạn ${Number(shields.uploadQuotaRegularMb24h || 30)}/${Number(shields.uploadQuotaVipMb24h || 80)} MB`, 'sky'),
+        makeKpiCard('Tải Lên 24h (Anti-Leech)', `${summary.uploadsCount24h} tệp`, `${summary.uploadsMb24h} · Giới hạn ${Number(shields.uploadQuotaRegularMb24h || 60)}/${Number(shields.uploadQuotaVipMb24h || 80)} MB`, 'sky'),
         makeKpiCard('Đăng Ký 24h (IP Cap)', `${summary.signupsCount24h} TK`, `${summary.uniqueSignupIps24h} IP · Tối đa ${Number(shields.signupIpDailyLimit || 3)} TK/IP/24h`, 'gold'),
       );
     }
@@ -3926,7 +4271,7 @@ if (typeof document !== 'undefined') {
             el(
               'tr',
               {},
-              el('td', {}, el('code', { text: String(item.ip || '') })),
+              el('td', {}, el('code', { className: 'pii-value', text: String(item.ip || '') })),
               el('td', {}, el('span', { className: 'badge badge-rose', text: `Tier ${Number(item.tier || 1)}` })),
               el('td', { className: 'mono', text: `${Number(item.points || 0)} pts (${Number(item.strikes || 0)})` }),
               el('td', { className: 'mono cell-secondary', text: String(item.lastVector || '') }),
@@ -3960,7 +4305,7 @@ if (typeof document !== 'undefined') {
               'tr',
               {},
               el('td', { className: 'mono cell-secondary', text: formatVnDateTime(ev.at, true) }),
-              el('td', {}, el('code', { text: String(ev.ip || '') })),
+              el('td', {}, el('code', { className: 'pii-value', text: String(ev.ip || '') })),
               el('td', { className: 'mono', text: String(ev.vector || '') }),
               el('td', { className: 'mono', text: `+${Number(ev.points || 0)} / ${Number(ev.totalPoints || 0)}` }),
               el('td', { className: 'mono cell-secondary', text: String(ev.path || '/') }),
@@ -4088,13 +4433,26 @@ if (typeof document !== 'undefined') {
 
   function renderAuditLogs() {
     const q = (document.getElementById('audit-search')?.value || '').trim().toLowerCase();
+    const actionGroup = document.getElementById('audit-action-filter')?.value || 'all';
     const filtered = [...cachedAuditEntries]
       .reverse()
       .filter((a) => {
+        if (actionGroup !== 'all' && classifyAuditActionGroup(a.action) !== actionGroup) return false;
         if (!q) return true;
-        const hay = `${a.adminUsername} ${a.action} ${a.targetType} ${a.targetId} ${a.reason} ${a.ipAddress}`.toLowerCase();
+        const hay = `${a.adminUsername} ${a.action} ${a.targetType} ${a.targetId} ${a.reason} ${a.ipAddress} ${a.cfRay || ''}`.toLowerCase();
         return hay.includes(q);
       });
+
+    const metaLabel = document.getElementById('audit-window-label');
+    if (metaLabel) {
+      const total = Number(cachedAuditMeta.totalCount || cachedAuditEntries.length);
+      const startSeq = Number(cachedAuditMeta.windowStartSeqNo || 1);
+      const endSeq = cachedAuditEntries.length > 0 ? startSeq + cachedAuditEntries.length - 1 : 0;
+      metaLabel.textContent =
+        total > 0
+          ? `Cửa sổ bản ghi mới nhất: #${fmtNum(startSeq)} → #${fmtNum(endSeq)} / Tổng ${fmtNum(total)} bản ghi trên CSDL · Đang hiển thị ${fmtNum(filtered.length)} dòng khớp bộ lọc.`
+          : 'Chưa có bản ghi kiểm toán nào trong cơ sở dữ liệu.';
+    }
 
     const tbody = document.getElementById('audit-tbody');
     if (!tbody) return;
@@ -4114,7 +4472,16 @@ if (typeof document !== 'undefined') {
           el('td', {}, el('code', { text: a.action })),
           el('td', { className: 'mono cell-secondary', text: `${a.targetType}:${a.targetId}` }),
           el('td', { className: 'cell-wrap', text: a.reason }),
-          el('td', { className: 'mono cell-secondary', text: a.ipAddress }),
+          el(
+            'td',
+            {},
+            el(
+              'div',
+              { className: 'cell-stack mono' },
+              el('span', { className: 'cell-secondary pii-value', text: a.ipAddress }),
+              a.cfRay ? el('span', { className: 'cell-secondary', text: `Ray: ${a.cfRay}` }) : null,
+            ),
+          ),
           el('td', {}, el('code', { text: `${String(a.prevHash).slice(0, 8)}… → ${String(a.entryHash).slice(0, 12)}…` })),
         ),
       ),
@@ -4122,9 +4489,600 @@ if (typeof document !== 'undefined') {
   }
 
   async function loadAuditLogs() {
-    const data = await apiFetch('/api/v1/admin-portal/audit-logs');
+    const data = await apiFetch('/api/v1/admin-portal/audit-logs?limit=300');
     cachedAuditEntries = data.items || [];
+    cachedAuditMeta = {
+      totalCount: Number(data.totalCount ?? cachedAuditEntries.length),
+      windowStartSeqNo: Number(data.windowStartSeqNo ?? 1),
+      limit: Number(data.limit ?? 300),
+    };
     renderAuditLogs();
+  }
+
+  function exportAuditLogsJson() {
+    if (!Array.isArray(cachedAuditEntries) || cachedAuditEntries.length === 0) {
+      showToast('Chưa có nhật ký kiểm toán', 'Vui lòng tải tab Nhật Ký SHA-256 trước khi xuất.', 'warn');
+      return;
+    }
+    const payload = {
+      exportedAtIso: new Date().toISOString(),
+      ...cachedAuditMeta,
+      entries: cachedAuditEntries,
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = sanitizeDownloadFilename(`dnk-audit-sha256-${formatVnYmd(nowServerMs())}.json`, 'dnk-audit-sha256.json');
+    a.click();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    showToast('Đã xuất bản sao chuỗi kiểm toán SHA-256 (JSON)', a.download);
+  }
+
+  // =========================================================================
+  // TAB 10 (v9.0): ZERO-TRUST SOC & RED-TEAM COMMAND CENTER
+  // =========================================================================
+
+  function openRevokeAdminSessionModal(session) {
+    openActionModal({
+      title: `Thu hồi phiên Admin · @${session.adminUsername}`,
+      subtitle: `JTI: ${session.jtiPreview} · IP: ${session.ipAddress}`,
+      warning: session.isCurrent
+        ? 'CẢNH BÁO: Đây là phiên bạn đang sử dụng! Thu hồi sẽ lập tức đăng xuất bạn ra khỏi màn hình Console.'
+        : 'Phiên này sẽ bị thu hồi JTI vĩnh viễn trên máy chủ ngay lập tức.',
+      submitLabel: 'Thu hồi phiên ngay',
+      submitVariant: 'danger',
+      fields: [
+        {
+          name: 'reason',
+          label: 'Lý do kiểm toán bắt buộc (>= 3 ký tự)',
+          type: 'textarea',
+          required: true,
+          minLength: 3,
+          placeholder: 'Ví dụ: Phát hiện thiết bị lạ hoặc kết thúc ca trực',
+        },
+      ],
+      onSubmit: async (values) => {
+        const res = await apiFetch(`/api/v1/admin-portal/security/sessions/${encodeURIComponent(session.jti)}/revoke`, {
+          method: 'POST',
+          body: JSON.stringify({ reason: String(values.reason || '').trim() }),
+        });
+        showToast('Đã thu hồi phiên quản trị', `Audit Hash: ${String(res.auditHash).slice(0, 14)}…`);
+        if (session.isCurrent) {
+          clearSessionState();
+          return;
+        }
+        await loadSecurityCommandCenter();
+      },
+    });
+  }
+
+  function openPanicRevokeAllSessionsModal() {
+    openActionModal({
+      title: '⚡ Thu Hồi Toàn Bộ Phiên Admin (Panic Kill-Switch)',
+      subtitle: 'Bắt buộc xác thực Step-Up TOTP 6 chữ số trực tiếp trên máy chủ',
+      warning:
+        'Hành động khẩn cấp này sẽ hủy vĩnh viễn toàn bộ token quản trị khác đang hoạt động (hoặc cả phiên hiện tại nếu chọn). Mọi thao tác được ghi vào chuỗi SHA-256 và báo Telegram.',
+      submitLabel: 'Kích hoạt Panic Kill-Switch',
+      submitVariant: 'danger',
+      fields: [
+        {
+          name: 'totpCode',
+          label: 'Mã TOTP 6 chữ số (Step-Up MFA đơn dụng)',
+          type: 'text',
+          inputClass: 'input-totp',
+          inputMode: 'numeric',
+          maxLength: 6,
+          autocomplete: 'one-time-code',
+          digitsOnly: true,
+          required: true,
+          minLength: 6,
+          placeholder: '000000',
+        },
+        {
+          name: 'includeSelf',
+          label: 'Thu hồi luôn cả phiên tôi đang dùng (tự đăng xuất ngay)',
+          type: 'checkbox',
+          value: false,
+        },
+        {
+          name: 'reason',
+          label: 'Lý do khẩn cấp (bắt buộc >= 3 ký tự)',
+          type: 'textarea',
+          required: true,
+          minLength: 3,
+          placeholder: 'Ví dụ: Nghi ngờ lộ thiết bị quản trị, thu hồi toàn bộ phiên đang sống',
+        },
+      ],
+      validate: (values) => {
+        const code = String(values.totpCode || '').trim();
+        if (!/^\d{6}$/.test(code)) return 'Mã TOTP Step-Up phải gồm đúng 6 chữ số.';
+        return null;
+      },
+      onSubmit: async (values) => {
+        const res = await apiFetch('/api/v1/admin-portal/security/sessions/revoke-all', {
+          method: 'POST',
+          body: JSON.stringify({
+            totpCode: String(values.totpCode || '').trim(),
+            includeSelf: Boolean(values.includeSelf),
+            reason: String(values.reason || '').trim(),
+          }),
+        });
+        showToast(
+          `Đã thu hồi ${fmtNum(res.revokedCount)} phiên quản trị`,
+          `Audit Hash: ${String(res.auditHash).slice(0, 14)}…`,
+          'warn',
+        );
+        if (values.includeSelf) {
+          clearSessionState();
+          return;
+        }
+        await Promise.all([loadOverview(), loadSecurityCommandCenter()]);
+      },
+    });
+  }
+
+  function openConfigureLockdownModal(currentLockdown) {
+    const ld = currentLockdown || cachedSocData?.lockdown || cachedOverview?.emergencyLockdown || {};
+    openActionModal({
+      title: '🚨 Điều Chỉnh Công Tắc Đóng Băng Khẩn Cấp (DEFCON)',
+      subtitle: 'Bắt buộc xác thực Step-Up TOTP 6 chữ số · Hiệu lực tức thì toàn máy chủ',
+      warning:
+        'Bật các cầu chì đóng băng khi phát hiện sự cố kinh tế, tấn công xâm nhập hoặc lỗ hổng khẩn cấp. Mọi thay đổi được ghi SHA-256 và bắn cảnh báo Telegram.',
+      submitLabel: 'Áp dụng trạng thái DEFCON',
+      submitVariant: 'danger',
+      fields: [
+        {
+          name: 'freezeDiamondGrants',
+          label: 'Đóng băng cấp phát Kim Cương (+) toàn hệ thống',
+          type: 'checkbox',
+          value: Boolean(ld.freezeDiamondGrants),
+          helpText: 'Chặn toàn bộ lệnh cộng Kim Cương từ cả Admin Portal lẫn API phụ (vẫn cho phép trừ Kim Cương để thu hồi bug).',
+        },
+        {
+          name: 'freezeCashouts',
+          label: 'Đóng băng duyệt chi Rút Sao DJ & Thu hồi Kim Cương 70%',
+          type: 'checkbox',
+          value: Boolean(ld.freezeCashouts),
+          helpText: 'Chặn nút Duyệt chi trên toàn bộ hàng đợi rút tiền (vẫn cho phép Từ chối & hoàn ví).',
+        },
+        {
+          name: 'freezeLegacyAdminWrites',
+          label: 'Khóa tuyệt đối mọi lệnh ghi qua API Quản trị phụ (/api/v1/admin/*)',
+          type: 'checkbox',
+          value: Boolean(ld.freezeLegacyAdminWrites),
+          helpText: 'Vô hiệu hóa thao tác quản trị không có TOTP MFA trên app di động/web, buộc mọi lệnh đi qua cổng Zero-Trust này.',
+        },
+        {
+          name: 'totpCode',
+          label: 'Mã TOTP 6 chữ số (Step-Up MFA đơn dụng)',
+          type: 'text',
+          inputClass: 'input-totp',
+          inputMode: 'numeric',
+          maxLength: 6,
+          autocomplete: 'one-time-code',
+          digitsOnly: true,
+          required: true,
+          minLength: 6,
+          placeholder: '000000',
+        },
+        {
+          name: 'reason',
+          label: 'Lý do kích hoạt / gỡ đóng băng (bắt buộc >= 3 ký tự)',
+          type: 'textarea',
+          required: true,
+          minLength: 3,
+          placeholder: 'Ví dụ: Kích hoạt DEFCON kiểm tra đối soát số dư bất thường...',
+        },
+      ],
+      validate: (values) => {
+        const code = String(values.totpCode || '').trim();
+        if (!/^\d{6}$/.test(code)) return 'Mã TOTP Step-Up phải gồm đúng 6 chữ số.';
+        return null;
+      },
+      onSubmit: async (values) => {
+        const res = await apiFetch('/api/v1/admin-portal/security/lockdown', {
+          method: 'POST',
+          body: JSON.stringify({
+            totpCode: String(values.totpCode || '').trim(),
+            freezeDiamondGrants: Boolean(values.freezeDiamondGrants),
+            freezeCashouts: Boolean(values.freezeCashouts),
+            freezeLegacyAdminWrites: Boolean(values.freezeLegacyAdminWrites),
+            reason: String(values.reason || '').trim(),
+          }),
+        });
+        syncLockdownBanner(res.lockdown);
+        showToast('Đã cập nhật trạng thái DEFCON thành công', `Audit Hash: ${String(res.auditHash).slice(0, 14)}…`, 'warn');
+        await Promise.all([loadOverview(), loadSecurityCommandCenter()]);
+      },
+    });
+  }
+
+  function renderSecurityCommandCenter(data) {
+    cachedSocData = data;
+    const p = data?.posture || {};
+    const ld = data?.lockdown || {};
+    const matrix = Array.isArray(data?.defenseMatrix) ? data.defenseMatrix : [];
+    const sessions = Array.isArray(data?.activeSessions) ? data.activeSessions : [];
+    const staffs = Array.isArray(data?.staffAdmins) ? data.staffAdmins : [];
+
+    syncLockdownBanner(ld);
+
+    const meta = formatSecurityPostureMeta(p.score, p.alertCount);
+    const scoreEl = document.getElementById('soc-posture-score');
+    const ringEl = document.getElementById('soc-score-ring');
+    const gradeEl = document.getElementById('soc-posture-grade');
+    const progEl = document.getElementById('soc-posture-progress');
+    const summaryEl = document.getElementById('soc-posture-summary');
+    if (scoreEl) scoreEl.textContent = String(meta.score);
+    if (ringEl) ringEl.className = meta.ringClass;
+    if (gradeEl) {
+      gradeEl.textContent = meta.grade;
+      gradeEl.className = `badge badge-${meta.badgeVariant}`;
+    }
+    if (progEl) progEl.value = meta.score;
+    if (summaryEl) {
+      summaryEl.textContent = `${fmtNum(p.armedCount)}/${fmtNum(p.totalChecks)} lớp phòng thủ ĐANG ARMED · ${fmtNum(p.standbyCount)} lớp ở chế độ chờ cấu hình biến môi trường · ${fmtNum(p.alertCount)} cảnh báo đỏ.`;
+    }
+
+    const kpiGrid = document.getElementById('soc-kpi-grid');
+    if (kpiGrid) {
+      kpiGrid.replaceChildren(
+        makeKpiCard(
+          'Phiên Admin Đang Sống',
+          `${fmtNum(sessions.length)} phiên`,
+          'Ràng buộc mật mã IP + User-Agent',
+          sessions.length > 2 ? 'amber' : 'emerald',
+        ),
+        makeKpiCard(
+          'Chuỗi Kiểm Toán SHA-256',
+          p.auditChainOk ? 'TOÀN VẸN 100%' : 'CẢNH BÁO ĐỨT',
+          `${fmtNum(p.auditCheckedCount)} bản ghi đã quét từ Genesis`,
+          p.auditChainOk ? 'emerald' : 'crimson',
+        ),
+        makeKpiCard(
+          'Đăng Nhập Sai 24h',
+          `${fmtNum(p.recentLoginFailures24h)} lần`,
+          `${fmtNum(p.activePermanentIpBans)} IP khóa vĩnh viễn · ${fmtNum(p.activeQuarantinedIps)} IP cách ly APT`,
+          Number(p.recentLoginFailures24h) > 0 ? 'amber' : 'emerald',
+        ),
+        makeKpiCard(
+          'Sổ Cái Kép (SUM=0)',
+          p.ledgerBalanced ? 'AN TOÀN' : 'LỆCH SỔ CÁI',
+          p.piiVaultDedicatedKey ? 'PII Vault AES-256-GCM: Khóa riêng' : 'PII Vault: Khóa dẫn xuất dự phòng',
+          p.ledgerBalanced ? 'emerald' : 'crimson',
+        ),
+      );
+    }
+
+    // DEFCON Lockdown 3 Tiles
+    const ldMeta = document.getElementById('soc-lockdown-meta');
+    const anyArmed = Boolean(ld.freezeDiamondGrants || ld.freezeCashouts || ld.freezeLegacyAdminWrites);
+    if (ldMeta) {
+      ldMeta.textContent = anyArmed
+        ? `🚨 ĐANG KÍCH HOẠT DEFCON bởi @${ld.updatedBy || 'admin'} lúc ${formatVnDateTime(ld.updatedAt, true)} · Lý do: ${ld.reason || '—'}`
+        : ld.updatedAt
+          ? `Hệ thống vận hành bình thường · Cập nhật gần nhất bởi @${ld.updatedBy || 'admin'} lúc ${formatVnDateTime(ld.updatedAt, true)}`
+          : 'Chưa có lệnh đóng băng khẩn cấp nào đang bật — mọi dịch vụ vận hành bình thường.';
+    }
+
+    const ldGrid = document.getElementById('soc-lockdown-grid');
+    if (ldGrid) {
+      const makeTile = (title, armed, desc) =>
+        el(
+          'div',
+          { className: `lockdown-tile${armed ? ' lockdown-tile-armed' : ''}` },
+          el(
+            'div',
+            { className: 'lockdown-tile-head' },
+            el('span', { className: 'lockdown-tile-title', text: title }),
+            makeBadge(armed ? 'ĐANG ĐÓNG BĂNG' : 'Bình thường', armed ? 'crimson' : 'emerald'),
+          ),
+          el('p', { className: 'hint', text: desc }),
+        );
+
+      ldGrid.replaceChildren(
+        makeTile(
+          'Cấp Phát Kim Cương (+)',
+          Boolean(ld.freezeDiamondGrants),
+          'Chặn tức thì mọi giao dịch cộng Kim Cương mới từ Admin trong sự cố kinh tế.',
+        ),
+        makeTile(
+          'Duyệt Chi Rút Sao & KC',
+          Boolean(ld.freezeCashouts),
+          'Tạm khóa duyệt chi rút thưởng 70% & Sao DJ cho đến khi đối soát xong.',
+        ),
+        makeTile(
+          'API Quản Trị Phụ (/admin/*)',
+          Boolean(ld.freezeLegacyAdminWrites),
+          'Khóa mọi thao tác ghi từ JWT di động/web không qua Zero-Trust TOTP 2FA.',
+        ),
+      );
+    }
+
+    // 12-Vector Red-Team Matrix
+    const rtBody = document.getElementById('soc-redteam-tbody');
+    if (rtBody) {
+      if (matrix.length === 0) {
+        rtBody.replaceChildren(makeEmptyRow(5, 'Chưa có dữ liệu ma trận phòng thủ Đội Đỏ.'));
+      } else {
+        rtBody.replaceChildren(
+          ...matrix.map((item) => {
+            const sevVariant = item.severity === 'critical' ? 'crimson' : item.severity === 'high' ? 'amber' : 'cyan';
+            const stVariant = item.status === 'armed' ? 'emerald' : item.status === 'standby' ? 'amber' : 'crimson';
+            const stLabel = item.status === 'armed' ? 'ARMED ✓' : item.status === 'standby' ? 'STANDBY' : 'ALERT !';
+            return el(
+              'tr',
+              { className: item.status === 'alert' ? 'row-alert' : '' },
+              el('td', { className: 'cell-primary', text: item.vector }),
+              el('td', {}, makeBadge(String(item.severity || '').toUpperCase(), sevVariant)),
+              el('td', { className: 'mono cell-secondary', text: item.layer }),
+              el('td', {}, makeBadge(stLabel, stVariant)),
+              el('td', { className: 'cell-wrap cell-secondary', text: item.detail }),
+            );
+          }),
+        );
+      }
+    }
+
+    // Active Admin Sessions Table
+    const sessBody = document.getElementById('soc-sessions-tbody');
+    if (sessBody) {
+      if (sessions.length === 0) {
+        sessBody.replaceChildren(makeEmptyRow(7, 'Chưa ghi nhận phiên quản trị nào đang hoạt động.'));
+      } else {
+        sessBody.replaceChildren(
+          ...sessions.map((s) =>
+            el(
+              'tr',
+              {},
+              el(
+                'td',
+                {},
+                el(
+                  'div',
+                  { className: 'cell-stack' },
+                  el('span', { className: 'cell-primary', text: `@${s.adminUsername}` }),
+                  s.isCurrent ? makeBadge('Phiên hiện tại', 'emerald') : makeBadge('Phiên khác', 'amber'),
+                ),
+              ),
+              el('td', {}, el('code', { text: s.jtiPreview || String(s.jti).slice(0, 12) })),
+              el(
+                'td',
+                {},
+                el(
+                  'div',
+                  { className: 'cell-stack mono' },
+                  el('span', { className: 'cell-primary pii-value', text: s.ipAddress }),
+                  s.cfRay ? el('span', { className: 'cell-secondary', text: `Ray: ${s.cfRay}` }) : null,
+                ),
+              ),
+              el('td', { className: 'cell-secondary cell-wrap', text: (s.userAgent || '—').slice(0, 72) }),
+              el(
+                'td',
+                {},
+                el(
+                  'div',
+                  { className: 'cell-stack mono' },
+                  el('span', { className: 'cell-secondary', text: `Vào: ${formatVnDateTime(s.createdAt, true)}` }),
+                  el('span', { className: 'cell-primary', text: `Cuối: ${formatVnDateTime(s.lastSeenAt, true)}` }),
+                ),
+              ),
+              el('td', { className: 'mono cell-secondary', text: formatVnDateTime(s.expiresAt, true) }),
+              el(
+                'td',
+                {},
+                el('button', {
+                  type: 'button',
+                  className: s.isCurrent ? 'btn btn-ghost btn-xs' : 'btn btn-danger btn-xs',
+                  text: 'Thu hồi phiên',
+                  onClick: () => openRevokeAdminSessionModal(s),
+                }),
+              ),
+            ),
+          ),
+        );
+      }
+    }
+
+    // Staff RBAC Directory
+    const staffBody = document.getElementById('soc-staff-tbody');
+    if (staffBody) {
+      if (staffs.length === 0) {
+        staffBody.replaceChildren(makeEmptyRow(6, 'Chưa có tài khoản Staff Admin.'));
+      } else {
+        staffBody.replaceChildren(
+          ...staffs.map((st) =>
+            el(
+              'tr',
+              {},
+              el(
+                'td',
+                {},
+                el(
+                  'div',
+                  { className: 'cell-stack' },
+                  el('span', { className: 'cell-primary', text: st.displayName || st.username }),
+                  el('span', { className: 'mono cell-secondary', text: `@${st.username}` }),
+                ),
+              ),
+              el('td', {}, st.isActive ? makeBadge('Đang bật', 'emerald') : makeBadge('Đã khóa', 'crimson')),
+              el('td', {}, st.totpEnabled ? makeBadge('TOTP 2FA ✓', 'emerald') : makeBadge('Tắt TOTP!', 'crimson')),
+              el('td', { className: 'mono cell-secondary', text: st.lastLoginAt ? formatVnDateTime(st.lastLoginAt, true) : 'Chưa đăng nhập' }),
+              el('td', { className: 'mono pii-value', text: st.lastLoginIp || '—' }),
+              el('td', { className: 'mono cell-secondary', text: formatVnDateTime(st.createdAt) }),
+            ),
+          ),
+        );
+      }
+    }
+  }
+
+  async function loadSecurityCommandCenter() {
+    const data = await apiFetch('/api/v1/admin-portal/security/command-center');
+    if (data?.serverTimeMs) syncServerClock(data.serverTimeMs);
+    renderSecurityCommandCenter(data);
+  }
+
+  // ---- Sliding Token Refresh, Privacy Mode, Lock Screen & Command Palette ----
+
+  async function rotateAdminSessionToken() {
+    if (!adminToken) return;
+    const ttlBtn = document.getElementById('session-ttl-btn');
+    if (ttlBtn) ttlBtn.disabled = true;
+    try {
+      const res = await apiFetch('/api/v1/admin-portal/auth/refresh', {
+        method: 'POST',
+        body: '{}',
+      });
+      if (res?.accessToken) {
+        adminToken = res.accessToken;
+        sessionExpiresAtMs = Number(res.expiresAt || Date.now() + Number(res.expiresIn || 3600) * 1000);
+        if (res.maxSessionExpiresAt) maxSessionExpiresAtMs = Number(res.maxSessionExpiresAt);
+        sessionExpiryWarned = false;
+        resetIdleAutoLock();
+        showToast('Đã xoay vòng Token Zero-Trust thành công', 'JTI cũ đã bị thu hồi ngay lập tức; phiên được gia hạn an toàn.');
+        if (activeTab === 'security') await loadSecurityCommandCenter();
+      }
+    } catch (err) {
+      showToast('Không thể gia hạn phiên', err.message, 'error');
+    } finally {
+      if (ttlBtn) ttlBtn.disabled = false;
+    }
+  }
+
+  function setPrivacyMode(enabled) {
+    privacyModeEnabled = Boolean(enabled);
+    document.body.classList.toggle('privacy-mode', privacyModeEnabled);
+    const btn = document.getElementById('privacy-mode-btn');
+    if (btn) {
+      btn.setAttribute('aria-pressed', privacyModeEnabled ? 'true' : 'false');
+      btn.classList.toggle('btn-privacy-active', privacyModeEnabled);
+      btn.textContent = privacyModeEnabled ? '🙈 Đang che PII' : '👁 Che PII';
+    }
+  }
+
+  function openPrivacyLockOverlay() {
+    if (!adminToken) return;
+    privacyScreenLocked = true;
+    closeCommandPalette();
+    const overlay = document.getElementById('privacy-lock-overlay');
+    if (overlay) overlay.hidden = false;
+  }
+
+  function closePrivacyLockOverlay() {
+    privacyScreenLocked = false;
+    const overlay = document.getElementById('privacy-lock-overlay');
+    if (overlay) overlay.hidden = true;
+    resetIdleAutoLock();
+  }
+
+  async function runDualAuditVerification() {
+    const verifyBtn = document.getElementById('verify-chain-btn');
+    const prevLabel = verifyBtn ? verifyBtn.textContent : '';
+    if (verifyBtn) {
+      verifyBtn.disabled = true;
+      verifyBtn.textContent = 'Đang kiểm định Server + Client...';
+    }
+    try {
+      const [serverRes, clientRes] = await Promise.all([
+        apiFetch('/api/v1/admin-portal/audit-logs/verify').catch((err) => ({
+          ok: false,
+          checkedCount: 0,
+          brokenAtId: null,
+          reason: null,
+          error: err?.message || 'Lỗi kết nối máy chủ',
+        })),
+        verifyAuditHashChain(cachedAuditEntries),
+      ]);
+      const combined = combineAuditVerificationVerdicts(serverRes, clientRes);
+      renderAuditVerificationVerdict(combined);
+      if (combined.state === 'ok') {
+        showToast('Kiểm định kép SHA-256 hợp lệ', combined.summaryText);
+      } else if (combined.state === 'fail') {
+        showToast('CẢNH BÁO: Phát hiện sai lệch chuỗi SHA-256!', combined.summaryText, 'error');
+      } else {
+        showToast('Kiểm định máy chủ chưa hoàn tất', combined.server.detailText, 'warn');
+      }
+    } finally {
+      if (verifyBtn) {
+        verifyBtn.disabled = false;
+        verifyBtn.textContent = prevLabel || 'Kiểm định Kép SHA-256 (Server + Client)';
+      }
+    }
+  }
+
+  function buildQuickCommands() {
+    return [
+      { label: '🛡 8. Trung Tâm SOC & Ma Trận Đội Đỏ', sub: 'Posture score, DEFCON, phiên Admin đang sống', run: () => void switchTab('security') },
+      { label: '🚨 Mở Công tắc Đóng băng Khẩn cấp (DEFCON)', sub: 'Yêu cầu Step-Up TOTP 6 số đơn dụng', run: () => openConfigureLockdownModal() },
+      { label: '⚡ Panic Kill-Switch: Thu hồi toàn bộ phiên Admin khác', sub: 'Yêu cầu Step-Up TOTP 6 số đơn dụng', run: () => openPanicRevokeAllSessionsModal() },
+      { label: '🔐 Chạy Kiểm định Kép SHA-256 (Server + Web Crypto)', sub: 'Tải đầy đủ nhật ký mới nhất rồi kiểm định toàn bảng', run: () => { void switchTab('audit').then(() => runDualAuditVerification()); } },
+      { label: '🔄 Xoay vòng & Gia hạn Token Zero-Trust', sub: 'Đổi JTI mới + thu hồi JTI cũ tức thì (tối đa 8h)', run: () => void rotateAdminSessionToken() },
+      { label: privacyModeEnabled ? '👁 Tắt chế độ che PII' : '🙈 Bật chế độ che mờ PII (Email, SĐT, STK, IP)', sub: 'Bảo vệ dữ liệu khi chia sẻ màn hình', run: () => setPrivacyMode(!privacyModeEnabled) },
+      { label: '🔒 Khóa che màn hình ngay lập tức (Alt+L)', sub: 'Ẩn toàn bộ nội dung Console tức thì', run: () => openPrivacyLockOverlay() },
+      { label: '1. Tổng quan & Phòng Live', sub: 'KPIs, Người dùng online & Thông báo 15s', run: () => void switchTab('overview') },
+      { label: '2. Chấm Công & CTV PR', sub: 'Báo cáo giờ live UTC+7 & xuất CSV Excel', run: () => void switchTab('live-hours') },
+      { label: '3. Thành Viên & Hồ Sơ (Chờ KYC / Ban / Kim cương)', sub: 'Tra cứu hồ sơ sâu & Force Logout', run: () => void switchTab('members') },
+      { label: '4. Báo Cáo Vi Phạm & Hộp Thư Góp Ý', sub: 'Hàng đợi kiểm duyệt SLA 24h NĐ 147', run: () => void switchTab('inbox') },
+      { label: '5. Duyệt Rút Sao DJ (KYC 18+)', sub: '1 Sao = 50 VNĐ', run: () => void switchTab('cashouts') },
+      { label: '6. Dòng Tiền MB Bank & Chống Bug Kim Cương', sub: 'Đối soát tự động & Thu hồi 70%', run: () => void switchTab('finance') },
+      { label: '7. Kinh Tế Sổ Cái & Quà Tặng Thật', sub: 'Biên lợi nhuận 15% & thống kê quà', run: () => void switchTab('economics') },
+      { label: '9. Tường Lửa Chặn IP & Operation Fortress', sub: 'IP ban vĩnh viễn & Cách ly APT', run: () => void switchTab('firewall') },
+      { label: '10. Nhật Ký SHA-256 & Báo Cáo NĐ 147', sub: 'Xuất JSON kiểm toán & NĐ 147', run: () => void switchTab('audit') },
+    ];
+  }
+
+  function renderCommandPaletteList() {
+    const listEl = document.getElementById('cmd-palette-list');
+    const q = (document.getElementById('cmd-palette-input')?.value || '').trim().toLowerCase();
+    if (!listEl) return;
+    const items = buildQuickCommands().filter((c) => !q || `${c.label} ${c.sub}`.toLowerCase().includes(q));
+    if (items.length === 0) {
+      cmdPaletteSelectedIdx = 0;
+      listEl.replaceChildren(el('p', { className: 'hint', text: 'Không tìm thấy lệnh phù hợp.' }));
+      return;
+    }
+    if (cmdPaletteSelectedIdx >= items.length) cmdPaletteSelectedIdx = 0;
+    if (cmdPaletteSelectedIdx < 0) cmdPaletteSelectedIdx = items.length - 1;
+    listEl.replaceChildren(
+      ...items.map((item, idx) =>
+        el(
+          'button',
+          {
+            type: 'button',
+            className: `cmd-palette-item${idx === cmdPaletteSelectedIdx ? ' cmd-palette-item-active' : ''}`,
+            onClick: () => {
+              closeCommandPalette();
+              item.run();
+            },
+          },
+          el(
+            'div',
+            { className: 'cell-stack' },
+            el('span', { className: 'cell-primary', text: item.label }),
+            el('span', { className: 'cmd-palette-item-sub', text: item.sub }),
+          ),
+          el('span', { className: 'chip chip-muted', text: idx === cmdPaletteSelectedIdx ? '↵ Enter' : 'Chọn' }),
+        ),
+      ),
+    );
+  }
+
+  function openCommandPalette() {
+    if (!adminToken || privacyScreenLocked) return;
+    cmdPaletteSelectedIdx = 0;
+    const backdrop = document.getElementById('cmd-palette-backdrop');
+    const input = document.getElementById('cmd-palette-input');
+    if (input) input.value = '';
+    renderCommandPaletteList();
+    if (backdrop) backdrop.hidden = false;
+    window.setTimeout(() => input?.focus(), 20);
+  }
+
+  function closeCommandPalette() {
+    const backdrop = document.getElementById('cmd-palette-backdrop');
+    if (backdrop) backdrop.hidden = true;
   }
 
   // =========================================================================
@@ -4371,8 +5329,8 @@ if (typeof document !== 'undefined') {
                 el(
                   'div',
                   { className: 'cell-stack' },
-                  el('span', { className: 'cell-primary', text: `${c.bankName} · ${c.bankAccountNumber}` }),
-                  el('span', { className: 'cell-secondary', text: `${c.accountHolderName}${c.userNote ? ` · "${c.userNote}"` : ''}` }),
+                  el('span', { className: 'cell-primary pii-value', text: `${c.bankName} · ${c.bankAccountNumber}` }),
+                  el('span', { className: 'cell-secondary pii-value', text: `${c.accountHolderName}${c.userNote ? ` · "${c.userNote}"` : ''}` }),
                 ),
               ),
               el(
@@ -4436,7 +5394,7 @@ if (typeof document !== 'undefined') {
                   'div',
                   { className: 'cell-stack' },
                   el('span', { className: 'mono cell-primary', text: b.transferCode || '—' }),
-                  el('span', { className: 'cell-secondary', text: b.description || '' }),
+                  el('span', { className: 'cell-secondary pii-value', text: b.description || '' }),
                 ),
               ),
               el('td', { className: 'mono', text: b.username ? `@${b.username}` : '—' }),
@@ -4481,6 +5439,8 @@ if (typeof document !== 'undefined') {
         await loadGiftsStats();
       } else if (tabName === 'audit') {
         await loadAuditLogs();
+      } else if (tabName === 'security') {
+        await loadSecurityCommandCenter();
       }
     } catch (err) {
       if (err.status !== 401 && err.code !== 'IP_PERMANENTLY_BANNED') {
@@ -4516,6 +5476,25 @@ if (typeof document !== 'undefined') {
     const tick = () => {
       const clockEl = document.getElementById('topbar-clock');
       if (clockEl) clockEl.textContent = formatVnClock(nowServerMs());
+
+      const ttlBtn = document.getElementById('session-ttl-btn');
+      if (ttlBtn && sessionExpiresAtMs > 0) {
+        const remSec = Math.max(0, Math.floor((sessionExpiresAtMs - Date.now()) / 1000));
+        ttlBtn.textContent = remSec > 0 ? `Phiên: ${formatSessionCountdown(remSec)} · Gia hạn` : 'Phiên hết hạn · Đăng nhập lại';
+        ttlBtn.classList.toggle('ttl-pill-warn', remSec > 0 && remSec <= 300);
+        ttlBtn.classList.toggle('ttl-pill-expired', remSec === 0);
+        if (maxSessionExpiresAtMs > 0) {
+          ttlBtn.title = `Xoay vòng & gia hạn Token Zero-Trust (trần tối đa 8h đến ${formatVnDateTime(maxSessionExpiresAtMs, true)})`;
+        }
+        if (remSec > 0 && remSec <= 300 && !sessionExpiryWarned) {
+          sessionExpiryWarned = true;
+          showToast(
+            'Phiên quản trị sắp hết hạn (< 5 phút)',
+            'Bấm nút "Gia hạn" trên thanh trên cùng để xoay vòng Token mới mà không mất dữ liệu đang nhập.',
+            'warn',
+          );
+        }
+      }
 
       const nowSrv = nowServerMs();
       document.querySelectorAll('[data-live-started-at]').forEach((node) => {
@@ -4562,15 +5541,42 @@ if (typeof document !== 'undefined') {
   }
   renderStaticEconomicsTables();
 
-  // Escape key closes topmost overlay
+  // Keyboard shortcuts: Ctrl+K (Command Palette), Alt+L (Privacy Lock Screen), Escape (close topmost overlay)
+  // Strictly blocked while Privacy Lock Screen is active so zero actions can execute behind the lock.
   document.addEventListener('keydown', (ev) => {
+    if (privacyScreenLocked) {
+      if ((ev.ctrlKey || ev.metaKey) && String(ev.key || '').toLowerCase() === 'k') {
+        ev.preventDefault();
+      }
+      return;
+    }
+    if (adminToken && (ev.ctrlKey || ev.metaKey) && String(ev.key || '').toLowerCase() === 'k') {
+      ev.preventDefault();
+      openCommandPalette();
+      return;
+    }
+    if (adminToken && ev.altKey && String(ev.key || '').toLowerCase() === 'l') {
+      ev.preventDefault();
+      openPrivacyLockOverlay();
+      return;
+    }
     if (ev.key !== 'Escape') return;
-    if (activeModalConfig) {
+    if (!document.getElementById('cmd-palette-backdrop')?.hidden) {
+      closeCommandPalette();
+    } else if (activeModalConfig) {
       closeActionModal();
     } else if (!document.getElementById('sessions-modal-backdrop')?.hidden) {
       closeSessionsModal();
     } else if (activeDrawerUserId) {
       closeMemberDrawer();
+    }
+  });
+
+  // Auto-strip non-digits on TOTP input for faster clean entry
+  document.getElementById('admin-totp')?.addEventListener('input', (ev) => {
+    const elInput = ev.currentTarget;
+    if (elInput && typeof elInput.value === 'string') {
+      elInput.value = elInput.value.replace(/\D/g, '').slice(0, 6);
     }
   });
 
@@ -4637,6 +5643,9 @@ if (typeof document !== 'undefined') {
 
       adminToken = body.accessToken;
       currentAdmin = body.admin;
+      sessionExpiresAtMs = Number(body.expiresAt || Date.now() + Number(body.expiresIn || 3600) * 1000);
+      maxSessionExpiresAtMs = Number(body.maxSessionExpiresAt || Date.now() + 8 * 3600 * 1000);
+      sessionExpiryWarned = false;
 
       const sessionPill = document.getElementById('session-pill');
       if (sessionPill) {
@@ -4666,7 +5675,7 @@ if (typeof document !== 'undefined') {
     }
   });
 
-  // Topbar buttons
+  // Topbar buttons & v9.0 SOC Executive Controls
   document.getElementById('refresh-all-btn')?.addEventListener('click', () => {
     void refreshAllVisible(false);
   });
@@ -4674,6 +5683,72 @@ if (typeof document !== 'undefined') {
   document.getElementById('logout-btn')?.addEventListener('click', () => {
     void serverLogoutAndClear('Token quản trị đã bị thu hồi cả trên máy chủ lẫn bộ nhớ RAM.');
   });
+
+  document.getElementById('cmd-palette-btn')?.addEventListener('click', openCommandPalette);
+  document.getElementById('cmd-palette-close')?.addEventListener('click', closeCommandPalette);
+  document.getElementById('cmd-palette-backdrop')?.addEventListener('click', (ev) => {
+    if (ev.target === ev.currentTarget) closeCommandPalette();
+  });
+  document.getElementById('cmd-palette-input')?.addEventListener('input', () => {
+    cmdPaletteSelectedIdx = 0;
+    renderCommandPaletteList();
+  });
+  document.getElementById('cmd-palette-input')?.addEventListener('keydown', (ev) => {
+    if (ev.key === 'ArrowDown') {
+      ev.preventDefault();
+      cmdPaletteSelectedIdx += 1;
+      renderCommandPaletteList();
+    } else if (ev.key === 'ArrowUp') {
+      ev.preventDefault();
+      cmdPaletteSelectedIdx -= 1;
+      renderCommandPaletteList();
+    } else if (ev.key === 'Enter') {
+      ev.preventDefault();
+      const active =
+        document.querySelector('#cmd-palette-list .cmd-palette-item-active') ||
+        document.querySelector('#cmd-palette-list .cmd-palette-item');
+      active?.click();
+    }
+  });
+
+  document.getElementById('privacy-mode-btn')?.addEventListener('click', () => {
+    setPrivacyMode(!privacyModeEnabled);
+    showToast(
+      privacyModeEnabled ? 'Đã bật chế độ che mờ PII' : 'Đã tắt chế độ che mờ PII',
+      privacyModeEnabled ? 'Di chuột lên ô dữ liệu để soi nhanh từng trường.' : 'Hiển thị đầy đủ dữ liệu.',
+    );
+  });
+
+  document.getElementById('session-ttl-btn')?.addEventListener('click', () => {
+    void rotateAdminSessionToken();
+  });
+
+  document.getElementById('idle-timeout-select')?.addEventListener('change', (ev) => {
+    const mins = Math.max(5, Math.min(60, Number(ev.currentTarget?.value || 15)));
+    idleLockMs = mins * 60 * 1000;
+    resetIdleAutoLock();
+    showToast('Đã cập nhật tự khóa phiên', `Tự động thu hồi phiên sau ${mins} phút không thao tác.`);
+  });
+
+  document.getElementById('lock-screen-btn')?.addEventListener('click', openPrivacyLockOverlay);
+  document.getElementById('privacy-unlock-btn')?.addEventListener('click', closePrivacyLockOverlay);
+  document.getElementById('privacy-logout-btn')?.addEventListener('click', () => {
+    void serverLogoutAndClear('Đã đăng xuất từ màn hình khóa bảo mật.');
+  });
+  document.getElementById('lockdown-banner-manage-btn')?.addEventListener('click', () => {
+    switchTab('security');
+  });
+
+  // Tab 10 SOC controls
+  document.getElementById('soc-reload-btn')?.addEventListener('click', () => {
+    void loadSecurityCommandCenter().then(() => showToast('Đã cập nhật dữ liệu Trung tâm SOC & Đội Đỏ'));
+  });
+  document.getElementById('soc-run-dual-audit-btn')?.addEventListener('click', () => {
+    void switchTab('audit').then(() => runDualAuditVerification());
+  });
+  document.getElementById('soc-open-lockdown-btn')?.addEventListener('click', () => openConfigureLockdownModal());
+  document.getElementById('soc-configure-lockdown-btn')?.addEventListener('click', () => openConfigureLockdownModal());
+  document.getElementById('soc-panic-revoke-btn')?.addEventListener('click', openPanicRevokeAllSessionsModal);
 
   // Sidebar navigation
   document.querySelectorAll('.nav-tab').forEach((btn) => {
@@ -4760,6 +5835,7 @@ if (typeof document !== 'undefined') {
 
   // Tab 3 controls
   document.getElementById('members-search-btn')?.addEventListener('click', () => void loadMembers(true));
+  document.getElementById('members-export-csv-btn')?.addEventListener('click', exportMembersCsv);
   document.getElementById('members-filter')?.addEventListener('change', () => void loadMembers(true));
   document.getElementById('members-sort')?.addEventListener('change', () => void loadMembers(true));
   document.getElementById('members-search')?.addEventListener('keydown', (ev) => {
@@ -4798,6 +5874,7 @@ if (typeof document !== 'undefined') {
 
   // Tab 6 (v8.0 Finance Watchdog) controls
   document.getElementById('finance-reload-btn')?.addEventListener('click', () => void loadFinanceWatchdog());
+  document.getElementById('finance-export-csv-btn')?.addEventListener('click', exportFinanceHoldersCsv);
   document.getElementById('finance-holders-search')?.addEventListener('input', renderFinanceHoldersTable);
   document.getElementById('finance-anomaly-only')?.addEventListener('change', renderFinanceHoldersTable);
   document.getElementById('finance-sync-mb-btn')?.addEventListener('click', async () => {
@@ -4863,41 +5940,12 @@ if (typeof document !== 'undefined') {
 
   // Tab 8 controls
   document.getElementById('audit-search')?.addEventListener('input', renderAuditLogs);
+  document.getElementById('audit-action-filter')?.addEventListener('change', renderAuditLogs);
   document.getElementById('audit-reload-btn')?.addEventListener('click', () => void loadAuditLogs());
+  document.getElementById('audit-export-json-btn')?.addEventListener('click', exportAuditLogsJson);
 
-  document.getElementById('verify-chain-btn')?.addEventListener('click', async () => {
-    const verifyBtn = document.getElementById('verify-chain-btn');
-    const prevLabel = verifyBtn ? verifyBtn.textContent : '';
-    if (verifyBtn) {
-      verifyBtn.disabled = true;
-      verifyBtn.textContent = 'Đang kiểm định Server + Client...';
-    }
-    try {
-      const [serverRes, clientRes] = await Promise.all([
-        apiFetch('/api/v1/admin-portal/audit-logs/verify').catch((err) => ({
-          ok: false,
-          checkedCount: 0,
-          brokenAtId: null,
-          reason: null,
-          error: err?.message || 'Lỗi kết nối máy chủ',
-        })),
-        verifyAuditHashChain(cachedAuditEntries),
-      ]);
-      const combined = combineAuditVerificationVerdicts(serverRes, clientRes);
-      renderAuditVerificationVerdict(combined);
-      if (combined.state === 'ok') {
-        showToast('Kiểm định kép SHA-256 hợp lệ', combined.summaryText);
-      } else if (combined.state === 'fail') {
-        showToast('CẢNH BÁO: Phát hiện sai lệch chuỗi SHA-256!', combined.summaryText, 'error');
-      } else {
-        showToast('Kiểm định máy chủ chưa hoàn tất', combined.server.detailText, 'warn');
-      }
-    } finally {
-      if (verifyBtn) {
-        verifyBtn.disabled = false;
-        verifyBtn.textContent = prevLabel || 'Kiểm định Kép SHA-256 (Server + Client)';
-      }
-    }
+  document.getElementById('verify-chain-btn')?.addEventListener('click', () => {
+    void runDualAuditVerification();
   });
 
   document.getElementById('export-nd147-btn')?.addEventListener('click', async () => {
@@ -4924,7 +5972,7 @@ if (typeof document !== 'undefined') {
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `bao-cao-nghi-dinh-147-${formatVnYmd(nowServerMs())}.json`;
+      a.download = sanitizeDownloadFilename(`bao-cao-nghi-dinh-147-${formatVnYmd(nowServerMs())}.json`, 'bao-cao-nghi-dinh-147.json');
       a.click();
       window.setTimeout(() => URL.revokeObjectURL(url), 1000);
       showToast('Đã xuất Báo cáo Nghị định 147', a.download);

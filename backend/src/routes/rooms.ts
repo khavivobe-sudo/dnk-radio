@@ -1,8 +1,11 @@
 /** Rooms & live routes (contract §2.4). */
 import { Router } from 'express';
 import { z } from 'zod';
-import { currentUser } from '../lib/http.ts';
+import { ApiError } from '../lib/errors.ts';
+import { clientIp, currentUser } from '../lib/http.ts';
+import { logger } from '../lib/logger.ts';
 import { parse, zUuid } from '../lib/validate.ts';
+import { appendHashChainedAdminAudit, getEmergencyLockdownState, normalizeIp } from '../services/adminPortalService.ts';
 import {
   addRoomManager,
   adminStopRoom,
@@ -141,8 +144,29 @@ export function createRoomsRouter(deps: RouteDeps): Router {
     auth,
     requireAdmin,
     h(async (req, res) => {
+      const lockdown = await getEmergencyLockdownState(deps.db);
+      if (lockdown.freezeLegacyAdminWrites) {
+        throw new ApiError(
+          503,
+          'EMERGENCY_LOCKDOWN_ACTIVE',
+          'API quản trị phụ đang bị khóa bởi Chế độ Đóng băng Khẩn cấp — chỉ dừng phòng qua Zero-Trust Admin Portal (TOTP 2FA).',
+        );
+      }
       const body = parse(forceStopSchema, bodyOf(req));
-      res.json(await adminStopRoom(deps.db, currentUser(req), param(req, 'id'), body.reason));
+      const actor = currentUser(req);
+      const roomId = param(req, 'id');
+      const result = await adminStopRoom(deps.db, actor, roomId, body.reason);
+      await appendHashChainedAdminAudit(deps.db, {
+        adminId: actor.id,
+        adminUsername: actor.username,
+        action: 'legacy_admin_force_stop_room',
+        targetType: 'room',
+        targetId: roomId,
+        reason: body.reason.trim().length >= 3 ? body.reason.trim() : `Force stop room (${body.reason})`,
+        ipAddress: normalizeIp(clientIp(req)),
+        metadata: { source: 'legacy_rooms_admin_stop' },
+      }).catch((err) => logger.warn('legacy_admin_audit_mirror_failed', { err: String(err) }));
+      res.json(result);
     }),
   );
 

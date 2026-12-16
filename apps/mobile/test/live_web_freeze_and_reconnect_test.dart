@@ -432,6 +432,8 @@ void main() {
         await tester.pump();
         expect(find.text('∞'), findsOneWidget);
 
+        await tester.tap(find.byKey(const ValueKey('gift-tier-tab-3')));
+        await tester.pump();
         await tester.tap(find.byKey(const ValueKey('gift-tile-gift_countryside_couple')));
         await tester.pump();
         await tester.tap(find.text('Tặng'));

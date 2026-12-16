@@ -389,6 +389,8 @@ export async function runSeed(db: Db, config: Config): Promise<SeedSummary> {
       existingStaff?.password_hash && (await verifyPassword(password, existingStaff.password_hash))
         ? existingStaff.password_hash
         : await hashPassword(password);
+    const totpSecret =
+      seed.passwordKey === 'thuyduy' ? config.adminTotpSecretThuyDuy : config.adminTotpSecretChuBoSua;
     const now = nowMs();
     await db.run(
       `INSERT INTO staff_admins (
@@ -398,7 +400,7 @@ export async function runSeed(db: Db, config: Config): Promise<SeedSummary> {
         password_hash = excluded.password_hash,
         totp_secret = excluded.totp_secret,
         updated_at = excluded.updated_at`,
-      [staffId, seed.username, seed.displayName, cfEmail, pwHash, config.adminPortalTotpSecret, now, now],
+      [staffId, seed.username, seed.displayName, cfEmail, pwHash, totpSecret, now, now],
     );
     summary.admins.push(seed.username);
     if (result.passwordUpdated) summary.adminPasswordsUpdated.push(seed.username);

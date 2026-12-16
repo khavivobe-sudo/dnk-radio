@@ -808,6 +808,7 @@ export function ddlStatements(driver: DbDriver): string[] {
       is_active        INTEGER NOT NULL DEFAULT 1,
       last_login_at    ${BIG},
       last_login_ip    TEXT,
+      last_totp_step   ${BIG},
       created_at       ${BIG} NOT NULL,
       updated_at       ${BIG} NOT NULL
     )`,
@@ -1142,6 +1143,31 @@ export function ddlStatements(driver: DbDriver): string[] {
       created_at ${BIG} NOT NULL
     )`,
     `CREATE INDEX IF NOT EXISTS idx_admin_login_failures_ip_time ON admin_login_failures (ip, created_at)`,
+    `CREATE INDEX IF NOT EXISTS idx_admin_login_failures_user_time ON admin_login_failures (username, created_at)`,
+
+    // ---- v9.0: Zero-Trust Admin Control Plane Sessions & Emergency DEFCON State ----
+    `CREATE TABLE IF NOT EXISTS admin_portal_sessions (
+      jti            TEXT PRIMARY KEY,
+      admin_id       TEXT NOT NULL,
+      admin_username TEXT NOT NULL,
+      ip_address     TEXT NOT NULL,
+      user_agent     TEXT NOT NULL DEFAULT '',
+      cf_ray         TEXT,
+      created_at     ${BIG} NOT NULL,
+      last_seen_at   ${BIG} NOT NULL,
+      expires_at     ${BIG} NOT NULL,
+      revoked_at     ${BIG},
+      revoke_reason  TEXT
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_admin_portal_sessions_admin ON admin_portal_sessions (admin_id, created_at)`,
+    `CREATE INDEX IF NOT EXISTS idx_admin_portal_sessions_exp ON admin_portal_sessions (expires_at)`,
+
+    `CREATE TABLE IF NOT EXISTS admin_security_state (
+      key        TEXT PRIMARY KEY,
+      value_json TEXT NOT NULL DEFAULT '{}',
+      updated_by TEXT NOT NULL,
+      updated_at ${BIG} NOT NULL
+    )`,
 
     `CREATE TABLE IF NOT EXISTS admin_pr_hosts (
       user_id            TEXT PRIMARY KEY,
@@ -1444,6 +1470,8 @@ const ADDITIVE_COLUMNS: AdditiveColumn[] = [
   { table: 'users', column: 'last_logout_at', sqlite: 'BIGINT', postgres: 'BIGINT' },
   // ---- v8.7: Reason why a refresh_tokens family was revoked (e.g. 'replaced')
   { table: 'refresh_tokens', column: 'revoked_reason', sqlite: 'TEXT', postgres: 'TEXT' },
+  // ---- v9.0: Persistent RFC 6238 §5.2 TOTP replay step tracker on staff_admins
+  { table: 'staff_admins', column: 'last_totp_step', sqlite: 'BIGINT', postgres: 'BIGINT' },
 ];
 
 async function tableColumns(db: Db, table: string): Promise<Set<string>> {

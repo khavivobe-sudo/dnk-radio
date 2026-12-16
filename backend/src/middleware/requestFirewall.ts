@@ -185,6 +185,18 @@ export function createIntrusionFirewall(quarantineThreshold = 8) {
       return;
     }
 
+    // Block HTTP method/path override header smuggling (used to bypass WAFs/ACLs/CORS)
+    if (
+      req.headers['x-http-method-override'] !== undefined ||
+      req.headers['x-method-override'] !== undefined ||
+      req.headers['x-original-url'] !== undefined ||
+      req.headers['x-rewrite-url'] !== undefined
+    ) {
+      recordSecurityStrike(ip, 'header_smuggling_probe', req.path, { threshold: quarantineThreshold });
+      res.status(400).json({ error: { code: 'HEADER_SMUGGLING_BLOCKED', message: 'Header ghi đè phương thức/đường dẫn bị chặn' } });
+      return;
+    }
+
     if (TRAVERSAL_OR_NULL_RE.test(rawUrl) || TRAVERSAL_OR_NULL_RE.test(decodedUrl)) {
       recordSecurityStrike(ip, 'traversal_probe', req.path, { threshold: quarantineThreshold });
       res.status(403).json({ error: { code: 'WAF_BLOCKED', message: 'Đường dẫn không hợp lệ' } });

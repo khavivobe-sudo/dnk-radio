@@ -1,3 +1,5 @@
+import 'dart:async';
+import 'dart:collection';
 import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui' as ui;
@@ -151,12 +153,16 @@ void softGlow(Canvas c, Offset o, double rx, double ry, Color col, double a,
   c.restore();
 }
 
-/// Shared 256×64 pre-baked sprite atlas for zero-blur, zero-allocation GPU
-/// particle batching (`drawRawAtlas`) and fast radial glows:
-/// - Tile 0 (0..64):   silky radial glow (`softGlow`, halos, light pools)
-/// - Tile 1 (64..128): hot teardrop ember / fire spark
-/// - Tile 2 (128..192): crisp 4-point diamond star glint
-/// - Tile 3 (192..256): soft organic smoke / mountain-mist cloud puff
+/// Shared 512×64 (8-tile, 128 KB) pre-baked sprite atlas for zero-blur,
+/// zero-allocation GPU particle batching (`drawRawAtlas`) and fast radial glows:
+/// - Tile 0 (0..64):     silky radial glow (`softGlow`, halos, light pools)
+/// - Tile 1 (64..128):   hot teardrop ember / fire spark
+/// - Tile 2 (128..192):  crisp 4-point diamond star glint
+/// - Tile 3 (192..256):  soft organic smoke / mountain-mist cloud puff
+/// - Tile 4 (256..320):  glowing firefly / hoa đăng lantern orb
+/// - Tile 5 (320..384):  sculpted sakura / rose petal
+/// - Tile 6 (384..448):  soft translucent bokeh / raindrop ripple ring
+/// - Tile 7 (448..512):  crystal heart sparkle
 class VfxGlowSprites {
   VfxGlowSprites._();
 
@@ -165,6 +171,10 @@ class VfxGlowSprites {
   static const int tileEmber = 1;
   static const int tileStar = 2;
   static const int tileMist = 3;
+  static const int tileOrb = 4;
+  static const int tilePetal = 5;
+  static const int tileRing = 6;
+  static const int tileHeart = 7;
 
   static ui.Image? _atlas;
   static bool _tried = false;
@@ -174,7 +184,7 @@ class VfxGlowSprites {
     _tried = true;
     try {
       final rec = ui.PictureRecorder();
-      final c = Canvas(rec, const Rect.fromLTWH(0, 0, 256, 64));
+      final c = Canvas(rec, const Rect.fromLTWH(0, 0, 512, 64));
 
       // Tile 0 (0..64): Ultra-smooth radial glow matching softGlow falloff
       const c0 = Offset(32, 32);
@@ -255,8 +265,76 @@ class VfxGlowSprites {
         );
       }
 
+      // Tile 4 (256..320): Glowing firefly / lantern orb (crisp warm core + halo)
+      const c4 = Offset(288, 32);
+      c.drawCircle(
+        c4,
+        30,
+        Paint()
+          ..shader = ui.Gradient.radial(c4, 30, const [
+            Color(0xFFFFFFFF),
+            Color(0xB8FFFFFF),
+            Color(0x38FFFFFF),
+            Color(0x00FFFFFF),
+          ], const [0.0, 0.24, 0.58, 1.0]),
+      );
+      c.drawCircle(c4, 7.5, Paint()..color = const Color(0xFFFFFFFF));
+
+      // Tile 5 (320..384): Sculpted sakura / rose petal
+      const c5 = Offset(352, 32);
+      c.drawCircle(
+        c5,
+        24,
+        Paint()
+          ..shader = ui.Gradient.radial(c5, 24, const [
+            Color(0x44FFFFFF),
+            Color(0x00FFFFFF),
+          ]),
+      );
+      final petal = Path()
+        ..moveTo(352, 10)
+        ..cubicTo(371, 18, 370, 44, 352, 54)
+        ..cubicTo(334, 44, 333, 18, 352, 10)
+        ..close();
+      c.drawPath(petal, Paint()..color = const Color(0xEEFFFFFF));
+
+      // Tile 6 (384..448): Translucent bokeh / water ripple ring
+      const c6 = Offset(416, 32);
+      c.drawCircle(
+        c6,
+        25,
+        Paint()
+          ..shader = ui.Gradient.radial(c6, 25, const [
+            Color(0x18FFFFFF),
+            Color(0x40FFFFFF),
+            Color(0xAAFFFFFF),
+            Color(0x00FFFFFF),
+          ], const [0.0, 0.62, 0.84, 1.0]),
+      );
+
+      // Tile 7 (448..512): Crystal heart sparkle
+      const c7 = Offset(480, 32);
+      c.drawCircle(
+        c7,
+        26,
+        Paint()
+          ..shader = ui.Gradient.radial(c7, 26, const [
+            Color(0x66FFFFFF),
+            Color(0x18FFFFFF),
+            Color(0x00FFFFFF),
+          ], const [0.0, 0.50, 1.0]),
+      );
+      final heart = Path()
+        ..moveTo(480, 46)
+        ..cubicTo(458, 34, 458, 16, 471, 16)
+        ..cubicTo(476, 16, 480, 20, 480, 23)
+        ..cubicTo(480, 20, 484, 16, 489, 16)
+        ..cubicTo(502, 16, 502, 34, 480, 46)
+        ..close();
+      c.drawPath(heart, Paint()..color = const Color(0xFFFFFFFF));
+
       final pic = rec.endRecording();
-      _atlas = pic.toImageSync(256, 64);
+      _atlas = pic.toImageSync(512, 64);
       pic.dispose();
     } catch (_) {
       _atlas = null;
@@ -372,9 +450,301 @@ final Map<int, MaskFilter> _blurs = <int, MaskFilter>{};
 /// Cached `MaskFilter.blur(BlurStyle.normal, sigma)` (sigma quantised to 0.01).
 MaskFilter blurMask(double sigma) =>
     _blurs.putIfAbsent((sigma * 100).round(), () => MaskFilter.blur(BlurStyle.normal, sigma));
+/// Runtime personalization + spatial seat coordinates passed into [VfxScene].
+class VfxSceneContext {
+  const VfxSceneContext({
+    this.senderName = 'Bạn',
+    this.receiverName = 'DJ',
+    this.senderAvatarUrl,
+    this.receiverAvatarUrl,
+    this.senderInitials = 'B',
+    this.receiverInitials = 'DJ',
+    this.roomName = 'Phòng Live',
+    this.senderOffset,
+    this.receiverOffset,
+    this.comboCount = 1,
+  });
+
+  final String senderName;
+  final String receiverName;
+  final String? senderAvatarUrl;
+  final String? receiverAvatarUrl;
+  final String senderInitials;
+  final String receiverInitials;
+  final String roomName;
+  final Offset? senderOffset;
+  final Offset? receiverOffset;
+  final int comboCount;
+
+  String shortSender([int max = 14]) => _truncateName(senderName, max);
+  String shortReceiver([int max = 14]) => _truncateName(receiverName, max);
+  String shortRoom([int max = 18]) => _truncateName(roomName, max);
+
+  static String _truncateName(String raw, int max) {
+    final s = raw.trim();
+    if (s.isEmpty) return 'Bạn';
+    if (s.length <= max) return s;
+    return '${s.substring(0, max - 1)}…';
+  }
+}
+
+/// Bounded LRU cache of pre-baked static scenic backdrop plates (max 3 plates)
+/// so switching across 20 gifts never leaks > ~3.5 MB GPU texture RAM on 3 GB phones.
+class VfxPlateLruCache {
+  VfxPlateLruCache._();
+  static const int maxPlates = 3;
+  static final LinkedHashMap<String, ({ui.Image img, int w, int h})> _plates =
+      LinkedHashMap<String, ({ui.Image img, int w, int h})>();
+  static final Set<String> _bakingWeb = <String>{};
+
+  static (int, int) targetDims(Size size, {int maxMobileW = 360, int maxMobileH = 640, int maxWebW = 260, int maxWebH = 460}) {
+    final maxW = (kIsWeb ? maxWebW : maxMobileW).toDouble();
+    final maxH = (kIsWeb ? maxWebH : maxMobileH).toDouble();
+    final aspect = size.width / math.max(1.0, size.height);
+    int w;
+    int h;
+    if (maxW / maxH > aspect) {
+      h = maxH.round();
+      w = (h * aspect).round().clamp(120, maxW.round());
+    } else {
+      w = maxW.round();
+      h = (w / math.max(0.25, aspect)).round().clamp(140, maxH.round());
+    }
+    return (w, h);
+  }
+
+  static ui.Image? peek(String key, Size size) {
+    if (size.isEmpty || !size.isFinite) return null;
+    final hit = _plates.remove(key);
+    if (hit == null) return null;
+    final dims = targetDims(size);
+    if (hit.w == dims.$1 && hit.h == dims.$2) {
+      _plates[key] = hit; // refresh LRU
+      return hit.img;
+    }
+    _plates[key] = hit;
+    return hit.img;
+  }
+
+  static void scheduleWebBake(String key, Size size, void Function(Canvas c, double w, double h) drawer) {
+    if (_bakingWeb.contains(key) || size.isEmpty || !size.isFinite) return;
+    final dims = targetDims(size);
+    final existing = _plates[key];
+    if (existing != null && existing.w == dims.$1 && existing.h == dims.$2) return;
+    _bakingWeb.add(key);
+    Timer(const Duration(milliseconds: 16), () {
+      try {
+        ensure(key, size, drawer);
+      } finally {
+        _bakingWeb.remove(key);
+      }
+    });
+  }
+
+  static ui.Image? ensure(String key, Size size, void Function(Canvas c, double w, double h) drawer) {
+    if (size.isEmpty || !size.isFinite || size.shortestSide < 4.0) return null;
+    final dims = targetDims(size);
+    final hit = _plates.remove(key);
+    if (hit != null && hit.w == dims.$1 && hit.h == dims.$2) {
+      _plates[key] = hit;
+      return hit.img;
+    }
+    hit?.img.dispose();
+    try {
+      final bw = dims.$1;
+      final bh = dims.$2;
+      final rec = ui.PictureRecorder();
+      final bounds = Rect.fromLTWH(0, 0, bw.toDouble(), bh.toDouble());
+      final c = Canvas(rec, bounds);
+      c.saveLayer(bounds, Paint());
+      drawer(c, bw.toDouble(), bh.toDouble());
+      // Pre-bake soft elliptical edge feathering ONCE into cached plate.
+      c.save();
+      c.translate(bw * 0.5, bh * 0.5);
+      c.scale(bw * 0.5, bh * 0.5);
+      c.drawRect(
+        const Rect.fromLTRB(-1.2, -1.2, 1.2, 1.2),
+        Paint()
+          ..blendMode = BlendMode.dstOut
+          ..shader = ui.Gradient.radial(
+            Offset.zero,
+            1.0,
+            const [
+              Color(0x00000000),
+              Color(0x00000000),
+              Color(0x4C000000),
+              Color(0xCC000000),
+              Color(0xFF000000),
+            ],
+            const [0.0, 0.72, 0.85, 0.94, 1.0],
+          ),
+      );
+      c.restore();
+      c.restore();
+      final pic = rec.endRecording();
+      final img = pic.toImageSync(bw, bh);
+      pic.dispose();
+      _plates[key] = (img: img, w: bw, h: bh);
+      while (_plates.length > maxPlates) {
+        final oldestKey = _plates.keys.first;
+        final evicted = _plates.remove(oldestKey);
+        evicted?.img.dispose();
+      }
+      return img;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static void clear() {
+    for (final v in _plates.values) {
+      v.img.dispose();
+    }
+    _plates.clear();
+  }
+}
+
+/// Non-blocking 96×96 avatar image resolver for dual-avatar gift medallions.
+class VfxAvatarCache {
+  VfxAvatarCache._();
+  static const int _maxEntries = 12;
+  static final LinkedHashMap<String, ui.Image> _cache = LinkedHashMap<String, ui.Image>();
+  static final Set<String> _inflight = <String>{};
+
+  static ui.Image? resolve(String? url) {
+    final clean = (url ?? '').trim();
+    if (clean.isEmpty || (!clean.startsWith('http://') && !clean.startsWith('https://'))) {
+      return null;
+    }
+    final hit = _cache.remove(clean);
+    if (hit != null) {
+      _cache[clean] = hit;
+      return hit;
+    }
+    if (_inflight.contains(clean)) return null;
+    _inflight.add(clean);
+    try {
+      final provider = ResizeImage(NetworkImage(clean), width: 96, height: 96);
+      final stream = provider.resolve(ImageConfiguration.empty);
+      late ImageStreamListener listener;
+      listener = ImageStreamListener(
+        (info, _) {
+          stream.removeListener(listener);
+          _inflight.remove(clean);
+          _cache[clean] = info.image;
+          while (_cache.length > _maxEntries) {
+            _cache.remove(_cache.keys.first);
+          }
+        },
+        onError: (_, _) {
+          stream.removeListener(listener);
+          _inflight.remove(clean);
+        },
+      );
+      stream.addListener(listener);
+    } catch (_) {
+      _inflight.remove(clean);
+    }
+    return null;
+  }
+}
+
+/// Draws a glowing circular avatar medallion (real photo if cached, stylized monogram fallback).
+void paintAvatarMedallion(
+  Canvas c,
+  Offset center,
+  double radius, {
+  String? avatarUrl,
+  required String initials,
+  required Color rimColor,
+  Color bgColor = const Color(0xFF281C44),
+  double alpha = 1.0,
+}) {
+  if (alpha <= 0.01 || radius <= 1.0 || !center.isFinite) return;
+  softGlow(c, center, radius * 1.9, radius * 1.9, rimColor, 0.35 * alpha);
+  final rect = Rect.fromCircle(center: center, radius: radius);
+  final clip = Path()..addOval(rect);
+  c.save();
+  c.clipPath(clip);
+  final img = VfxAvatarCache.resolve(avatarUrl);
+  if (img != null) {
+    c.drawImageRect(
+      img,
+      Rect.fromLTWH(0, 0, img.width.toDouble(), img.height.toDouble()),
+      rect,
+      pooledPaint()
+        ..filterQuality = FilterQuality.low
+        ..color = withA(const Color(0xFFFFFFFF), alpha),
+    );
+  } else {
+    c.drawRect(
+      rect,
+      pooledPaint()
+        ..shader = ui.Gradient.linear(
+          rect.topLeft,
+          rect.bottomRight,
+          [withA(Color.lerp(bgColor, rimColor, 0.35)!, alpha), withA(bgColor, alpha)],
+        ),
+    );
+    final label = (initials.trim().isEmpty ? '?' : initials.trim().toUpperCase());
+    final pb = ui.ParagraphBuilder(ui.ParagraphStyle(textAlign: TextAlign.center))
+      ..pushStyle(ui.TextStyle(
+        fontFamily: 'BeVietnamPro',
+        color: withA(const Color(0xFFFFF8E8), alpha),
+        fontSize: radius * 0.82,
+        fontWeight: FontWeight.w800,
+      ))
+      ..addText(label.length > 2 ? label.substring(0, 2) : label);
+    final para = pb.build()..layout(ui.ParagraphConstraints(width: radius * 2));
+    c.drawParagraph(para, Offset(center.dx - radius, center.dy - para.height * 0.5));
+  }
+  c.restore();
+  c.drawCircle(
+    center,
+    radius,
+    pooledPaint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = math.max(1.5, radius * 0.11)
+      ..color = withA(rimColor, alpha * 0.92),
+  );
+}
+
+/// Builds a pre-shaped Vietnamese calligraphy / subtitle paragraph once.
+ui.Paragraph buildVfxParagraph(
+  String text, {
+  required double maxWidth,
+  required double fontSize,
+  Color color = const Color(0xFFFFF7E6),
+  Color shadowColor = const Color(0xCC241028),
+  Color glowColor = const Color(0x99FFD27A),
+  String fontFamily = 'BeVietnamPro',
+  FontWeight weight = FontWeight.w700,
+  FontStyle style = FontStyle.normal,
+}) {
+  final pb = ui.ParagraphBuilder(ui.ParagraphStyle(textAlign: TextAlign.center, maxLines: 2, ellipsis: '…'))
+    ..pushStyle(ui.TextStyle(
+      fontFamily: fontFamily,
+      color: color,
+      fontSize: fontSize,
+      fontWeight: weight,
+      fontStyle: style,
+      shadows: [
+        Shadow(color: shadowColor, offset: const Offset(0, 1.5), blurRadius: 3.0),
+        Shadow(color: glowColor, blurRadius: 8.0),
+      ],
+    ))
+    ..addText(text);
+  return pb.build()..layout(ui.ParagraphConstraints(width: math.max(40.0, maxWidth)));
+}
+
 /// Paints [scene] then applies envelope fade and elliptical vignette.
 abstract class VfxScene {
   void paint(Canvas canvas, Size size, double t);
+
+  /// Extended paint hook providing personalized dual-avatar + spatial coordinates.
+  void paintWithContext(Canvas canvas, Size size, double t, VfxSceneContext? ctx) {
+    paint(canvas, size, t);
+  }
 
   /// Elliptical vignette radius (normalised). Art-plate scenes are already
   /// edge-feathered so they use a wider radius (corners/edges still 0).
@@ -386,11 +756,13 @@ class VfxPainter extends CustomPainter {
     required this.scene,
     required this.progress,
     required this.durationMs,
+    this.sceneContext,
   }) : super(repaint: progress);
 
   final VfxScene scene;
   final Animation<double> progress;
   final int durationMs;
+  final VfxSceneContext? sceneContext;
   final Paint _layer = Paint();
   late final Paint _mask = _makeMask();
 
@@ -406,26 +778,20 @@ class VfxPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
-    if (size.isEmpty || !size.isFinite) return;
+    if (size.isEmpty || !size.isFinite || size.shortestSide < 4.0) return;
     final rawT = progress.value;
     if (!rawT.isFinite) return;
     final t = rawT.clamp(0.0, 1.0);
     final env = vfxEnvelope(t, durationMs);
     if (env <= 0.001) return;
-    // On Flutter Web CanvasKit AND release/profile mobile builds (where a
-    // fullscreen 3x DPR offscreen FBO costs ~10 MB/frame = ~624 MB/s GPU
-    // bandwidth!), bypass `saveLayer` whenever the temporal envelope is at
-    // full opacity (>= 0.985). Every scenic backdrop pre-bakes its own soft
-    // elliptical edge feathering ONCE into its cached `ui.Image`, so only the
-    // brief 500 ms fade-in and 800 ms fade-out need `saveLayer`.
     final bypassSteadySaveLayer = kIsWeb || kReleaseMode || kProfileMode;
     if (bypassSteadySaveLayer && env >= 0.985) {
-      scene.paint(canvas, size, t);
+      scene.paintWithContext(canvas, size, t, sceneContext);
       return;
     }
     final rect = Offset.zero & size;
     canvas.saveLayer(rect, _layer..color = withA(const Color(0xFFFFFFFF), env));
-    scene.paint(canvas, size, t);
+    scene.paintWithContext(canvas, size, t, sceneContext);
     if (!bypassSteadySaveLayer) {
       // vignette: erase towards edges
       canvas.save();
@@ -440,6 +806,6 @@ class VfxPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant VfxPainter old) =>
-      old.scene != scene || old.durationMs != durationMs;
+      old.scene != scene || old.durationMs != durationMs || old.sceneContext != sceneContext;
 }
 

@@ -12,9 +12,23 @@ import 'gift_coordinator.dart';
 Color giftGlowColor(String giftId) => switch (giftId) {
       kGiftFlower => const Color(0xFFFF7EB6),
       kGiftBicycle => const Color(0xFF4FD8C4),
-      'gift_forever_together' => const Color(0xFFFFA8CC),
+      kGiftForeverTogether => const Color(0xFFFFA8CC),
       kGiftFireworks => const Color(0xFFFFA24A),
+      kGiftRaindrop => const Color(0xFF66D8FF),
+      kGiftPhinCoffee => const Color(0xFFFFB45C),
+      kGiftDewRose => const Color(0xFFFF5C94),
+      kGiftFireflyLamp => const Color(0xFFC4FF66),
+      kGiftMusicBox => const Color(0xFFFFCA74),
+      kGiftRainUmbrella => const Color(0xFF8CD6FF),
+      kGiftPaperCrane => const Color(0xFFFFA4D0),
+      kGiftHoianLantern => const Color(0xFFFF865C),
+      kGiftDalatFireflies => const Color(0xFF84FFCC),
+      kGiftDongsonDrum => const Color(0xFFFFCC58),
+      kGiftBiolumCamp => const Color(0xFF56ECFF),
+      kGiftCloudTrain => const Color(0xFFD69BFF),
       kGiftCountryside => const Color(0xFF8FD460),
+      kGiftAuroraSymphony => const Color(0xFF68FFCE),
+      kGiftGalaxyWedding => const Color(0xFFFFA8E4),
       kGiftMeteorVip => const Color(0xFFFFD34E),
       _ => const Color(0xFFFFD27A),
     };
@@ -126,10 +140,23 @@ class ComboPill extends StatelessWidget {
                           style: const TextStyle(color: Colors.white, fontSize: 12.5, fontWeight: FontWeight.w700, height: 1.1),
                         ),
                         Text(
-                          'Tặng ${e.receiver.displayName}',
+                          slot.count >= 520
+                              ? '✨ TIẾN HÓA x520 · ${e.receiver.displayName}'
+                              : slot.count >= 99
+                                  ? '🌸 BÃO QUÀ x99 · ${e.receiver.displayName}'
+                                  : slot.count >= 9
+                                      ? '⚡ COMBO · Tặng ${e.receiver.displayName}'
+                                      : 'Tặng ${e.receiver.displayName}',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: TextStyle(color: Colors.white.withValues(alpha: 0.78), fontSize: 10.5, height: 1.15),
+                          style: TextStyle(
+                            color: slot.count >= 99
+                                ? glow
+                                : Colors.white.withValues(alpha: 0.78),
+                            fontSize: 10.5,
+                            fontWeight: slot.count >= 9 ? FontWeight.w700 : FontWeight.w400,
+                            height: 1.15,
+                          ),
                         ),
                       ],
                     ),

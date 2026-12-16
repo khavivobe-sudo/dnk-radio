@@ -14,7 +14,21 @@ const _dur = {
   'gift_bicycle': 5000,
   'gift_forever_together': 7800,
   'gift_fireworks': 8500,
+  'gift_raindrop': 2400,
+  'gift_phin_coffee': 2600,
+  'gift_dew_rose': 2800,
+  'gift_firefly_lamp': 3000,
+  'gift_music_box': 4000,
+  'gift_rain_umbrella': 4500,
+  'gift_paper_crane': 4200,
+  'gift_hoian_lantern': 6500,
+  'gift_dalat_fireflies': 7000,
+  'gift_dongson_drum': 7500,
+  'gift_biolum_camp': 8000,
+  'gift_cloud_train': 9000,
   'gift_countryside_couple': 8000,
+  'gift_aurora_symphony': 8500,
+  'gift_galaxy_wedding': 12000,
   'gift_campfire_meteor_vip': 12000,
 };
 
@@ -23,8 +37,20 @@ Future<ui.Image> _render(String id, double t, {int w = 270, int h = 480}) async 
   final scene = vfxSceneFor(id)!;
   final rec = ui.PictureRecorder();
   final canvas = Canvas(rec);
-  VfxPainter(scene: scene, progress: p, durationMs: _dur[id]!)
-      .paint(canvas, Size(w.toDouble(), h.toDouble()));
+  VfxPainter(
+    scene: scene,
+    progress: p,
+    durationMs: _dur[id]!,
+    sceneContext: const VfxSceneContext(
+      senderName: 'Nguyễn Thị Thùy Duyên',
+      receiverName: 'DJ Thiên Kim',
+      senderInitials: 'TD',
+      receiverInitials: 'TK',
+      roomName: 'Tâm Sự Đêm Khuya',
+      senderOffset: Offset(54, 210),
+      receiverOffset: Offset(216, 160),
+    ),
+  ).paint(canvas, Size(w.toDouble(), h.toDouble()));
   return rec.endRecording().toImage(w, h);
 }
 
@@ -122,11 +148,20 @@ void main() {
       expect(maxA, lessThan(40));
     });
   });
-  test('no exception across t and frame cost smoke', () {
+  test('no exception across t and frame cost smoke (all 19 VFX scenes + LRU plate cap)', () {
+    VfxPlateLruCache.clear();
     for (final id in _dur.keys) {
       final p = AnimationController(vsync: const TestVSync(), value: 0);
       final painter = VfxPainter(
-          scene: vfxSceneFor(id)!, progress: p, durationMs: _dur[id]!);
+          scene: vfxSceneFor(id)!,
+          progress: p,
+          durationMs: _dur[id]!,
+          sceneContext: const VfxSceneContext(
+            senderName: 'Nguyễn Thị Thùy Duyên',
+            receiverName: 'Minh Anh',
+            senderOffset: Offset(80, 320),
+            receiverOffset: Offset(310, 220),
+          ));
       final sw = Stopwatch()..start();
       for (var i = 0; i <= 60; i++) {
         p.value = i / 60;

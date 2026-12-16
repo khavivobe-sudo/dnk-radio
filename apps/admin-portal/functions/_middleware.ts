@@ -16,6 +16,7 @@ interface CfAccessJwk extends JsonWebKey {
 
 const jwksCache = new Map<string, { keys: CfAccessJwk[]; fetchedAt: number }>();
 const JWKS_TTL_MS = 5 * 60 * 1000;
+const JWKS_FORCE_REFRESH_COOLDOWN_MS = 30 * 1000;
 const JWKS_FETCH_TIMEOUT_MS = 8_000;
 const SAFE_HOSTNAME_RE = /^[a-z0-9-]+(?:\.[a-z0-9-]+)+$/i;
 
@@ -34,12 +35,13 @@ function sanitizeTeamDomain(teamDomain: string): string | null {
   return cleanHost;
 }
 
-function base64UrlToBytes(input: string): Uint8Array {
+function base64UrlToBytes(input: string): Uint8Array<ArrayBuffer> {
   const pad = '='.repeat((4 - (input.length % 4)) % 4);
   const b64 = (input + pad).replace(/-/g, '+').replace(/_/g, '/');
   const bin = atob(b64);
-  const out = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  const buf = new ArrayBuffer(bin.length);
+  const out = new Uint8Array(buf);
+  for (let i = 0; i < bin.length; i += 1) out[i] = bin.charCodeAt(i);
   return out;
 }
 
@@ -47,12 +49,19 @@ function decodeJsonSegment<T>(segment: string): T {
   return JSON.parse(new TextDecoder().decode(base64UrlToBytes(segment))) as T;
 }
 
-async function loadTeamJwks(teamDomain: string): Promise<CfAccessJwk[]> {
+async function loadTeamJwks(teamDomain: string, forceRefresh = false): Promise<CfAccessJwk[]> {
   const cleanHost = sanitizeTeamDomain(teamDomain);
   if (!cleanHost) throw new Error('INVALID_TEAM_DOMAIN');
+  const now = Date.now();
   const cached = jwksCache.get(cleanHost);
-  if (cached && Date.now() - cached.fetchedAt < JWKS_TTL_MS) {
-    return cached.keys;
+  if (cached) {
+    const age = now - cached.fetchedAt;
+    if (!forceRefresh && age < JWKS_TTL_MS) {
+      return cached.keys;
+    }
+    if (forceRefresh && age < JWKS_FORCE_REFRESH_COOLDOWN_MS) {
+      return cached.keys;
+    }
   }
   const res = await fetch(`https://${cleanHost}/cdn-cgi/access/certs`, {
     headers: { Accept: 'application/json' },
@@ -62,7 +71,7 @@ async function loadTeamJwks(teamDomain: string): Promise<CfAccessJwk[]> {
   const data = (await res.json()) as { keys?: CfAccessJwk[] };
   const keys = Array.isArray(data.keys) ? data.keys : [];
   if (keys.length === 0) throw new Error('JWKS_EMPTY');
-  jwksCache.set(cleanHost, { keys, fetchedAt: Date.now() });
+  jwksCache.set(cleanHost, { keys, fetchedAt: now });
   return keys;
 }
 
@@ -92,8 +101,12 @@ async function verifyCfAccessJwt(assertion: string, expectedAud: string, teamDom
   if (!cleanHost) return false;
   if (typeof payload.iss !== 'string' || payload.iss !== `https://${cleanHost}`) return false;
 
-  const keys = await loadTeamJwks(cleanHost);
-  const jwk = keys.find((k) => k.kid === header.kid && k.kty === 'RSA');
+  let keys = await loadTeamJwks(cleanHost, false);
+  let jwk = keys.find((k) => k.kid === header.kid && k.kty === 'RSA' && (!k.alg || k.alg === 'RS256'));
+  if (!jwk) {
+    keys = await loadTeamJwks(cleanHost, true);
+    jwk = keys.find((k) => k.kid === header.kid && k.kty === 'RSA' && (!k.alg || k.alg === 'RS256'));
+  }
   if (!jwk) return false;
 
   const cryptoKey = await crypto.subtle.importKey(

@@ -581,3 +581,148 @@ test('Red-Team: Percent-encoded static paths, insecure http:// Origin/Referer, A
     assert.equal(res.status, 404, `expected 404 for ${cfgPath}`);
   }
 });
+
+test('Red-Team v9.0: Admin Control-Plane Edge Gate blocks cross-origin/oversized requests at Edge (0 origin hits), strips spoofed CF-Ray & blocks scanners/smuggling', async () => {
+  let originCalls = 0;
+  let capturedReq = null;
+  const mockFetch = async (req) => {
+    originCalls += 1;
+    capturedReq = req;
+    return new Response(JSON.stringify({ ok: true }), {
+      status: 200,
+      headers: {
+        'Content-Type': 'application/json',
+        'Access-Control-Allow-Origin': 'https://admin.dunukha.store',
+      },
+    });
+  };
+
+  // 1. Untrusted Origin & Consumer Origin hitting /api/v1/admin-portal/* -> 403 at Edge with 0 origin hits!
+  for (const badOrigin of ['https://evil.example', 'https://app.dunukha.store', 'null', 'http://admin.dunukha.store']) {
+    const res = await handleEdgeShieldRequest(
+      new Request('https://app.dunukha.store/api/v1/admin-portal/auth/login', {
+        method: 'POST',
+        headers: { Origin: badOrigin, 'Content-Type': 'application/json' },
+      }),
+      {},
+      undefined,
+      { fetchImpl: mockFetch, cache: createMemoryCache() },
+    );
+    assert.equal(res.status, 403, `expected 403 at Edge for Origin ${badOrigin}`);
+    assert.equal(res.headers.get('x-dnk-admin-gate'), 'blocked');
+    assert.equal(res.headers.get('access-control-allow-origin'), null);
+  }
+
+  // 2. Oversized >128KB payload on /api/v1/admin-portal/* -> 413 at Edge (0 origin hits)
+  const hugeAdmin = await handleEdgeShieldRequest(
+    new Request('https://app.dunukha.store/api/v1/admin-portal/broadcasts/global', {
+      method: 'POST',
+      headers: {
+        Origin: 'https://admin.dunukha.store',
+        'Content-Length': String(200 * 1024),
+      },
+    }),
+    {},
+    undefined,
+    { fetchImpl: mockFetch, cache: createMemoryCache() },
+  );
+  assert.equal(hugeAdmin.status, 413);
+
+  // 3. Scanner UA & HTTP verb/URL smuggling headers -> blocked at Edge (0 origin hits)
+  const scanRes = await handleEdgeShieldRequest(
+    new Request('https://app.dunukha.store/api/v1/admin-portal/overview', {
+      headers: { 'User-Agent': 'nuclei/3.2.0' },
+    }),
+    {},
+    undefined,
+    { fetchImpl: mockFetch, cache: createMemoryCache() },
+  );
+  assert.equal(scanRes.status, 403);
+
+  const smuggleRes = await handleEdgeShieldRequest(
+    new Request('https://app.dunukha.store/api/v1/gifts', {
+      headers: { 'X-Original-URL': '/api/v1/admin-portal/overview' },
+    }),
+    {},
+    undefined,
+    { fetchImpl: mockFetch, cache: createMemoryCache() },
+  );
+  assert.equal(smuggleRes.status, 400);
+  assert.equal(originCalls, 0, 'All Edge Admin Gate, scanner & smuggling blocks must cost ZERO origin hits');
+
+  // 4. Legitimate https://admin.dunukha.store passes Edge Gate, replaces spoofed X-DNK-CF-Ray with real CF-Ray & forces no-store/noindex
+  const okAdmin = await handleEdgeShieldRequest(
+    new Request('https://app.dunukha.store/api/v1/admin-portal/overview', {
+      headers: {
+        Origin: 'https://admin.dunukha.store',
+        'Sec-Fetch-Site': 'same-site',
+        'X-DNK-CF-Ray': 'spoofed-ray-999',
+        'CF-Ray': '8f99aabbccdd-SIN',
+      },
+    }),
+    { EDGE_ORIGIN_SECRET: 'edge-sec-123' },
+    undefined,
+    { fetchImpl: mockFetch, cache: createMemoryCache() },
+  );
+  assert.equal(okAdmin.status, 200);
+  assert.equal(originCalls, 1);
+  assert.equal(capturedReq.headers.get('x-dnk-cf-ray'), '8f99aabbccdd-SIN');
+  assert.equal(okAdmin.headers.get('x-dnk-admin-gate'), 'verified');
+  assert.match(okAdmin.headers.get('cache-control') || '', /no-store/);
+  assert.match(okAdmin.headers.get('x-robots-tag') || '', /noindex/);
+
+  // 5. Chunked admin payload > 128 KB WITHOUT Content-Length header MUST STILL be blocked 413 at Edge (0 new origin hits)
+  const callsBeforeChunked = originCalls;
+  const bigChunkedStream = new ReadableStream({
+    start(controller) {
+      controller.enqueue(new Uint8Array(70 * 1024));
+      controller.enqueue(new Uint8Array(70 * 1024));
+      controller.close();
+    },
+  });
+  const chunkedOversized = await handleEdgeShieldRequest(
+    new Request('https://app.dunukha.store/api/v1/admin-portal/broadcasts/global', {
+      method: 'POST',
+      headers: { Origin: 'https://admin.dunukha.store', 'Content-Type': 'application/json' },
+      body: bigChunkedStream,
+      duplex: 'half',
+    }),
+    {},
+    undefined,
+    { fetchImpl: mockFetch, cache: createMemoryCache() },
+  );
+  assert.equal(chunkedOversized.status, 413, 'Chunked admin payload > 128 KB without Content-Length must be blocked at Edge');
+
+  // 6. Malformed Content-Length, spoofed Sec-Fetch-Site: cross-site, and evil Referer on Admin API -> blocked with 0 origin hits
+  const badCl = await handleEdgeShieldRequest(
+    new Request('https://app.dunukha.store/api/v1/admin-portal/auth/login', {
+      method: 'POST',
+      headers: { Origin: 'https://admin.dunukha.store', 'Content-Length': 'not-a-number' },
+    }),
+    {},
+    undefined,
+    { fetchImpl: mockFetch, cache: createMemoryCache() },
+  );
+  assert.equal(badCl.status, 400);
+
+  const crossSiteSpoof = await handleEdgeShieldRequest(
+    new Request('https://app.dunukha.store/api/v1/admin-portal/overview', {
+      headers: { Origin: 'https://admin.dunukha.store', 'Sec-Fetch-Site': 'cross-site' },
+    }),
+    {},
+    undefined,
+    { fetchImpl: mockFetch, cache: createMemoryCache() },
+  );
+  assert.equal(crossSiteSpoof.status, 403);
+
+  const evilRef = await handleEdgeShieldRequest(
+    new Request('https://app.dunukha.store/api/v1/admin-portal/overview', {
+      headers: { Referer: 'https://evil.attacker.example/steal' },
+    }),
+    {},
+    undefined,
+    { fetchImpl: mockFetch, cache: createMemoryCache() },
+  );
+  assert.equal(evilRef.status, 403);
+  assert.equal(originCalls, callsBeforeChunked, 'Chunked 413, bad Content-Length, cross-site & evil Referer must cost ZERO origin hits');
+});

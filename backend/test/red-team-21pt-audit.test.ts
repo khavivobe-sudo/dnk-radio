@@ -445,7 +445,7 @@ test('Vector 8 (Path Traversal + Zero-Wildcard CORS + Zero Error Leak + gift_fir
 
   // 8C. Verify gift_fireworks updated to 10 xu / 8500ms / rare + live coverScale update!
   const gifts = expectOk<{ items: Array<Record<string, any>> }>(await server.api('GET', '/api/v1/gifts'), 'gifts').items;
-  assert.equal(gifts.length, 6);
+  assert.equal(gifts.length, 20);
   const fw = gifts.find((g) => g.code === 'gift_fireworks');
   assert.ok(fw, 'gift_fireworks must exist');
   assert.equal(fw.price, 10);

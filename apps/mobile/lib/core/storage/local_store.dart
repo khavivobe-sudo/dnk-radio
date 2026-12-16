@@ -31,6 +31,7 @@ class LocalStore {
   static const _kUser = 'dnk.user_json';
   static const _kDevice = 'dnk.device_id';
   static const _kSound = 'dnk.settings.sound';
+  static const _kGiftSfx = 'dnk.settings.gift_sfx';
   static const _kHaptics = 'dnk.settings.haptics';
   static const _kQuality = 'dnk.settings.audio_quality';
   static const _kLatencyMode = 'dnk.settings.latency_mode';
@@ -92,6 +93,9 @@ class LocalStore {
   // ------------------------------------------------------------------ settings
   bool get soundEnabled => _prefs.getBool(_kSound) ?? true;
   Future<void> setSoundEnabled(bool v) => _prefs.setBool(_kSound, v);
+
+  bool get giftSfxEnabled => _prefs.getBool(_kGiftSfx) ?? true;
+  Future<void> setGiftSfxEnabled(bool v) => _prefs.setBool(_kGiftSfx, v);
 
   bool get hapticsEnabled => _prefs.getBool(_kHaptics) ?? true;
   Future<void> setHapticsEnabled(bool v) => _prefs.setBool(_kHaptics, v);

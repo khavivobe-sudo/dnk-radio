@@ -85,12 +85,26 @@ void main() {
     });
   });
 
-  test('All 5 VFX scenes & VfxPainter survive Size.zero, tiny, infinite, and NaN without hanging', () {
+  test('All 19 VFX scenes & VfxPainter survive Size.zero, tiny, infinite, and NaN without hanging', () {
     const giftIds = <String, int>{
       'gift_bicycle': 5000,
       'gift_forever_together': 7800,
       'gift_fireworks': 8500,
+      'gift_raindrop': 2400,
+      'gift_phin_coffee': 2600,
+      'gift_dew_rose': 2800,
+      'gift_firefly_lamp': 3000,
+      'gift_music_box': 4000,
+      'gift_rain_umbrella': 4500,
+      'gift_paper_crane': 4200,
+      'gift_hoian_lantern': 6500,
+      'gift_dalat_fireflies': 7000,
+      'gift_dongson_drum': 7500,
+      'gift_biolum_camp': 8000,
+      'gift_cloud_train': 9000,
       'gift_countryside_couple': 8000,
+      'gift_aurora_symphony': 8500,
+      'gift_galaxy_wedding': 12000,
       'gift_campfire_meteor_vip': 12000,
     };
     const degenerateSizes = <Size>[

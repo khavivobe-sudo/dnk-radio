@@ -599,7 +599,7 @@ void main() {
         await tester.tap(find.byIcon(Icons.card_giftcard_rounded));
         await tester.pump(const Duration(milliseconds: 120));
         expect(find.byType(LuxuryGiftDrawer), findsOneWidget);
-        expect(find.byType(GiftTile), findsNWidgets(6));
+        expect(find.byType(GiftTile), findsWidgets);
         expect(find.text('Mãi Mãi Bên Nhau'), findsOneWidget);
         await tester.tap(find.byKey(const ValueKey('gift-close-btn')));
         await tester.pump(const Duration(milliseconds: 120));

@@ -46,6 +46,8 @@ export interface Config {
   adminPasswordChuBoSua: string;
   adminPortalJwtSecret: string;
   adminPortalTotpSecret: string;
+  adminTotpSecretThuyDuy: string;
+  adminTotpSecretChuBoSua: string;
   uploadDir: string;
   maxUploadMb: number;
   /** Ceiling for Ultra-HD 2:3 live & profile cover uploads (`cover`/`room`/`live`), in MB. */
@@ -313,6 +315,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     isProd ? undefined : 'JBSWY3DPEHPK3PXP',
     { min: 16 },
   );
+  const adminTotpSecretThuyDuy = e.str('ADMIN_THUYDUY_TOTP_SECRET', adminPortalTotpSecret, { min: 16 });
+  const adminTotpSecretChuBoSua = e.str('ADMIN_CHUBOSUA_TOTP_SECRET', adminPortalTotpSecret, { min: 16 });
   if (isProd) {
     // Reject known historical dev/test default passwords (compared by SHA-256 digest so zero
     // plaintext password literals live in source) so nobody can deploy them to production.
@@ -337,6 +341,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     }
     if (adminPortalTotpSecret === 'JBSWY3DPEHPK3PXP') {
       e.problems.push('ADMIN_PORTAL_TOTP_SECRET must not use the default dev RFC secret in production');
+    }
+    if (adminTotpSecretThuyDuy === 'JBSWY3DPEHPK3PXP' || adminTotpSecretChuBoSua === 'JBSWY3DPEHPK3PXP') {
+      e.problems.push('Per-admin TOTP secrets must not use the default dev RFC secret in production');
     }
     const vfxEnabledRaw = (env.VFX_TEST_ACCOUNT_ENABLED ?? '').trim().toLowerCase();
     if (vfxEnabledRaw === 'true' || vfxEnabledRaw === '1') {
@@ -389,6 +396,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     adminPasswordChuBoSua,
     adminPortalJwtSecret,
     adminPortalTotpSecret,
+    adminTotpSecretThuyDuy,
+    adminTotpSecretChuBoSua,
     uploadDir: path.resolve(process.cwd(), e.str('UPLOAD_DIR', './data/uploads')),
     maxUploadMb: e.int('MAX_UPLOAD_MB', 6, 1, 50),
     maxCoverUploadMb: e.int('MAX_COVER_UPLOAD_MB', 12, 1, 50),

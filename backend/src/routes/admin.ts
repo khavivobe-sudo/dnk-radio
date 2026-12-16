@@ -1,11 +1,15 @@
 /** Admin control room routes (contract §2.10) — 👑 only. */
-import { Router } from 'express';
+import { Router, type NextFunction, type Request, type Response } from 'express';
 import { z } from 'zod';
+import { ApiError } from '../lib/errors.ts';
 import { clientIp, currentUser } from '../lib/http.ts';
+import { logger } from '../lib/logger.ts';
 import { parse, zUuid } from '../lib/validate.ts';
 import { banUser, getStats, grantDiamonds, listLiveRooms, listUsers, setGhostMode, unbanUser } from '../services/admin.ts';
+import { appendHashChainedAdminAudit, getEmergencyLockdownState, normalizeIp } from '../services/adminPortalService.ts';
 import { adminGetReport, adminListReports, listFeedback, resolveReport } from '../services/reports.ts';
 import { listAudit, writeAudit } from '../services/audit.ts';
+import { verifyEdgeOriginProofHeader } from '../middleware/edgeOriginGuard.ts';
 import { requireAuth } from '../middleware/auth.ts';
 import { requireAdmin } from '../middleware/admin.ts';
 import { bodyOf, h, param, queryOf, type RouteDeps } from './helpers.ts';
@@ -34,10 +38,36 @@ function metaOf(req: import('express').Request): { ip: string; userAgent: string
   return { ip: clientIp(req), userAgent: typeof userAgent === 'string' ? userAgent : null };
 }
 
+function extractCfRay(req: Request, edgeSecret: string): string | null {
+  const proof = verifyEdgeOriginProofHeader(req.headers, edgeSecret);
+  const candidate =
+    proof.armed && proof.valid
+      ? String(req.headers['x-dnk-cf-ray'] ?? req.headers['cf-ray'] ?? '').trim()
+      : String(req.headers['cf-ray'] ?? '').trim();
+  return /^[a-zA-Z0-9-]{4,48}$/.test(candidate) ? candidate : null;
+}
+
 export function createAdminRouter(deps: RouteDeps): Router {
   const router = Router();
   const auth = requireAuth(deps.db);
-  router.use('/admin', auth, requireAdmin);
+  const blockWhenLegacyFrozen = async (req: Request, _res: Response, next: NextFunction): Promise<void> => {
+    try {
+      if (req.method !== 'GET' && req.method !== 'HEAD') {
+        const lockdown = await getEmergencyLockdownState(deps.db);
+        if (lockdown.freezeLegacyAdminWrites) {
+          throw new ApiError(
+            503,
+            'EMERGENCY_LOCKDOWN_ACTIVE',
+            'API quản trị phụ (/api/v1/admin/*) đang bị khóa bởi Chế độ Đóng băng Khẩn cấp — chỉ thao tác qua Zero-Trust Admin Portal (TOTP 2FA).',
+          );
+        }
+      }
+      next();
+    } catch (err) {
+      next(err);
+    }
+  };
+  router.use('/admin', auth, requireAdmin, blockWhenLegacyFrozen);
 
   router.get(
     '/admin/audit',
@@ -71,7 +101,24 @@ export function createAdminRouter(deps: RouteDeps): Router {
     '/admin/reports/:id/resolve',
     h(async (req, res) => {
       const body = parse(resolveSchema, bodyOf(req));
-      res.json(await resolveReport(deps.db, currentUser(req), param(req, 'id'), body));
+      const actor = currentUser(req);
+      const reportId = param(req, 'id');
+      const result = await resolveReport(deps.db, actor, reportId, body);
+      const noteText = body.note && body.note.trim().length >= 3
+        ? body.note.trim()
+        : `Legacy admin report ${body.status} (${body.action ?? 'none'})`;
+      await appendHashChainedAdminAudit(deps.db, {
+        adminId: actor.id,
+        adminUsername: actor.username,
+        action: `legacy_admin_report_${body.status}`,
+        targetType: 'report',
+        targetId: reportId,
+        reason: noteText,
+        ipAddress: normalizeIp(clientIp(req)),
+        cfRay: extractCfRay(req, deps.config.edgeOriginSecret),
+        metadata: { action: body.action ?? 'none', source: 'legacy_admin_api' },
+      }).catch((err) => logger.warn('legacy_admin_audit_mirror_failed', { err: String(err) }));
+      res.json(result);
     }),
   );
 
@@ -103,6 +150,17 @@ export function createAdminRouter(deps: RouteDeps): Router {
         ...metaOf(req),
         metadata: { permanent: body.permanent !== false, days: body.days ?? null, reason: body.reason },
       });
+      await appendHashChainedAdminAudit(deps.db, {
+        adminId: actor.id,
+        adminUsername: actor.username,
+        action: 'legacy_admin_ban_user',
+        targetType: 'user',
+        targetId: param(req, 'id'),
+        reason: body.reason.trim().length >= 3 ? body.reason.trim() : `Ban user (${body.reason})`,
+        ipAddress: normalizeIp(clientIp(req)),
+        cfRay: extractCfRay(req, deps.config.edgeOriginSecret),
+        metadata: { permanent: body.permanent !== false, days: body.days ?? null, source: 'legacy_admin_api' },
+      }).catch((err) => logger.warn('legacy_admin_audit_mirror_failed', { err: String(err) }));
       res.json(result);
     }),
   );
@@ -119,6 +177,17 @@ export function createAdminRouter(deps: RouteDeps): Router {
         targetId: param(req, 'id'),
         ...metaOf(req),
       });
+      await appendHashChainedAdminAudit(deps.db, {
+        adminId: actor.id,
+        adminUsername: actor.username,
+        action: 'legacy_admin_unban_user',
+        targetType: 'user',
+        targetId: param(req, 'id'),
+        reason: 'Legacy admin API unban user',
+        ipAddress: normalizeIp(clientIp(req)),
+        cfRay: extractCfRay(req, deps.config.edgeOriginSecret),
+        metadata: { source: 'legacy_admin_api' },
+      }).catch((err) => logger.warn('legacy_admin_audit_mirror_failed', { err: String(err) }));
       res.json(result);
     }),
   );
@@ -137,6 +206,21 @@ export function createAdminRouter(deps: RouteDeps): Router {
         ...metaOf(req),
         metadata: { amount: body.amount, note: body.note ?? null },
       });
+      const reasonText =
+        body.note && body.note.trim().length >= 3
+          ? body.note.trim()
+          : `Legacy admin diamond adjustment (${body.amount > 0 ? '+' : ''}${body.amount})`;
+      await appendHashChainedAdminAudit(deps.db, {
+        adminId: actor.id,
+        adminUsername: actor.username,
+        action: body.amount > 0 ? 'legacy_admin_grant_diamonds' : 'legacy_admin_deduct_diamonds',
+        targetType: 'user',
+        targetId: param(req, 'id'),
+        reason: reasonText,
+        ipAddress: normalizeIp(clientIp(req)),
+        cfRay: extractCfRay(req, deps.config.edgeOriginSecret),
+        metadata: { amount: body.amount, balanceAfter: result.balance, source: 'legacy_admin_api' },
+      }).catch((err) => logger.warn('legacy_admin_audit_mirror_failed', { err: String(err) }));
       res.json(result);
     }),
   );

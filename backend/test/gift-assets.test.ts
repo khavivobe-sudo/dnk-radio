@@ -56,7 +56,7 @@ test('seed is idempotent: rerunning never duplicates gifts or tier rows', async 
   await runSeed(db, server.runtime.config);
   assert.equal(await count('SELECT COUNT(*) AS c FROM gift_asset_tiers'), 0);
   assert.equal(await count('SELECT COUNT(*) AS c FROM gifts WHERE enabled = 1'), enabledBefore);
-  assert.equal(enabledBefore, 6);
+  assert.equal(enabledBefore, GIFT_CATALOG.length);
 });
 
 test('/gift-assets does not need any files: unknown clip is a clean 404', async () => {

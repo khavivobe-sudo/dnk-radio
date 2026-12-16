@@ -26,7 +26,7 @@ void main() {
 
   Widget host(Widget child) => MaterialApp(home: Scaffold(body: Stack(children: [child])));
 
-  testWidgets('drawer renders exactly 6 gifts with a fake API', (tester) async {
+  testWidgets('drawer renders 20 gifts with tier tabs and a fake API', (tester) async {
     phone(tester);
     final balance = ValueNotifier<int>(500);
     final sender = GiftSender(
@@ -40,7 +40,7 @@ void main() {
           alignment: Alignment.bottomCenter,
           child: SingleChildScrollView(
             child: LuxuryGiftDrawer(
-              gifts: const [], // even an empty/legacy catalog shows the 6
+              gifts: const [], // even an empty/legacy catalog shows the 20
               targets: targets,
               balance: sender.balance,
               onSend: (g, t) => sender.send(gift: g, receiverId: t.id),
@@ -50,11 +50,18 @@ void main() {
       ),
     ));
     await tester.pump(const Duration(milliseconds: 100));
-    expect(find.byType(GiftTile), findsNWidgets(6));
+    expect(find.byKey(const ValueKey('gift-tier-tab-0')), findsOneWidget);
+    expect(find.byKey(const ValueKey('gift-tier-tab-4')), findsOneWidget);
     expect(find.text('Mãi Mãi Bên Nhau'), findsOneWidget);
-    expect(find.text('VIP'), findsOneWidget);
     expect(find.text('Tặng Host'), findsOneWidget);
+    // Switch to VIP tier tab (4) and verify all 3 VIP gifts are visible
+    await tester.tap(find.byKey(const ValueKey('gift-tier-tab-4')));
+    await tester.pump(const Duration(milliseconds: 100));
     expect(find.text('Vũ Điệu Sao Băng (VIP)'), findsOneWidget);
+    expect(find.text('Hôn Lễ Ngân Hà'), findsOneWidget);
+    expect(find.text('Bản Giao Hưởng Cực Quang 1314'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('gift-tier-tab-0')));
+    await tester.pump(const Duration(milliseconds: 100));
     balance.dispose();
 
     // tap "Tặng" => becomes the combo ring with COMBO x1
@@ -221,6 +228,8 @@ void main() {
     expect(find.text('Chưa có ai khác trên ghế để nhận quà'), findsOneWidget);
 
     // Selecting VIP or Flower while alone must never send or self-trigger VFX.
+    await tester.tap(find.byKey(const ValueKey('gift-tier-tab-4')));
+    await tester.pump(const Duration(milliseconds: 80));
     await tester.tap(find.byKey(const ValueKey('gift-tile-gift_campfire_meteor_vip')));
     await tester.pump(const Duration(milliseconds: 80));
     await tester.tap(find.text('Tặng'));

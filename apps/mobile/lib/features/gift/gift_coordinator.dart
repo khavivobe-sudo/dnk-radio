@@ -165,10 +165,17 @@ class GiftCoordinator {
       ));
     }
     if (isVipGift(gift.code)) {
+      final vipText = switch (gift.code) {
+        kGiftGalaxyWedding =>
+          '👑 ${e.sender.displayName} vừa mở Hôn Lễ Ngân Hà tặng cho ${e.receiver.displayName}!',
+        kGiftAuroraSymphony =>
+          '🌌 ${e.sender.displayName} vừa tấu Bản Giao Hưởng Cực Quang 1314 tặng cho ${e.receiver.displayName}!',
+        _ =>
+          '🌟 ${e.sender.displayName} vừa thắp sáng bầu trời bằng Vũ Điệu Sao Băng tặng cho ${e.receiver.displayName}!',
+      };
       ribbon.value = VipRibbonData(
         eventId: e.eventId,
-        text: '🌟 ${e.sender.displayName} vừa thắp sáng bầu trời bằng '
-            'Vũ Điệu Sao Băng tặng cho ${e.receiver.displayName}!',
+        text: vipText,
         durationMs: gift.durationMs,
         senderName: e.sender.displayName,
         senderVipTier: e.sender.vipTier,

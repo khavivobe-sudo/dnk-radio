@@ -8,8 +8,11 @@ import { buildHashChainedAuditEntry } from '../../edge-backend/src/middleware/ze
 import {
   ADMIN_MAX_24H_DIAMOND_GRANT_TOTAL,
   ADMIN_MAX_SINGLE_DIAMOND_GRANT,
+  buildFinanceHoldersCsv,
   buildKycReviewPayload,
   buildLiveHoursCsv,
+  buildMembersCsv,
+  classifyAuditActionGroup,
   combineAuditVerificationVerdicts,
   computeRowEconomics,
   describeAuditChainFailureReason,
@@ -20,10 +23,14 @@ import {
   formatFortressTelemetrySummary,
   formatKycStatusMeta,
   formatOnlinePlatformSummary,
+  formatSecurityPostureMeta,
+  formatSessionCountdown,
   IAP_UNIT_ECONOMICS_TABLE,
   isDecoupledProductionHost,
+  maskPiiDisplay,
   PRODUCTION_API_ORIGIN,
   sanitizeClientErrorMessage,
+  sanitizeDownloadFilename,
   sanitizeSafeUrl,
   SIGNATURE_3D_GIFTS,
   TRUSTED_PRODUCTION_API_ORIGINS,
@@ -552,4 +559,177 @@ test('Admin Portal: Operation Fortress security & anti-leech telemetry renders c
   assert.ok(html.includes('id="fortress-telemetry-card"'));
   assert.ok(html.includes('id="fortress-quarantine-tbody"'));
   assert.ok(html.includes('id="fortress-events-tbody"'));
+});
+
+test('Admin Portal v9.0 SOC: posture formatter, PII masking, CSV formula neutralization (Members & Finance), and makeKpiCard regression check', () => {
+  // Regression proof: makeKpiCard MUST be defined inside portal-app.js (fixes Tab 7 ReferenceError crash)
+  const jsSource = readFileSync(path.join(PORTAL_ROOT, 'src', 'portal-app.js'), 'utf8');
+  const htmlSource = readFileSync(path.join(PORTAL_ROOT, 'index.html'), 'utf8');
+  assert.match(jsSource, /function\s+makeKpiCard\s*\(/);
+  assert.ok(htmlSource.includes('id="tab-security"'), 'Missing Tab 10 SOC pane #tab-security');
+  assert.ok(htmlSource.includes('id="cmd-palette-backdrop"'), 'Missing Quick Command Palette');
+  assert.ok(htmlSource.includes('id="privacy-lock-overlay"'), 'Missing Privacy Lock Screen overlay');
+  assert.ok(htmlSource.includes('id="lockdown-active-banner"'), 'Missing DEFCON Lockdown banner');
+  assert.match(jsSource, /\/api\/v1\/admin-portal\/security\/command-center/);
+  assert.match(jsSource, /\/api\/v1\/admin-portal\/security\/lockdown/);
+  assert.match(jsSource, /\/api\/v1\/admin-portal\/security\/sessions\/revoke-all/);
+  assert.match(jsSource, /\/api\/v1\/admin-portal\/auth\/refresh/);
+
+  // Security posture meta
+  assert.equal(formatSecurityPostureMeta(96, 0).badgeVariant, 'emerald');
+  assert.equal(formatSecurityPostureMeta(82, 0).badgeVariant, 'amber');
+  assert.equal(formatSecurityPostureMeta(95, 1).badgeVariant, 'crimson');
+  assert.equal(formatSecurityPostureMeta(40, 0).badgeVariant, 'crimson');
+
+  // Session countdown & filename sanitizer & action classifier & PII masker
+  assert.equal(formatSessionCountdown(0), '00:00');
+  assert.equal(formatSessionCountdown(3599), '59:59');
+  assert.equal(sanitizeDownloadFilename('../../evil<file>.csv'), 'evil-file-.csv');
+  assert.equal(maskPiiDisplay('founder@dunukha.store', 'email'), 'fo***@dunukha.store');
+  assert.equal(maskPiiDisplay('030903030309', 'bank'), '********0309');
+  assert.equal(maskPiiDisplay('203.0.113.45', 'ip'), '203.0.*.*');
+  assert.equal(classifyAuditActionGroup('admin_session_hijack_blocked'), 'auth');
+  assert.equal(classifyAuditActionGroup('emergency_lockdown_armed'), 'security');
+  assert.equal(classifyAuditActionGroup('grant_diamonds'), 'finance');
+  assert.equal(classifyAuditActionGroup('force_stop_room'), 'moderation');
+
+  // Finance & Members CSV formula-injection neutralization (OWASP CWE-1236)
+  const finCsv = buildFinanceHoldersCsv([
+    {
+      userId: 'u1',
+      username: 'whale1',
+      displayName: '=HYPERLINK("http://evil","click")',
+      vipTier: 9,
+      isBanned: false,
+      diamonds: 50000,
+      diamondsValueVnd: 50000000,
+      totalTopup: 50000,
+      totalGiftReceived: 0,
+      totalAdminGrant: 0,
+      totalSpent: 0,
+      totalCashedOut: 0,
+      ledgerDrift: 0,
+      isAnomaly: true,
+      anomalyReason: '+SUM(A1:A9)',
+    },
+  ]);
+  assert.equal(finCsv.charCodeAt(0), 0xfeff);
+  assert.ok(finCsv.includes("'=HYPERLINK("));
+  assert.ok(finCsv.includes("'+SUM(A1:A9)"));
+
+  const memCsv = buildMembersCsv([
+    {
+      id: 'u2',
+      username: 'mem1',
+      displayName: '@CMD|calc',
+      email: 'a@b.com',
+      phoneE164: '+84901234567',
+      phoneVerified: true,
+      kycStatus: 'pending',
+      vipTier: 2,
+      diamonds: 100,
+      stars: 20,
+      totalRoomsCount: 1,
+      totalLiveSeconds: 3600,
+      isBanned: false,
+      lastIp: '203.0.113.5',
+    },
+  ]);
+  assert.equal(memCsv.charCodeAt(0), 0xfeff);
+  assert.ok(memCsv.includes("'@CMD|calc"));
+  assert.ok(memCsv.includes("'+84901234567"));
+});
+
+test('Admin Portal Edge Worker Red-Team: blocks scanner UAs, header smuggling, oversized URLs, and enforces Cloudflare Access RS256 JWKS when configured', async () => {
+  const scratchRoot = path.resolve(process.env.USERPROFILE || '', '.gemini', 'antigravity', 'scratch', 'dnk-admin-portal');
+  const workerFile = path.join(scratchRoot, 'worker', 'index.ts');
+  if (!existsSync(workerFile)) return;
+
+  const mod = await import(pathToFileURL(workerFile).href);
+  const worker = mod.default;
+  const okAssets = {
+    async fetch() {
+      return new Response('<!doctype html>', { status: 200 });
+    },
+  };
+
+  // 1. Scanner UA -> 403
+  const scanRes = await worker.fetch(
+    new Request('https://admin.dunukha.store/', { headers: { 'User-Agent': 'sqlmap/1.8.4' } }),
+    { ASSETS: okAssets },
+  );
+  assert.equal(scanRes.status, 403);
+  assert.equal(scanRes.headers.get('x-dnk-admin-shield'), 'fortress-v90');
+
+  // 2. Method / URL smuggling headers -> 400
+  const smuggleRes = await worker.fetch(
+    new Request('https://admin.dunukha.store/', { headers: { 'X-HTTP-Method-Override': 'POST' } }),
+    { ASSETS: okAssets },
+  );
+  assert.equal(smuggleRes.status, 400);
+
+  // 3. Oversized URL > 2048 chars -> 414
+  const longUrlRes = await worker.fetch(
+    new Request(`https://admin.dunukha.store/?q=${'a'.repeat(2100)}`),
+    { ASSETS: okAssets },
+  );
+  assert.equal(longUrlRes.status, 414);
+
+  // 4. Cryptographic Cloudflare Access RS256 JWKS Gate when CF_ACCESS_AUD + CF_ACCESS_TEAM_DOMAIN are set
+  const kp = await crypto.subtle.generateKey(
+    { name: 'RSASSA-PKCS1-v1_5', modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: 'SHA-256' },
+    true,
+    ['sign', 'verify'],
+  );
+  const pubJwk = await crypto.subtle.exportKey('jwk', kp.publicKey);
+  pubJwk.kid = 'test-kid-1';
+
+  const b64u = (buf) => Buffer.from(buf).toString('base64url');
+  const signAccessJwt = async (payloadObj) => {
+    const hdr = b64u(JSON.stringify({ alg: 'RS256', kid: 'test-kid-1', typ: 'JWT' }));
+    const pay = b64u(JSON.stringify(payloadObj));
+    const sig = await crypto.subtle.sign('RSASSA-PKCS1-v1_5', kp.privateKey, new TextEncoder().encode(`${hdr}.${pay}`));
+    return `${hdr}.${pay}.${b64u(new Uint8Array(sig))}`;
+  };
+
+  const nowSec = Math.floor(Date.now() / 1000);
+  const validJwt = await signAccessJwt({
+    aud: ['aud-dnk-admin-123'],
+    iss: 'https://dnkteam.cloudflareaccess.com',
+    exp: nowSec + 300,
+    nbf: nowSec - 10,
+  });
+  const wrongAudJwt = await signAccessJwt({
+    aud: ['aud-other-app'],
+    iss: 'https://dnkteam.cloudflareaccess.com',
+    exp: nowSec + 300,
+  });
+  const expiredJwt = await signAccessJwt({
+    aud: ['aud-dnk-admin-123'],
+    iss: 'https://dnkteam.cloudflareaccess.com',
+    exp: nowSec - 60,
+  });
+
+  mod.clearJwksCacheForTest();
+  const mockJwksFetch = async () => new Response(JSON.stringify({ keys: [pubJwk] }), { status: 200 });
+  assert.equal(await mod.verifyCfAccessJwt(validJwt, 'aud-dnk-admin-123', 'dnkteam.cloudflareaccess.com', mockJwksFetch), true);
+  assert.equal(await mod.verifyCfAccessJwt(wrongAudJwt, 'aud-dnk-admin-123', 'dnkteam.cloudflareaccess.com', mockJwksFetch), false);
+  assert.equal(await mod.verifyCfAccessJwt(expiredJwt, 'aud-dnk-admin-123', 'dnkteam.cloudflareaccess.com', mockJwksFetch), false);
+
+  // Missing assertion when Access Gate is armed -> 403 fail-closed
+  const missingAssertionRes = await worker.fetch(new Request('https://admin.dunukha.store/'), {
+    ASSETS: okAssets,
+    CF_ACCESS_AUD: 'aud-dnk-admin-123',
+    CF_ACCESS_TEAM_DOMAIN: 'dnkteam.cloudflareaccess.com',
+  });
+  assert.equal(missingAssertionRes.status, 403);
+  assert.equal(missingAssertionRes.headers.get('x-dnk-access-gate'), 'armed');
+
+  // Partial misconfiguration (CF_ACCESS_AUD set WITHOUT CF_ACCESS_TEAM_DOMAIN) MUST fail closed (503), NEVER fail open!
+  const partialMisconfigRes = await worker.fetch(new Request('https://admin.dunukha.store/'), {
+    ASSETS: okAssets,
+    CF_ACCESS_AUD: 'aud-dnk-admin-123',
+  });
+  assert.equal(partialMisconfigRes.status, 503);
+  assert.equal(partialMisconfigRes.headers.get('x-dnk-access-gate'), 'armed');
 });

@@ -1,7 +1,7 @@
 /** Admin control room: stats, user management, bans, diamond grants, ghost mode. */
 import type { Db } from '../db/types.ts';
 import { DAY_MS, nowMs } from '../lib/clock.ts';
-import { badRequest, forbidden, notFound } from '../lib/errors.ts';
+import { ApiError, badRequest, forbidden, notFound } from '../lib/errors.ts';
 import { uuid } from '../lib/ids.ts';
 import { isAdmin, isSuperadmin } from '../lib/roles.ts';
 import {
@@ -164,6 +164,25 @@ export async function grantDiamonds(
   const amount = Number(input.amount);
   if (!Number.isInteger(amount) || amount === 0 || Math.abs(amount) > 1_000_000) {
     throw badRequest('amount phải là số nguyên khác 0, tối đa 1.000.000');
+  }
+  if (amount > 0) {
+    try {
+      const lockRow = await db.one<{ value_json: string }>(
+        "SELECT value_json FROM admin_security_state WHERE key = 'emergency_lockdown'",
+      );
+      if (lockRow) {
+        const parsed = JSON.parse(lockRow.value_json || '{}') as { freezeDiamondGrants?: boolean };
+        if (parsed.freezeDiamondGrants === true) {
+          throw new ApiError(
+            503,
+            'EMERGENCY_LOCKDOWN_ACTIVE',
+            'Hệ thống đang bật ĐÓNG BĂNG KHẨN CẤP cấp phát Kim Cương (DEFCON Lockdown).',
+          );
+        }
+      }
+    } catch (err) {
+      if (err instanceof ApiError) throw err;
+    }
   }
   // Financial circuit breaker: enforced across BOTH legacy `/admin/users/:id/diamonds`
   // AND Zero-Trust `/admin-portal/members/:id/diamonds` so a compromised admin token

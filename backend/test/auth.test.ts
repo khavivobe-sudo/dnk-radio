@@ -3,6 +3,7 @@ import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { expectError, expectOk, startTestServer, uniqueEmail, type Session, type TestServer } from './helpers.ts';
 import { getFeatureFlags } from '../src/services/legal.ts';
+import { GIFT_CATALOG } from '../src/config/giftCatalog.ts';
 
 let server: TestServer;
 const ADMIN_PW = 'Dnk@ThuyDuy2026';
@@ -36,11 +37,11 @@ test('config exposes the live gift catalogue', async () => {
   assert.equal(body.minAppVersion, '1.0.0');
   assert.equal(body.features.webrtcMesh, true);
   assert.equal(body.features.livekit, false);
-  // v8.3: exactly the six contract gifts (gift_fireworks updated to 10 xu).
+  // v8.8: 20 official gifts across 4 tiers (1 xu, 10 xu, 200 xu, 500 xu VIP, 1000 xu VIP).
   assert.ok(Array.isArray(body.gifts), 'config must carry a gifts array');
-  assert.equal(body.gifts.length, 6, 'config must expose exactly six gifts');
-  assert.deepEqual(body.gifts.map((gift: any) => gift.code), ['gift_flower', 'gift_bicycle', 'gift_forever_together', 'gift_fireworks', 'gift_countryside_couple', 'gift_campfire_meteor_vip']);
-  assert.deepEqual(body.gifts.map((gift: any) => gift.price), [1, 10, 10, 10, 200, 1000]);
+  assert.equal(body.gifts.length, GIFT_CATALOG.length, 'config must expose all catalog gifts');
+  assert.deepEqual(body.gifts.map((gift: any) => gift.code), GIFT_CATALOG.map((g) => g.id));
+  assert.deepEqual(body.gifts.map((gift: any) => gift.price), GIFT_CATALOG.map((g) => g.price));
   assert.equal(typeof body.legalDisclaimer, 'string');
   assert.ok(body.legalDisclaimer.length > 20);
 });

@@ -10,6 +10,7 @@ class AppSettings extends ChangeNotifier {
   final LocalStore _store;
 
   bool _sound = true;
+  bool _giftSfx = true;
   bool _haptics = true;
   String _quality = 'high';
   bool _notifications = true;
@@ -17,6 +18,7 @@ class AppSettings extends ChangeNotifier {
   LatencyMode _latencyMode = LatencyMode.balanced;
 
   bool get soundEnabled => _sound;
+  bool get giftSfxEnabled => _giftSfx;
   bool get hapticsEnabled => _haptics;
 
   /// `low` | `balanced` | `high`.
@@ -41,6 +43,7 @@ class AppSettings extends ChangeNotifier {
 
   Future<void> load() async {
     _sound = _store.soundEnabled;
+    _giftSfx = _store.giftSfxEnabled;
     _haptics = _store.hapticsEnabled;
     _quality = _store.audioQuality;
     _notifications = _store.notificationsEnabled;
@@ -52,6 +55,12 @@ class AppSettings extends ChangeNotifier {
   Future<void> setSound(bool v) async {
     _sound = v;
     await _store.setSoundEnabled(v);
+    notifyListeners();
+  }
+
+  Future<void> setGiftSfx(bool v) async {
+    _giftSfx = v;
+    await _store.setGiftSfxEnabled(v);
     notifyListeners();
   }
 

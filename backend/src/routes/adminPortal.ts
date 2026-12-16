@@ -11,24 +11,28 @@
  *    into `admin_audit_logs` (protected by DB BEFORE UPDATE/DELETE triggers).
  */
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import { isIP } from 'node:net';
 import { Router, type NextFunction, type Request, type Response } from 'express';
 import { z } from 'zod';
 import { nowMs } from '../lib/clock.ts';
-import { badRequest, forbidden, notFound, unauthorized } from '../lib/errors.ts';
+import { ApiError, badRequest, forbidden, notFound, unauthorized } from '../lib/errors.ts';
 import { clientIp } from '../lib/http.ts';
 import { uuid } from '../lib/ids.ts';
 import { logger } from '../lib/logger.ts';
 import { verifyPassword } from '../lib/password.ts';
 import { decryptPii } from '../lib/piiVault.ts';
 import { parse } from '../lib/validate.ts';
+import { verifyEdgeOriginProofHeader } from '../middleware/edgeOriginGuard.ts';
 import { createScopedRateLimit } from '../middleware/rateLimit.ts';
 import { getFortressTelemetrySnapshot, recordSecurityStrike, unquarantineIp } from '../services/intrusionGuard.ts';
 import {
   ADMIN_LOGIN_MAX_FAILURES,
   appendHashChainedAdminAudit,
+  checkDistributedAdminBruteForce,
   clearAdminLoginFailures,
   forceStopRoomFromPortal,
   getActiveIpBan,
+  getEmergencyLockdownState,
   getLiveHoursReport,
   getLiveMonitor,
   getOnlineConnectionsSnapshot,
@@ -36,21 +40,29 @@ import {
   getPortalGiftsStats,
   getPortalMemberDetail,
   getPortalOverview,
+  getSecurityCommandCenter,
   listPortalFeedback,
   listPortalGlobalBroadcasts,
   listPortalIpBans,
   listPortalMembers,
   listPortalReports,
   manualBanPortalIp,
+  markAdminPortalSessionRevoked,
   normalizeIp,
   portalBanMember,
+  portalForceLogoutMember,
   portalGrantDiamonds,
   portalPublishGlobalBroadcast,
   portalSetMemberVipTier,
   portalUnbanMember,
   recordAdminLoginFailure,
+  recordAdminPortalSession,
   resolvePortalReport,
   reviewDiamondCashoutFromPortal,
+  revokeAdminPortalSession,
+  revokeAllAdminPortalSessions,
+  setEmergencyLockdownState,
+  touchAdminPortalSessionAsync,
   unbanPortalIp,
   updatePortalFeedbackStatus,
   upsertPortalPrHost,
@@ -62,20 +74,93 @@ import { generateNodeTotp } from '../services/v6SuperApp.ts';
 import { bodyOf, h, param, queryOf, type RouteDeps } from './helpers.ts';
 import { isAccessJtiRevoked, revokeAccessJti } from '../services/tokenRevocation.ts';
 
+const ADMIN_JWT_ISSUER = 'dnk-admin-control-plane';
+const ADMIN_SESSION_TTL_SEC = 3600;
+export const ADMIN_SESSION_MAX_AGE_SEC = 8 * 3600; // NIST SP 800-63B AAL3 absolute session max (8 hours)
+// Pre-formatted valid scrypt hash used for constant-time anti-enumeration when staff username does not exist
+const DUMMY_STAFF_SCRYPT_HASH = `scrypt$16384$8$1$${'a1'.repeat(16)}$${'b2'.repeat(64)}`;
+
 interface AdminPortalJwtPayload {
+  iss: 'dnk-admin-control-plane';
   sub: string;
   aud: 'dnk-admin-portal';
   username: string;
   mfaVerified: true;
-  jti?: string;
-  iat?: number;
+  ipHash: string;
+  uaHash: string;
+  authTime: number;
+  jti: string;
+  iat: number;
   exp: number;
 }
 
-// Server-side JTI revocation store (admin logout immediately invalidates token)
+// Server-side JTI revocation store (admin logout / hijack detection immediately invalidates token)
 const revokedPortalJtis = new Map<string, number>();
-// RFC 6238 §5.2 TOTP replay guard: tracks last used 30s time-step per staff admin
+// RFC 6238 §5.2 TOTP replay guard: tracks last used 30s time-step per staff admin (backed by DB column)
 const usedTotpSteps = new Map<string, number>();
+
+/** Test seam: clears in-memory TOTP step cache to verify DB-backed persistence across restarts. */
+export function resetPortalInMemoryTotpCacheForTest(): void {
+  usedTotpSteps.clear();
+}
+
+/**
+ * Derives the cryptographic IP binding key:
+ *  - IPv4: exact normalized IPv4 address (strict host lock)
+ *  - IPv6: canonical expanded /64 subscriber prefix so RFC 4941 IPv6 privacy-address
+ *    host-part rotations do not cause false founder lockouts while still rejecting
+ *    stolen JWT replays from any other /64 network.
+ */
+export function ipBindingKey(rawIp: string): string {
+  const ip = normalizeIp(rawIp).toLowerCase();
+  if (isIP(ip) !== 6) return ip;
+  const zoneStripped = ip.split('%')[0] ?? ip;
+  const halves = zoneStripped.split('::');
+  const left = halves[0] ? halves[0].split(':').filter(Boolean) : [];
+  const rightRaw = halves.length > 1 && halves[1] ? halves[1].split(':').filter(Boolean) : [];
+  // Handle embedded IPv4 tail if any (e.g. 64:ff9b::192.0.2.33)
+  const expandHextets = (parts: string[]): string[] => {
+    const out: string[] = [];
+    for (const part of parts) {
+      if (part.includes('.')) {
+        const octets = part.split('.').map((n) => Number(n));
+        if (octets.length === 4 && octets.every((n) => Number.isInteger(n) && n >= 0 && n <= 255)) {
+          out.push(((octets[0] << 8) | octets[1]).toString(16).padStart(4, '0'));
+          out.push(((octets[2] << 8) | octets[3]).toString(16).padStart(4, '0'));
+          continue;
+        }
+      }
+      out.push(part.padStart(4, '0'));
+    }
+    return out;
+  };
+  const leftExp = expandHextets(left);
+  const rightExp = expandHextets(rightRaw);
+  const missing = Math.max(0, 8 - (leftExp.length + rightExp.length));
+  const full = halves.length > 1
+    ? [...leftExp, ...Array<string>(missing).fill('0000'), ...rightExp]
+    : leftExp;
+  if (full.length !== 8) return ip;
+  return `${full.slice(0, 4).join(':')}::/64`;
+}
+
+function computeContextHash(secret: string, label: string, rawValue: string): string {
+  const normalized = label === 'ip' ? ipBindingKey(rawValue) : rawValue;
+  return createHmac('sha256', secret).update(`${label}:${normalized}`).digest('hex').slice(0, 24);
+}
+
+function normalizedUa(req: Request): string {
+  return String(req.headers['user-agent'] ?? '').trim().slice(0, 256);
+}
+
+function extractAuthenticatedCfRay(req: Request, edgeSecret: string): string | null {
+  const proof = verifyEdgeOriginProofHeader(req.headers, edgeSecret);
+  const candidate =
+    proof.armed && proof.valid
+      ? String(req.headers['x-dnk-cf-ray'] ?? req.headers['cf-ray'] ?? '').trim()
+      : String(req.headers['cf-ray'] ?? '').trim();
+  return /^[a-zA-Z0-9-]{4,48}$/.test(candidate) ? candidate : null;
+}
 
 function pruneRevokedJtis(nowSec: number): void {
   if (revokedPortalJtis.size < 256) return;
@@ -120,14 +205,28 @@ function verifyAdminPortalJwt(token: string, secret: string): AdminPortalJwtPayl
     throw unauthorized('Chữ ký token quản trị không hợp lệ');
   }
 
-  if (claims.aud !== 'dnk-admin-portal' || claims.mfaVerified !== true) {
+  if (
+    claims.iss !== ADMIN_JWT_ISSUER ||
+    claims.aud !== 'dnk-admin-portal' ||
+    claims.mfaVerified !== true ||
+    typeof claims.sub !== 'string' ||
+    claims.sub.length === 0 ||
+    typeof claims.username !== 'string' ||
+    claims.username.length === 0 ||
+    typeof claims.jti !== 'string' ||
+    claims.jti.length < 16 ||
+    typeof claims.ipHash !== 'string' ||
+    typeof claims.uaHash !== 'string' ||
+    typeof claims.authTime !== 'number' ||
+    !Number.isFinite(claims.authTime)
+  ) {
     throw forbidden('Token này không thuộc miền Zero-Trust Admin Portal');
   }
   const nowSec = Math.floor(Date.now() / 1000);
   if (typeof claims.exp !== 'number' || claims.exp <= nowSec) {
     throw unauthorized('Phiên quản trị đã hết hạn');
   }
-  if (claims.jti && revokedPortalJtis.has(claims.jti)) {
+  if (revokedPortalJtis.has(claims.jti)) {
     throw unauthorized('Phiên quản trị đã đăng xuất');
   }
   return claims;
@@ -203,6 +302,20 @@ const manualIpBanSchema = z.object({
   reason: z.string().min(3).max(500),
 });
 
+const panicRevokeAllSchema = z.object({
+  totpCode: z.string().trim().regex(/^\d{6}$/, 'Bắt buộc nhập mã TOTP 6 chữ số để xác thực Step-Up'),
+  reason: z.string().trim().min(3).max(500),
+  includeSelf: z.boolean().optional(),
+});
+
+const emergencyLockdownSchema = z.object({
+  totpCode: z.string().trim().regex(/^\d{6}$/, 'Bắt buộc nhập mã TOTP 6 chữ số để xác thực Step-Up'),
+  freezeDiamondGrants: z.boolean(),
+  freezeCashouts: z.boolean(),
+  freezeLegacyAdminWrites: z.boolean(),
+  reason: z.string().trim().min(3).max(500),
+});
+
 /** Reusable Express middleware rejecting permanently banned IPs before touching auth or UI. */
 export function createAdminIpBanMiddleware(db: RouteDeps['db'], htmlMode = false) {
   return async (req: Request, res: Response, next: NextFunction): Promise<void> => {
@@ -243,7 +356,7 @@ export function createAdminPortalRouter(deps: RouteDeps): Router {
   const router = Router();
   const ipBanGuard = createAdminIpBanMiddleware(deps.db, false);
   const portalLoginLimit = createScopedRateLimit(deps.config, {
-    rpm: 20,
+    rpm: 15,
     keyMode: 'ip',
     scope: 'admin_portal_login',
   });
@@ -253,15 +366,21 @@ export function createAdminPortalRouter(deps: RouteDeps): Router {
     scope: 'admin_portal_write',
     writesOnly: true,
   });
+  const portalReadLimit = createScopedRateLimit(deps.config, {
+    rpm: 180,
+    keyMode: 'ip',
+    scope: 'admin_portal_read',
+  });
 
   // Enforce permanent IP ban FIRST on every /admin-portal/* API endpoint.
-  router.use('/admin-portal', ipBanGuard, portalWriteLimit);
+  router.use('/admin-portal', ipBanGuard, portalReadLimit, portalWriteLimit);
 
   router.post(
     '/admin-portal/auth/login',
     portalLoginLimit,
     h(async (req, res) => {
       const ip = normalizeIp(clientIp(req));
+      const cfRay = extractAuthenticatedCfRay(req, deps.config.edgeOriginSecret);
       const rawBody = bodyOf(req);
       const parsed = loginSchema.safeParse(rawBody);
       if (!parsed.success) {
@@ -285,6 +404,37 @@ export function createAdminPortalRouter(deps: RouteDeps): Router {
 
       const body = parsed.data;
       const uname = body.username.trim().toLowerCase();
+
+      // Distributed multi-IP botnet shield: stops rotating proxy networks from stuffing 4 tries/IP
+      const dist = await checkDistributedAdminBruteForce(deps.db, uname, ip);
+      if (dist.underAttack) {
+        recordSecurityStrike(ip, 'distributed_admin_bruteforce', req.path, {
+          threshold: deps.config.intrusionQuarantineThreshold,
+        });
+        logger.warn('admin_portal_distributed_bruteforce_blocked', {
+          ip,
+          username: uname,
+          distinctIps: dist.distinctIps,
+          totalFailures: dist.totalFailures,
+        });
+        void sendTelegramMessage(
+          [
+            '🚨 <b>DNK RADIO — PHÁT HIỆN BOTNET ĐA IP DÒ MẬT KHẨU ADMIN</b>',
+            `• Tài khoản mục tiêu: <code>${escapeTelegramHtml(uname)}</code>`,
+            `• Số IP khác nhau: <b>${dist.distinctIps} IP</b> · Tổng lỗi (15p): <b>${dist.totalFailures}</b>`,
+            `• IP chặn mới nhất: <code>${escapeTelegramHtml(ip)}</code>`,
+          ].join('\n'),
+        ).catch(() => undefined);
+        res.setHeader('Retry-After', '900');
+        res.status(429).json({
+          error: {
+            code: 'ADMIN_ACCOUNT_UNDER_ATTACK',
+            message:
+              'Tài khoản quản trị đang chịu tấn công dò mật khẩu phân tán từ nhiều IP — tạm khóa 15 phút để bảo vệ (IP trong danh sách khôi phục vẫn được phép truy cập).',
+          },
+        });
+        return;
+      }
 
       const rejectLogin = async (reason: string, publicMsg: string): Promise<void> => {
         const failRes = await recordAdminLoginFailure(deps.db, ip, uname, reason);
@@ -318,12 +468,15 @@ export function createAdminPortalRouter(deps: RouteDeps): Router {
         password_hash: string;
         totp_secret: string;
         is_active: number;
+        last_totp_step: number | string | null;
       }>(
-        'SELECT id, username, display_name, password_hash, totp_secret, is_active FROM staff_admins WHERE username = ?',
+        'SELECT id, username, display_name, password_hash, totp_secret, is_active, last_totp_step FROM staff_admins WHERE username = ?',
         [uname],
       );
 
       if (!staff || Number(staff.is_active) !== 1) {
+        // Constant-time anti-enumeration: burn equivalent scrypt CPU so invalid usernames match valid timing
+        await verifyPassword(body.password, DUMMY_STAFF_SCRYPT_HASH);
         await rejectLogin('Tài khoản staff_admin không tồn tại hoặc bị tắt', 'Thông tin xác thực quản trị không hợp lệ');
         return;
       }
@@ -352,33 +505,74 @@ export function createAdminPortalRouter(deps: RouteDeps): Router {
         return;
       }
 
-      // RFC 6238 §5.2 TOTP replay prevention (strictly enforced in prod or opt-in env)
+      // Atomic RFC 6238 §5.2 persistent TOTP replay prevention (eliminates concurrent TOCTOU
+      // race across parallel logins / multi-replica Railway instances & survives restarts).
       const enforceReplay = deps.config.isProd || process.env.ENFORCE_TOTP_REPLAY === 'true';
       if (enforceReplay) {
-        const lastUsed = usedTotpSteps.get(staff.id);
-        if (lastUsed !== undefined && matchedStep <= lastUsed) {
+        const memLastStep = usedTotpSteps.get(staff.id);
+        const dbLastStep =
+          staff.last_totp_step !== null && staff.last_totp_step !== undefined
+            ? Number(staff.last_totp_step)
+            : undefined;
+        const lastUsed =
+          dbLastStep !== undefined && memLastStep !== undefined
+            ? Math.max(dbLastStep, memLastStep)
+            : (dbLastStep ?? memLastStep);
+        if (lastUsed !== undefined && Number.isFinite(lastUsed) && matchedStep <= lastUsed) {
           await rejectLogin('Mã TOTP bị dùng lại trong cùng chu kỳ', 'Thông tin xác thực quản trị không hợp lệ');
           return;
         }
+        const claimUpd = await deps.db.run(
+          `UPDATE staff_admins
+              SET last_login_at = ?, last_login_ip = ?, last_totp_step = ?, updated_at = ?
+            WHERE id = ? AND (last_totp_step IS NULL OR last_totp_step < ?)`,
+          [now, ip, matchedStep, now, staff.id, matchedStep],
+        );
+        if (claimUpd.changes !== 1) {
+          await rejectLogin('Mã TOTP bị dùng lại đồng thời (race)', 'Thông tin xác thực quản trị không hợp lệ');
+          return;
+        }
         usedTotpSteps.set(staff.id, matchedStep);
+      } else {
+        await deps.db.run(
+          'UPDATE staff_admins SET last_login_at = ?, last_login_ip = ?, last_totp_step = ?, updated_at = ? WHERE id = ?',
+          [now, ip, matchedStep, now, staff.id],
+        );
       }
 
       await clearAdminLoginFailures(deps.db, ip);
 
       const nowSec = Math.floor(now / 1000);
-      const exp = nowSec + 3600;
+      const exp = nowSec + ADMIN_SESSION_TTL_SEC;
+      const maxSessionExp = nowSec + ADMIN_SESSION_MAX_AGE_SEC;
+      const jti = randomBytes(16).toString('hex');
+      const ua = normalizedUa(req);
       const accessToken = signAdminPortalJwt(
         {
+          iss: ADMIN_JWT_ISSUER,
           sub: staff.id,
           aud: 'dnk-admin-portal',
           username: staff.username,
           mfaVerified: true,
-          jti: randomBytes(16).toString('hex'),
+          ipHash: computeContextHash(deps.config.adminPortalJwtSecret, 'ip', ip),
+          uaHash: computeContextHash(deps.config.adminPortalJwtSecret, 'ua', ua),
+          authTime: nowSec,
+          jti,
           iat: nowSec,
           exp,
         },
         deps.config.adminPortalJwtSecret,
       );
+
+      await recordAdminPortalSession(deps.db, {
+        jti,
+        adminId: staff.id,
+        adminUsername: staff.username,
+        ipAddress: ip,
+        userAgent: ua,
+        cfRay,
+        expiresAtMs: exp * 1000,
+      });
 
       await appendHashChainedAdminAudit(deps.db, {
         adminId: staff.id,
@@ -386,13 +580,17 @@ export function createAdminPortalRouter(deps: RouteDeps): Router {
         action: 'admin_portal_mfa_login',
         targetType: 'staff_admin',
         targetId: staff.id,
-        reason: 'Authenticated via Staff RBAC + TOTP MFA',
+        reason: 'Authenticated via Staff RBAC + TOTP MFA (IP+UA Bound)',
         ipAddress: ip,
+        cfRay,
       });
 
       res.json({
         accessToken,
-        expiresIn: 3600,
+        expiresIn: ADMIN_SESSION_TTL_SEC,
+        expiresAt: exp * 1000,
+        maxSessionExpiresAt: maxSessionExp * 1000,
+        sessionJti: jti,
         admin: {
           id: staff.id,
           username: staff.username,
@@ -402,7 +600,7 @@ export function createAdminPortalRouter(deps: RouteDeps): Router {
     }),
   );
 
-  // Middleware protecting all authenticated Admin Portal routes
+  // Middleware protecting all authenticated Admin Portal routes (with IP+UA Cryptographic Binding)
   const requirePortalMfa = async (req: Request, _res: Response, next: NextFunction): Promise<void> => {
     try {
       const hdr = req.headers.authorization ?? '';
@@ -411,14 +609,79 @@ export function createAdminPortalRouter(deps: RouteDeps): Router {
       try {
         claims = verifyAdminPortalJwt(hdr.slice(7).trim(), deps.config.adminPortalJwtSecret);
       } catch (verifyErr) {
-        recordSecurityStrike(clientIp(req), 'forged_jwt_or_admin_probe', req.path, {
-          threshold: deps.config.intrusionQuarantineThreshold,
-        });
+        const msg = verifyErr instanceof Error ? verifyErr.message : '';
+        const isExpiredOrLoggedOut =
+          msg === 'Phiên quản trị đã hết hạn' || msg === 'Phiên quản trị đã đăng xuất';
+        if (!isExpiredOrLoggedOut) {
+          recordSecurityStrike(clientIp(req), 'forged_jwt_or_admin_probe', req.path, {
+            threshold: deps.config.intrusionQuarantineThreshold,
+          });
+        }
         throw verifyErr;
       }
-      if (claims.jti && (await isAccessJtiRevoked(deps.db, claims.jti))) {
+      if (await isAccessJtiRevoked(deps.db, claims.jti)) {
         throw unauthorized('Phiên quản trị đã đăng xuất');
       }
+
+      // Cryptographic IP + User-Agent context binding: immediately neutralize stolen JWT replays
+      const reqIp = normalizeIp(clientIp(req));
+      const reqUa = normalizedUa(req);
+      const expectedIpHash = computeContextHash(deps.config.adminPortalJwtSecret, 'ip', reqIp);
+      const expectedUaHash = computeContextHash(deps.config.adminPortalJwtSecret, 'ua', reqUa);
+      const ipMatched = timingSafeStrEqual(claims.ipHash, expectedIpHash);
+      const uaMatched = timingSafeStrEqual(claims.uaHash, expectedUaHash);
+      if (!ipMatched || !uaMatched) {
+        // Synchronous deduplication: if a browser switches networks (Wi-Fi -> 4G) while
+        // firing 4 parallel requests, claim the JTI synchronously BEFORE any `await` so
+        // revocation, APT strike (+6), SHA-256 audit, and Telegram alert execute ONCE
+        // instead of amplifying into a 24-point false self-quarantine.
+        const firstDetection = !revokedPortalJtis.has(claims.jti);
+        pruneRevokedJtis(Math.floor(Date.now() / 1000));
+        revokedPortalJtis.set(claims.jti, claims.exp);
+        if (firstDetection) {
+          const cfRay = extractAuthenticatedCfRay(req, deps.config.edgeOriginSecret);
+          await revokeAccessJti(deps.db, {
+            jti: claims.jti,
+            userId: claims.sub,
+            expiresAtMs: claims.exp * 1000,
+          });
+          await markAdminPortalSessionRevoked(
+            deps.db,
+            claims.jti,
+            !ipMatched ? `hijack_ip_mismatch:${reqIp}` : 'hijack_ua_mismatch',
+          );
+          recordSecurityStrike(reqIp, 'admin_session_hijack', req.path, {
+            threshold: deps.config.intrusionQuarantineThreshold,
+          });
+          await appendHashChainedAdminAudit(deps.db, {
+            adminId: claims.sub,
+            adminUsername: claims.username,
+            action: 'admin_session_hijack_blocked',
+            targetType: 'admin_session',
+            targetId: claims.jti.slice(0, 16),
+            reason: !ipMatched
+              ? 'Tự động hủy phiên: Token Admin bị phát lại từ địa chỉ IP khác!'
+              : 'Tự động hủy phiên: Token Admin bị phát lại từ trình duyệt / thiết bị khác!',
+            ipAddress: reqIp,
+            cfRay,
+            metadata: { ipMatched, uaMatched, path: req.path },
+          }).catch(() => undefined);
+          void sendTelegramMessage(
+            [
+              '🚨 <b>DNK RADIO — PHÁT HIỆN ĐÁNH CẮP TOKEN ADMIN & ĐÃ HỦY TỨC THÌ</b>',
+              `• Tài khoản: <code>${escapeTelegramHtml(claims.username)}</code>`,
+              `• IP phát lại: <code>${escapeTelegramHtml(reqIp)}</code>`,
+              `• Lý do: ${!ipMatched ? 'Sai địa chỉ IP ràng buộc' : 'Sai dấu vân tay thiết bị (User-Agent)'}`,
+            ].join('\n'),
+          ).catch(() => undefined);
+        }
+        throw new ApiError(
+          401,
+          'SESSION_CONTEXT_MISMATCH',
+          'Phát hiện bất thường ngữ cảnh phiên (IP/Thiết bị thay đổi) — Token quản trị đã bị hủy vĩnh viễn để bảo vệ hệ thống!',
+        );
+      }
+
       // Live DB active-staff check ensures disabling a staff account revokes access immediately.
       const staff = await deps.db.one<{ is_active: number }>('SELECT is_active FROM staff_admins WHERE id = ?', [
         claims.sub,
@@ -426,6 +689,7 @@ export function createAdminPortalRouter(deps: RouteDeps): Router {
       if (!staff || Number(staff.is_active) !== 1) {
         throw unauthorized('Tài khoản quản trị đã bị vô hiệu hóa');
       }
+      touchAdminPortalSessionAsync(deps.db, claims.jti);
       (req as Request & { staffAdmin?: AdminPortalJwtPayload }).staffAdmin = claims;
       next();
     } catch (err) {
@@ -433,8 +697,174 @@ export function createAdminPortalRouter(deps: RouteDeps): Router {
     }
   };
 
+  /** Step-Up 6-digit TOTP verifier with atomic RFC 6238 §5.2 replay protection & failure audit. */
+  const verifyStepUpTotp = async (req: Request, admin: AdminPortalJwtPayload, totpCode: string): Promise<void> => {
+    const reqIp = normalizeIp(clientIp(req));
+    const cfRay = extractAuthenticatedCfRay(req, deps.config.edgeOriginSecret);
+    const staff = await deps.db.one<{ totp_secret: string; is_active: number; last_totp_step: number | string | null }>(
+      'SELECT totp_secret, is_active, last_totp_step FROM staff_admins WHERE id = ?',
+      [admin.sub],
+    );
+    if (!staff || Number(staff.is_active) !== 1) {
+      throw unauthorized('Tài khoản quản trị đã bị vô hiệu hóa');
+    }
+    const clean = totpCode.trim();
+    const now = Date.now();
+    const baseStep = Math.floor(now / 1000 / 30);
+    let matchedStep: number | null = null;
+    if (/^\d{6}$/.test(clean)) {
+      for (const drift of [-1, 0, 1]) {
+        const candidate = generateNodeTotp(staff.totp_secret, (baseStep + drift) * 30_000);
+        if (timingSafeStrEqual(candidate, clean)) matchedStep = baseStep + drift;
+      }
+    }
+    if (matchedStep === null) {
+      recordSecurityStrike(reqIp, 'step_up_mfa_fail', req.path, {
+        threshold: deps.config.intrusionQuarantineThreshold,
+      });
+      await appendHashChainedAdminAudit(deps.db, {
+        adminId: admin.sub,
+        adminUsername: admin.username,
+        action: 'step_up_mfa_failed',
+        targetType: 'security_control_plane',
+        targetId: req.path.slice(0, 80),
+        reason: 'Xác thực Step-Up TOTP 6 chữ số thất bại (sai mã)',
+        ipAddress: reqIp,
+        cfRay,
+        metadata: { path: req.path },
+      }).catch(() => undefined);
+      throw new ApiError(403, 'STEP_UP_MFA_FAILED', 'Mã TOTP xác thực Step-Up 6 chữ số không chính xác');
+    }
+
+    const enforceReplay = deps.config.isProd || process.env.ENFORCE_TOTP_REPLAY === 'true';
+    if (enforceReplay) {
+      const memLastStep = usedTotpSteps.get(admin.sub);
+      const dbLastStep =
+        staff.last_totp_step !== null && staff.last_totp_step !== undefined
+          ? Number(staff.last_totp_step)
+          : undefined;
+      const lastUsed =
+        dbLastStep !== undefined && memLastStep !== undefined
+          ? Math.max(dbLastStep, memLastStep)
+          : (dbLastStep ?? memLastStep);
+      if (lastUsed !== undefined && Number.isFinite(lastUsed) && matchedStep <= lastUsed) {
+        recordSecurityStrike(reqIp, 'step_up_mfa_fail', req.path, {
+          threshold: deps.config.intrusionQuarantineThreshold,
+        });
+        await appendHashChainedAdminAudit(deps.db, {
+          adminId: admin.sub,
+          adminUsername: admin.username,
+          action: 'step_up_mfa_replay_blocked',
+          targetType: 'security_control_plane',
+          targetId: req.path.slice(0, 80),
+          reason: 'Chặn phát lại mã Step-Up TOTP trong cùng chu kỳ 30 giây (RFC 6238 §5.2)',
+          ipAddress: reqIp,
+          cfRay,
+          metadata: { path: req.path },
+        }).catch(() => undefined);
+        throw new ApiError(
+          403,
+          'STEP_UP_TOTP_REPLAYED',
+          'Mã TOTP này đã được sử dụng trong chu kỳ 30 giây hiện tại — vui lòng chờ mã 6 số mới để xác thực Step-Up.',
+        );
+      }
+      const claimUpd = await deps.db.run(
+        `UPDATE staff_admins
+            SET last_totp_step = ?, updated_at = ?
+          WHERE id = ? AND (last_totp_step IS NULL OR last_totp_step < ?)`,
+        [matchedStep, now, admin.sub, matchedStep],
+      );
+      if (claimUpd.changes !== 1) {
+        throw new ApiError(
+          403,
+          'STEP_UP_TOTP_REPLAYED',
+          'Mã TOTP này đã được sử dụng trong chu kỳ 30 giây hiện tại — vui lòng chờ mã 6 số mới để xác thực Step-Up.',
+        );
+      }
+      usedTotpSteps.set(admin.sub, matchedStep);
+    }
+  };
+
   const staffOf = (req: Request): AdminPortalJwtPayload =>
     (req as Request & { staffAdmin: AdminPortalJwtPayload }).staffAdmin;
+
+  // Sliding Zero-Trust session rotation (enforces NIST AAL3 8h absolute max lifetime + one-time JTI rotation)
+  router.post(
+    '/admin-portal/auth/refresh',
+    requirePortalMfa,
+    h(async (req, res) => {
+      const admin = staffOf(req);
+      const ip = normalizeIp(clientIp(req));
+      const ua = normalizedUa(req);
+      const cfRay = extractAuthenticatedCfRay(req, deps.config.edgeOriginSecret);
+      const now = Date.now();
+      const nowSec = Math.floor(now / 1000);
+      const maxSessionExp = admin.authTime + ADMIN_SESSION_MAX_AGE_SEC;
+      if (nowSec >= maxSessionExp) {
+        pruneRevokedJtis(nowSec);
+        revokedPortalJtis.set(admin.jti, admin.exp);
+        await revokeAccessJti(deps.db, {
+          jti: admin.jti,
+          userId: admin.sub,
+          expiresAtMs: admin.exp * 1000,
+        });
+        await markAdminPortalSessionRevoked(deps.db, admin.jti, 'max_lifetime_reached');
+        throw new ApiError(
+          401,
+          'SESSION_MAX_LIFETIME_REACHED',
+          'Phiên quản trị đã đạt giới hạn tối đa 8 giờ — bắt buộc xác thực lại mật khẩu & TOTP 2FA.',
+        );
+      }
+      const exp = Math.min(nowSec + ADMIN_SESSION_TTL_SEC, maxSessionExp);
+      const remainingTtl = Math.max(1, exp - nowSec);
+      const nextJti = randomBytes(16).toString('hex');
+
+      // Revoke old JTI immediately (one-time rotation)
+      pruneRevokedJtis(nowSec);
+      revokedPortalJtis.set(admin.jti, admin.exp);
+      await revokeAccessJti(deps.db, {
+        jti: admin.jti,
+        userId: admin.sub,
+        expiresAtMs: admin.exp * 1000,
+      });
+      await markAdminPortalSessionRevoked(deps.db, admin.jti, 'rotated_refresh');
+
+      const accessToken = signAdminPortalJwt(
+        {
+          iss: ADMIN_JWT_ISSUER,
+          sub: admin.sub,
+          aud: 'dnk-admin-portal',
+          username: admin.username,
+          mfaVerified: true,
+          ipHash: computeContextHash(deps.config.adminPortalJwtSecret, 'ip', ip),
+          uaHash: computeContextHash(deps.config.adminPortalJwtSecret, 'ua', ua),
+          authTime: admin.authTime,
+          jti: nextJti,
+          iat: nowSec,
+          exp,
+        },
+        deps.config.adminPortalJwtSecret,
+      );
+
+      await recordAdminPortalSession(deps.db, {
+        jti: nextJti,
+        adminId: admin.sub,
+        adminUsername: admin.username,
+        ipAddress: ip,
+        userAgent: ua,
+        cfRay,
+        expiresAtMs: exp * 1000,
+      });
+
+      res.json({
+        accessToken,
+        expiresIn: remainingTtl,
+        expiresAt: exp * 1000,
+        maxSessionExpiresAt: maxSessionExp * 1000,
+        sessionJti: nextJti,
+      });
+    }),
+  );
 
   // Immediate server-side session revocation on logout
   router.post(
@@ -442,15 +872,15 @@ export function createAdminPortalRouter(deps: RouteDeps): Router {
     requirePortalMfa,
     h(async (req, res) => {
       const admin = staffOf(req);
-      if (admin.jti) {
-        pruneRevokedJtis(Math.floor(Date.now() / 1000));
-        revokedPortalJtis.set(admin.jti, admin.exp);
-        await revokeAccessJti(deps.db, {
-          jti: admin.jti,
-          userId: admin.sub,
-          expiresAtMs: admin.exp * 1000,
-        });
-      }
+      const cfRay = extractAuthenticatedCfRay(req, deps.config.edgeOriginSecret);
+      pruneRevokedJtis(Math.floor(Date.now() / 1000));
+      revokedPortalJtis.set(admin.jti, admin.exp);
+      await revokeAccessJti(deps.db, {
+        jti: admin.jti,
+        userId: admin.sub,
+        expiresAtMs: admin.exp * 1000,
+      });
+      await markAdminPortalSessionRevoked(deps.db, admin.jti, 'manual_logout');
       await appendHashChainedAdminAudit(deps.db, {
         adminId: admin.sub,
         adminUsername: admin.username,
@@ -459,8 +889,81 @@ export function createAdminPortalRouter(deps: RouteDeps): Router {
         targetId: admin.sub,
         reason: 'Manual Zero-Trust portal logout & JTI revocation',
         ipAddress: normalizeIp(clientIp(req)),
+        cfRay,
       });
       res.json({ ok: true });
+    }),
+  );
+
+  // ---- 0. v9.0 Zero-Trust SOC Command Center, Admin Sessions & Emergency DEFCON Lockdown ----
+  router.get(
+    '/admin-portal/security/command-center',
+    requirePortalMfa,
+    h(async (req, res) => {
+      const admin = staffOf(req);
+      res.json(await getSecurityCommandCenter(deps.db, deps.config, admin.jti));
+    }),
+  );
+
+  router.post(
+    '/admin-portal/security/sessions/:jti/revoke',
+    requirePortalMfa,
+    h(async (req, res) => {
+      const body = parse(reasonOnlySchema, bodyOf(req));
+      const admin = staffOf(req);
+      const targetJti = param(req, 'jti');
+      const cfRay = extractAuthenticatedCfRay(req, deps.config.edgeOriginSecret);
+      const result = await revokeAdminPortalSession(deps.db, admin, targetJti, body.reason, clientIp(req), cfRay);
+      revokedPortalJtis.set(result.jti, Math.floor(Date.now() / 1000) + ADMIN_SESSION_TTL_SEC);
+      res.json(result);
+    }),
+  );
+
+  router.post(
+    '/admin-portal/security/sessions/revoke-all',
+    requirePortalMfa,
+    h(async (req, res) => {
+      const body = parse(panicRevokeAllSchema, bodyOf(req));
+      const admin = staffOf(req);
+      await verifyStepUpTotp(req, admin, body.totpCode);
+      const cfRay = extractAuthenticatedCfRay(req, deps.config.edgeOriginSecret);
+      const result = await revokeAllAdminPortalSessions(
+        deps.db,
+        admin,
+        { exceptJti: body.includeSelf ? null : admin.jti, reason: body.reason },
+        clientIp(req),
+        cfRay,
+      );
+      const expFallback = Math.floor(Date.now() / 1000) + ADMIN_SESSION_TTL_SEC;
+      for (const revokedJti of result.revokedJtis) {
+        revokedPortalJtis.set(revokedJti, expFallback);
+      }
+      res.json({ ok: true, revokedCount: result.revokedCount, auditHash: result.auditHash });
+    }),
+  );
+
+  router.post(
+    '/admin-portal/security/lockdown',
+    requirePortalMfa,
+    h(async (req, res) => {
+      const body = parse(emergencyLockdownSchema, bodyOf(req));
+      const admin = staffOf(req);
+      await verifyStepUpTotp(req, admin, body.totpCode);
+      const cfRay = extractAuthenticatedCfRay(req, deps.config.edgeOriginSecret);
+      res.json(
+        await setEmergencyLockdownState(
+          deps.db,
+          admin,
+          {
+            freezeDiamondGrants: body.freezeDiamondGrants,
+            freezeCashouts: body.freezeCashouts,
+            freezeLegacyAdminWrites: body.freezeLegacyAdminWrites,
+            reason: body.reason,
+          },
+          clientIp(req),
+          cfRay,
+        ),
+      );
     }),
   );
 
@@ -505,6 +1008,10 @@ export function createAdminPortalRouter(deps: RouteDeps): Router {
       const body = parse(manualIpBanSchema, bodyOf(req));
       const admin = staffOf(req);
       const targetIp = normalizeIp(body.ip);
+      if (!targetIp || targetIp === 'unknown' || isIP(targetIp) === 0) {
+        throw badRequest('Địa chỉ IP không hợp lệ (chỉ chấp nhận IPv4 hoặc IPv6 chuẩn)');
+      }
+      const cfRay = extractAuthenticatedCfRay(req, deps.config.edgeOriginSecret);
       const removed = unquarantineIp(targetIp);
       await appendHashChainedAdminAudit(deps.db, {
         adminId: admin.sub,
@@ -514,6 +1021,7 @@ export function createAdminPortalRouter(deps: RouteDeps): Router {
         targetId: targetIp,
         reason: body.reason,
         ipAddress: normalizeIp(clientIp(req)),
+        cfRay,
       });
       res.json({ ok: true, ip: targetIp, removed });
     }),
@@ -524,7 +1032,8 @@ export function createAdminPortalRouter(deps: RouteDeps): Router {
     requirePortalMfa,
     h(async (req, res) => {
       const body = parse(reasonOnlySchema, bodyOf(req));
-      res.json(await forceStopRoomFromPortal(deps.db, staffOf(req), param(req, 'id'), body.reason, clientIp(req)));
+      const cfRay = extractAuthenticatedCfRay(req, deps.config.edgeOriginSecret);
+      res.json(await forceStopRoomFromPortal(deps.db, staffOf(req), param(req, 'id'), body.reason, clientIp(req), cfRay));
     }),
   );
 
@@ -542,7 +1051,8 @@ export function createAdminPortalRouter(deps: RouteDeps): Router {
     requirePortalMfa,
     h(async (req, res) => {
       const body = parse(portalGlobalBroadcastSchema, bodyOf(req));
-      res.json(await portalPublishGlobalBroadcast(deps.db, staffOf(req), body, clientIp(req)));
+      const cfRay = extractAuthenticatedCfRay(req, deps.config.edgeOriginSecret);
+      res.json(await portalPublishGlobalBroadcast(deps.db, staffOf(req), body, clientIp(req), cfRay));
     }),
   );
 
@@ -568,7 +1078,8 @@ export function createAdminPortalRouter(deps: RouteDeps): Router {
     requirePortalMfa,
     h(async (req, res) => {
       const body = parse(prHostSchema, bodyOf(req));
-      res.json(await upsertPortalPrHost(deps.db, staffOf(req), param(req, 'userId'), body, clientIp(req)));
+      const cfRay = extractAuthenticatedCfRay(req, deps.config.edgeOriginSecret);
+      res.json(await upsertPortalPrHost(deps.db, staffOf(req), param(req, 'userId'), body, clientIp(req), cfRay));
     }),
   );
 
@@ -603,7 +1114,8 @@ export function createAdminPortalRouter(deps: RouteDeps): Router {
     requirePortalMfa,
     h(async (req, res) => {
       const body = parse(banMemberSchema, bodyOf(req));
-      res.json(await portalBanMember(deps.db, staffOf(req), param(req, 'id'), body, clientIp(req)));
+      const cfRay = extractAuthenticatedCfRay(req, deps.config.edgeOriginSecret);
+      res.json(await portalBanMember(deps.db, staffOf(req), param(req, 'id'), body, clientIp(req), cfRay));
     }),
   );
 
@@ -612,7 +1124,8 @@ export function createAdminPortalRouter(deps: RouteDeps): Router {
     requirePortalMfa,
     h(async (req, res) => {
       const body = parse(reasonOnlySchema, bodyOf(req));
-      res.json(await portalUnbanMember(deps.db, staffOf(req), param(req, 'id'), body.reason, clientIp(req)));
+      const cfRay = extractAuthenticatedCfRay(req, deps.config.edgeOriginSecret);
+      res.json(await portalUnbanMember(deps.db, staffOf(req), param(req, 'id'), body.reason, clientIp(req), cfRay));
     }),
   );
 
@@ -621,7 +1134,18 @@ export function createAdminPortalRouter(deps: RouteDeps): Router {
     requirePortalMfa,
     h(async (req, res) => {
       const body = parse(grantDiamondsSchema, bodyOf(req));
-      res.json(await portalGrantDiamonds(deps.db, staffOf(req), param(req, 'id'), body, clientIp(req)));
+      const cfRay = extractAuthenticatedCfRay(req, deps.config.edgeOriginSecret);
+      res.json(await portalGrantDiamonds(deps.db, staffOf(req), param(req, 'id'), body, clientIp(req), cfRay));
+    }),
+  );
+
+  router.post(
+    '/admin-portal/members/:id/force-logout',
+    requirePortalMfa,
+    h(async (req, res) => {
+      const body = parse(reasonOnlySchema, bodyOf(req));
+      const cfRay = extractAuthenticatedCfRay(req, deps.config.edgeOriginSecret);
+      res.json(await portalForceLogoutMember(deps.db, staffOf(req), param(req, 'id'), body.reason, clientIp(req), cfRay));
     }),
   );
 
@@ -630,7 +1154,8 @@ export function createAdminPortalRouter(deps: RouteDeps): Router {
     requirePortalMfa,
     h(async (req, res) => {
       const body = parse(setVipTierSchema, bodyOf(req));
-      res.json(await portalSetMemberVipTier(deps.db, staffOf(req), param(req, 'id'), body, clientIp(req)));
+      const cfRay = extractAuthenticatedCfRay(req, deps.config.edgeOriginSecret);
+      res.json(await portalSetMemberVipTier(deps.db, staffOf(req), param(req, 'id'), body, clientIp(req), cfRay));
     }),
   );
 
@@ -642,6 +1167,7 @@ export function createAdminPortalRouter(deps: RouteDeps): Router {
       const body = parse(kycReviewSchema, bodyOf(req));
       const admin = staffOf(req);
       const targetId = param(req, 'id');
+      const cfRay = extractAuthenticatedCfRay(req, deps.config.edgeOriginSecret);
       const now = nowMs();
       const target = await deps.db.one<{ id: string }>('SELECT id FROM users WHERE id = ?', [targetId]);
       if (!target) throw notFound('Không tìm thấy thành viên');
@@ -664,6 +1190,7 @@ export function createAdminPortalRouter(deps: RouteDeps): Router {
         targetId,
         reason: body.reason,
         ipAddress: normalizeIp(clientIp(req)),
+        cfRay,
       });
       res.json({ ok: true, kycStatus: body.decision, age18Verified: verified, auditHash });
     }),
@@ -690,7 +1217,8 @@ export function createAdminPortalRouter(deps: RouteDeps): Router {
     requirePortalMfa,
     h(async (req, res) => {
       const body = parse(resolveReportSchema, bodyOf(req));
-      res.json(await resolvePortalReport(deps.db, staffOf(req), param(req, 'id'), body, clientIp(req)));
+      const cfRay = extractAuthenticatedCfRay(req, deps.config.edgeOriginSecret);
+      res.json(await resolvePortalReport(deps.db, staffOf(req), param(req, 'id'), body, clientIp(req), cfRay));
     }),
   );
 
@@ -713,7 +1241,8 @@ export function createAdminPortalRouter(deps: RouteDeps): Router {
     requirePortalMfa,
     h(async (req, res) => {
       const body = parse(feedbackStatusSchema, bodyOf(req));
-      res.json(await updatePortalFeedbackStatus(deps.db, staffOf(req), param(req, 'id'), body, clientIp(req)));
+      const cfRay = extractAuthenticatedCfRay(req, deps.config.edgeOriginSecret);
+      res.json(await updatePortalFeedbackStatus(deps.db, staffOf(req), param(req, 'id'), body, clientIp(req), cfRay));
     }),
   );
 
@@ -731,7 +1260,8 @@ export function createAdminPortalRouter(deps: RouteDeps): Router {
     requirePortalMfa,
     h(async (req, res) => {
       const body = parse(manualIpBanSchema, bodyOf(req));
-      res.json(await manualBanPortalIp(deps.db, staffOf(req), body.ip, body.reason, clientIp(req)));
+      const cfRay = extractAuthenticatedCfRay(req, deps.config.edgeOriginSecret);
+      res.json(await manualBanPortalIp(deps.db, staffOf(req), body.ip, body.reason, clientIp(req), cfRay));
     }),
   );
 
@@ -746,7 +1276,8 @@ export function createAdminPortalRouter(deps: RouteDeps): Router {
       } catch {
         throw badRequest('Địa chỉ IP không hợp lệ');
       }
-      res.json(await unbanPortalIp(deps.db, staffOf(req), decodedIp, body.reason, clientIp(req)));
+      const cfRay = extractAuthenticatedCfRay(req, deps.config.edgeOriginSecret);
+      res.json(await unbanPortalIp(deps.db, staffOf(req), decodedIp, body.reason, clientIp(req), cfRay));
     }),
   );
 
@@ -809,8 +1340,19 @@ export function createAdminPortalRouter(deps: RouteDeps): Router {
     requirePortalMfa,
     h(async (req, res) => {
       const body = parse(reviewCashoutSchema, bodyOf(req));
+      if (body.decision === 'approved') {
+        const lockdown = await getEmergencyLockdownState(deps.db);
+        if (lockdown.freezeCashouts) {
+          throw new ApiError(
+            503,
+            'EMERGENCY_LOCKDOWN_ACTIVE',
+            'Hệ thống đang bật ĐÓNG BĂNG KHẨN CẤP duyệt chi rút Sao DJ (DEFCON Lockdown).',
+          );
+        }
+      }
       const admin = staffOf(req);
       const coId = param(req, 'id');
+      const cfRay = extractAuthenticatedCfRay(req, deps.config.edgeOriginSecret);
       const now = nowMs();
 
       await deps.db.tx(
@@ -870,6 +1412,7 @@ export function createAdminPortalRouter(deps: RouteDeps): Router {
         targetId: coId,
         reason: body.reason,
         ipAddress: normalizeIp(clientIp(req)),
+        cfRay,
       });
 
       res.json({ ok: true, decision: body.decision, auditHash: entryHash });
@@ -890,7 +1433,8 @@ export function createAdminPortalRouter(deps: RouteDeps): Router {
     requirePortalMfa,
     h(async (req, res) => {
       const body = parse(reviewCashoutSchema, bodyOf(req));
-      res.json(await reviewDiamondCashoutFromPortal(deps.db, staffOf(req), param(req, 'id'), body, clientIp(req)));
+      const cfRay = extractAuthenticatedCfRay(req, deps.config.edgeOriginSecret);
+      res.json(await reviewDiamondCashoutFromPortal(deps.db, staffOf(req), param(req, 'id'), body, clientIp(req), cfRay));
     }),
   );
 
@@ -924,11 +1468,19 @@ export function createAdminPortalRouter(deps: RouteDeps): Router {
     }),
   );
 
-  // ---- 8. Immutable Audit Ledger & Decree 147 Compliance (Preserved) ----
+  // ---- 8. Immutable Audit Ledger & Decree 147 Compliance (Latest Contiguous Window) ----
   router.get(
     '/admin-portal/audit-logs',
     requirePortalMfa,
-    h(async (_req, res) => {
+    h(async (req, res) => {
+      const q = queryOf(req);
+      const limit = Math.max(1, Math.min(500, Number(q.limit ?? 300) || 300));
+      const totalRow = await deps.db.one<{ c: number | string }>('SELECT COUNT(*) AS c FROM admin_audit_logs');
+      const totalCount = Number(totalRow?.c ?? 0);
+
+      // Fetch the LATEST contiguous `limit` rows and re-order chronologically ASC so:
+      //  1. Recent entries are NEVER truncated behind row #300.
+      //  2. Adjacent `prevHash -> entryHash` links remain 100% contiguous for Web Crypto verification.
       const rows = await deps.db.all<{
         id: string;
         admin_id: string;
@@ -938,28 +1490,52 @@ export function createAdminPortalRouter(deps: RouteDeps): Router {
         target_id: string;
         reason: string;
         ip_address: string;
+        cf_ray: string | null;
         metadata_json: string;
         prev_hash: string;
         entry_hash: string;
         created_at: number;
-      }>('SELECT * FROM admin_audit_logs ORDER BY created_at ASC, id ASC LIMIT 300');
+      }>(
+        `SELECT * FROM (
+           SELECT id, admin_id, admin_username, action, target_type, target_id,
+                  reason, ip_address, cf_ray, metadata_json, prev_hash, entry_hash, created_at
+             FROM admin_audit_logs
+            ORDER BY created_at DESC, id DESC
+            LIMIT ?
+         ) AS recent_audits
+         ORDER BY created_at ASC, id ASC`,
+        [limit],
+      );
 
+      const windowStartSeqNo = Math.max(1, totalCount - rows.length + 1);
       res.json({
-        items: rows.map((r, idx) => ({
-          seqNo: idx + 1,
-          id: r.id,
-          adminId: r.admin_id,
-          adminUsername: r.admin_username,
-          action: r.action,
-          targetType: r.target_type,
-          targetId: r.target_id,
-          reason: r.reason,
-          ipAddress: r.ip_address,
-          metadataJson: JSON.parse(r.metadata_json || '{}'),
-          prevHash: r.prev_hash,
-          entryHash: r.entry_hash,
-          createdAt: Number(r.created_at),
-        })),
+        totalCount,
+        windowStartSeqNo,
+        limit,
+        items: rows.map((r, idx) => {
+          let metadataJson: unknown = {};
+          try {
+            metadataJson = JSON.parse(r.metadata_json || '{}');
+          } catch {
+            metadataJson = { _corruptMetadataJson: true };
+          }
+          return {
+            seqNo: windowStartSeqNo + idx,
+            id: r.id,
+            adminId: r.admin_id,
+            adminUsername: r.admin_username,
+            action: r.action,
+            targetType: r.target_type,
+            targetId: r.target_id,
+            reason: r.reason,
+            ipAddress: r.ip_address,
+            cfRay: r.cf_ray ?? null,
+            metadataJson,
+            prevHash: r.prev_hash,
+            entryHash: r.entry_hash,
+            createdAt: Number(r.created_at),
+          };
+        }),
       });
     }),
   );

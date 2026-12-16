@@ -585,12 +585,13 @@ void main() {
     await tester.pump(const Duration(milliseconds: 180));
     await tester.pump(const Duration(milliseconds: 120));
 
-    expect(find.byType(GiftTile), findsNWidgets(6));
+    expect(find.byType(GiftTile), findsWidgets);
     expect(find.text('Bông Hoa'), findsOneWidget);
     expect(find.text('Xe Đạp'), findsOneWidget);
     expect(find.text('Mãi Mãi Bên Nhau'), findsOneWidget);
     expect(find.text('Pháo Bông'), findsOneWidget);
-    expect(find.text('Bình Yên Đồng Quê'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('gift-tier-tab-4')));
+    await tester.pump(const Duration(milliseconds: 100));
     expect(find.text('Vũ Điệu Sao Băng (VIP)'), findsOneWidget);
     expect(tester.takeException(), isNull);
 

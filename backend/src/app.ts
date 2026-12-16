@@ -105,7 +105,7 @@ const DEFAULT_BOOT_STATE: BootState = {
   seedCompleted: true,
   ready: true,
   dataDir: null,
-  version: '8.7.0',
+  version: '8.8.0',
 };
 
 const DEFAULT_JSON_LIMIT_MB = 2;
@@ -280,6 +280,7 @@ export function createApp(deps: CreateAppDeps): Express {
     Math.ceil((config.maxMusicUploadMb * 4) / 3) + 2,
   );
   const defaultJsonParser = express.json({ limit: '512kb' });
+  const adminPortalJsonParser = express.json({ limit: '128kb' });
   const mediaJsonParser = express.json({ limit: `${mediaJsonLimitMb}mb` });
   const livekitWebhookParser = express.text({
     type: ['application/webhook+json', 'application/json'],
@@ -293,6 +294,10 @@ export function createApp(deps: CreateAppDeps): Express {
     }
     if (normalizedBodyPath === '/api/v1/media' || normalizedBodyPath.startsWith('/api/v1/media/')) {
       mediaJsonParser(req, res, next);
+      return;
+    }
+    if (normalizedBodyPath === '/api/v1/admin-portal' || normalizedBodyPath.startsWith('/api/v1/admin-portal/')) {
+      adminPortalJsonParser(req, res, next);
       return;
     }
     defaultJsonParser(req, res, next);
@@ -684,7 +689,7 @@ export function createApp(deps: CreateAppDeps): Express {
       ? `'self' ${config.publicBaseUrl}`
       : "'self' https: http://localhost:* http://127.0.0.1:*";
     const BLOCKED_ADMIN_PORTAL_STATIC_RE =
-      /(?:^|\/)(?:functions|test|node_modules)(?:\/|$)|(?:^|\/)(?:package(?:-lock)?\.json|_headers|_redirects|wrangler\.toml|tsconfig\.json|\.env.*)$|\.(?:ts|mjs|cjs|map|sql|sqlite|db|pem|key|bak|log)$/i;
+      /(?:^|\/)(?:functions|worker|test|node_modules)(?:\/|$)|(?:^|\/)(?:package(?:-lock)?\.json|_headers|_redirects|wrangler\.(?:toml|jsonc?)|cloudflare\.config\.[a-z]+|vite\.config\.[a-z]+|tsconfig\.json|\.env.*)$|\.(?:ts|mjs|cjs|map|sql|sqlite|db|pem|key|bak|log)$/i;
     app.use('/admin-portal', portalFirewall, (req: Request, res: Response, next: NextFunction) => {
       const p = normalizeStaticReqPath(req.path || '');
       if (p === null || p.includes('..') || p.includes('\\') || p.includes('\0') || p.includes('/.') || BLOCKED_ADMIN_PORTAL_STATIC_RE.test(p)) {
@@ -844,7 +849,7 @@ export async function createRuntime(options: RuntimeOptions = {}): Promise<Runti
       }
       return cfg.uploadDir ?? null;
     })(),
-    version: '8.7.0',
+    version: '8.8.0',
   };
 
   if (options.migrate !== false) {

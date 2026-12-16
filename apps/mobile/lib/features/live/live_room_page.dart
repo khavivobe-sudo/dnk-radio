@@ -1228,6 +1228,7 @@ class _LiveRoomViewState extends State<_LiveRoomView> {
 
   Widget _buildRoom(BuildContext context, LiveRoomController controller) {
     final soundEnabled = context.select<AppSettings, bool>((s) => s.soundEnabled);
+    final giftSfxEnabled = context.select<AppSettings, bool>((s) => s.giftSfxEnabled);
     final hasCover = widget.coverImageOverride != null || controller.coverUrl.trim().isNotEmpty;
 
     return Stack(
@@ -1237,7 +1238,8 @@ class _LiveRoomViewState extends State<_LiveRoomView> {
           coordinator: controller.giftCoordinator,
           audio: controller.giftAudio,
           localUserId: controller.myId,
-          muted: !soundEnabled,
+          roomTitle: controller.title,
+          muted: !(soundEnabled && giftSfxEnabled),
           onEffectStart: (_) {
             if (mounted && !_effectActive.value) _effectActive.value = true;
           },

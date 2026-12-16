@@ -28,8 +28,12 @@ const DEFAULT_ORIGIN_BASE_URL = 'https://dnk-api-production.up.railway.app';
 const DEFAULT_CACHE_EPOCH = 'v855-b93-fortress-r3';
 const SHIELD_HEADER_VALUE = 'cloudflare-fortress-v85';
 const MAX_UPLOAD_BODY_BYTES = 22 * 1024 * 1024; // 22 MB safety ceiling (covers 15 MB music + multipart framing)
+const MAX_ADMIN_PORTAL_BODY_BYTES = 128 * 1024; // 128 KB strict cap for Zero-Trust Admin Control Plane API
 
 const ALLOWED_METHODS = new Set(['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS']);
+const ADMIN_PORTAL_ALLOWED_HOSTS = new Set(['admin.dunukha.store']);
+const EDGE_SCANNER_UA_RE =
+  /\b(sqlmap|nikto|nmap|masscan|nuclei|wpscan|dirbuster|gobuster|ffuf|acunetix|netsparker|zgrab|nessus|openvas|havij|hydra)\b/i;
 
 export const TRUSTED_DNK_HOSTS = new Set([
   'app.dunukha.store',
@@ -481,6 +485,7 @@ function buildOriginHeaders(
   headers.delete('x-dnk-edge-forwarded');
   headers.delete('x-dnk-client-ip');
   headers.delete('x-dnk-client-country');
+  headers.delete('x-dnk-cf-ray');
   headers.delete('x-forwarded-for');
   headers.delete('x-real-ip');
   headers.delete('host');
@@ -500,6 +505,10 @@ function buildOriginHeaders(
   if (cfCountry && /^[A-Za-z]{2}$/.test(cfCountry)) {
     headers.set('X-DNK-Client-Country', cfCountry.toUpperCase());
   }
+  const cfRay = request.headers.get('cf-ray')?.trim();
+  if (cfRay && /^[a-zA-Z0-9-]{4,48}$/.test(cfRay)) {
+    headers.set('X-DNK-CF-Ray', cfRay);
+  }
   headers.set('X-Forwarded-Host', url.host);
   headers.set('X-Forwarded-Proto', 'https');
   headers.set('X-DNK-Edge-Forwarded', '1');
@@ -514,6 +523,40 @@ function buildOriginHeaders(
 function getDefaultCache(): EdgeCache | null {
   const storage = (globalThis as { caches?: { default?: EdgeCache } }).caches;
   return storage?.default ?? null;
+}
+
+async function readBoundedBodyBytes(
+  body: ReadableStream<Uint8Array> | null,
+  maxBytes: number,
+): Promise<{ exceeded: true } | { exceeded: false; buffer: Uint8Array<ArrayBuffer> }> {
+  if (!body) {
+    return { exceeded: false, buffer: new Uint8Array(new ArrayBuffer(0)) };
+  }
+  const reader = body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value || value.byteLength === 0) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => undefined);
+        return { exceeded: true };
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const merged = new Uint8Array(new ArrayBuffer(total));
+  let offset = 0;
+  for (const c of chunks) {
+    merged.set(c, offset);
+    offset += c.byteLength;
+  }
+  return { exceeded: false, buffer: merged };
 }
 
 export async function handleEdgeShieldRequest(
@@ -535,10 +578,30 @@ export async function handleEdgeShieldRequest(
       });
     }
 
+    // Layer 0A: Block HTTP method/path override header smuggling at Edge (0 origin hits)
+    if (
+      request.headers.has('x-http-method-override') ||
+      request.headers.has('x-method-override') ||
+      request.headers.has('x-original-url') ||
+      request.headers.has('x-rewrite-url')
+    ) {
+      return jsonErrorResponse(400, 'HEADER_SMUGGLING_BLOCKED', 'Method or URL override headers are forbidden');
+    }
+
+    // Layer 0B: Block automated vulnerability scanner User-Agents at Edge (0 origin hits)
+    const ua = request.headers.get('user-agent') ?? '';
+    if (EDGE_SCANNER_UA_RE.test(ua)) {
+      return jsonErrorResponse(403, 'EDGE_SCANNER_BLOCKED', 'Request blocked by DNK Edge Shield');
+    }
+
     const contentLengthRaw = request.headers.get('content-length');
     if (contentLengthRaw !== null) {
-      const contentLength = Number(contentLengthRaw);
-      if (Number.isFinite(contentLength) && contentLength > MAX_UPLOAD_BODY_BYTES) {
+      const trimmedCl = contentLengthRaw.trim();
+      if (!/^\d+$/.test(trimmedCl)) {
+        return jsonErrorResponse(400, 'INVALID_CONTENT_LENGTH', 'Invalid Content-Length header');
+      }
+      const contentLength = Number(trimmedCl);
+      if (!Number.isSafeInteger(contentLength) || contentLength > MAX_UPLOAD_BODY_BYTES) {
         return jsonErrorResponse(413, 'PAYLOAD_TOO_LARGE', 'Request payload exceeds Edge Shield limit');
       }
     }
@@ -566,6 +629,72 @@ export async function handleEdgeShieldRequest(
     const canonicalPath = canonicalizePathname(url.pathname);
     if (canonicalPath === null) {
       return jsonErrorResponse(403, 'EDGE_MALFORMED_PATH', 'Request blocked by DNK Edge Shield');
+    }
+
+    // Layer 1B: Dedicated Zero-Trust Admin Control Plane Edge Gate (`/api/v1/admin-portal/*`)
+    // Blocks untrusted browser Origins/Referers, cross-site CSRF probes, and oversized admin JSON bodies
+    // (including chunked bodies without Content-Length) at Edge with ZERO origin hits.
+    const canonicalLower = canonicalPath.toLowerCase();
+    const isAdminControlPlanePath =
+      canonicalLower === '/api/v1/admin-portal' || canonicalLower.startsWith('/api/v1/admin-portal/');
+    let bufferedAdminBody: Uint8Array<ArrayBuffer> | undefined;
+    if (isAdminControlPlanePath) {
+      if (contentLengthRaw !== null) {
+        const adminLen = Number(contentLengthRaw.trim());
+        if (Number.isSafeInteger(adminLen) && adminLen > MAX_ADMIN_PORTAL_BODY_BYTES) {
+          return jsonErrorResponse(413, 'PAYLOAD_TOO_LARGE', 'Admin Control Plane payload exceeds 128 KB ceiling');
+        }
+      }
+      const rawOrigin = request.headers.get('origin')?.trim() ?? '';
+      const rawReferer = request.headers.get('referer')?.trim() ?? '';
+      const secFetchSite = (request.headers.get('sec-fetch-site') ?? '').trim().toLowerCase();
+      const isAllowedAdminOrigin = (originVal: string): boolean => {
+        if (!originVal || originVal.toLowerCase() === 'null') return false;
+        let parsedOrigin: URL;
+        try {
+          parsedOrigin = new URL(originVal);
+        } catch {
+          return false;
+        }
+        if (parsedOrigin.username !== '' || parsedOrigin.password !== '') return false;
+        const h = parsedOrigin.hostname.toLowerCase();
+        if (parsedOrigin.protocol === 'https:' && parsedOrigin.port === '' && ADMIN_PORTAL_ALLOWED_HOSTS.has(h)) {
+          return true;
+        }
+        if (LOCAL_HOSTS.has(requestHost) && LOCAL_HOSTS.has(h) && (parsedOrigin.protocol === 'http:' || parsedOrigin.protocol === 'https:')) {
+          return true;
+        }
+        return false;
+      };
+      if (rawOrigin && !isAllowedAdminOrigin(rawOrigin)) {
+        return jsonErrorResponse(403, 'FORBIDDEN_ORIGIN', 'Untrusted Admin Control Plane Origin blocked at Edge', {
+          'X-Robots-Tag': 'noindex, nofollow, noarchive',
+          'X-DNK-Admin-Gate': 'blocked',
+        });
+      }
+      if (rawReferer && !isAllowedAdminOrigin(rawReferer)) {
+        return jsonErrorResponse(403, 'FORBIDDEN_ORIGIN', 'Untrusted Admin Control Plane Referer blocked at Edge', {
+          'X-Robots-Tag': 'noindex, nofollow, noarchive',
+          'X-DNK-Admin-Gate': 'blocked',
+        });
+      }
+      // admin.dunukha.store -> app.dunukha.store is ALWAYS same-site; cross-site is never valid
+      if (secFetchSite === 'cross-site') {
+        return jsonErrorResponse(403, 'FORBIDDEN_ORIGIN', 'Cross-site Admin Control Plane request blocked at Edge', {
+          'X-Robots-Tag': 'noindex, nofollow, noarchive',
+          'X-DNK-Admin-Gate': 'blocked',
+        });
+      }
+      if (request.method !== 'GET' && request.method !== 'HEAD' && request.method !== 'OPTIONS') {
+        const readRes = await readBoundedBodyBytes(request.body, MAX_ADMIN_PORTAL_BODY_BYTES);
+        if (readRes.exceeded) {
+          return jsonErrorResponse(413, 'PAYLOAD_TOO_LARGE', 'Admin Control Plane payload exceeds 128 KB ceiling', {
+            'X-Robots-Tag': 'noindex, nofollow, noarchive',
+            'X-DNK-Admin-Gate': 'blocked',
+          });
+        }
+        bufferedAdminBody = readRes.buffer;
+      }
     }
 
     // Layer 2: Edge Anti-Hotlink & Bandwidth-Leech Firewall (0 origin hits, evaluated on canonical decoded path)
@@ -658,7 +787,7 @@ export async function handleEdgeShieldRequest(
     const upstreamReq = new Request(upstreamUrl.toString(), {
       method: request.method,
       headers: originHeaders,
-      body: hasBody ? request.body : undefined,
+      body: hasBody ? (bufferedAdminBody !== undefined ? bufferedAdminBody : request.body) : undefined,
       redirect: 'manual',
     });
 
@@ -679,8 +808,16 @@ export async function handleEdgeShieldRequest(
       clientOrigin: request.headers.get('origin'),
       requestHost,
       cacheStatus: cachePolicy.cacheable ? 'MISS' : 'BYPASS',
-      overrideCacheControl: shouldStoreInEdgeCache ? cachePolicy.cacheControl : undefined,
+      overrideCacheControl: shouldStoreInEdgeCache
+        ? cachePolicy.cacheControl
+        : isAdminControlPlanePath
+          ? 'no-store, no-cache, must-revalidate, max-age=0'
+          : undefined,
     });
+    if (isAdminControlPlanePath) {
+      responseHeaders.set('X-Robots-Tag', 'noindex, nofollow, noarchive');
+      responseHeaders.set('X-DNK-Admin-Gate', 'verified');
+    }
 
     if (shouldStoreInEdgeCache && cache !== null && cacheKey !== null) {
       const [clientStream, cacheStream] = upstreamRes.body ? upstreamRes.body.tee() : [null, null];

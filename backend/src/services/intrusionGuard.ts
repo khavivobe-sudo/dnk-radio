@@ -23,7 +23,11 @@ export type SecurityStrikeVector =
   | 'scanner_probe'
   | 'url_injection_probe'
   | 'origin_bypass_attempt'
-  | 'turnstile_fail';
+  | 'turnstile_fail'
+  | 'admin_session_hijack'
+  | 'distributed_admin_bruteforce'
+  | 'step_up_mfa_fail'
+  | 'header_smuggling_probe';
 
 export const STRIKE_WEIGHTS: Readonly<Record<SecurityStrikeVector, number>> = Object.freeze({
   traversal_probe: 4,
@@ -37,6 +41,10 @@ export const STRIKE_WEIGHTS: Readonly<Record<SecurityStrikeVector, number>> = Ob
   url_injection_probe: 4,
   origin_bypass_attempt: 5,
   turnstile_fail: 2,
+  admin_session_hijack: 6,
+  distributed_admin_bruteforce: 5,
+  step_up_mfa_fail: 3,
+  header_smuggling_probe: 4,
 });
 
 interface IpStrikeState {
@@ -73,7 +81,19 @@ let totalQuarantinesIssued = 0;
 
 function sanitizeIp(ip: string): string {
   const clean = (ip || 'unknown').trim().slice(0, 64);
-  return clean || 'unknown';
+  if (!clean) return 'unknown';
+  return clean.startsWith('::ffff:') ? clean.slice(7) : clean;
+}
+
+function isRecoveryAllowlistedIp(ip: string): boolean {
+  const raw = process.env.ADMIN_RECOVERY_ALLOWLIST_IPS ?? '';
+  if (!raw.trim()) return false;
+  const target = sanitizeIp(ip);
+  return raw
+    .split(',')
+    .map((s) => sanitizeIp(s))
+    .filter((s) => s !== 'unknown')
+    .includes(target);
 }
 
 function pruneIfOversized(now: number): void {
@@ -146,8 +166,9 @@ export function recordSecurityStrike(
   state.lastPath = safePath;
   state.lastSeenAt = now;
 
+  const recoveryExempt = isRecoveryAllowlistedIp(ip);
   let newlyQuarantined = false;
-  if (state.points >= threshold) {
+  if (!recoveryExempt && state.points >= threshold) {
     const nextTier = Math.min(TIER_DURATIONS_MS.length, Math.max(1, state.quarantineTier + (state.quarantinedUntil <= now ? 1 : 0)));
     const durationMs = TIER_DURATIONS_MS[nextTier - 1] ?? TIER_DURATIONS_MS[0];
     if (state.quarantinedUntil <= now) {
@@ -205,6 +226,7 @@ export function recordSecurityStrike(
 /** Checks whether an IP is currently under APT quarantine. */
 export function checkIpQuarantine(rawIp: string): { quarantined: boolean; retryAfterSec: number; tier: number; lastVector?: SecurityStrikeVector } {
   const ip = sanitizeIp(rawIp);
+  if (isRecoveryAllowlistedIp(ip)) return { quarantined: false, retryAfterSec: 0, tier: 0 };
   const state = ipStates.get(ip);
   if (!state) return { quarantined: false, retryAfterSec: 0, tier: 0 };
   const now = nowMs();

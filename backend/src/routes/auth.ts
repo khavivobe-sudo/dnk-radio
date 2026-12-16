@@ -1,9 +1,11 @@
 /** Auth routes: Google/email login, 2FA OTP, sessions, refresh, logout, password. */
 import { Router, type Request } from 'express';
 import { z } from 'zod';
-import { notFound } from '../lib/errors.ts';
+import { ApiError, notFound } from '../lib/errors.ts';
 import { accessClaims, clientIp, currentUser } from '../lib/http.ts';
+import { logger } from '../lib/logger.ts';
 import { parse } from '../lib/validate.ts';
+import { appendHashChainedAdminAudit, getEmergencyLockdownState, normalizeIp } from '../services/adminPortalService.ts';
 import {
   changeAdminPassword,
   changeOwnPassword,
@@ -374,8 +376,28 @@ export function createAuthRouter(deps: RouteDeps): Router {
     requireAdmin,
     loginLimit,
     h(async (req, res) => {
+      const lockdown = await getEmergencyLockdownState(deps.db);
+      if (lockdown.freezeLegacyAdminWrites) {
+        throw new ApiError(
+          503,
+          'EMERGENCY_LOCKDOWN_ACTIVE',
+          'Đổi mật khẩu quản trị qua API phụ đang bị khóa bởi Chế độ Đóng băng Khẩn cấp (DEFCON Lockdown).',
+        );
+      }
       const body = parse(changePasswordSchema, bodyOf(req));
-      res.json(await changeAdminPassword(deps.db, currentUser(req).id, body, requestMeta(req)));
+      const actor = currentUser(req);
+      const result = await changeAdminPassword(deps.db, actor.id, body, requestMeta(req));
+      await appendHashChainedAdminAudit(deps.db, {
+        adminId: actor.id,
+        adminUsername: actor.username,
+        action: 'legacy_admin_change_password',
+        targetType: 'user',
+        targetId: actor.id,
+        reason: 'Legacy admin API password change',
+        ipAddress: normalizeIp(clientIp(req)),
+        metadata: { source: 'legacy_auth_admin_change_password' },
+      }).catch((err) => logger.warn('legacy_admin_audit_mirror_failed', { err: String(err) }));
+      res.json(result);
     }),
   );
 

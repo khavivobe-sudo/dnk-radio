@@ -78,7 +78,7 @@ test('PWA manifest.json is valid JSON with standalone desktop/mobile support and
   assert.equal(versionRes.status, 200);
   const versionInfo = (await versionRes.json()) as Record<string, unknown>;
   assert.equal(manifest.version, versionInfo.version, 'manifest.json version must stay synced with version.json');
-  assert.equal(manifest.version, '8.7.0');
+  assert.equal(manifest.version, '8.8.0');
   assert.equal(manifest.orientation, 'any');
   assert.ok(Array.isArray(manifest.shortcuts) && manifest.shortcuts.length >= 2);
 
@@ -291,11 +291,11 @@ test('Compiled web-dist uses clean single-column layout (zero sidebars/toolbar),
     );
   }
 
-  // 2. Clean centered desktop stage key & v8.7.x release label compiled into bundle
+  // 2. Clean centered desktop stage key & v8.8.x release label compiled into bundle
   assert.match(
     indexHtml,
-    /v8\.7\.\d+/,
-    'Expected v8.7.x release label in web-dist/index.html',
+    /v8\.8\.\d+/,
+    'Expected v8.8.x release label in web-dist/index.html',
   );
   assert.equal(
     mainJs.includes('web-clean-stage-frame'),
@@ -314,21 +314,21 @@ test('Compiled web-dist uses clean single-column layout (zero sidebars/toolbar),
   };
   assert.deepEqual(walkMaps(WEB_DIST_DIR), [], 'Source map (.map) files must not ship in web-dist/');
 
-  // 2b. Round 8 11x Gift Audio Compression: 6 studio .m4a (<1 MB total), ZERO legacy .wav bloat
+  // 2b. Studio Gift Audio Compression: 20 studio .m4a (<1.8 MB total), ZERO legacy .wav bloat
   const giftAudioDir = path.join(WEB_DIST_DIR, 'assets', 'assets', 'gifts', 'audio');
   assert.equal(fs.existsSync(giftAudioDir), true, 'Expected gifts/audio directory in web-dist');
   const giftAudioEntries = fs.readdirSync(giftAudioDir);
   const legacyWavs = giftAudioEntries.filter((f) => f.toLowerCase().endsWith('.wav'));
   assert.deepEqual(legacyWavs, [], `Legacy .wav bloat must not ship in web-dist: ${legacyWavs.join(', ')}`);
   const m4aFiles = giftAudioEntries.filter((f) => f.toLowerCase().endsWith('.m4a'));
-  assert.equal(m4aFiles.length, 6, `Expected exactly 6 compressed .m4a gift audio files, found ${m4aFiles.length}`);
+  assert.equal(m4aFiles.length, 20, `Expected exactly 20 compressed .m4a gift audio files, found ${m4aFiles.length}`);
   const m4aTotalBytes = m4aFiles.reduce(
     (sum, f) => sum + fs.statSync(path.join(giftAudioDir, f)).size,
     0,
   );
   assert.ok(
-    m4aTotalBytes > 100_000 && m4aTotalBytes < 1_000_000,
-    `Expected compressed 6x .m4a total between 100KB and 1MB, got ${m4aTotalBytes}`,
+    m4aTotalBytes > 100_000 && m4aTotalBytes < 1_800_000,
+    `Expected compressed 20x .m4a total between 100KB and 1.8MB, got ${m4aTotalBytes}`,
   );
 
   // 3. Zero room enter/exit/footstep/door audio assets or JS triggers in web-dist

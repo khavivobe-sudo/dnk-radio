@@ -1,4 +1,4 @@
-/// LuxuryGiftDrawer — frosted dark glass bottom sheet with the 6 official gifts (3×2 grid).
+/// LuxuryGiftDrawer — frosted dark glass bottom sheet with 20 official gifts across 4 tiers.
 library;
 
 import 'dart:async';
@@ -81,8 +81,13 @@ class _LuxuryGiftDrawerState extends State<LuxuryGiftDrawer> with SingleTickerPr
   late List<GiftDef> _gifts;
   late String _giftId;
   late String _targetId;
+  int _selectedTier = 0; // 0 = All, 1..4 = Tiers 1..4
   String? _errorMessage;
   Timer? _errorTimer;
+
+  List<GiftDef> get _visibleGifts => _selectedTier == 0
+      ? _gifts
+      : _gifts.where((g) => giftTierOf(g.code) == _selectedTier).toList(growable: false);
 
   List<GiftTarget> get _selectableTargets {
     final excluded = widget.excludeUserId;
@@ -316,17 +321,70 @@ class _LuxuryGiftDrawerState extends State<LuxuryGiftDrawer> with SingleTickerPr
                     setState(() => _targetId = id);
                   },
                 ),
-              const SizedBox(height: 12),
-              GridView.count(
-                crossAxisCount: 3,
-                shrinkWrap: true,
-                physics: const NeverScrollableScrollPhysics(),
-                childAspectRatio: 0.86,
-                mainAxisSpacing: 8,
-                crossAxisSpacing: 8,
+              const SizedBox(height: 10),
+              Row(
                 children: [
-                  for (final g in _gifts)
-                    GiftTile(
+                  for (final tab in const [
+                    (0, 'Tất cả'),
+                    (1, 'Phá băng'),
+                    (2, 'Lãng mạn'),
+                    (3, 'Hẹn ước'),
+                    (4, 'VIP ✦'),
+                  ])
+                    Expanded(
+                      child: Padding(
+                        padding: EdgeInsets.only(right: tab.$1 == 4 ? 0 : 5),
+                        child: GestureDetector(
+                          key: ValueKey('gift-tier-tab-${tab.$1}'),
+                          onTap: () => setState(() => _selectedTier = tab.$1),
+                          child: AnimatedContainer(
+                            duration: const Duration(milliseconds: 160),
+                            height: 28,
+                            alignment: Alignment.center,
+                            decoration: BoxDecoration(
+                              color: _selectedTier == tab.$1
+                                  ? _gold
+                                  : Colors.white.withValues(alpha: 0.07),
+                              borderRadius: BorderRadius.circular(999),
+                              border: Border.all(
+                                color: _selectedTier == tab.$1
+                                    ? _gold
+                                    : Colors.white.withValues(alpha: 0.14),
+                              ),
+                            ),
+                            child: Text(
+                              tab.$2,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 10.5,
+                                fontWeight: FontWeight.w700,
+                                color: _selectedTier == tab.$1
+                                    ? const Color(0xFF231600)
+                                    : Colors.white70,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxHeight: 248),
+                child: GridView.builder(
+                  shrinkWrap: true,
+                  itemCount: _visibleGifts.length,
+                  gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                    crossAxisCount: 4,
+                    childAspectRatio: 0.78,
+                    mainAxisSpacing: 7,
+                    crossAxisSpacing: 7,
+                  ),
+                  itemBuilder: (_, idx) {
+                    final g = _visibleGifts[idx];
+                    return GiftTile(
                       key: ValueKey('gift-tile-${g.code}'),
                       gift: g,
                       selected: g.code == _giftId,
@@ -335,8 +393,9 @@ class _LuxuryGiftDrawerState extends State<LuxuryGiftDrawer> with SingleTickerPr
                         if (_errorMessage != null) _setError(null);
                         setState(() => _giftId = g.code);
                       },
-                    ),
-                ],
+                    );
+                  },
+                ),
               ),
               if (_errorMessage != null) ...[
                 const SizedBox(height: 10),

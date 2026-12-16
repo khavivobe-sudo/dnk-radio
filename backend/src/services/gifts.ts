@@ -906,6 +906,8 @@ export async function sendGift(
       const isExclusiveVipGift =
         gift.rarity === 'legendary' ||
         gift.code === 'gift_campfire_meteor_vip' ||
+        gift.code === 'gift_aurora_symphony' ||
+        gift.code === 'gift_galaxy_wedding' ||
         baseTotal >= 500;
       announceGift({
         roomId,

@@ -162,13 +162,17 @@ Future<void> preloadGiftIcons(BuildContext context) {
 }
 
 Future<void> _runPreloadGiftIcons() async {
+  // Eagerly warm ONLY the top 8 Tier 1/2 gifts on room boot; Tier 3/4 icons
+  // lazy-load on demand when opening the gift drawer or receiving a gift.
   const ids = [
     'gift_flower',
     'gift_bicycle',
     'gift_forever_together',
     'gift_fireworks',
-    'gift_countryside_couple',
-    'gift_campfire_meteor_vip',
+    'gift_raindrop',
+    'gift_phin_coffee',
+    'gift_dew_rose',
+    'gift_rain_umbrella',
   ];
   // Stagger icon & plate decoding with yields on BOTH Web and mobile so
   // entering a room or opening the 3x2 Gift Drawer never bursts concurrent
