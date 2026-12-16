@@ -13,4 +13,5 @@ enum MicPermissionResult {
 /// Platform-aware microphone permission preflight before requesting/taking a mic seat.
 abstract final class MicPermission {
   static Future<MicPermissionResult> warmUp() => impl.warmUp();
+  static Future<MicPermissionResult> checkStatus() => impl.checkStatus();
 }

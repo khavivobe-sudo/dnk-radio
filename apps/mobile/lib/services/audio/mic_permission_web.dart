@@ -5,6 +5,23 @@ import 'package:web/web.dart' as web;
 
 import 'mic_permission.dart';
 
+Future<MicPermissionResult> checkStatus() async {
+  try {
+    final perms = web.window.navigator.permissions;
+    final desc = <String, Object?>{'name': 'microphone'}.jsify();
+    if (desc != null) {
+      final status = await perms.query(desc as JSObject).toDart;
+      final state = status.state.toLowerCase();
+      if (state == 'granted') return MicPermissionResult.granted;
+      if (state == 'denied') return MicPermissionResult.permanentlyDenied;
+      return MicPermissionResult.denied;
+    }
+  } catch (_) {
+    // Safari / Firefox older versions may omit Permissions.query('microphone').
+  }
+  return MicPermissionResult.denied;
+}
+
 Future<MicPermissionResult> warmUp() async {
   try {
     final constraints = web.MediaStreamConstraints(

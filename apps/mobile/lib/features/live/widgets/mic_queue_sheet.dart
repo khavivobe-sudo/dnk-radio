@@ -340,7 +340,14 @@ class _ListenerPanel extends StatelessWidget {
                     label: controller.isSeated ? 'Bạn đã có ghế' : 'Xin lên ghế',
                     icon: Icons.queue_play_next_rounded,
                     loading: controller.queueBusy,
-                    onPressed: controller.isSeated || !canAsk ? null : () => controller.requestQueue(),
+                    onPressed: controller.isSeated || !canAsk
+                        ? null
+                        : () async {
+                            final ok = await controller.requestQueue();
+                            if (!ok && controller.micPermissionDenied && context.mounted) {
+                              Navigator.of(context).pop();
+                            }
+                          },
                   ),
                 ],
               ),

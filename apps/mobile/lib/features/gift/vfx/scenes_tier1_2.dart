@@ -39,7 +39,25 @@ class RaindropNightScene extends VfxScene {
         : Offset(w * 0.50, h * 0.36);
 
     _batch.clear();
-    softGlow(canvas, target, 85 * sc, 65 * sc, const Color(0xFF4CC6FF), 0.34);
+    softGlow(canvas, target, 96 * sc, 72 * sc, const Color(0xFF4CC6FF), 0.38);
+
+    // Soft silver moonbeam cone illuminating the target seat
+    canvas.drawPath(
+      Path()
+        ..moveTo(target.dx - 26 * sc, 0)
+        ..lineTo(target.dx + 26 * sc, 0)
+        ..lineTo(target.dx + 88 * sc, target.dy + 22 * sc)
+        ..lineTo(target.dx - 88 * sc, target.dy + 22 * sc)
+        ..close(),
+      pooledPaint()
+        ..blendMode = BlendMode.plus
+        ..shader = ui.Gradient.linear(
+          Offset(target.dx, 0),
+          Offset(target.dx, target.dy + 22 * sc),
+          const [Color(0x18D8F4FF), Color(0x2278D8FF), Color(0x0078D8FF)],
+          const [0.0, 0.6, 1.0],
+        ),
+    );
 
     // Falling silver moonlight rain streaks
     final rainCount = GiftDensityGovernor.instance.scale(26);
@@ -52,12 +70,20 @@ class RaindropNightScene extends VfxScene {
       streak(canvas, Offset(rx + 6 * sc, ry - 20 * sc), Offset(rx, ry), 1.4 * sc, const Color(0xFF9BE6FF), alpha);
     }
 
-    // Hero crystal raindrop falling into target center & spawning ripples
+    // Hero crystal raindrop falling into target center & spawning crown splash droplets
     final dropPh = (sec / 0.85).clamp(0.0, 1.0);
     if (dropPh < 1.0) {
       final dy = lerp(target.dy - 140 * sc, target.dy, Curves.easeInQuad.transform(dropPh));
       _batch.addColor(target.dx, dy, 16 * sc, const Color(0xFF8BE2FF), 0.85, tile: VfxGlowSprites.tileOrb);
       _batch.addColor(target.dx, dy - 8 * sc, 8 * sc, const Color(0xFFFFFFFF), 0.95, tile: VfxGlowSprites.tileStar);
+    } else if (sec < 1.65) {
+      final sp = ((sec - 0.85) / 0.80).clamp(0.0, 1.0);
+      for (var k = 0; k < 8; k++) {
+        final a = -math.pi * (0.15 + 0.70 * k / 7.0);
+        final sx = target.dx + math.cos(a) * (14 + sp * 42) * sc;
+        final sy = target.dy + math.sin(a) * (24 * (1.0 - sp) + 12) * sc + sp * sp * 22 * sc;
+        _batch.addColor(sx, sy, 5.2 * sc, const Color(0xFFC8F4FF), (1.0 - sp) * 0.90, tile: VfxGlowSprites.tileOrb);
+      }
     }
 
     // Concentric moonlight ripples & bokeh droplets
@@ -110,8 +136,15 @@ class PhinCoffeeScene extends VfxScene {
     canvas.drawPath(
       cup,
       pooledPaint()
-        ..shader = ui.Gradient.linear(const Offset(0, -8), const Offset(0, 42), const [Color(0xFFE09E54), Color(0xFF4E2610)]),
+        ..shader = ui.Gradient.linear(
+          const Offset(0, -8),
+          const Offset(0, 42),
+          const [Color(0xFF6B3618), Color(0xFF3E1C0A), Color(0xFFFFE4B5)],
+          const [0.0, 0.68, 1.0],
+        ),
     );
+    // Golden stirring spoon & warm specular rim
+    canvas.drawLine(const Offset(10, -2), const Offset(28, -32), pooledPaint()..strokeWidth = 2.6..color = const Color(0xFFFFD87A));
     canvas.drawPath(
       cup,
       pooledPaint()
@@ -185,6 +218,16 @@ class DewRoseScene extends VfxScene {
     canvas.save();
     canvas.translate(c.dx, c.dy);
     canvas.scale(bloom * sc, bloom * sc);
+    // Emerald rose leaves behind petals
+    for (final ang in const [-2.3, 2.3]) {
+      canvas.save();
+      canvas.rotate(ang);
+      canvas.drawOval(
+        const Rect.fromLTWH(-10, -52, 20, 34),
+        pooledPaint()..color = const Color(0xFF2E9A62),
+      );
+      canvas.restore();
+    }
     for (var ring = 0; ring < 3; ring++) {
       final count = 7 - ring;
       final rad = (34.0 - ring * 9.0);
@@ -203,6 +246,7 @@ class DewRoseScene extends VfxScene {
       }
     }
     canvas.drawCircle(Offset.zero, 9, pooledPaint()..color = const Color(0xFFFFD6E6));
+    canvas.drawCircle(const Offset(-14, -18), 3.4, pooledPaint()..color = const Color(0xFFFFFFFF));
     canvas.restore();
 
     // Swirling rose petals & dew sparkles via single drawRawAtlas
@@ -346,8 +390,16 @@ class MusicBoxScene extends VfxScene {
     );
     canvas.restore();
 
-    // Rotating golden clockwork silhouette inside
+    // Rotating golden clockwork gear halo & ballerina silhouette inside
     final spinW = (math.cos(t * 10.0).abs() * 0.6 + 0.4);
+    canvas.drawCircle(
+      const Offset(0, -14),
+      26,
+      pooledPaint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.6
+        ..color = const Color(0x99FFE082),
+    );
     canvas.drawOval(Rect.fromCenter(center: const Offset(0, -14), width: 22 * spinW, height: 34), pooledPaint()..color = const Color(0xFFFFEFA8));
     canvas.drawCircle(const Offset(0, -34), 6.5, pooledPaint()..color = const Color(0xFFFFF8DC));
     canvas.restore();
@@ -429,6 +481,12 @@ class PaperCraneScene extends VfxScene {
       ..lineTo(24, 8)
       ..close();
     canvas.drawPath(head, pooledPaint()..color = const Color(0xFFFFE7A8));
+    // Wax-sealed tiny love letter carried beneath the crane
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(const Rect.fromLTWH(-12, 18, 24, 15), const Radius.circular(3)),
+      pooledPaint()..color = const Color(0xFFFFF6EA),
+    );
+    canvas.drawCircle(const Offset(0, 25), 3.4, pooledPaint()..color = const Color(0xFFE03468));
     canvas.restore();
 
     // Glowing trailing sakura petals & starlight ribbon behind the crane

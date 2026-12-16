@@ -16,8 +16,9 @@ import 'mic_profile.dart';
 /// Cost & quality profile:
 /// - **Zero AI / Zero Video / Zero DataChannel**: `adaptiveStream: false`,
 ///   `dynacast: false`, microphone audio only.
-/// - **Speech Mono** (`radioWarm`, `podcastCrisp`, `noisyRoom`): 48 kbps Opus
-///   with `dtx: true` + `red: true` (near-zero bandwidth during silence).
+/// - **Studio Speech Mono** (`radioWarm` 64 kbps, `podcastCrisp` 80 kbps,
+///   `noisyRoom` 48 kbps): Fullband 48 kHz Opus with `dtx: false` (zero swallowed
+///   syllables / comfort-noise pumping) + `red: true` (packet-loss resilience).
 /// - **DJ Music Stereo** (`djMusicStereo` / `liveSinging`): 128 kbps Stereo
 ///   Opus (`presetMusicHighQualityStereo`) with `dtx: false` + `red: true`.
 class LiveKitAudioEngine implements LiveAudioEngine {
@@ -27,16 +28,19 @@ class LiveKitAudioEngine implements LiveAudioEngine {
     int jitterTargetMs = 90,
     LatencyMode latencyMode = LatencyMode.balanced,
     ReconnectPolicy reconnectPolicy = const ReconnectPolicy(),
+    AudioDeviceRouter? deviceRouter,
     lk.Room Function(lk.RoomOptions options)? roomFactory,
   })  : _tokenFetcher = tokenFetcher,
         _jitterTargetMs = jitterTargetMs.clamp(0, 2000),
         _latencyMode = latencyMode,
         _reconnectPolicy = reconnectPolicy,
+        _deviceRouter = deviceRouter,
         _roomFactory = roomFactory;
 
   final SocketClient _socket;
   final Future<LiveKitTokenInfo?> Function(String roomId) _tokenFetcher;
   final ReconnectPolicy _reconnectPolicy;
+  final AudioDeviceRouter? _deviceRouter;
   final lk.Room Function(lk.RoomOptions options)? _roomFactory;
 
   lk.Room? _room;
@@ -255,15 +259,71 @@ class LiveKitAudioEngine implements LiveAudioEngine {
     if (!_stateCtrl.isClosed) _stateCtrl.add(next);
   }
 
+  String? _selectedInputDeviceId;
+
+  /// Explicitly updates the preferred capture device ID and restarts mic if live.
+  Future<void> setAudioInputDevice(String? deviceId) async {
+    final normalized = (deviceId ?? '').trim();
+    _selectedInputDeviceId = normalized.isEmpty ? null : normalized;
+    await _restartMicIfActive();
+  }
+
+  @visibleForTesting
+  lk.AudioCaptureOptions debugBuildCaptureOptions() => _buildCaptureOptions();
+
+  @visibleForTesting
+  lk.AudioPublishOptions debugBuildPublishOptions() => _buildPublishOptions();
+
   lk.AudioCaptureOptions _buildCaptureOptions() {
     final musicStereo = _broadcastMode == AudioBroadcastMode.djMusicStereo ||
         _voicePreset == VoicePreset.liveSinging;
+    final preferredDevice = _selectedInputDeviceId ?? _deviceRouter?.selectedInputDeviceId;
+    if (musicStereo) {
+      return lk.AudioCaptureOptions(
+        deviceId: preferredDevice,
+        echoCancellation: true,
+        noiseSuppression: false,
+        autoGainControl: false,
+        highPassFilter: false,
+        voiceIsolation: false,
+        typingNoiseDetection: false,
+        stopAudioCaptureOnMute: false,
+      );
+    }
+    if (_voicePreset == VoicePreset.podcastCrisp) {
+      return lk.AudioCaptureOptions(
+        deviceId: preferredDevice,
+        echoCancellation: true,
+        noiseSuppression: true,
+        autoGainControl: false,
+        highPassFilter: false,
+        voiceIsolation: true,
+        typingNoiseDetection: true,
+        stopAudioCaptureOnMute: false,
+      );
+    }
+    if (_voicePreset == VoicePreset.noisyRoom) {
+      return lk.AudioCaptureOptions(
+        deviceId: preferredDevice,
+        echoCancellation: true,
+        noiseSuppression: true,
+        autoGainControl: true,
+        highPassFilter: true,
+        voiceIsolation: true,
+        typingNoiseDetection: true,
+        stopAudioCaptureOnMute: false,
+      );
+    }
+    // radioWarm: balanced warm broadcast voice
     return lk.AudioCaptureOptions(
+      deviceId: preferredDevice,
       echoCancellation: true,
-      noiseSuppression: !musicStereo,
-      autoGainControl: !musicStereo,
-      highPassFilter: !musicStereo,
-      typingNoiseDetection: false,
+      noiseSuppression: true,
+      autoGainControl: true,
+      highPassFilter: true,
+      voiceIsolation: true,
+      typingNoiseDetection: true,
+      stopAudioCaptureOnMute: false,
     );
   }
 
@@ -271,18 +331,43 @@ class LiveKitAudioEngine implements LiveAudioEngine {
     final musicStereo = _broadcastMode == AudioBroadcastMode.djMusicStereo ||
         _voicePreset == VoicePreset.liveSinging;
     if (musicStereo) {
+      return lk.AudioPublishOptions(
+        dtx: false,
+        red: true,
+        encoding: lk.AudioEncoding.presetMusicHighQualityStereo.copyWith(
+          bitratePriority: lk.Priority.high,
+          networkPriority: lk.Priority.high,
+        ),
+      );
+    }
+    if (_voicePreset == VoicePreset.podcastCrisp) {
       return const lk.AudioPublishOptions(
         dtx: false,
         red: true,
-        encoding: lk.AudioEncoding.presetMusicHighQualityStereo,
+        encoding: lk.AudioEncoding(
+          maxBitrate: 80000,
+          bitratePriority: lk.Priority.high,
+          networkPriority: lk.Priority.high,
+        ),
       );
     }
-    return lk.AudioPublishOptions(
-      dtx: true,
+    if (_voicePreset == VoicePreset.noisyRoom) {
+      return lk.AudioPublishOptions(
+        dtx: false,
+        red: true,
+        encoding: lk.AudioEncoding.presetMusic.copyWith(
+          bitratePriority: lk.Priority.high,
+        ),
+      );
+    }
+    // radioWarm (default): rich 64 kbps fullband Opus without comfort-noise pumping
+    return const lk.AudioPublishOptions(
+      dtx: false,
       red: true,
-      encoding: _latencyMode == LatencyMode.stable
-          ? lk.AudioEncoding.presetSpeech
-          : lk.AudioEncoding.presetMusic,
+      encoding: lk.AudioEncoding(
+        maxBitrate: 64000,
+        bitratePriority: lk.Priority.high,
+      ),
     );
   }
 
@@ -682,6 +767,7 @@ class LiveKitAudioEngine implements LiveAudioEngine {
   Future<void> applyLatencyMode(LatencyMode mode) async {
     _latencyMode = mode;
     _jitterTargetMs = mode.jitterTargetMs;
+    await _restartMicIfActive();
   }
 
   @override

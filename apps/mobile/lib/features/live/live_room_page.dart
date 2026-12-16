@@ -26,6 +26,7 @@ import '../social/decree147_gate.dart';
 import '../../services/audio/live_audio_engine.dart' show AudioEngineState;
 import '../../services/audio/media_engine_adapter.dart'
     show MicInputSelectorSheet;
+import '../../services/audio/mic_permission.dart' show MicPermissionResult;
 import '../../services/audio/mic_profile.dart' show VoicePreset;
 import 'live_room_controller.dart';
 import 'live_pro_api.dart';
@@ -537,73 +538,147 @@ class _LiveRoomViewState extends State<_LiveRoomView> {
 
   void _maybeShowPermissionSheet() {
     final controller = _controller;
-    if (controller == null || _permissionSheetShown || !controller.micPermissionDenied) return;
+    if (controller == null) return;
+    if (!controller.micPermissionDenied) {
+      // Permission recovered: allow sheet to guide again if revoked later.
+      _permissionSheetShown = false;
+      return;
+    }
+    if (_permissionSheetShown) return;
     _permissionSheetShown = true;
     WidgetsBinding.instance.addPostFrameCallback((_) => _showPermissionSheet());
   }
 
   Future<void> _showPermissionSheet() async {
     if (!mounted) return;
+    final controller = _controller;
+    var permResult = controller?.micPermissionResult ?? MicPermissionResult.denied;
     final isIosWeb = kIsWeb && defaultTargetPlatform == TargetPlatform.iOS;
-    final guidance = isIosWeb
-        ? 'Bạn vẫn có thể nghe phòng Live bình thường. Để nói chuyện trên iPhone/iPad Safari, vào Cài đặt › Safari › Micro › Cho phép, rồi tải lại trang.'
-        : (kIsWeb
-              ? 'Bạn vẫn có thể nghe phòng Live bình thường. Để nói chuyện trên trình duyệt, bấm biểu tượng ổ khoá trên thanh địa chỉ › Micro › Cho phép rồi thử lại.'
-              : 'Bạn vẫn có thể nghe phòng Live bình thường. Để nói chuyện, hãy cho phép DNK Radio dùng micro trong phần cài đặt của thiết bị.');
+
+    String buildGuidance(MicPermissionResult status) {
+      if (status == MicPermissionResult.unsupported) {
+        return 'Không tìm thấy micro khả dụng trên thiết bị này. Bạn vẫn có thể nghe phòng Live và gửi quà bình thường.';
+      }
+      if (status == MicPermissionResult.denied) {
+        return 'DNK Radio chỉ dùng micro khi bạn lên ghế phát biểu hoặc hát. Bạn có thể cấp quyền ngay hoặc tiếp tục nghe bình thường.';
+      }
+      if (isIosWeb) {
+        return 'Bạn vẫn nghe Live bình thường. Để bật micro trên iPhone/iPad Safari, vào Cài đặt › Safari › Micro › Cho phép, rồi bấm "Đã bật xong, thử lại".';
+      }
+      if (kIsWeb) {
+        return 'Bạn vẫn nghe Live bình thường. Để nói trên trình duyệt, bấm biểu tượng ổ khoá cạnh thanh địa chỉ › Micro › Cho phép, rồi bấm "Đã bật xong, thử lại".';
+      }
+      return 'Bạn vẫn nghe Live bình thường. Để nói chuyện, hãy mở Cài đặt › Quyền ứng dụng › Micro › Cho phép cho DNK Radio.';
+    }
+
+    var checking = false;
     await DnkBottomSheet.show<void>(
       context,
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(22, 6, 22, 24),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Container(
-              width: 62,
-              height: 62,
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                color: DnkColors.gold.withValues(alpha: 0.12),
-                border: Border.all(color: DnkColors.gold.withValues(alpha: 0.4)),
-              ),
-              child: const Icon(Icons.mic_off_rounded, color: DnkColors.gold, size: 28),
+      child: StatefulBuilder(
+        builder: (sheetCtx, setSheetState) {
+          final isUnsupported = permResult == MicPermissionResult.unsupported;
+          final canRetryDirectly = permResult == MicPermissionResult.denied;
+          return Padding(
+            padding: const EdgeInsets.fromLTRB(22, 6, 22, 24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Container(
+                  width: 62,
+                  height: 62,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: DnkColors.gold.withValues(alpha: 0.12),
+                    border: Border.all(color: DnkColors.gold.withValues(alpha: 0.4)),
+                  ),
+                  child: Icon(
+                    isUnsupported ? Icons.headset_rounded : Icons.mic_none_rounded,
+                    color: DnkColors.gold,
+                    size: 28,
+                  ),
+                ),
+                const SizedBox(height: 14),
+                Text(
+                  isUnsupported ? 'Chế độ nghe không cần micro' : 'Cần quyền truy cập micro',
+                  style: const TextStyle(fontFamily: 'BeVietnamPro', fontSize: 16, fontWeight: FontWeight.w700),
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  buildGuidance(permResult),
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(fontSize: 13, height: 1.5, color: DnkColors.textSecondary),
+                ),
+                const SizedBox(height: 18),
+                if (!isUnsupported && controller != null) ...[
+                  if (canRetryDirectly || kIsWeb) ...[
+                    PrimaryButton(
+                      label: canRetryDirectly ? 'Cấp quyền Micro ngay' : 'Đã bật xong, thử lại',
+                      icon: Icons.mic_rounded,
+                      loading: checking,
+                      onPressed: () async {
+                        setSheetState(() => checking = true);
+                        final res = await controller.retryMicPermission();
+                        if (!sheetCtx.mounted) return;
+                        if (res == MicPermissionResult.granted) {
+                          Navigator.of(sheetCtx).pop();
+                          if (mounted) {
+                            showSnack(context, 'Đã cấp quyền micro! Bạn có thể lên ghế hoặc bật mic ngay.');
+                          }
+                          return;
+                        }
+                        setSheetState(() {
+                          permResult = res;
+                          checking = false;
+                        });
+                      },
+                    ),
+                    const SizedBox(height: 10),
+                  ],
+                  if (!kIsWeb && permResult == MicPermissionResult.permanentlyDenied) ...[
+                    PrimaryButton(
+                      label: 'Mở cài đặt thiết bị',
+                      icon: Icons.settings_rounded,
+                      onPressed: () async {
+                        try {
+                          await openAppSettings();
+                        } catch (_) {
+                          AppNav.snack('Không mở được cài đặt hệ thống.', isError: true);
+                        }
+                      },
+                    ),
+                    const SizedBox(height: 10),
+                    SecondaryButton(
+                      label: 'Đã bật xong, thử lại',
+                      onPressed: () async {
+                        setSheetState(() => checking = true);
+                        final res = await controller.retryMicPermission();
+                        if (!sheetCtx.mounted) return;
+                        if (res == MicPermissionResult.granted) {
+                          Navigator.of(sheetCtx).pop();
+                          if (mounted) {
+                            showSnack(context, 'Đã cấp quyền micro!');
+                          }
+                          return;
+                        }
+                        setSheetState(() {
+                          permResult = res;
+                          checking = false;
+                        });
+                      },
+                    ),
+                    const SizedBox(height: 10),
+                  ],
+                ],
+                SecondaryButton(
+                  label: 'Tiếp tục nghe (không dùng mic)',
+                  onPressed: () => Navigator.of(sheetCtx).pop(),
+                ),
+              ],
             ),
-            const SizedBox(height: 14),
-            const Text(
-              'Cần quyền truy cập micro',
-              style: TextStyle(fontFamily: 'BeVietnamPro', fontSize: 16, fontWeight: FontWeight.w700),
-            ),
-            const SizedBox(height: 8),
-            Text(
-              guidance,
-              textAlign: TextAlign.center,
-              style: const TextStyle(fontSize: 13, height: 1.5, color: DnkColors.textSecondary),
-            ),
-            const SizedBox(height: 18),
-            if (!kIsWeb) ...[
-              PrimaryButton(
-                label: 'Mở cài đặt',
-                icon: Icons.settings_rounded,
-                onPressed: () async {
-                  Navigator.of(context).pop();
-                  try {
-                    await openAppSettings();
-                  } catch (_) {
-                    AppNav.snack('Không mở được cài đặt hệ thống.', isError: true);
-                  }
-                },
-              ),
-              const SizedBox(height: 10),
-            ],
-            SecondaryButton(
-              label: kIsWeb ? 'Đã hiểu, tiếp tục nghe' : 'Tiếp tục nghe',
-              onPressed: () => Navigator.of(context).pop(),
-            ),
-          ],
-        ),
+          );
+        },
       ),
     );
-    // The sheet is shown at most once per room visit: the 1 s room ticker must
-    // never re-open it, otherwise a denied permission becomes a dialog loop.
     _permissionSheetShown = true;
   }
 
@@ -728,6 +803,7 @@ class _LiveRoomViewState extends State<_LiveRoomView> {
     int seatIndex,
   ) async {
     if (!mounted) return;
+    _permissionSheetShown = false;
     await controller.testMicThenRequestSeat(
       seatIndex,
       confirm: (levelStream, permissionGranted) => showMicTestSheet(
@@ -1060,6 +1136,7 @@ class _LiveRoomViewState extends State<_LiveRoomView> {
       await _requestSeatWithMicTest(controller, empty.first.index);
       return;
     }
+    if (!controller.isMicOn) _permissionSheetShown = false;
     await controller.toggleMic(!controller.isMicOn);
   }
 

@@ -190,15 +190,18 @@ class BiolumCampScene extends VfxScene {
     if (textAlpha > 0.02) {
       final sName = ctx?.shortSender(10) ?? 'Bạn';
       final rName = ctx?.shortReceiver(10) ?? 'DJ';
-      final key = '$sName|$rName|${w.round()}';
+      final aStep = (textAlpha * 8).round().clamp(1, 8);
+      final quantA = aStep / 8.0;
+      final key = '$sName|$rName|${w.round()}|$aStep';
       if (_paraKey != key) {
         _paraKey = key;
         _para = buildVfxParagraph(
           '$sName thắp lửa đêm biển cùng $rName 🔥',
           maxWidth: w * 0.84,
           fontSize: 14.5 * sc,
-          color: const Color(0xFFFFF4DC),
-          glowColor: const Color(0xAAFF9A3C),
+          color: withA(const Color(0xFFFFF4DC), quantA),
+          shadowColor: withA(const Color(0xCC241028), quantA),
+          glowColor: withA(const Color(0xAAFF9A3C), quantA),
         );
       }
       if (_para != null) {
@@ -315,15 +318,18 @@ class CloudTrainScene extends VfxScene {
           ..strokeWidth = 2.4 * sc
           ..color = withA(const Color(0xFFFFD878), tkAlpha),
       );
-      final key = '$sName|$rName|${w.round()}';
+      final aStep = (tkAlpha * 8).round().clamp(1, 8);
+      final quantA = aStep / 8.0;
+      final key = '$sName|$rName|${w.round()}|$aStep';
       if (_ticketKey != key) {
         _ticketKey = key;
         _ticketPara = buildVfxParagraph(
           '$sName → $rName  •  VÉ #5200',
           maxWidth: 196 * sc,
           fontSize: 13.0 * sc,
-          color: const Color(0xFFFFF4D2),
-          glowColor: const Color(0x99FFD878),
+          color: withA(const Color(0xFFFFF4D2), quantA),
+          shadowColor: withA(const Color(0xCC241028), quantA),
+          glowColor: withA(const Color(0x99FFD878), quantA),
         );
       }
       if (_ticketPara != null) {
@@ -522,6 +528,19 @@ class AuroraSymphonyScene extends VfxScene {
           ..color = withA(col, 0.65),
       );
     }
+    // Vertical aurora light pillars shimmer across the northern horizon
+    for (var p = 0; p < 8; p++) {
+      final px = w * (0.08 + p * 0.12) + math.sin(sec * 1.1 + p) * 14 * sc;
+      final ph = (68 + 26 * math.sin(sec * 2.4 + p * 1.7)) * sc;
+      streak(
+        canvas,
+        Offset(px, h * 0.08),
+        Offset(px, h * 0.08 + ph),
+        10.0 * sc,
+        p.isEven ? const Color(0xFF52FFB8) : const Color(0xFFC096FF),
+        0.16,
+      );
+    }
 
     // 2. SPATIAL ROOM GIFT: Read exact (x, y) coordinates of sender & receiver seats!
     final center = Offset(w * 0.50, h * 0.35);
@@ -584,7 +603,11 @@ class AuroraSymphonyScene extends VfxScene {
       }
       canvas.restore();
 
-      // Interlocking Golden & Sapphire Symphony Rings
+      // Interlocking Golden & Sapphire Symphony Rings + impact harmonic shockwave
+      if (sec >= 3.5 && sec < 4.9) {
+        final waveT = ((sec - 3.5) / 1.4).clamp(0.0, 1.0);
+        _batch.addColor(center.dx, center.dy, (44 + waveT * 145) * sc, const Color(0xFF7EFFCE), (1.0 - waveT) * 0.72, tile: VfxGlowSprites.tileRing);
+      }
       canvas.drawCircle(
         center.translate(-14 * sc, 0),
         38 * sc * burstT,
@@ -623,15 +646,18 @@ class AuroraSymphonyScene extends VfxScene {
       // Calligraphy title
       final sName = ctx?.shortSender(11) ?? 'Bạn';
       final rName = ctx?.shortReceiver(11) ?? 'DJ';
-      final key = '$sName|$rName|${w.round()}';
+      final aStep = (climaxAlpha * 8).round().clamp(1, 8);
+      final quantA = aStep / 8.0;
+      final key = '$sName|$rName|${w.round()}|$aStep';
       if (_paraKey != key) {
         _paraKey = key;
         _para = buildVfxParagraph(
           'Bản giao hưởng 1314: $sName ♥ $rName',
           maxWidth: w * 0.86,
           fontSize: 15.0 * sc,
-          color: const Color(0xFFFFF8E8),
-          glowColor: const Color(0xBB72FFDA),
+          color: withA(const Color(0xFFFFF8E8), quantA),
+          shadowColor: withA(const Color(0xCC241028), quantA),
+          glowColor: withA(const Color(0xBB72FFDA), quantA),
         );
       }
       if (_para != null) {
@@ -723,6 +749,14 @@ class GalaxyWeddingScene extends VfxScene {
     final hall = RRect.fromRectAndRadius(Rect.fromLTWH(px - 62 * sc, py - 34 * sc, 124 * sc, 42 * sc), Radius.circular(6 * sc));
     c.drawRRect(hall, castleP);
     c.drawRRect(hall, rimP);
+    // Warm golden glowing palace windows
+    final winP = Paint()..color = const Color(0xFFFFEE9C);
+    for (final wx in const [-44.0, -26.0, 26.0, 44.0]) {
+      c.drawRRect(
+        RRect.fromRectAndRadius(Rect.fromCenter(center: Offset(px + wx * sc, py - 14 * sc), width: 7 * sc, height: 12 * sc), Radius.circular(3 * sc)),
+        winP,
+      );
+    }
     c.drawArc(Rect.fromCenter(center: Offset(px, py + 8 * sc), width: 28 * sc, height: 34 * sc), math.pi, math.pi, true, Paint()..color = const Color(0xFFFFE598));
   }
 
@@ -845,6 +879,19 @@ class GalaxyWeddingScene extends VfxScene {
       paintAvatarMedallion(canvas, sPos, 22 * sc, avatarUrl: ctx?.senderAvatarUrl, initials: ctx?.senderInitials ?? 'B', rimColor: const Color(0xFFFFE07A), alpha: crownEnv);
       paintAvatarMedallion(canvas, rPos, 22 * sc, avatarUrl: ctx?.receiverAvatarUrl, initials: ctx?.receiverInitials ?? 'DJ', rimColor: const Color(0xFFFFA8DC), alpha: crownEnv);
 
+      // Rotating twin diamond wedding rings uniting both avatars
+      final ringP = pooledPaint()
+        ..blendMode = BlendMode.plus
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 2.0 * sc
+        ..color = withA(const Color(0xFFFFEE96), crownEnv * 0.85);
+      canvas.drawCircle(sPos, 28 * sc, ringP);
+      canvas.drawCircle(rPos, 28 * sc, ringP..color = withA(const Color(0xFFFFB2E0), crownEnv * 0.85));
+      for (var k = 0; k < 10; k++) {
+        final a = k * math.pi / 5.0 + sec * 0.6;
+        _batch.addColor(gateCenter.dx + math.cos(a) * 62 * sc, gateCenter.dy + 24 * sc + math.sin(a) * 28 * sc, 5.0 * sc, const Color(0xFFFFF6DE), crownEnv * 0.88, tile: VfxGlowSprites.tileOrb);
+      }
+
       // Descending golden crowns above both avatars
       final dropY = lerp(-24.0, -29.0, Curves.easeOutBack.transform(((sec - 5.5) / 0.9).clamp(0.0, 1.0))) * sc;
       for (final pos in [sPos, rPos]) {
@@ -888,15 +935,18 @@ class GalaxyWeddingScene extends VfxScene {
       final sName = ctx?.shortSender(10) ?? 'Bạn';
       final rName = ctx?.shortReceiver(10) ?? 'DJ';
       final rmName = ctx?.shortRoom(14) ?? 'Phòng Live';
-      final key = '$sName|$rName|$rmName|${w.round()}';
+      final aStep = (crownEnv * 8).round().clamp(1, 8);
+      final quantA = aStep / 8.0;
+      final key = '$sName|$rName|$rmName|${w.round()}|$aStep';
       if (_paraKey != key) {
         _paraKey = key;
         _para = buildVfxParagraph(
           '$sName trao Hôn Lễ Ngân Hà cho $rName tại $rmName 👑',
           maxWidth: w * 0.84,
           fontSize: 13.8 * sc,
-          color: const Color(0xFFFFF8EC),
-          glowColor: const Color(0xBBFFB0DA),
+          color: withA(const Color(0xFFFFF8EC), quantA),
+          shadowColor: withA(const Color(0xCC241028), quantA),
+          glowColor: withA(const Color(0xBBFFB0DA), quantA),
         );
       }
       if (_para != null) {

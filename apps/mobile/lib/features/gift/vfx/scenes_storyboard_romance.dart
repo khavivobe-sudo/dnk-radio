@@ -223,15 +223,18 @@ class RainUmbrellaScene extends VfxScene {
     if (textAlpha > 0.02) {
       final sName = ctx?.shortSender(12) ?? 'Bạn';
       final rName = ctx?.shortReceiver(12) ?? 'DJ';
-      final key = '$sName|$rName|${w.round()}';
+      final aStep = (textAlpha * 8).round().clamp(1, 8);
+      final quantA = aStep / 8.0;
+      final key = '$sName|$rName|${w.round()}|$aStep';
       if (_paraKey != key) {
         _paraKey = key;
         _para = buildVfxParagraph(
           '$sName che mưa cho $rName ☂️',
           maxWidth: w * 0.80,
           fontSize: 15.5 * sc,
-          color: const Color(0xFFFFF4D8),
-          glowColor: const Color(0xAAFFCB70),
+          color: withA(const Color(0xFFFFF4D8), quantA),
+          shadowColor: withA(const Color(0xCC241028), quantA),
+          glowColor: withA(const Color(0xAAFFCB70), quantA),
         );
       }
       if (_para != null) {
@@ -476,15 +479,18 @@ class HoianLanternScene extends VfxScene {
     if (textAlpha > 0.02) {
       final sName = ctx?.shortSender(12) ?? 'Bạn';
       final rName = ctx?.shortReceiver(12) ?? 'DJ';
-      final key = '$sName|$rName|${w.round()}';
+      final aStep = (textAlpha * 8).round().clamp(1, 8);
+      final quantA = aStep / 8.0;
+      final key = '$sName|$rName|${w.round()}|$aStep';
       if (_paraKey != key) {
         _paraKey = key;
         _para = buildVfxParagraph(
           '$sName gửi ước nguyện 520 đến $rName 🏮',
           maxWidth: w * 0.82,
           fontSize: 15.0 * sc,
-          color: const Color(0xFFFFF4D6),
-          glowColor: const Color(0xBBFFAE68),
+          color: withA(const Color(0xFFFFF4D6), quantA),
+          shadowColor: withA(const Color(0xCC241028), quantA),
+          glowColor: withA(const Color(0xBBFFAE68), quantA),
         );
       }
       if (_para != null) {
@@ -674,15 +680,18 @@ class DalatFirefliesScene extends VfxScene {
     if (textAlpha > 0.02) {
       final sName = ctx?.shortSender(10) ?? 'Bạn';
       final rName = ctx?.shortReceiver(10) ?? 'DJ';
-      final key = '$sName|$rName|${w.round()}';
+      final aStep = (textAlpha * 8).round().clamp(1, 8);
+      final quantA = aStep / 8.0;
+      final key = '$sName|$rName|${w.round()}|$aStep';
       if (_paraKey != key) {
         _paraKey = key;
         _para = buildVfxParagraph(
           '$sName & $rName — Một đêm sương, vạn lời thương (1314)',
           maxWidth: w * 0.84,
           fontSize: 14.0 * sc,
-          color: const Color(0xFFFFF6DC),
-          glowColor: const Color(0xAA8EFFD4),
+          color: withA(const Color(0xFFFFF6DC), quantA),
+          shadowColor: withA(const Color(0xCC241028), quantA),
+          glowColor: withA(const Color(0xAA8EFFD4), quantA),
         );
       }
       if (_para != null) {
@@ -778,6 +787,23 @@ class DongsonDrumScene extends VfxScene {
         birdP,
       );
       c.restore();
+    }
+    // Engraved sawtooth geometric rim band
+    final toothP = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.2 * sc
+      ..color = const Color(0xCCFFE484);
+    for (var i = 0; i < 24; i++) {
+      final a0 = i * math.pi / 12.0;
+      final a1 = (i + 0.5) * math.pi / 12.0;
+      final a2 = (i + 1.0) * math.pi / 12.0;
+      c.drawPath(
+        Path()
+          ..moveTo(center.dx + math.cos(a0) * rad * 0.89, center.dy + math.sin(a0) * rad * 0.89)
+          ..lineTo(center.dx + math.cos(a1) * rad * 0.96, center.dy + math.sin(a1) * rad * 0.96)
+          ..lineTo(center.dx + math.cos(a2) * rad * 0.89, center.dy + math.sin(a2) * rad * 0.89),
+        toothP,
+      );
     }
   }
 

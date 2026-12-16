@@ -178,6 +178,10 @@ class AudioDeviceRouter {
       : _channel = channel ?? const MethodChannel('app.dnkradio/audio_device_router');
 
   final MethodChannel _channel;
+  String? _selectedInputDeviceId;
+
+  /// Last explicitly selected or auto-routed audio input device ID.
+  String? get selectedInputDeviceId => _selectedInputDeviceId;
 
   /// Pure priority selector: Wired/USB Headset > Bluetooth HFP/BLE > Built-in Mic.
   static AudioInputDevice? chooseBestHeadsetInput(List<AudioInputDevice> devices) {
@@ -206,7 +210,8 @@ class AudioDeviceRouter {
   }
 
   Future<bool> selectAudioInput(String deviceId) async {
-    if (kIsWeb) return false;
+    _selectedInputDeviceId = deviceId.trim().isEmpty ? null : deviceId.trim();
+    if (kIsWeb) return _selectedInputDeviceId != null;
     try {
       final ok = await _channel.invokeMethod<bool>(
         'selectAudioInput',
@@ -221,10 +226,14 @@ class AudioDeviceRouter {
   Future<String?> autoPreferHeadsetMic({bool speakerOn = true}) async {
     if (kIsWeb) return null;
     try {
-      return await _channel.invokeMethod<String>(
+      final id = await _channel.invokeMethod<String>(
         'autoPreferHeadsetMic',
         <String, dynamic>{'speakerOn': speakerOn},
       );
+      if (id != null && id.isNotEmpty) {
+        _selectedInputDeviceId = id;
+      }
+      return id;
     } catch (_) {
       return null;
     }

@@ -238,6 +238,7 @@ class LiveRoomController extends ChangeNotifier implements LiveAudioSession, Hea
   bool _muted = false;
   bool _micOn = false;
   bool _micPermissionDenied = false;
+  MicPermissionResult _lastMicPermissionResult = MicPermissionResult.granted;
   bool _ended = false;
   bool _endByAdmin = false;
   bool _kicked = false;
@@ -288,6 +289,7 @@ class LiveRoomController extends ChangeNotifier implements LiveAudioSession, Hea
   bool get fatal => _fatal;
   String? get error => _error;
   bool get micPermissionDenied => _micPermissionDenied;
+  MicPermissionResult get micPermissionResult => _lastMicPermissionResult;
   bool get isEnded => _ended;
   bool get endedByAdmin => _endByAdmin;
   bool get wasKicked => _kicked;
@@ -2132,6 +2134,7 @@ class LiveRoomController extends ChangeNotifier implements LiveAudioSession, Hea
         tokenFetcher: api.livekitToken,
         jitterTargetMs: settings.jitterTargetMs,
         latencyMode: settings.latencyMode,
+        deviceRouter: audioDeviceRouter,
       );
       lkEngine.onAudioGestureNeededChanged = (needed) {
         if (!_disposed) needsAudioGestureNotifier.value = needed;
@@ -2247,16 +2250,12 @@ class LiveRoomController extends ChangeNotifier implements LiveAudioSession, Hea
     }
   }
 
-  Future<bool> _ensureMicPermission() async {
-    if (kIsWeb) return true; // the browser prompts; engine reports denial
-    try {
-      var status = await Permission.microphone.status;
-      if (!status.isGranted) status = await Permission.microphone.request();
-      return status.isGranted;
-    } catch (_) {
-      // permission_handler unavailable (desktop/tests): let WebRTC try.
-      return true;
-    }
+  Future<bool> _ensureMicPermission() => _warmUpMicForSeat();
+
+  /// Flexible re-check / re-request of microphone access from inside the room.
+  Future<MicPermissionResult> retryMicPermission() async {
+    await _warmUpMicForSeat();
+    return _lastMicPermissionResult;
   }
 
   Future<bool> _startMicInternal({bool fromDjStart = false, bool syncServer = true}) async {
@@ -2775,17 +2774,18 @@ class LiveRoomController extends ChangeNotifier implements LiveAudioSession, Hea
   Future<bool> _warmUpMicForSeat() async {
     final result = await MicPermission.warmUp();
     if (_disposed) return false;
+    _lastMicPermissionResult = result;
     if (result == MicPermissionResult.denied ||
-        result == MicPermissionResult.permanentlyDenied) {
+        result == MicPermissionResult.permanentlyDenied ||
+        result == MicPermissionResult.unsupported) {
       _micPermissionDenied = true;
       _micPermissionGranted = false;
       notifyListeners();
       return false;
     }
-    if (result == MicPermissionResult.granted) {
-      _micPermissionDenied = false;
-      _micPermissionGranted = true;
-    }
+    _micPermissionDenied = false;
+    _micPermissionGranted = true;
+    notifyListeners();
     return true;
   }
 
@@ -3400,6 +3400,8 @@ class LiveRoomController extends ChangeNotifier implements LiveAudioSession, Hea
   Future<bool> requestQueue() async {
     if (!queueAvailable || _queueBusy) return false;
     if (micRequestsBlocked || isSeated) return false;
+    if (!await _warmUpMicForSeat()) return false;
+    if (_disposed || _ended) return false;
     _queueBusy = true;
     _notifyLivePro();
     try {

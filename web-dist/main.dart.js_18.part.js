@@ -4,6 +4,6 @@ A=c[0]
 C=c[2]
 B=c[35]
 var z=a.updateTypes([]);(function constants(){B.fU=new A.D(7,2,7,2)
-B.iK=new A.r(!0,C.T,null,"BeVietnamPro",null,null,13.5,C.C,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null)
+B.iJ=new A.r(!0,C.T,null,"BeVietnamPro",null,null,13.5,C.C,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null)
 B.jp=new A.ad(63627,"MaterialIcons",!1)})()};
-(a=>{a["mc5lDnQeu6CPVCBaICBW5tvRpZg="]=a.current})($__dart_deferred_initializers__);
+(a=>{a["r7NNdIH1uoSvry4KOIKY9JW52Co="]=a.current})($__dart_deferred_initializers__);

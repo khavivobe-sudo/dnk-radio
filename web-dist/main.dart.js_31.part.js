@@ -3,6 +3,6 @@ $__dart_deferred_initializers__.current=function(a,b,c,$){var B,A,C
 B=c[0]
 A=c[2]
 C=c[46]
-var z=a.updateTypes([]);(function constants(){C.JK=new B.b(1,1,0.9529411764705882,0.7764705882352941,A.b)
-C.c_8=new B.r(!0,A.T,null,"BeVietnamPro",null,null,11.5,A.C,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null)})()};
-(a=>{a["1gyN94i3xzgP0R51ZUki6d1cT3I="]=a.current})($__dart_deferred_initializers__);
+var z=a.updateTypes([]);(function constants(){C.JW=new B.b(1,1,0.9529411764705882,0.7764705882352941,A.b)
+C.c_y=new B.r(!0,A.T,null,"BeVietnamPro",null,null,11.5,A.C,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null)})()};
+(a=>{a["MrHQOkqmjQT5c/lxyxJiVecI8ww="]=a.current})($__dart_deferred_initializers__);
