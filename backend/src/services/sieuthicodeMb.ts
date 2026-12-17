@@ -555,6 +555,12 @@ export function getMbSyncStatus() {
   };
 }
 
+export function redactSensitiveUrlText(raw: string): string {
+  return raw
+    .replace(/(historyapimbv3|historyapimbbank)\/[^\s"']+/gi, '$1/[REDACTED]')
+    .replace(/(https?:\/\/)[^@\s/@]+@([^\s/]+)/gi, '$1[REDACTED]@$2');
+}
+
 /**
  * Fetches live MB Bank transaction history from `api.sieuthicode.vn` and settles
  * any matching pending VietQR top-up orders. Coalesces concurrent calls safely.
@@ -599,7 +605,7 @@ export async function syncMbBankTransactions(
       }
       return { ok: true, summary };
     } catch (err) {
-      const errMsg = err instanceof Error ? err.message : String(err);
+      const errMsg = redactSensitiveUrlText(err instanceof Error ? err.message : String(err));
       lastPollAtMs = nowMs();
       lastPollResult = { at: lastPollAtMs, ok: false, error: errMsg };
       logger.warn('mb_sync_failed', { error: errMsg });

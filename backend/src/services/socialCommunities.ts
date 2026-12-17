@@ -22,10 +22,13 @@
  *    lookups.
  */
 import type { Db } from '../db/types.ts';
+import { getConfig } from '../config.ts';
 import { iso, nowMs } from '../lib/clock.ts';
 import { badRequest, conflict, forbidden, notFound } from '../lib/errors.ts';
 import { slug as slugify, uuid } from '../lib/ids.ts';
 import { isAdmin } from '../lib/roles.ts';
+import { sanitizeText } from '../lib/sanitize.ts';
+import { isSafeMediaUrlString } from '../lib/ssrf.ts';
 import { decodeCursor, encodeCursor, parsePageQuery } from '../lib/validate.ts';
 import {
   decodeCommunityCursor,
@@ -151,7 +154,7 @@ export function normalizeRules(raw: unknown): string[] {
   const out: string[] = [];
   for (const item of raw) {
     if (typeof item !== 'string') throw badRequest('Mỗi điều luật phải là chuỗi');
-    const text = item.trim().replace(/\s+/g, ' ');
+    const text = sanitizeText(item.trim().replace(/\s+/g, ' '));
     if (text.length === 0) continue;
     if (text.length > MAX_RULE_LENGTH) {
       throw badRequest(`Mỗi điều luật tối đa ${MAX_RULE_LENGTH} ký tự`);
@@ -172,7 +175,7 @@ function normalizeCategory(raw: unknown): CommunityCategory {
 }
 
 function normalizeName(raw: unknown): string {
-  const name = typeof raw === 'string' ? raw.trim().replace(/\s+/g, ' ') : '';
+  const name = typeof raw === 'string' ? sanitizeText(raw).replace(/\s+/g, ' ') : '';
   if (name.length < 2) throw badRequest('Tên nhóm phải có ít nhất 2 ký tự');
   if (name.length > MAX_NAME_LENGTH) throw badRequest(`Tên nhóm tối đa ${MAX_NAME_LENGTH} ký tự`);
   return name;
@@ -180,11 +183,28 @@ function normalizeName(raw: unknown): string {
 
 function normalizeDescription(raw: unknown): string {
   if (raw === undefined || raw === null) return '';
-  const text = typeof raw === 'string' ? raw.trim() : '';
+  const text = typeof raw === 'string' ? sanitizeText(raw, { multiline: true }) : '';
   if (text.length > MAX_DESCRIPTION_LENGTH) {
     throw badRequest(`Mô tả nhóm tối đa ${MAX_DESCRIPTION_LENGTH} ký tự`);
   }
   return text;
+}
+
+function normalizeCommunityImageUrl(raw: unknown, field: 'coverUrl' | 'avatarUrl'): string | null {
+  if (raw === undefined || raw === null) return null;
+  const trimmed = typeof raw === 'string' ? raw.trim() : '';
+  if (!trimmed) return null;
+  const ownOrigin = (() => {
+    try {
+      return getConfig().publicBaseUrl;
+    } catch {
+      return undefined;
+    }
+  })();
+  if (!isSafeMediaUrlString(trimmed, { allowRelativeUploads: true, allowHttpInDev: true, ownOrigin })) {
+    throw badRequest(`${field} phải là URL http(s) công khai hợp lệ hoặc đường dẫn /uploads/`);
+  }
+  return trimmed;
 }
 
 /** Derive a URL-safe slug from the name, falling back to a random suffix. */
@@ -466,8 +486,8 @@ export async function createCommunity(
   const name = normalizeName(input.name);
   const description = normalizeDescription(input.description);
   const wantedSlug = normalizeSlug(input.slug, name);
-  const coverUrl = typeof input.coverUrl === 'string' && input.coverUrl.trim() ? input.coverUrl.trim() : null;
-  const avatarUrl = typeof input.avatarUrl === 'string' && input.avatarUrl.trim() ? input.avatarUrl.trim() : null;
+  const coverUrl = normalizeCommunityImageUrl(input.coverUrl, 'coverUrl');
+  const avatarUrl = normalizeCommunityImageUrl(input.avatarUrl, 'avatarUrl');
   const category = normalizeCategory(input.category);
   const rules = normalizeRules(input.rules);
   const isPublic = input.isPublic === false ? 0 : 1;
@@ -529,9 +549,8 @@ export async function updateCommunity(
     params.push(normalizeDescription(input.description));
   }
   if (input.coverUrl !== undefined) {
-    const url = typeof input.coverUrl === 'string' && input.coverUrl.trim() ? input.coverUrl.trim() : null;
     updates.push('cover_url = ?');
-    params.push(url);
+    params.push(normalizeCommunityImageUrl(input.coverUrl, 'coverUrl'));
   }
   if (input.isPublic !== undefined && input.isPublic !== null) {
     updates.push('is_public = ?');
@@ -539,9 +558,8 @@ export async function updateCommunity(
   }
   // ---- v7.0 additive fields ------------------------------------------------
   if (input.avatarUrl !== undefined) {
-    const url = typeof input.avatarUrl === 'string' && input.avatarUrl.trim() ? input.avatarUrl.trim() : null;
     updates.push('avatar_url = ?');
-    params.push(url);
+    params.push(normalizeCommunityImageUrl(input.avatarUrl, 'avatarUrl'));
   }
   if (input.category !== undefined && input.category !== null) {
     updates.push('category = ?');

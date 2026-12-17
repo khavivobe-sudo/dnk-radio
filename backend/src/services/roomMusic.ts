@@ -34,6 +34,7 @@ import { getConfig } from '../config.ts';
 import { nowMs } from '../lib/clock.ts';
 import { badRequest, forbidden, notFound } from '../lib/errors.ts';
 import { isAdmin } from '../lib/roles.ts';
+import { sanitizeText } from '../lib/sanitize.ts';
 import { isSafeMediaUrlString } from '../lib/ssrf.ts';
 import type { RoomRow, UserRow } from '../lib/shapes.ts';
 import { emitRoom } from '../realtime/broadcast.ts';
@@ -135,17 +136,14 @@ function normaliseMediaUrl(raw: unknown): string {
   if (value.startsWith('//') || value.includes('..') || /%2e%2e|%5c|%00/i.test(value)) {
     throw badRequest('mediaUrl không hợp lệ');
   }
-  const ownBase = (() => {
+  const ownOrigin = (() => {
     try {
-      return getConfig().publicBaseUrl.replace(/\/+$/, '');
+      return getConfig().publicBaseUrl;
     } catch {
-      return '';
+      return undefined;
     }
   })();
-  const isOwnUploadAbs = ownBase.length > 0 && value.startsWith(`${ownBase}/uploads/`);
-  const isSafe =
-    isOwnUploadAbs ||
-    isSafeMediaUrlString(value, { allowRelativeUploads: true, allowHttpInDev: true });
+  const isSafe = isSafeMediaUrlString(value, { allowRelativeUploads: true, allowHttpInDev: true, ownOrigin });
   if (!isSafe) {
     throw badRequest('mediaUrl phải là URL http(s) công khai hợp lệ hoặc đường dẫn /uploads/…');
   }
@@ -159,8 +157,13 @@ function normaliseMediaUrl(raw: unknown): string {
 }
 
 function normaliseTitle(raw: unknown, url: string): string {
-  const rawTitle = typeof raw === 'string' ? raw.trim() : '';
-  const fallback = decodeURIComponent(url.split('?')[0].split('/').pop() ?? '') || 'Nhạc nền';
+  const rawTitle = typeof raw === 'string' ? sanitizeText(raw) : '';
+  let fallback = 'Nhạc nền';
+  try {
+    fallback = sanitizeText(decodeURIComponent(url.split('?')[0].split('/').pop() ?? '')) || 'Nhạc nền';
+  } catch {
+    fallback = 'Nhạc nền';
+  }
   const title = (rawTitle.length > 0 ? rawTitle : fallback).slice(0, 200);
   return title.length > 0 ? title : 'Nhạc nền';
 }

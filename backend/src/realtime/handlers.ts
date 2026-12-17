@@ -727,7 +727,11 @@ export function registerRealtimeHandlers(io: Server, deps: { db: Db; config: Con
     socket.on('room:reaction', (payload: any) => {
       const roomId = asString(payload?.roomId);
       if (!roomId) return;
-      const emoji = asString(payload?.emoji) ?? '';
+      const rawEmoji = asString(payload?.emoji) ?? '';
+      const emoji = rawEmoji
+        .replace(/<[^>]*>/g, '')
+        .replace(/[\u0000-\u001F\u007F\u200E\u200F\u202A-\u202E\u2066-\u2069<>]/g, '')
+        .trim();
       if (emoji.length === 0 || emoji.length > 8) return;
 
       // Per-socket token bucket: burst 8, refill 4/s. A user can spam a burst

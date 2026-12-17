@@ -581,3 +581,42 @@ test('Edge Worker sanitizes unexpected runtime errors to 500 INTERNAL_ERROR with
   assert.ok(!text.includes('SQLITE_CORRUPT') && !text.includes('/srv/internal'), 'Raw internal error must NEVER leak');
   assert.deepEqual(JSON.parse(text), { error: { code: 'INTERNAL_ERROR' } });
 });
+
+test('Edge Worker returns 400 (not 500) on malformed URI roomId or malformed JSON body', async () => {
+  const secret = 'test-edge-secret-32-bytes-minimum-1234';
+  const validMobileJwt = await signHs256Jwt(
+    {
+      sub: 'u_bad_input',
+      aud: 'dnk-mobile-app',
+      username: 'bad_input',
+      displayName: 'Bad Input',
+      phoneVerified: true,
+      verificationMethod: 'vn_phone_otp',
+      isMinorUnder16: false,
+      guardianVerified: false,
+      exp: Math.floor(Date.now() / 1000) + 300,
+    },
+    secret,
+  );
+  const env = { JWT_MOBILE_SECRET: secret } as any;
+
+  const badUriRes = await worker.fetch(
+    new Request('https://edge.dnkradio.app/edge/v1/rooms/ws/%E0%A4%A', {
+      headers: { Authorization: `Bearer ${validMobileJwt}` },
+    }),
+    env,
+  );
+  assert.equal(badUriRes.status, 400);
+  assert.deepEqual(await badUriRes.json(), { error: { code: 'INVALID_ROOM_ID' } });
+
+  const badJsonRes = await worker.fetch(
+    new Request('https://edge.dnkradio.app/edge/v1/presence/following-live', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${validMobileJwt}`, 'content-type': 'application/json' },
+      body: '{"followedUserIds":[',
+    }),
+    env,
+  );
+  assert.equal(badJsonRes.status, 400);
+  assert.deepEqual(await badJsonRes.json(), { error: { code: 'INVALID_JSON_BODY' } });
+});

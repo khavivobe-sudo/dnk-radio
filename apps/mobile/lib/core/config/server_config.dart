@@ -1,5 +1,6 @@
 import 'package:flutter/foundation.dart' show kDebugMode, kIsWeb, kReleaseMode, visibleForTesting;
 
+import '../security/app_integrity.dart';
 import '../storage/local_store.dart';
 import 'app_config.dart';
 
@@ -74,7 +75,11 @@ class ServerConfig {
     return '${uri.host}${uri.hasPort ? ':${uri.port}' : ''}';
   }
 
-  static Future<void> load(LocalStore store) async {
+  static Future<void> load(
+    LocalStore store, {
+    @visibleForTesting bool? isReleaseOverride,
+  }) async {
+    final isRelease = isReleaseOverride ?? kReleaseMode;
     _store = store;
     if (!allowsCustomEndpoints) {
       // Production web: never trust persisted localStorage API/WS overrides.
@@ -84,7 +89,7 @@ class ServerConfig {
     }
     final savedApi = store.serverApiUrl;
     final savedWs = store.serverWsUrl;
-    if (kReleaseMode &&
+    if (isRelease &&
         ((savedApi != null && isStaleLocalhostUrl(savedApi)) ||
             (savedWs != null && isStaleLocalhostUrl(savedWs)))) {
       _apiBase = _defaultApi;
@@ -92,11 +97,37 @@ class ServerConfig {
       await store.saveServerEndpoints(api: _defaultApi, ws: _defaultWs);
       return;
     }
-    if (savedApi != null && savedApi.isNotEmpty && _validateApi(savedApi) == null) {
-      _apiBase = _normaliseApi(savedApi);
+    var nextApi = _defaultApi;
+    var nextWs = _defaultWs;
+    var purgedUnsafe = false;
+    if (savedApi != null && savedApi.isNotEmpty) {
+      if (_validateApi(savedApi) == null) {
+        final candidateApi = _normaliseApi(savedApi);
+        if (!isRelease || AppIntegrity.isAllowedApiBaseUrl(candidateApi, isRelease: true, isWeb: kIsWeb)) {
+          nextApi = candidateApi;
+        } else {
+          purgedUnsafe = true;
+        }
+      } else {
+        purgedUnsafe = true;
+      }
     }
-    if (savedWs != null && savedWs.isNotEmpty && _validateWs(savedWs) == null) {
-      _ws = _normaliseWs(savedWs);
+    if (savedWs != null && savedWs.isNotEmpty) {
+      if (_validateWs(savedWs) == null) {
+        final candidateWs = _normaliseWs(savedWs);
+        if (!isRelease || AppIntegrity.isAllowedApiBaseUrl(candidateWs, isRelease: true, isWeb: kIsWeb)) {
+          nextWs = candidateWs;
+        } else {
+          purgedUnsafe = true;
+        }
+      } else {
+        purgedUnsafe = true;
+      }
+    }
+    _apiBase = nextApi;
+    _ws = nextWs;
+    if (purgedUnsafe) {
+      await store.saveServerEndpoints(api: _apiBase, ws: _ws);
     }
   }
 
@@ -117,7 +148,11 @@ class ServerConfig {
   }
 
   /// Applies and persists new endpoints. Returns an error message, or null.
-  static Future<String?> save({required String apiBaseUrl, required String wsUrl}) async {
+  static Future<String?> save({
+    required String apiBaseUrl,
+    required String wsUrl,
+    @visibleForTesting bool? isReleaseOverride,
+  }) async {
     if (!allowsCustomEndpoints) {
       return 'Phiên bản Web chính thức chỉ cho phép kết nối tới máy chủ cùng nguồn an toàn.';
     }
@@ -126,8 +161,17 @@ class ServerConfig {
     final wsErr = _validateWs(wsUrl);
     if (wsErr != null) return wsErr;
 
-    _apiBase = _normaliseApi(apiBaseUrl);
-    _ws = _normaliseWs(wsUrl);
+    final nextApi = _normaliseApi(apiBaseUrl);
+    final nextWs = wsUrl.trim().isEmpty ? suggestWsFrom(nextApi) : _normaliseWs(wsUrl);
+    final isRelease = isReleaseOverride ?? kReleaseMode;
+    if (isRelease &&
+        (!AppIntegrity.isAllowedApiBaseUrl(nextApi, isRelease: true, isWeb: kIsWeb) ||
+            !AppIntegrity.isAllowedApiBaseUrl(nextWs, isRelease: true, isWeb: kIsWeb))) {
+      return 'Bản phát hành chỉ cho phép kết nối máy chủ HTTPS/WSS công khai.';
+    }
+
+    _apiBase = nextApi;
+    _ws = nextWs;
     await _store?.saveServerEndpoints(api: _apiBase, ws: _ws);
     return null;
   }

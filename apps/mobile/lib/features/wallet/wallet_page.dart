@@ -6,6 +6,7 @@ import 'package:provider/provider.dart';
 import '../../core/api/api_exception.dart';
 import '../../core/app_services.dart';
 import '../../core/models/models.dart';
+import '../../core/security/app_integrity.dart';
 import '../../core/state/auth_state.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/widgets/premium_motion.dart';
@@ -150,8 +151,18 @@ class _WalletPageState extends State<WalletPage>
     }
   }
 
+  Future<bool> _ensureRuntimeIntegrityForWallet() async {
+    final report = await AppIntegrity.check();
+    if (!report.blockSensitiveActions) return true;
+    if (mounted) {
+      showSnack(context, report.userSafeMessage, isError: true);
+    }
+    return false;
+  }
+
   Future<void> _openTopup([String? packageId]) async {
     Haptics.tap();
+    if (!await _ensureRuntimeIntegrityForWallet() || !mounted) return;
     final done = await Navigator.of(context).push<bool>(
       MaterialPageRoute<bool>(builder: (_) => TopupPage(packageId: packageId)),
     );
@@ -474,6 +485,7 @@ class _WalletPageState extends State<WalletPage>
   }
 
   Future<void> _openKyc18Dialog() async {
+    if (!await _ensureRuntimeIntegrityForWallet() || !mounted) return;
     final nameCtrl = TextEditingController();
     final yearCtrl = TextEditingController(text: '2001');
     final cccdCtrl = TextEditingController();
@@ -546,6 +558,7 @@ class _WalletPageState extends State<WalletPage>
   }
 
   Future<void> _openStarCashoutDialog(int currentStars) async {
+    if (!await _ensureRuntimeIntegrityForWallet() || !mounted) return;
     final starsCtrl = TextEditingController(
       text: '${currentStars >= 20000 ? currentStars : 20000}',
     );
@@ -632,6 +645,7 @@ class _WalletPageState extends State<WalletPage>
   }
 
   Future<void> _openDiamondBuybackDialog(WalletInfo wallet) async {
+    if (!await _ensureRuntimeIntegrityForWallet() || !mounted) return;
     if (wallet.isVfxTestAccount) {
       showSnack(
         context,

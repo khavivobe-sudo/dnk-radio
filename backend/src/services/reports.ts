@@ -1,10 +1,12 @@
 /** Reports & feedback: user fan-out to admins and the moderation resolution flow. */
 import type { Db } from '../db/types.ts';
-import type { Config } from '../config.ts';
+import { getConfig, type Config } from '../config.ts';
 import { DAY_MS, iso, nowMs } from '../lib/clock.ts';
 import { badRequest, forbidden, notFound } from '../lib/errors.ts';
 import { uuid } from '../lib/ids.ts';
 import { isAdmin } from '../lib/roles.ts';
+import { sanitizeText } from '../lib/sanitize.ts';
+import { isSafeMediaUrlString } from '../lib/ssrf.ts';
 import {
   flag,
   loadReportDto,
@@ -66,8 +68,19 @@ export async function createReport(
   if (!REPORT_REASONS.has(reason)) throw badRequest('reason không hợp lệ');
   const targetId = String(input.targetId ?? '');
   if (!targetId) throw badRequest('targetId là bắt buộc');
-  const description = (input.description ?? '').slice(0, 1000) || null;
-  const screenshotUrl = input.screenshotUrl ? String(input.screenshotUrl).slice(0, 500) : null;
+  const description = input.description
+    ? sanitizeText(String(input.description), { multiline: true }).slice(0, 1000) || null
+    : null;
+  let screenshotUrl: string | null = null;
+  if (input.screenshotUrl) {
+    const rawUrl = String(input.screenshotUrl).trim().slice(0, 500);
+    if (rawUrl) {
+      if (!isSafeMediaUrlString(rawUrl, { allowRelativeUploads: true, allowHttpInDev: true, ownOrigin: config.publicBaseUrl })) {
+        throw badRequest('screenshotUrl phải là URL http(s) công khai hợp lệ hoặc đường dẫn /uploads/');
+      }
+      screenshotUrl = rawUrl;
+    }
+  }
 
   // Validate the reported entity exists.
   const table = targetType === 'user' ? 'users' : targetType === 'room' ? 'rooms' : targetType === 'post' ? 'posts' : 'comments';
@@ -108,11 +121,24 @@ export async function createFeedback(
   db: Db,
   user: UserRow,
   input: { subject: string; content: string; contact?: string | null; screenshotUrl?: string | null },
+  cfg?: Pick<Config, 'publicBaseUrl'>,
 ): Promise<{ ok: true }> {
-  const subject = String(input.subject ?? '').trim();
-  const content = String(input.content ?? '').trim();
+  const subject = sanitizeText(String(input.subject ?? ''));
+  const content = sanitizeText(String(input.content ?? ''), { multiline: true });
   if (subject.length < 1 || subject.length > 200) throw badRequest('Tiêu đề phản hồi phải từ 1-200 ký tự');
   if (content.length < 1 || content.length > 2000) throw badRequest('Nội dung phản hồi phải từ 1-2000 ký tự');
+  const contact = input.contact ? sanitizeText(String(input.contact)).slice(0, 200) || null : null;
+  let screenshotUrl: string | null = null;
+  if (input.screenshotUrl) {
+    const rawUrl = String(input.screenshotUrl).trim().slice(0, 500);
+    if (rawUrl) {
+      const ownOrigin = cfg?.publicBaseUrl ?? (() => { try { return getConfig().publicBaseUrl; } catch { return undefined; } })();
+      if (!isSafeMediaUrlString(rawUrl, { allowRelativeUploads: true, allowHttpInDev: true, ownOrigin })) {
+        throw badRequest('screenshotUrl phải là URL http(s) công khai hợp lệ hoặc đường dẫn /uploads/');
+      }
+      screenshotUrl = rawUrl;
+    }
+  }
   await db.run(
     'INSERT INTO feedback (id, user_id, subject, content, contact, screenshot_url, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
     [
@@ -120,8 +146,8 @@ export async function createFeedback(
       user.id,
       subject,
       content,
-      input.contact ? String(input.contact).slice(0, 200) : null,
-      input.screenshotUrl ? String(input.screenshotUrl).slice(0, 500) : null,
+      contact,
+      screenshotUrl,
       'open',
       nowMs(),
     ],
@@ -198,7 +224,7 @@ export async function resolveReport(
   if (!['resolved', 'dismissed'].includes(status)) throw badRequest('status phải là resolved hoặc dismissed');
   const action = input.action ? String(input.action) : 'none';
   if (!RESOLUTION_ACTIONS.has(action)) throw badRequest('action không hợp lệ');
-  const note = input.note ? String(input.note).slice(0, 1000) : null;
+  const note = input.note ? sanitizeText(String(input.note), { multiline: true }).slice(0, 1000) || null : null;
 
   if (row.status !== 'pending') {
     return { report: await loadReportDto(db, row) };

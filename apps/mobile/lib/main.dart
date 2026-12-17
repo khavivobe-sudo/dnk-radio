@@ -17,6 +17,7 @@ import 'core/platform/app_links.dart';
 import 'core/platform/device_profile.dart';
 import 'core/platform/web_platform_bridge.dart';
 import 'core/router/routes.dart';
+import 'core/security/app_integrity.dart';
 import 'core/api/socket_client.dart';
 import 'core/app_services.dart';
 import 'core/state/app_settings.dart';
@@ -126,6 +127,20 @@ Future<void> main() async {
 
   // Persisted server endpoints (lets a shipped APK be pointed at any backend).
   await ServerConfig.load(store);
+
+  // Non-blocking runtime integrity telemetry check (caches anti-tamper status
+  // for sensitive financial flows; zero false positives on clean/web builds).
+  unawaited(
+    AppIntegrity.check().then((report) {
+      if (report.compromised) {
+        ErrorReporter.instance.breadcrumb(
+          'integrity: tampered runtime detected',
+          category: 'security',
+          data: <String, Object?>{'reasons': report.reasons.join(',')},
+        );
+      }
+    }),
+  );
 
   // A link that launched the app is read once, here, and parked until the shell
   // is on screen — the splash animation would otherwise swallow it.

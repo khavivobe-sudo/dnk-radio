@@ -1,16 +1,74 @@
+import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, defaultTargetPlatform, kIsWeb, visibleForTesting;
+import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-/// Small typed wrapper over `shared_preferences` for tokens and local settings.
+/// Backend abstraction for hardware-backed encrypted token & key storage on Android.
+abstract interface class SecureTokenStorage {
+  Future<Map<String, String>> readAll();
+  Future<void> writeAll(Map<String, String> entries);
+  Future<void> deleteKeys(List<String> keys);
+}
+
+class _MethodChannelSecureTokenStorage implements SecureTokenStorage {
+  const _MethodChannelSecureTokenStorage();
+
+  static const MethodChannel _channel =
+      MethodChannel('app.dnkradio/secure_storage');
+
+  @override
+  Future<Map<String, String>> readAll() async {
+    final raw = await _channel.invokeMapMethod<String, dynamic>('readAll');
+    if (raw == null || raw.isEmpty) return <String, String>{};
+    final out = <String, String>{};
+    raw.forEach((k, v) {
+      if (v is String) out[k] = v;
+    });
+    return out;
+  }
+
+  @override
+  Future<void> writeAll(Map<String, String> entries) async {
+    if (entries.isEmpty) return;
+    await _channel.invokeMethod<bool>(
+      'writeAll',
+      <String, Object?>{'entries': entries},
+    );
+  }
+
+  @override
+  Future<void> deleteKeys(List<String> keys) async {
+    if (keys.isEmpty) return;
+    await _channel.invokeMethod<bool>(
+      'deleteKeys',
+      <String, Object?>{'keys': keys},
+    );
+  }
+}
+
+/// Small typed wrapper over `shared_preferences` (plus Android Keystore AES-GCM
+/// via `app.dnkradio/secure_storage` on Android) for tokens and local settings.
 ///
-/// Tokens live here (not in a secure enclave) because the app must work on web
-/// too; the refresh token is short-lived and revocable server-side, and every
-/// device is fingerprinted server-side.
+/// On Android, auth tokens (`dnk.access_token`, `dnk.refresh_token`) and DM
+/// E2EE private key rings (`dnk_e2ee_*`) are encrypted in Android Keystore
+/// AES-256-GCM and any legacy plaintext `SharedPreferences` copies are
+/// transparently migrated and wiped on [open]. On Web, `SharedPreferences`
+/// (`localStorage`) continues to be used because Web has no Keystore enclave.
 class LocalStore {
-  LocalStore(this._prefs, {this.scope = ''});
+  LocalStore(
+    this._prefs, {
+    this.scope = '',
+    this.secureStorage,
+  });
 
   final SharedPreferences _prefs;
+  @visibleForTesting
+  final SecureTokenStorage? secureStorage;
+  final Map<String, String> _secureCache = <String, String>{};
+  bool _useNativeSecure = false;
 
   /// Optional key prefix so two browser tabs can hold two different sessions.
   ///
@@ -23,8 +81,81 @@ class LocalStore {
 
   String _k(String key) => scope.isEmpty ? key : 'dnk.s$scope.$key';
 
-  static Future<LocalStore> open({String scope = ''}) async =>
-      LocalStore(await SharedPreferences.getInstance(), scope: scope);
+  @visibleForTesting
+  bool get isSecureStorageActive => _useNativeSecure;
+
+  static bool _isProtectedStorageKey(String fullKey) =>
+      fullKey == _kAccess ||
+      fullKey == _kRefresh ||
+      fullKey.endsWith('.$_kAccess') ||
+      fullKey.endsWith('.$_kRefresh') ||
+      fullKey.startsWith('dnk_e2ee_') ||
+      fullKey.contains('.dnk_e2ee_');
+
+  static bool get _isFlutterTestBinding =>
+      ServicesBinding.instance.runtimeType.toString().contains('TestWidgetsFlutterBinding');
+
+  static bool get _shouldAttemptNativeSecure =>
+      !kIsWeb &&
+      defaultTargetPlatform == TargetPlatform.android &&
+      !_isFlutterTestBinding;
+
+  static Future<LocalStore> open({
+    String scope = '',
+    @visibleForTesting SecureTokenStorage? secureStorage,
+  }) async {
+    final prefs = await SharedPreferences.getInstance();
+    final backend = secureStorage ??
+        (_shouldAttemptNativeSecure
+            ? const _MethodChannelSecureTokenStorage()
+            : null);
+    final store = LocalStore(prefs, scope: scope, secureStorage: backend);
+    await store._initSecureStorage();
+    return store;
+  }
+
+  Future<void> _initSecureStorage() async {
+    final backend = secureStorage;
+    if (backend == null) return;
+    try {
+      final loaded = await backend.readAll().timeout(const Duration(seconds: 2));
+      _secureCache
+        ..clear()
+        ..addAll(loaded);
+      _useNativeSecure = true;
+
+      // Transparently migrate any legacy plaintext tokens or E2EE key rings out
+      // of SharedPreferences and wipe the plaintext copies once persisted.
+      final toMigrate = <String, String>{};
+      final toRemoveFromPrefs = <String>[];
+      for (final fullKey in _prefs.getKeys().toList(growable: false)) {
+        if (!_isProtectedStorageKey(fullKey)) continue;
+        toRemoveFromPrefs.add(fullKey);
+        final legacyVal = _prefs.getString(fullKey);
+        if (legacyVal != null &&
+            legacyVal.isNotEmpty &&
+            !_secureCache.containsKey(fullKey)) {
+          toMigrate[fullKey] = legacyVal;
+        }
+      }
+      if (toMigrate.isNotEmpty) {
+        await backend.writeAll(toMigrate).timeout(const Duration(seconds: 2));
+        _secureCache.addAll(toMigrate);
+      }
+      for (final k in toRemoveFromPrefs) {
+        await _prefs.remove(k);
+      }
+    } on MissingPluginException {
+      // Test / desktop host without native Android Activity channel.
+      _useNativeSecure = false;
+    } on PlatformException {
+      // Never lock out boot if an OEM keystore throws transiently.
+      _useNativeSecure = false;
+    } on TimeoutException {
+      // Never hang app bootstrap if a platform channel stalls.
+      _useNativeSecure = false;
+    }
+  }
 
   static const _kAccess = 'dnk.access_token';
   static const _kRefresh = 'dnk.refresh_token';
@@ -46,25 +177,75 @@ class LocalStore {
   static const _kMotion = 'dnk.settings.appearance.motion';
   static const _kAurora = 'dnk.settings.appearance.aurora';
 
-  String? get accessToken => _prefs.getString(_k(_kAccess));
-  String? get refreshToken => _prefs.getString(_k(_kRefresh));
+  String? get accessToken {
+    final key = _k(_kAccess);
+    if (_useNativeSecure) return _secureCache[key];
+    return _prefs.getString(key);
+  }
+
+  String? get refreshToken {
+    final key = _k(_kRefresh);
+    if (_useNativeSecure) return _secureCache[key];
+    return _prefs.getString(key);
+  }
+
   String? get rawUserJson => _prefs.getString(_k(_kUser));
+
+  Future<void> _fallbackDisableNativeSecure(Map<String, String> newEntries) async {
+    _useNativeSecure = false;
+    _secureCache.addAll(newEntries);
+    for (final entry in _secureCache.entries) {
+      await _prefs.setString(entry.key, entry.value);
+    }
+  }
 
   Future<void> saveSession({
     required String accessToken,
     String? refreshToken,
     String? userJson,
   }) async {
-    await _prefs.setString(_k(_kAccess), accessToken);
-    if (refreshToken != null) await _prefs.setString(_k(_kRefresh), refreshToken);
+    final ak = _k(_kAccess);
+    final rk = _k(_kRefresh);
+    if (_useNativeSecure && secureStorage != null) {
+      final entries = <String, String>{ak: accessToken};
+      if (refreshToken != null) entries[rk] = refreshToken;
+      try {
+        await secureStorage!.writeAll(entries).timeout(const Duration(seconds: 2));
+        _secureCache.addAll(entries);
+        await _prefs.remove(ak);
+        await _prefs.remove(rk);
+      } on PlatformException {
+        await _fallbackDisableNativeSecure(entries);
+      } on MissingPluginException {
+        await _fallbackDisableNativeSecure(entries);
+      } on TimeoutException {
+        await _fallbackDisableNativeSecure(entries);
+      }
+    } else {
+      await _prefs.setString(ak, accessToken);
+      if (refreshToken != null) await _prefs.setString(rk, refreshToken);
+    }
     if (userJson != null) await _prefs.setString(_k(_kUser), userJson);
   }
 
   Future<void> saveUserJson(String json) => _prefs.setString(_k(_kUser), json);
 
   Future<void> clearSession() async {
-    await _prefs.remove(_k(_kAccess));
-    await _prefs.remove(_k(_kRefresh));
+    final ak = _k(_kAccess);
+    final rk = _k(_kRefresh);
+    _secureCache.remove(ak);
+    _secureCache.remove(rk);
+    if (_useNativeSecure && secureStorage != null) {
+      try {
+        await secureStorage!.deleteKeys(<String>[ak, rk]);
+      } on PlatformException {
+        // Best-effort clear; in-memory cache and prefs are still wiped below.
+      } on MissingPluginException {
+        // Ignore on non-native hosts.
+      }
+    }
+    await _prefs.remove(ak);
+    await _prefs.remove(rk);
     await _prefs.remove(_k(_kUser));
   }
 
@@ -187,6 +368,36 @@ class LocalStore {
   Future<void> clearRecentSearches() => _prefs.remove(_kRecentSearch);
 
   // ------------------------------------------------------------------ e2ee / generic
-  String? getString(String key) => _prefs.getString(_k(key));
-  Future<void> setString(String key, String value) => _prefs.setString(_k(key), value);
+  String? getString(String key) {
+    final fullKey = _k(key);
+    if (_useNativeSecure && _isProtectedStorageKey(fullKey)) {
+      return _secureCache[fullKey];
+    }
+    return _prefs.getString(fullKey);
+  }
+
+  Future<void> setString(String key, String value) async {
+    final fullKey = _k(key);
+    if (_useNativeSecure &&
+        secureStorage != null &&
+        _isProtectedStorageKey(fullKey)) {
+      final entries = <String, String>{fullKey: value};
+      try {
+        await secureStorage!.writeAll(entries).timeout(const Duration(seconds: 2));
+        _secureCache[fullKey] = value;
+        await _prefs.remove(fullKey);
+        return;
+      } on PlatformException {
+        await _fallbackDisableNativeSecure(entries);
+        return;
+      } on MissingPluginException {
+        await _fallbackDisableNativeSecure(entries);
+        return;
+      } on TimeoutException {
+        await _fallbackDisableNativeSecure(entries);
+        return;
+      }
+    }
+    await _prefs.setString(fullKey, value);
+  }
 }

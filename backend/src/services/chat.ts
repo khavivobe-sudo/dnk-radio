@@ -1,8 +1,11 @@
 /** Chat messages: persistence + cursor history. */
 import type { Db } from '../db/types.ts';
+import { getConfig } from '../config.ts';
 import { nowMs } from '../lib/clock.ts';
 import { badRequest } from '../lib/errors.ts';
 import { uuid } from '../lib/ids.ts';
+import { sanitizeText } from '../lib/sanitize.ts';
+import { isSafeMediaUrlString } from '../lib/ssrf.ts';
 import { loadChatMessageDtos, type ChatMessageDto, type MessageRow } from '../lib/shapes.ts';
 import { decodeCursor, parsePageQuery } from '../lib/validate.ts';
 import { descCursorClause, paginateChatDesc } from '../lib/paging.ts';
@@ -22,12 +25,27 @@ export interface CreateMessageInput {
   gift?: { code: string; count: number; receiverId: string } | null;
 }
 
+function isAllowedChatMediaUrl(raw: string): boolean {
+  const ownOrigin =
+    (process.env.PUBLIC_BASE_URL ?? '').trim() ||
+    (() => {
+      try {
+        return getConfig().publicBaseUrl;
+      } catch {
+        return '';
+      }
+    })();
+  return isSafeMediaUrlString(raw, { allowRelativeUploads: true, allowHttpInDev: true, ownOrigin });
+}
+
 export async function createMessage(db: Db, input: CreateMessageInput): Promise<ChatMessageDto> {
   let text = input.text ?? null;
   if (input.type === 'text') {
-    text = (text ?? '').trim();
+    const rawTrimmed = (text ?? '').trim();
+    if (!rawTrimmed) throw badRequest('Nội dung tin nhắn không được để trống');
+    if (rawTrimmed.length > 500) throw badRequest('Tin nhắn tối đa 500 ký tự');
+    text = sanitizeText(rawTrimmed, { multiline: true });
     if (!text) throw badRequest('Nội dung tin nhắn không được để trống');
-    if (text.length > 500) throw badRequest('Tin nhắn tối đa 500 ký tự');
   }
   let mediaUrl: string | null = null;
   let durationMs = 0;
@@ -35,17 +53,23 @@ export async function createMessage(db: Db, input: CreateMessageInput): Promise<
     mediaUrl = (input.mediaUrl ?? input.imageUrl ?? '').trim() || null;
     if (!mediaUrl) throw badRequest('Thiếu mediaUrl cho tin nhắn ảnh');
     if (mediaUrl.length > 2048) throw badRequest('mediaUrl quá dài');
+    if (!isAllowedChatMediaUrl(mediaUrl)) {
+      throw badRequest('mediaUrl phải là URL http(s) công khai hợp lệ hoặc đường dẫn /uploads/…');
+    }
     input.imageUrl = mediaUrl; // legacy clients still read `imageUrl`
-    text = (text ?? '').slice(0, 500) || null;
+    text = text ? sanitizeText(text, { multiline: true }).slice(0, 500) || null : null;
   }
   if (input.type === 'voice') {
     mediaUrl = (input.mediaUrl ?? '').trim() || null;
     if (!mediaUrl) throw badRequest('Thiếu mediaUrl cho tin nhắn thoại');
     if (mediaUrl.length > 2048) throw badRequest('mediaUrl quá dài');
+    if (!isAllowedChatMediaUrl(mediaUrl)) {
+      throw badRequest('mediaUrl phải là URL http(s) công khai hợp lệ hoặc đường dẫn /uploads/…');
+    }
     const duration = Number(input.durationMs ?? 0);
     if (!Number.isFinite(duration) || duration < 0 || duration > 600_000) throw badRequest('durationMs không hợp lệ');
     durationMs = Math.round(duration);
-    text = (text ?? '').slice(0, 500) || null;
+    text = text ? sanitizeText(text, { multiline: true }).slice(0, 500) || null : null;
   }
   const row: MessageRow = {
     id: uuid(),

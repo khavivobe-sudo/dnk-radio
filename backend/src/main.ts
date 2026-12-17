@@ -23,6 +23,7 @@
  * stopped accepting new work.
  */
 import { createRuntime } from './app.ts';
+import { getProdSecurityWarnings } from './config.ts';
 import { logger } from './lib/logger.ts';
 import { lifecycleSnapshot } from './lib/lifecycle.ts';
 import { FORCE_EXIT_MS, SHUTDOWN_TIMEOUT_MS } from './lib/shutdown.ts';
@@ -38,6 +39,10 @@ async function main(): Promise<void> {
       smsProvider: config.smsProvider,
       decree147Enforce: config.decree147Enforce,
     });
+  }
+
+  for (const warning of getProdSecurityWarnings(config)) {
+    logger.warn('prod_security_config_warning', { message: warning });
   }
 
   await new Promise<void>((resolve, reject) => {

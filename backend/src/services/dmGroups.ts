@@ -14,6 +14,7 @@ import { getConfig } from '../config.ts';
 import { iso, nowMs } from '../lib/clock.ts';
 import { badRequest, badRequestCode, conflict, forbidden, notFound } from '../lib/errors.ts';
 import { uuid } from '../lib/ids.ts';
+import { sanitizeText } from '../lib/sanitize.ts';
 import { isSafeMediaUrlString } from '../lib/ssrf.ts';
 import { loadUserPublics, type UserPublicDto, type UserRow } from '../lib/shapes.ts';
 import { emitUser } from '../realtime/broadcast.ts';
@@ -113,7 +114,7 @@ export async function createGroup(
   me: UserRow,
   input: { title: unknown; participantIds: unknown; avatarUrl?: unknown },
 ): Promise<{ conversation: GroupConversationDto }> {
-  const title = String(input.title ?? '').trim();
+  const title = sanitizeText(String(input.title ?? ''));
   if (title.length < 1 || title.length > 60) throw badRequest('Tên nhóm phải từ 1 đến 60 ký tự');
 
   const rawIds = Array.isArray(input.participantIds) ? input.participantIds : [];
@@ -136,11 +137,8 @@ export async function createGroup(
 
   const avatarUrlRaw = typeof input.avatarUrl === 'string' ? input.avatarUrl.trim() : '';
   if (avatarUrlRaw.length > 0) {
-    const ownBase = (() => { try { return getConfig().publicBaseUrl.replace(/\/+$/, ''); } catch { return ''; } })();
-    const ok =
-      (ownBase && avatarUrlRaw.startsWith(`${ownBase}/uploads/`) && !avatarUrlRaw.includes('..')) ||
-      isSafeMediaUrlString(avatarUrlRaw, { allowRelativeUploads: true, allowHttpInDev: true });
-    if (!ok) {
+    const ownOrigin = (() => { try { return getConfig().publicBaseUrl; } catch { return undefined; } })();
+    if (!isSafeMediaUrlString(avatarUrlRaw, { allowRelativeUploads: true, allowHttpInDev: true, ownOrigin })) {
       throw badRequest('avatarUrl phải là URL https công khai hợp lệ hoặc đường dẫn /uploads/');
     }
   }
@@ -184,7 +182,7 @@ export async function updateGroup(
   const updates: string[] = [];
   const params: Array<string | number | null> = [];
   if (input.title !== undefined) {
-    const title = String(input.title).trim();
+    const title = sanitizeText(String(input.title));
     if (title.length < 1 || title.length > 60) throw badRequest('Tên nhóm phải từ 1 đến 60 ký tự');
     updates.push('title = ?');
     params.push(title);
@@ -192,11 +190,8 @@ export async function updateGroup(
   if (input.avatarUrl !== undefined) {
     const avatarUrl = String(input.avatarUrl ?? '').trim();
     if (avatarUrl.length > 0) {
-      const ownBase = (() => { try { return getConfig().publicBaseUrl.replace(/\/+$/, ''); } catch { return ''; } })();
-      const ok =
-        (ownBase && avatarUrl.startsWith(`${ownBase}/uploads/`) && !avatarUrl.includes('..')) ||
-        isSafeMediaUrlString(avatarUrl, { allowRelativeUploads: true, allowHttpInDev: true });
-      if (!ok) {
+      const ownOrigin = (() => { try { return getConfig().publicBaseUrl; } catch { return undefined; } })();
+      if (!isSafeMediaUrlString(avatarUrl, { allowRelativeUploads: true, allowHttpInDev: true, ownOrigin })) {
         throw badRequest('avatarUrl phải là URL https công khai hợp lệ hoặc đường dẫn /uploads/');
       }
     }

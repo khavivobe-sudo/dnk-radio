@@ -21,9 +21,12 @@
  * DM chat is unaffected: direct messages are a different product surface and go
  * through the existing persistence path.
  */
+import { getConfig } from '../config.ts';
 import { nowMs } from '../lib/clock.ts';
 import { badRequest } from '../lib/errors.ts';
 import { uuid } from '../lib/ids.ts';
+import { sanitizeText } from '../lib/sanitize.ts';
+import { isSafeMediaUrlString } from '../lib/ssrf.ts';
 import type { ChatMessageDto, MessageRow } from '../lib/shapes.ts';
 
 /** Maximum messages kept per room in the reconnect buffer. */
@@ -65,6 +68,19 @@ function bufferOf(roomId: string): RoomBuffer {
   return created;
 }
 
+function isAllowedLiveMediaUrl(raw: string): boolean {
+  const ownOrigin =
+    (process.env.PUBLIC_BASE_URL ?? '').trim() ||
+    (() => {
+      try {
+        return getConfig().publicBaseUrl;
+      } catch {
+        return '';
+      }
+    })();
+  return isSafeMediaUrlString(raw, { allowRelativeUploads: true, allowHttpInDev: true, ownOrigin });
+}
+
 /**
  * Validates and materialises a message **without persisting it**.
  *
@@ -75,9 +91,11 @@ function bufferOf(roomId: string): RoomBuffer {
 export function createEphemeralMessage(input: EphemeralMessageInput): MessageRow {
   let text = input.text ?? null;
   if (input.type === 'text') {
-    text = (text ?? '').trim();
+    const rawTrimmed = (text ?? '').trim();
+    if (!rawTrimmed) throw badRequest('Nội dung tin nhắn không được để trống');
+    if (rawTrimmed.length > 500) throw badRequest('Tin nhắn tối đa 500 ký tự');
+    text = sanitizeText(rawTrimmed, { multiline: true });
     if (!text) throw badRequest('Nội dung tin nhắn không được để trống');
-    if (text.length > 500) throw badRequest('Tin nhắn tối đa 500 ký tự');
   }
   let mediaUrl: string | null = null;
   let durationMs = 0;
@@ -85,19 +103,25 @@ export function createEphemeralMessage(input: EphemeralMessageInput): MessageRow
     mediaUrl = (input.mediaUrl ?? input.imageUrl ?? '').trim() || null;
     if (!mediaUrl) throw badRequest('Thiếu mediaUrl cho tin nhắn ảnh');
     if (mediaUrl.length > 2048) throw badRequest('mediaUrl quá dài');
+    if (!isAllowedLiveMediaUrl(mediaUrl)) {
+      throw badRequest('mediaUrl phải là URL http(s) công khai hợp lệ hoặc đường dẫn /uploads/…');
+    }
     input.imageUrl = mediaUrl;
-    text = (text ?? '').slice(0, 500) || null;
+    text = text ? sanitizeText(text, { multiline: true }).slice(0, 500) || null : null;
   }
   if (input.type === 'voice') {
     mediaUrl = (input.mediaUrl ?? '').trim() || null;
     if (!mediaUrl) throw badRequest('Thiếu mediaUrl cho tin nhắn thoại');
     if (mediaUrl.length > 2048) throw badRequest('mediaUrl quá dài');
+    if (!isAllowedLiveMediaUrl(mediaUrl)) {
+      throw badRequest('mediaUrl phải là URL http(s) công khai hợp lệ hoặc đường dẫn /uploads/…');
+    }
     const duration = Number(input.durationMs ?? 0);
     if (!Number.isFinite(duration) || duration < 0 || duration > 600_000) {
       throw badRequest('durationMs không hợp lệ');
     }
     durationMs = Math.round(duration);
-    text = (text ?? '').slice(0, 500) || null;
+    text = text ? sanitizeText(text, { multiline: true }).slice(0, 500) || null : null;
   }
   return {
     id: uuid(),

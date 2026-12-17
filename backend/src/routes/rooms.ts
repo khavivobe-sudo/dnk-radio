@@ -249,7 +249,7 @@ export function createRoomsRouter(deps: RouteDeps): Router {
     '/rooms/:id/messages',
     auth,
     h(async (req, res) => {
-      res.json(await getMessages(deps.db, param(req, 'id'), queryOf(req)));
+      res.json(await getMessages(deps.db, param(req, 'id'), queryOf(req), currentUser(req).id));
     }),
   );
 

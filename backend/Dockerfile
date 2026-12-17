@@ -26,26 +26,19 @@ RUN npm ci --omit=dev --ignore-scripts && npm cache clean --force
 
 # Application source
 COPY src ./src
-COPY scripts ./scripts 2>/dev/null || true
 
-# Media the app serves itself. Present only when the build context includes it;
-# a deployment that streams from object storage can skip these two COPYs.
-COPY gift-assets ./gift-assets
-
-# Flutter web build (API + web on one origin avoids CORS entirely).
-COPY apps/mobile/build/web ./web
-
-# Drop privileges. The runtime user owns nothing but its data dir.
+# Drop privileges and harden filesystem permissions.
 RUN addgroup -S dnk && adduser -S dnk -G dnk \
  && mkdir -p /app/data /app/uploads \
- && chown -R dnk:dnk /app/data /app/uploads
+ && chown -R root:root /app/src /app/node_modules \
+ && chmod -R a-w /app/src /app/node_modules \
+ && chown -R dnk:dnk /app/data /app/uploads \
+ && chmod 700 /app/data /app/uploads
 USER dnk
 
 ENV NODE_ENV=production
 ENV PORT=8080
 ENV HOST=0.0.0.0
-# Serve the copied Flutter build at /
-ENV SERVE_WEB_DIR=/app/web
 
 EXPOSE 8080
 

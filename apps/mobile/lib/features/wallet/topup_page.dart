@@ -7,6 +7,7 @@ import 'package:provider/provider.dart';
 import '../../core/api/api_exception.dart';
 import '../../core/app_services.dart';
 import '../../core/models/models.dart';
+import '../../core/security/app_integrity.dart';
 import '../../core/state/auth_state.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/utils/formatters.dart';
@@ -118,7 +119,17 @@ class _TopupPageState extends State<TopupPage> {
 
   int get _effectiveDiamonds => _effectiveAmountVnd ~/ 1000;
 
+  Future<bool> _ensureRuntimeIntegrityForTopup() async {
+    final report = await AppIntegrity.check();
+    if (!report.blockSensitiveActions) return true;
+    if (mounted) {
+      showSnack(context, report.userSafeMessage, isError: true);
+    }
+    return false;
+  }
+
   Future<void> _submitMbBank() async {
+    if (!await _ensureRuntimeIntegrityForTopup() || !mounted) return;
     final amountVnd = _effectiveAmountVnd;
     if (_useCustomAmount) {
       if (amountVnd < 10000 || amountVnd > 50000000) {
@@ -191,6 +202,7 @@ class _TopupPageState extends State<TopupPage> {
   }
 
   Future<void> _submitDemo() async {
+    if (!await _ensureRuntimeIntegrityForTopup() || !mounted) return;
     final pkg = _selected;
     if (pkg == null || _submitting) return;
     Haptics.impact();

@@ -46,6 +46,14 @@ function jsonError(code: string, status = 400): Response {
   );
 }
 
+async function readJsonBody<T>(request: Request): Promise<T> {
+  try {
+    return (await request.json()) as T;
+  } catch {
+    throw new Error('INVALID_JSON_BODY');
+  }
+}
+
 async function authenticateMobileBearer(request: Request, env: EdgeEnv): Promise<MobileUserClaims> {
   const authHeader = request.headers.get('authorization') ?? '';
   const url = new URL(request.url);
@@ -79,7 +87,12 @@ export default {
         const claims = await authenticateMobileBearer(request, env);
         const rl = await limiter.checkRateLimit(`ws_upgrade:${claims.sub}`, 30, 60_000);
         if (!rl.allowed) return jsonError('RATE_LIMITED', 429);
-        const roomId = decodeURIComponent(url.pathname.slice('/edge/v1/rooms/ws/'.length));
+        let roomId = '';
+        try {
+          roomId = decodeURIComponent(url.pathname.slice('/edge/v1/rooms/ws/'.length));
+        } catch {
+          return jsonError('INVALID_ROOM_ID', 400);
+        }
         if (!roomId || !/^[a-zA-Z0-9_-]{1,80}$/.test(roomId)) return jsonError('INVALID_ROOM_ID', 400);
         const forwardHeaders = new Headers(request.headers);
         forwardHeaders.set('x-dnk-verified-user-id', claims.sub);
@@ -96,7 +109,7 @@ export default {
         const claims = await authenticateMobileBearer(request, env);
         const rl = await limiter.checkRateLimit(`presence:${claims.sub}`, 60, 60_000);
         if (!rl.allowed) return jsonError('RATE_LIMITED', 429);
-        const body = (await request.json()) as { followedUserIds?: string[] };
+        const body = await readJsonBody<{ followedUserIds?: string[] }>(request);
         const ids = Array.isArray(body.followedUserIds) ? body.followedUserIds.slice(0, 200) : [];
         const liveMap = await limiter.getLiveRoomsForFollowedUsers(ids);
         return Response.json({ liveRoomsByUserId: liveMap });
@@ -109,13 +122,13 @@ export default {
           rateLimitMax: 5,
           rateLimitWindowMs: 60_000,
         });
-        const body = (await request.json()) as {
+        const body = await readJsonBody<{
           roomId: string;
           title: string;
           category: string;
           guestSeatCount?: number;
           audioMode?: AudioBroadcastMode;
-        };
+        }>(request);
         if (!body?.roomId || !/^[a-zA-Z0-9_-]{1,80}$/.test(body.roomId)) {
           return jsonError('INVALID_ROOM_ID', 400);
         }
@@ -148,7 +161,7 @@ export default {
           rateLimitMax: 20,
           rateLimitWindowMs: 60_000,
         });
-        const body = (await request.json()) as { sdp: string; mode?: AudioBroadcastMode };
+        const body = await readJsonBody<{ sdp: string; mode?: AudioBroadcastMode }>(request);
         const session = await createCloudflareSfuSession(
           env,
           body.sdp,
@@ -168,12 +181,12 @@ export default {
 
       // 4. Decree 147 Protected: Presigned R2 Direct Upload URL (mobile purposes ONLY; admin gift_vap_asset forbidden)
       if (url.pathname === '/edge/v1/r2/presign' && request.method === 'POST') {
-        const body = (await request.json()) as {
+        const body = await readJsonBody<{
           purpose: R2UploadPurpose;
           contentType: string;
           byteLength: number;
           ext?: string;
-        };
+        }>(request);
         const allowedMobilePurposes = new Set<R2UploadPurpose>([
           'room_image_comment',
           'moment_24h',
@@ -228,13 +241,13 @@ export default {
           rateLimitMax: 10,
           rateLimitWindowMs: 60_000,
         });
-        const body = (await request.json()) as {
+        const body = await readJsonBody<{
           store: 'apple_app_store' | 'google_play';
           productId: string;
           idempotencyKey: string;
           signedTransactionJws?: string;
           googlePurchaseToken?: string;
-        };
+        }>(request);
         if (!body.idempotencyKey || body.idempotencyKey.length < 8) {
           return jsonError('IDEMPOTENCY_KEY_REQUIRED', 400);
         }
@@ -262,12 +275,12 @@ export default {
         const admin = await enforceZeroTrustAdmin(request, env);
         const rl = await limiter.checkRateLimit(`admin_force_stop:${admin.sub}`, 30, 60_000);
         if (!rl.allowed) return jsonError('RATE_LIMITED', 429);
-        const body = (await request.json()) as {
+        const body = await readJsonBody<{
           roomId: string;
           reason: string;
           clause: string;
           prevAuditHash: string;
-        };
+        }>(request);
         if (!body?.roomId || !/^[a-zA-Z0-9_-]{1,80}$/.test(body.roomId)) {
           return jsonError('INVALID_ROOM_ID', 400);
         }

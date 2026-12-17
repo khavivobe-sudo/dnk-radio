@@ -17,6 +17,7 @@ import { uuid } from '../lib/ids.ts';
 import { logger } from '../lib/logger.ts';
 import { deleteLiveKitRoom, removeLiveKitParticipant } from './livekit.ts';
 import { isGhostUser } from '../lib/roles.ts';
+import { sanitizeText } from '../lib/sanitize.ts';
 import { isSafeMediaUrlString } from '../lib/ssrf.ts';
 import {
   flag,
@@ -804,9 +805,9 @@ async function fanOutRoomStarted(db: Db, user: UserRow, room: RoomDto): Promise<
 
 export async function createRoom(db: Db, user: UserRow, input: CreateRoomInput, cfg?: Config): Promise<RoomDto> {
   await assertDecree147ForCoreUgc(db, user.id, cfg);
-  const title = (input.title ?? '').trim();
+  const title = sanitizeText(input.title ?? '');
   if (title.length < 1 || title.length > 80) throw badRequest('Tiêu đề phòng phải từ 1-80 ký tự');
-  const topic = (input.topic ?? '').trim().slice(0, 60);
+  const topic = sanitizeText(input.topic ?? '').slice(0, 60);
   const coverUrl = input.coverUrl ? String(input.coverUrl).trim().slice(0, 500) || null : null;
   if (coverUrl && !isSafeMediaUrlString(coverUrl, { ownOrigin: cfg?.publicBaseUrl })) {
     throw badRequest('Đường dẫn ảnh bìa phòng không hợp lệ');
@@ -819,7 +820,7 @@ export async function createRoom(db: Db, user: UserRow, input: CreateRoomInput, 
   maxListeners = Math.min(10_000, Math.max(2, maxListeners));
   const tags = (input.tags ?? [])
     .filter((tag): tag is string => typeof tag === 'string')
-    .map((tag) => tag.trim().toLowerCase())
+    .map((tag) => sanitizeText(tag).toLowerCase())
     .filter((tag) => tag.length > 0 && tag.length <= 24)
     .slice(0, 5);
   const now = nowMs();
@@ -1309,8 +1310,13 @@ export async function getMessages(
   db: Db,
   roomId: string,
   query: Record<string, unknown>,
+  viewerId?: string | null,
 ): Promise<{ items: ChatMessageDto[]; nextCursor: string | null }> {
   const room = await getRoomRowOrThrow(db, roomId);
+  if (viewerId) {
+    const banned = await db.one('SELECT 1 AS x FROM role_bans WHERE room_id = ? AND user_id = ?', [roomId, viewerId]);
+    if (banned) throw forbidden('Bạn đã bị chặn khỏi phòng này');
+  }
   if (room.status === 'live') {
     return { items: [], nextCursor: null };
   }

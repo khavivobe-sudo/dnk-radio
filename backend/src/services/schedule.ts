@@ -5,6 +5,7 @@ import { iso, nowMs } from '../lib/clock.ts';
 import { badRequest, conflict, forbidden, notFound } from '../lib/errors.ts';
 import { uuid } from '../lib/ids.ts';
 import { isAdmin } from '../lib/roles.ts';
+import { sanitizeText } from '../lib/sanitize.ts';
 import { isSafeMediaUrlString } from '../lib/ssrf.ts';
 import { inClause, loadUserRows, type RoomDto, type UserRow } from '../lib/shapes.ts';
 import { emitUser } from '../realtime/broadcast.ts';
@@ -153,7 +154,7 @@ export async function createSchedule(
   user: UserRow,
   input: CreateScheduleInput,
 ): Promise<{ schedule: ScheduleDto }> {
-  const title = (input.title ?? '').trim();
+  const title = sanitizeText(input.title ?? '');
   if (title.length < 1 || title.length > 80) throw badRequest('Tiêu đề lịch phải từ 1-80 ký tự');
   const when = Date.parse(String(input.scheduledAt ?? ''));
   if (Number.isNaN(when)) throw badRequest('scheduledAt không hợp lệ (ISO-8601)');
@@ -168,11 +169,10 @@ export async function createSchedule(
   const rawCover = input.coverUrl ? String(input.coverUrl).trim().slice(0, 500) : '';
   let coverUrl: string | null = null;
   if (rawCover) {
-    const ownBase = (() => { try { return getConfig().publicBaseUrl.replace(/\/+$/, ''); } catch { return ''; } })();
-    const ok =
-      (ownBase && rawCover.startsWith(`${ownBase}/uploads/`) && !rawCover.includes('..')) ||
-      isSafeMediaUrlString(rawCover, { allowRelativeUploads: true, allowHttpInDev: true });
-    if (!ok) throw badRequest('coverUrl phải là URL https công khai hợp lệ hoặc đường dẫn /uploads/');
+    const ownOrigin = (() => { try { return getConfig().publicBaseUrl; } catch { return undefined; } })();
+    if (!isSafeMediaUrlString(rawCover, { allowRelativeUploads: true, allowHttpInDev: true, ownOrigin })) {
+      throw badRequest('coverUrl phải là URL https công khai hợp lệ hoặc đường dẫn /uploads/');
+    }
     coverUrl = rawCover;
   }
   const id = uuid();
@@ -183,8 +183,8 @@ export async function createSchedule(
       id,
       user.id,
       title,
-      (input.topic ?? '').trim().slice(0, 60),
-      (input.category ?? '').trim().slice(0, 40),
+      sanitizeText(input.topic ?? '').slice(0, 60),
+      sanitizeText(input.category ?? '').slice(0, 40),
       coverUrl,
       maxListeners,
       when,

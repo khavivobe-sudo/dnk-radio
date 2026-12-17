@@ -9,7 +9,7 @@
  *   returned as `devCode` only when `OTP_DEV_MODE=true` (dev/test default).
  * - Enabling 2FA returns 10 one-time recovery codes (stored hashed).
  */
-import { randomInt } from 'node:crypto';
+import { randomInt, timingSafeEqual } from 'node:crypto';
 import type { Db } from '../db/types.ts';
 import type { Config } from '../config.ts';
 import { iso, nowMs } from '../lib/clock.ts';
@@ -62,12 +62,23 @@ function normalizeRecovery(raw: string): string {
   return raw.toUpperCase().replace(/[^A-Z0-9]/g, '');
 }
 
-function otpHash(code: string): string {
-  return sha256Hex(`otp:${code}`);
+function otpHash(challengeId: string, code: string): string {
+  return sha256Hex(`otp:${challengeId}:${code}`);
 }
 
-function recoveryHash(code: string): string {
+function recoveryHash(userId: string, code: string): string {
+  return sha256Hex(`recovery:${userId}:${normalizeRecovery(code)}`);
+}
+
+function legacyRecoveryHash(code: string): string {
   return sha256Hex(`recovery:${normalizeRecovery(code)}`);
+}
+
+function safeHexEqual(a: string, b: string): boolean {
+  const bufA = Buffer.from(a, 'utf8');
+  const bufB = Buffer.from(b, 'utf8');
+  if (bufA.length !== bufB.length) return false;
+  return timingSafeEqual(bufA, bufB);
 }
 
 export function generateOtp(): string {
@@ -137,7 +148,7 @@ async function createChallenge(
   await db.run(
     `INSERT INTO otp_challenges (id, user_id, purpose, code_hash, context, expires_at, attempts, consumed, created_at)
      VALUES (?, ?, ?, ?, ?, ?, 0, 0, ?)`,
-    [id, user.id, purpose, otpHash(code), JSON.stringify(context ?? {}), expiresAt, now],
+    [id, user.id, purpose, otpHash(id, code), JSON.stringify(context ?? {}), expiresAt, now],
   );
   const delivery = deliverOtp(config, user, purpose, code);
   return { challengeId: id, devCode: delivery.devCode, expiresAt };
@@ -236,12 +247,12 @@ export async function verifyLoginChallengeCode(
   if (!code) throw new ApiError(400, ErrorCodes.OTP_INVALID);
 
   const isOtp = /^\d{6}$/.test(code);
-  const matchHash = isOtp ? otpHash(code) : recoveryHash(code);
-  let matched = matchHash === row.code_hash;
+  const matchHash = isOtp ? otpHash(row.id, code) : recoveryHash(row.user_id, code);
+  let matched = safeHexEqual(matchHash, row.code_hash);
   if (!matched && !isOtp) {
     const recovery = await db.one<{ code_hash: string }>(
-      'SELECT code_hash FROM recovery_codes WHERE user_id = ? AND code_hash = ? AND used_at IS NULL',
-      [row.user_id, recoveryHash(code)],
+      'SELECT code_hash FROM recovery_codes WHERE user_id = ? AND code_hash IN (?, ?) AND used_at IS NULL LIMIT 1',
+      [row.user_id, recoveryHash(row.user_id, code), legacyRecoveryHash(code)],
     );
     if (recovery) {
       await db.run('UPDATE recovery_codes SET used_at = ? WHERE user_id = ? AND code_hash = ?', [
@@ -302,7 +313,9 @@ export async function verifyOtpForPurpose(
   if (!row) throw new ApiError(400, ErrorCodes.OTP_INVALID);
   assertChallengeUsable(row);
   const code = normalizeOtp(rawCode);
-  if (!/^\d{6}$/.test(code) || otpHash(code) !== row.code_hash) await registerWrongAttempt(db, row);
+  if (!/^\d{6}$/.test(code) || !safeHexEqual(otpHash(row.id, code), row.code_hash)) {
+    await registerWrongAttempt(db, row);
+  }
   await db.run('UPDATE otp_challenges SET consumed = 1 WHERE id = ?', [row.id]);
 }
 
@@ -319,7 +332,7 @@ export async function enableTwoFactor(db: Db, userId: string): Promise<{ recover
     for (const code of codes) {
       await tx.run('INSERT INTO recovery_codes (user_id, code_hash, used_at, created_at) VALUES (?, ?, NULL, ?)', [
         userId,
-        recoveryHash(code),
+        recoveryHash(userId, code),
         now,
       ]);
     }

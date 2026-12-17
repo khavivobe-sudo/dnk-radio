@@ -106,12 +106,10 @@ export function createWalletRouter(deps: RouteDeps): Router {
         res.setHeader('Retry-After', String(burst.retryAfterSec));
         throw rateLimited(burst.retryAfterSec);
       }
-      const q = queryOf(req);
       const provided =
         String(req.headers['signature'] ?? '') ||
         String(req.headers['x-webhook-secret'] ?? '') ||
-        String(req.headers['x-sieuthicode-secret'] ?? '') ||
-        (typeof q.secret === 'string' ? q.secret : '');
+        String(req.headers['x-sieuthicode-secret'] ?? '');
       try {
         res.json(await handleSieuthiCodeWebhook(deps.db, provided, req.body));
       } catch (err) {

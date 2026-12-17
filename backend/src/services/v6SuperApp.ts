@@ -17,9 +17,10 @@ import { DAY_MS, nowMs } from '../lib/clock.ts';
 import { ApiError, badRequest, conflict, ErrorCodes, forbidden, notFound } from '../lib/errors.ts';
 import { uuid } from '../lib/ids.ts';
 import { encryptPii } from '../lib/piiVault.ts';
+import { sanitizeText } from '../lib/sanitize.ts';
 import { logger } from '../lib/logger.ts';
 import { loadUserPublic, loadUserPublics, type UserRow } from '../lib/shapes.ts';
-import { assertSafeOutboundUrl } from '../lib/ssrf.ts';
+import { assertSafeOutboundUrl, isSafeMediaUrlString } from '../lib/ssrf.ts';
 import {
   clearTeamChannel,
   emitRoom,
@@ -407,7 +408,7 @@ export async function requestVietnamPhoneOtp(
     [
       challengeId,
       user.id,
-      sha256(code),
+      sha256(`decree147:${challengeId}:${code}`),
       JSON.stringify({ phoneE164, isMinor, guardianPhoneE164 }),
       now + 5 * 60_000,
       now,
@@ -458,7 +459,10 @@ export async function verifyVietnamPhoneOtp(
         return { kind: 'locked' as const };
       }
 
-      if (!timingSafeHexEqual(sha256(input.code.trim()), ch.code_hash)) {
+      const trimmedCode = input.code.trim();
+      const saltedMatch = timingSafeHexEqual(sha256(`decree147:${ch.id}:${trimmedCode}`), ch.code_hash);
+      const legacyMatch = timingSafeHexEqual(sha256(trimmedCode), ch.code_hash);
+      if (!saltedMatch && !legacyMatch) {
         const nextAttempts = Number(ch.attempts) + 1;
         await tx.run('UPDATE otp_challenges SET attempts = ? WHERE id = ?', [nextAttempts, ch.id]);
         return { kind: nextAttempts >= 5 ? ('locked' as const) : ('wrong_code' as const) };
@@ -1130,6 +1134,11 @@ export async function createMoment24h(
 ): Promise<Record<string, unknown>> {
   const effectiveCfg = cfg ?? getConfig();
   await assertDecree147ForCoreUgc(db, author.id, effectiveCfg);
+  const rawMediaUrl = typeof input.mediaUrl === 'string' ? input.mediaUrl.trim() : '';
+  if (!isSafeMediaUrlString(rawMediaUrl, { allowRelativeUploads: true, allowHttpInDev: true, ownOrigin: effectiveCfg.publicBaseUrl })) {
+    throw badRequest('URL media khoảnh khắc không hợp lệ hoặc không an toàn');
+  }
+  const cleanCaption = sanitizeText(input.caption ?? '', { multiline: true }).slice(0, 280);
   const now = nowMs();
   const expiresAt = now + DAY_MS; // Strictly 24 hours
   const id = uuid();
@@ -1150,10 +1159,10 @@ export async function createMoment24h(
       id,
       author.id,
       key,
-      input.mediaUrl,
+      rawMediaUrl,
       input.mediaType ?? 'webp',
       input.durationMs ?? 0,
-      (input.caption ?? '').trim().slice(0, 280),
+      cleanCaption,
       now,
       expiresAt,
     ],
@@ -1167,10 +1176,10 @@ export async function createMoment24h(
     authorName: pub?.displayName ?? author.display_name,
     avatarUrl: pub?.avatarUrl ?? author.avatar_url ?? null,
     author: pub,
-    mediaUrl: input.mediaUrl,
+    mediaUrl: rawMediaUrl,
     mediaType: input.mediaType ?? 'webp',
     durationMs: input.durationMs ?? 0,
-    caption: (input.caption ?? '').trim().slice(0, 280),
+    caption: cleanCaption,
     createdAt: now,
     expiresAt,
   };
@@ -1347,7 +1356,7 @@ export async function createTeam(
   cfg?: Config,
 ): Promise<Record<string, unknown>> {
   await assertDecree147ForCoreUgc(db, founder.id, cfg);
-  const name = input.name.trim();
+  const name = sanitizeText(input.name);
   if (name.length < 2 || name.length > 48) {
     throw badRequest('Tên Gia tộc cần từ 2–48 ký tự');
   }
@@ -1358,8 +1367,8 @@ export async function createTeam(
           throw badRequest('Ấn ký hiệu gia tộc không hợp lệ');
         })()
     : 'phoenix_gold';
-  const motto = (input.motto ?? '').trim().slice(0, 200);
-  const badgeLabel = (input.badgeLabel ?? name.slice(0, 8)).trim().slice(0, 10) || 'GIATOC';
+  const motto = sanitizeText(input.motto ?? '').slice(0, 200);
+  const badgeLabel = sanitizeText(input.badgeLabel ?? name.slice(0, 8)).slice(0, 10) || 'GIATOC';
   const id = uuid();
   const now = nowMs();
 
@@ -1585,7 +1594,7 @@ export async function updateTeamInfo(
       throw forbidden('Chỉ Chủ Gia tộc mới có quyền chỉnh sửa thông tin Gia tộc');
     }
 
-    const nextName = input.name !== undefined ? input.name.trim() : team.name;
+    const nextName = input.name !== undefined ? sanitizeText(input.name) : team.name;
     if (nextName.length < 2 || nextName.length > 48) {
       throw badRequest('Tên Gia tộc cần từ 2–48 ký tự');
     }
@@ -1596,7 +1605,7 @@ export async function updateTeamInfo(
       }
       nextEmblem = input.emblemId;
     }
-    const nextMotto = input.motto !== undefined ? input.motto.trim().slice(0, 200) : (team.motto ?? '');
+    const nextMotto = input.motto !== undefined ? sanitizeText(input.motto).slice(0, 200) : (team.motto ?? '');
     const nextBadgeLabel =
       input.name !== undefined ? (nextName.slice(0, 8).trim().slice(0, 10) || 'GIATOC') : team.badge_label;
 
@@ -2161,7 +2170,7 @@ export async function sendTeamMessage(
     throw forbidden('Chỉ thành viên trong Gia tộc mới có thể trò chuyện trong Gia tộc');
   }
 
-  const text = content.trim();
+  const text = sanitizeText(content, { multiline: true });
   if (!text || text.length > 1000) {
     throw badRequest('Tin nhắn gia tộc cần từ 1–1000 ký tự');
   }
@@ -2283,7 +2292,7 @@ export async function postFanboardMessage(
 ): Promise<Record<string, unknown>> {
   await assertDecree147ForCoreUgc(db, author.id, cfg);
   await assertActiveUnblockedTarget(db, author.id, djId);
-  const text = content.trim();
+  const text = sanitizeText(content, { multiline: true });
   if (!text || text.length > 500) throw badRequest('Lời nhắn Fanboard cần từ 1–500 ký tự');
   const id = uuid();
   const now = nowMs();
@@ -2394,9 +2403,18 @@ export async function saveRoomCastReplay(
   dj: UserRow,
   roomId: string,
   input: { title: string; summaryAi?: string; audioUrl: string; audioR2Key?: string; durationMs: number },
+  cfg?: Config,
 ): Promise<Record<string, unknown>> {
+  const effectiveCfg = cfg ?? (() => { try { return getConfig(); } catch { return null; } })();
   const room = await db.one<{ dj_id: string }>('SELECT dj_id FROM rooms WHERE id = ?', [roomId]);
   if (!room || room.dj_id !== dj.id) throw forbidden('Chỉ DJ chủ phòng mới có thể lưu Cast phát lại');
+  const rawAudioUrl = typeof input.audioUrl === 'string' ? input.audioUrl.trim() : '';
+  if (!isSafeMediaUrlString(rawAudioUrl, { allowRelativeUploads: true, allowHttpInDev: true, ownOrigin: effectiveCfg?.publicBaseUrl })) {
+    throw badRequest('audioUrl không hợp lệ hoặc không an toàn');
+  }
+  const cleanTitle = sanitizeText(input.title).slice(0, 120);
+  if (cleanTitle.length < 2) throw badRequest('Tiêu đề Cast phải có ít nhất 2 ký tự');
+  const cleanSummary = sanitizeText(input.summaryAi ?? '', { multiline: true }).slice(0, 300);
   const id = uuid();
   const now = nowMs();
   const expectedCastPrefix = `casts/${dj.id}/`;
@@ -2415,15 +2433,15 @@ export async function saveRoomCastReplay(
       id,
       roomId,
       dj.id,
-      input.title.trim(),
-      (input.summaryAi ?? '').trim(),
+      cleanTitle,
+      cleanSummary,
       safeCastKey,
-      input.audioUrl,
+      rawAudioUrl,
       Math.max(1000, Math.trunc(input.durationMs)),
       now,
     ],
   );
-  return { id, roomId, djId: dj.id, title: input.title.trim(), audioUrl: input.audioUrl, durationMs: input.durationMs };
+  return { id, roomId, djId: dj.id, title: cleanTitle, audioUrl: rawAudioUrl, durationMs: input.durationMs };
 }
 
 export async function sendRoomImageComment(
@@ -2444,9 +2462,19 @@ export async function sendRoomImageComment(
   const muted = await db.one('SELECT 1 AS x FROM room_mutes WHERE room_id = ? AND user_id = ?', [roomId, sender.id]);
   if (muted) throw forbidden('Bạn đã bị tắt tiếng trong phòng này');
 
+  const rawUrl = typeof input.webpUrl === 'string' ? input.webpUrl.trim() : '';
+  if (
+    !isSafeMediaUrlString(rawUrl, {
+      allowRelativeUploads: true,
+      allowHttpInDev: true,
+      ownOrigin: effectiveCfg.publicBaseUrl,
+    })
+  ) {
+    throw badRequest('URL ảnh bình luận không hợp lệ hoặc không an toàn');
+  }
   // Accept all verified safe image formats (.webp, .jpg, .jpeg, .png, .gif), ignoring
   // signed-media query strings (`?exp=...&sig=...`) so normal photos never fail format validation.
-  const urlPath = input.webpUrl.split(/[?#]/)[0]?.toLowerCase() ?? '';
+  const urlPath = rawUrl.split(/[?#]/)[0]?.toLowerCase() ?? '';
   if (!/\.(?:webp|jpe?g|png|gif)$/.test(urlPath)) {
     throw badRequest('Định dạng ảnh bình luận không được hỗ trợ (chấp nhận JPG, PNG, WebP, GIF)');
   }
@@ -2489,8 +2517,8 @@ export async function sendRoomImageComment(
     id: msgId,
     roomId,
     user: await loadUserPublic(db, sender.id),
-    imageUrl: input.webpUrl,
-    caption: (input.caption ?? '').trim().slice(0, 120),
+    imageUrl: rawUrl,
+    caption: sanitizeText(input.caption ?? '').slice(0, 120),
     createdAt: now,
   });
 

@@ -517,7 +517,12 @@ export function createV6SuperAppRouter(deps: RouteDeps): Router {
     '/v6/rooms/:id/soundboard',
     auth,
     h(async (req, res) => {
-      const schema = z.object({ fxCode: z.string().min(2).max(40) });
+      const schema = z.object({
+        fxCode: z
+          .string()
+          .trim()
+          .regex(/^[a-zA-Z0-9_-]{2,40}$/, 'Mã hiệu ứng không hợp lệ'),
+      });
       const body = parse(schema, bodyOf(req));
       const u = currentUser(req);
       const roomId = param(req, 'id');
@@ -583,7 +588,11 @@ export function createV6SuperAppRouter(deps: RouteDeps): Router {
         throw forbidden('Bạn cần vào phòng trước khi tham gia trò chơi Nối từ');
       }
 
-      const words = body.phrase.trim().split(/\s+/);
+      const cleanPhrase = body.phrase
+        .replace(/<[^>]*>/g, '')
+        .replace(/[\u0000-\u001F\u007F\u200E\u200F\u202A-\u202E\u2066-\u2069<>]/g, '')
+        .trim();
+      const words = cleanPhrase.split(/\s+/).filter(Boolean);
       if (words.length !== 2) {
         res.status(400).json({ error: { code: 'VALIDATION', message: 'Cụm từ nối chữ phải gồm đúng 2 tiếng' } });
         return;
@@ -597,7 +606,7 @@ export function createV6SuperAppRouter(deps: RouteDeps): Router {
       presence.touch(roomId, u.id);
       const payload = {
         roomId,
-        phrase: body.phrase.trim(),
+        phrase: words.join(' '),
         userId: u.id,
         displayName: u.display_name,
         ts: Date.now(),
@@ -657,7 +666,7 @@ export function createV6SuperAppRouter(deps: RouteDeps): Router {
     auth,
     h(async (req, res) => {
       const body = parse(castSaveSchema, bodyOf(req));
-      res.status(201).json(await saveRoomCastReplay(deps.db, currentUser(req), param(req, 'id'), body));
+      res.status(201).json(await saveRoomCastReplay(deps.db, currentUser(req), param(req, 'id'), body, deps.config));
     }),
   );
 

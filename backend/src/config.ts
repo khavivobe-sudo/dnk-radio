@@ -286,8 +286,15 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     { min: 32 },
   );
   if (isProd) {
-    if (jwtAccessSecret.startsWith('dev-only-')) e.problems.push('JWT_ACCESS_SECRET must be set in production');
-    if (jwtRefreshSecret.startsWith('dev-only-')) e.problems.push('JWT_REFRESH_SECRET must be set in production');
+    const isPlaceholderSecret = (v: string): boolean => {
+      const t = v.trim();
+      return /^(?:replace-me-|changeme|dev-only-|<.*>$)/i.test(t) || new Set(t).size < 6;
+    };
+    if (isPlaceholderSecret(jwtAccessSecret)) e.problems.push('JWT_ACCESS_SECRET must be set to a strong unique secret in production');
+    if (isPlaceholderSecret(jwtRefreshSecret)) e.problems.push('JWT_REFRESH_SECRET must be set to a strong unique secret in production');
+    if (jwtAccessSecret && jwtAccessSecret === jwtRefreshSecret) {
+      e.problems.push('JWT_ACCESS_SECRET and JWT_REFRESH_SECRET must be distinct in production');
+    }
   }
 
   const enableDevLogin = e.bool('ENABLE_DEV_LOGIN', !isProd);
@@ -328,21 +335,41 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       '057ba03d6c44104863dc7361fe4578965d1887360f90a0895882e58a6248fc86',
       'b9c950640e1b3740e98acb93e669c65766f6670dd1609ba91ff41052ba48c6f3',
     ]);
-    const isBannedProdSecret = (v: string): boolean =>
-      v.startsWith('dev-only-') || KNOWN_INSECURE_PASSWORD_SHA256.has(sha256(v));
+    const isBannedProdSecret = (v: string): boolean => {
+      const t = v.trim();
+      return (
+        /^(?:dev-only-|replace-me-|changeme|<.*>$)/i.test(t) ||
+        new Set(t).size < 6 ||
+        KNOWN_INSECURE_PASSWORD_SHA256.has(sha256(v))
+      );
+    };
     if (isBannedProdSecret(adminPasswordThuyDuy)) {
       e.problems.push('ADMIN_THUYDUY_PASSWORD must be explicitly set to a strong unique secret in production');
     }
     if (isBannedProdSecret(adminPasswordChuBoSua)) {
       e.problems.push('ADMIN_CHUBOSUA_PASSWORD must be explicitly set to a strong unique secret in production');
     }
-    if (adminPortalJwtSecret.startsWith('dev-only-')) {
+    if (adminPasswordThuyDuy && adminPasswordThuyDuy === adminPasswordChuBoSua) {
+      e.problems.push('ADMIN_THUYDUY_PASSWORD and ADMIN_CHUBOSUA_PASSWORD must be distinct in production');
+    }
+    if (isBannedProdSecret(adminPortalJwtSecret)) {
       e.problems.push('JWT_ADMIN_PORTAL_SECRET must be explicitly set in production');
     }
-    if (adminPortalTotpSecret === 'JBSWY3DPEHPK3PXP') {
+    if (
+      adminPortalJwtSecret &&
+      (adminPortalJwtSecret === jwtAccessSecret || adminPortalJwtSecret === jwtRefreshSecret)
+    ) {
+      e.problems.push('JWT_ADMIN_PORTAL_SECRET must be isolated from mobile JWT secrets in production');
+    }
+    if (adminPortalTotpSecret === 'JBSWY3DPEHPK3PXP' || isBannedProdSecret(adminPortalTotpSecret)) {
       e.problems.push('ADMIN_PORTAL_TOTP_SECRET must not use the default dev RFC secret in production');
     }
-    if (adminTotpSecretThuyDuy === 'JBSWY3DPEHPK3PXP' || adminTotpSecretChuBoSua === 'JBSWY3DPEHPK3PXP') {
+    if (
+      adminTotpSecretThuyDuy === 'JBSWY3DPEHPK3PXP' ||
+      adminTotpSecretChuBoSua === 'JBSWY3DPEHPK3PXP' ||
+      isBannedProdSecret(adminTotpSecretThuyDuy) ||
+      isBannedProdSecret(adminTotpSecretChuBoSua)
+    ) {
       e.problems.push('Per-admin TOTP secrets must not use the default dev RFC secret in production');
     }
     const vfxEnabledRaw = (env.VFX_TEST_ACCOUNT_ENABLED ?? '').trim().toLowerCase();
@@ -353,8 +380,18 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       }
     }
     const webhookSecret = (env.PAYMENT_WEBHOOK_SECRET ?? '').trim();
-    if (webhookSecret && (webhookSecret.length < 16 || /^dnk-test-|^dev-only-|^changeme$/i.test(webhookSecret))) {
+    if (webhookSecret && (webhookSecret.length < 16 || /^dnk-test-|^dev-only-|^replace-me-|^changeme$/i.test(webhookSecret))) {
       e.problems.push('PAYMENT_WEBHOOK_SECRET must be at least 16 random characters (non-test) in production');
+    }
+    if (dbDriverRaw === 'postgres') {
+      const rawDbUrl = (env.DATABASE_URL ?? '').trim();
+      if (
+        !rawDbUrl ||
+        rawDbUrl === 'postgres://dnk:dnk@localhost:5432/dnk' ||
+        /^postgres(?:ql)?:\/\/user:password@host/i.test(rawDbUrl)
+      ) {
+        e.problems.push('DATABASE_URL must be explicitly configured with real PostgreSQL credentials in production');
+      }
     }
   }
 
@@ -503,16 +540,25 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       const requireEmailVerify = e.bool('REQUIRE_EMAIL_VERIFY', false);
       const r2PublicBaseUrl = e.str('R2_PUBLIC_BASE_URL', '').replace(/\/+$/, '');
       const dataEncryptionKey = e.str('DATA_ENCRYPTION_KEY', '').trim();
-      if (dataEncryptionKey && (dataEncryptionKey.length < 32 || (isProd && dataEncryptionKey.startsWith('dev-only-')))) {
+      if (dataEncryptionKey && (dataEncryptionKey.length < 32 || (isProd && /^(?:dev-only-|replace-me-|changeme)/i.test(dataEncryptionKey)))) {
         e.problems.push('DATA_ENCRYPTION_KEY must be at least 32 characters (64 hex chars recommended, non-dev)');
       }
       const serveAdminPortal = e.bool('SERVE_ADMIN_PORTAL', true);
       const maxDbMediaBlobBytes = e.int('MAX_DB_MEDIA_BLOB_MB', 12, 0, 20) * 1024 * 1024;
       const maxDailyUploadBytesPerUser = e.int('MAX_DAILY_UPLOAD_MB_PER_USER', 50, 5, 500) * 1024 * 1024;
       const edgeOriginSecret = e.str('EDGE_ORIGIN_SECRET', '').trim();
+      if (isProd && edgeOriginSecret && (edgeOriginSecret.length < 24 || /^(?:dev-only-|replace-me-|changeme)/i.test(edgeOriginSecret))) {
+        e.problems.push('EDGE_ORIGIN_SECRET must be at least 24 random characters (non-placeholder) in production');
+      }
       const turnstileSecret = e.str('TURNSTILE_SECRET', '').trim();
+      if (isProd && turnstileSecret && /^(?:dev-only-|replace-me-|changeme)/i.test(turnstileSecret)) {
+        e.problems.push('TURNSTILE_SECRET must not be a placeholder in production');
+      }
       const turnstileSiteKey = e.str('TURNSTILE_SITE_KEY', '0x4AAAAAAGnaO2AjqL0GizQG').trim();
       const mediaSigningSecretRaw = e.str('MEDIA_SIGNING_SECRET', '').trim();
+      if (isProd && mediaSigningSecretRaw && (mediaSigningSecretRaw.length < 32 || /^(?:dev-only-|replace-me-|changeme)/i.test(mediaSigningSecretRaw))) {
+        e.problems.push('MEDIA_SIGNING_SECRET must be at least 32 random characters (non-placeholder) in production');
+      }
       const mediaSigningSecret =
         mediaSigningSecretRaw ||
         createHash('sha256').update(`dnk-media-sig-v1:${jwtAccessSecret}`).digest('hex');
@@ -589,6 +635,31 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
 }
 
 export const APP_VERSION_CONST = APP_VERSION;
+
+/**
+ * Reports non-fatal production hardening warnings when optional-in-test defense
+ * controls are unset in `NODE_ENV=production`.
+ */
+export function getProdSecurityWarnings(cfg: Config, env: NodeJS.ProcessEnv = process.env): string[] {
+  if (!cfg.isProd) return [];
+  const warnings: string[] = [];
+  if (!cfg.edgeOriginSecret) {
+    warnings.push('EDGE_ORIGIN_SECRET is unset — direct origin requests bypass Cloudflare Edge Shield lock.');
+  }
+  if (!cfg.dataEncryptionKey) {
+    warnings.push('DATA_ENCRYPTION_KEY is unset — PII encryption derives from JWT secret instead of an isolated key.');
+  }
+  if (!cfg.turnstileSecret) {
+    warnings.push('TURNSTILE_SECRET is unset — auth bot protection (Cloudflare Turnstile) is not enforced server-side.');
+  }
+  if (!(env.MEDIA_SIGNING_SECRET ?? '').trim()) {
+    warnings.push('MEDIA_SIGNING_SECRET is unset — signed media URLs derive from JWT_ACCESS_SECRET.');
+  }
+  if (cfg.dbDriver === 'sqlite') {
+    warnings.push('DB_DRIVER=sqlite in production — prefer managed PostgreSQL with TLS and RLS in multi-instance deployments.');
+  }
+  return warnings;
+}
 
 /**
  * Lazily-resolved configuration singleton.

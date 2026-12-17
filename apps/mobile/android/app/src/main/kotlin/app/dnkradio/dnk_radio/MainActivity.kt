@@ -25,6 +25,9 @@ import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
 import android.provider.Settings
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.Base64
 import android.util.Rational
 import android.view.Gravity
 import android.view.View
@@ -43,7 +46,15 @@ import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
 import java.io.File
+import java.nio.charset.StandardCharsets
+import java.security.GeneralSecurityException
+import java.security.KeyStore
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
 import com.ryanheise.audioservice.AudioServiceActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -68,6 +79,9 @@ class MainActivity : AudioServiceActivity() {
     private var voiceRecorderChannel: MethodChannel? = null
     private var integrityChannel: MethodChannel? = null
     private var turnstileChannel: MethodChannel? = null
+    private var secureStorageChannel: MethodChannel? = null
+    private val secureStorageExecutor = Executors.newSingleThreadExecutor()
+    private val secureStorageMainHandler = Handler(Looper.getMainLooper())
     private var activeTurnstileDialog: Dialog? = null
     private var activeTurnstileWebView: WebView? = null
     private var activeVoiceRecorder: MediaRecorder? = null
@@ -113,6 +127,7 @@ class MainActivity : AudioServiceActivity() {
         setupVoiceRecorder(flutterEngine)
         setupIntegrityGuard(flutterEngine)
         setupTurnstileChallenge(flutterEngine)
+        setupSecureStorage(flutterEngine)
     }
 
     override fun onCreate(savedInstanceState: android.os.Bundle?) {
@@ -781,6 +796,9 @@ class MainActivity : AudioServiceActivity() {
         dismissActiveTurnstileDialog()
         turnstileChannel?.setMethodCallHandler(null)
         turnstileChannel = null
+        secureStorageChannel?.setMethodCallHandler(null)
+        secureStorageChannel = null
+        secureStorageExecutor.shutdown()
         pendingNotifPermResult = null
         super.onDestroy()
     }
@@ -845,6 +863,8 @@ class MainActivity : AudioServiceActivity() {
             activeTurnstileWebView?.apply {
                 stopLoading()
                 removeJavascriptInterface("DnkTurnstileNative")
+                clearHistory()
+                clearCache(true)
                 (parent as? ViewGroup)?.removeView(this)
                 destroy()
             }
@@ -934,6 +954,12 @@ class MainActivity : AudioServiceActivity() {
         lateinit var retryBtn: Button
         var loadTurnstilePage: (() -> Unit)? = null
 
+        val isAppDebuggable = (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
+        try {
+            WebView.setWebContentsDebuggingEnabled(isAppDebuggable)
+        } catch (_: Exception) {
+        }
+
         val webView = WebView(this).apply {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -946,25 +972,47 @@ class MainActivity : AudioServiceActivity() {
             settings.setGeolocationEnabled(false)
             settings.allowFileAccess = false
             settings.allowContentAccess = false
+            @Suppress("DEPRECATION")
+            settings.allowFileAccessFromFileURLs = false
+            @Suppress("DEPRECATION")
+            settings.allowUniversalAccessFromFileURLs = false
+            @Suppress("DEPRECATION")
+            settings.saveFormData = false
             settings.javaScriptCanOpenWindowsAutomatically = false
             settings.setSupportMultipleWindows(false)
             settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
             settings.cacheMode = WebSettings.LOAD_NO_CACHE
             webChromeClient = WebChromeClient()
             webViewClient = object : WebViewClient() {
-                override fun shouldOverrideUrlLoading(
-                    view: WebView?,
-                    request: WebResourceRequest?,
-                ): Boolean {
-                    val uri = request?.url ?: return true
+                private fun isAllowedTurnstileUri(uri: Uri?): Boolean {
+                    if (uri == null) return false
                     val scheme = uri.scheme?.lowercase() ?: ""
                     val host = uri.host?.lowercase() ?: ""
-                    val allowed = scheme == "https" && (
+                    return scheme == "https" && (
                         TRUSTED_TURNSTILE_HOSTS.contains(host) ||
                             host == "challenges.cloudflare.com" ||
                             host.endsWith(".challenges.cloudflare.com")
                         )
-                    return !allowed
+                }
+
+                override fun shouldOverrideUrlLoading(
+                    view: WebView?,
+                    request: WebResourceRequest?,
+                ): Boolean {
+                    return !isAllowedTurnstileUri(request?.url)
+                }
+
+                @Deprecated("Deprecated in Java")
+                override fun shouldOverrideUrlLoading(
+                    view: WebView?,
+                    url: String?,
+                ): Boolean {
+                    val parsed = try {
+                        if (url.isNullOrBlank()) null else Uri.parse(url)
+                    } catch (_: Exception) {
+                        null
+                    }
+                    return !isAllowedTurnstileUri(parsed)
                 }
 
                 override fun onReceivedError(
@@ -1238,6 +1286,208 @@ class MainActivity : AudioServiceActivity() {
         }
     }
 
+    /**
+     * Hardware-backed Android Keystore AES-256-GCM encrypted token & key store
+     * (`app.dnkradio/secure_storage`). Compatible with Android 6.0+ (API 23+).
+     * Runs Keystore/cipher/disk commit off the UI thread on a single-thread executor.
+     */
+    private fun setupSecureStorage(flutterEngine: FlutterEngine) {
+        val ch = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, SECURE_STORAGE_CHANNEL)
+        secureStorageChannel = ch
+        ch.setMethodCallHandler { call, result ->
+            when (call.method) {
+                "readAll" -> {
+                    secureStorageExecutor.execute {
+                        try {
+                            val entries = readAllSecureEntries()
+                            secureStorageMainHandler.post { result.success(entries) }
+                        } catch (e: Exception) {
+                            secureStorageMainHandler.post {
+                                result.error("SECURE_READ_FAILED", "Cannot read secure storage", null)
+                            }
+                        }
+                    }
+                }
+                "writeAll" -> {
+                    val rawEntries = call.argument<Map<*, *>>("entries")
+                    val entries = LinkedHashMap<String, String>()
+                    if (rawEntries != null) {
+                        for ((k, v) in rawEntries) {
+                            if (k is String && v is String && k.isNotBlank()) {
+                                entries[k] = v
+                            }
+                        }
+                    }
+                    secureStorageExecutor.execute {
+                        try {
+                            writeSecureEntries(entries)
+                            secureStorageMainHandler.post { result.success(true) }
+                        } catch (e: Exception) {
+                            secureStorageMainHandler.post {
+                                result.error("SECURE_WRITE_FAILED", "Cannot write secure storage", null)
+                            }
+                        }
+                    }
+                }
+                "deleteKeys" -> {
+                    val rawKeys = call.argument<List<*>>("keys")
+                    val keys = rawKeys?.filterIsInstance<String>() ?: emptyList()
+                    secureStorageExecutor.execute {
+                        try {
+                            deleteSecureEntries(keys)
+                            secureStorageMainHandler.post { result.success(true) }
+                        } catch (e: Exception) {
+                            secureStorageMainHandler.post {
+                                result.error("SECURE_DELETE_FAILED", "Cannot delete secure entries", null)
+                            }
+                        }
+                    }
+                }
+                "clearAll" -> {
+                    secureStorageExecutor.execute {
+                        try {
+                            getSharedPreferences(SECURE_PREFS_NAME, Context.MODE_PRIVATE)
+                                .edit()
+                                .clear()
+                                .commit()
+                            secureStorageMainHandler.post { result.success(true) }
+                        } catch (e: Exception) {
+                            secureStorageMainHandler.post {
+                                result.error("SECURE_CLEAR_FAILED", "Cannot clear secure storage", null)
+                            }
+                        }
+                    }
+                }
+                else -> result.notImplemented()
+            }
+        }
+    }
+
+    private fun generateFreshKeystoreAesKey(): SecretKey {
+        val keyGenerator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE)
+        val spec = KeyGenParameterSpec.Builder(
+            SECURE_KEY_ALIAS,
+            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
+        )
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+            .setKeySize(256)
+            .setRandomizedEncryptionRequired(true)
+            .build()
+        keyGenerator.init(spec)
+        return keyGenerator.generateKey()
+    }
+
+    private fun getOrCreateKeystoreAesKey(): SecretKey {
+        val ks = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
+        val existing = ks.getKey(SECURE_KEY_ALIAS, null) as? SecretKey
+        if (existing != null) return existing
+        return generateFreshKeystoreAesKey()
+    }
+
+    private fun resetInvalidatedKeystoreKey(): SecretKey {
+        try {
+            val ks = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
+            if (ks.containsAlias(SECURE_KEY_ALIAS)) {
+                ks.deleteEntry(SECURE_KEY_ALIAS)
+            }
+        } catch (_: Exception) {
+        }
+        try {
+            getSharedPreferences(SECURE_PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .clear()
+                .commit()
+        } catch (_: Exception) {
+        }
+        return generateFreshKeystoreAesKey()
+    }
+
+    private fun encryptWithKeystore(plaintext: String): String {
+        val bytes = plaintext.toByteArray(StandardCharsets.UTF_8)
+        return try {
+            val key = getOrCreateKeystoreAesKey()
+            val cipher = Cipher.getInstance(AES_GCM_TRANSFORMATION)
+            cipher.init(Cipher.ENCRYPT_MODE, key)
+            val ivB64 = Base64.encodeToString(cipher.iv, Base64.NO_WRAP)
+            val ctB64 = Base64.encodeToString(cipher.doFinal(bytes), Base64.NO_WRAP)
+            "$ivB64:$ctB64"
+        } catch (_: GeneralSecurityException) {
+            val freshKey = resetInvalidatedKeystoreKey()
+            val cipher = Cipher.getInstance(AES_GCM_TRANSFORMATION)
+            cipher.init(Cipher.ENCRYPT_MODE, freshKey)
+            val ivB64 = Base64.encodeToString(cipher.iv, Base64.NO_WRAP)
+            val ctB64 = Base64.encodeToString(cipher.doFinal(bytes), Base64.NO_WRAP)
+            "$ivB64:$ctB64"
+        } catch (_: RuntimeException) {
+            val freshKey = resetInvalidatedKeystoreKey()
+            val cipher = Cipher.getInstance(AES_GCM_TRANSFORMATION)
+            cipher.init(Cipher.ENCRYPT_MODE, freshKey)
+            val ivB64 = Base64.encodeToString(cipher.iv, Base64.NO_WRAP)
+            val ctB64 = Base64.encodeToString(cipher.doFinal(bytes), Base64.NO_WRAP)
+            "$ivB64:$ctB64"
+        }
+    }
+
+    private fun decryptWithKeystore(blob: String): String? {
+        val idx = blob.indexOf(':')
+        if (idx <= 0 || idx >= blob.length - 1) return null
+        val iv = Base64.decode(blob.substring(0, idx), Base64.NO_WRAP)
+        val ct = Base64.decode(blob.substring(idx + 1), Base64.NO_WRAP)
+        val key = getOrCreateKeystoreAesKey()
+        val cipher = Cipher.getInstance(AES_GCM_TRANSFORMATION)
+        cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, iv))
+        val plain = cipher.doFinal(ct)
+        return String(plain, StandardCharsets.UTF_8)
+    }
+
+    private fun readAllSecureEntries(): Map<String, String> {
+        val prefs = getSharedPreferences(SECURE_PREFS_NAME, Context.MODE_PRIVATE)
+        val out = LinkedHashMap<String, String>()
+        var staleKeys: MutableList<String>? = null
+        for ((k, v) in prefs.all) {
+            if (v !is String) continue
+            try {
+                val plain = decryptWithKeystore(v)
+                if (plain != null) {
+                    out[k] = plain
+                } else {
+                    if (staleKeys == null) staleKeys = mutableListOf()
+                    staleKeys.add(k)
+                }
+            } catch (_: Exception) {
+                // Key invalidated or corrupted entry — purge cleanly without crashing.
+                if (staleKeys == null) staleKeys = mutableListOf()
+                staleKeys.add(k)
+            }
+        }
+        if (staleKeys != null) {
+            val ed = prefs.edit()
+            for (k in staleKeys) ed.remove(k)
+            ed.commit()
+        }
+        return out
+    }
+
+    private fun writeSecureEntries(entries: Map<String, String>) {
+        if (entries.isEmpty()) return
+        val prefs = getSharedPreferences(SECURE_PREFS_NAME, Context.MODE_PRIVATE)
+        val ed = prefs.edit()
+        for ((k, v) in entries) {
+            if (k.isBlank()) continue
+            ed.putString(k, encryptWithKeystore(v))
+        }
+        ed.commit()
+    }
+
+    private fun deleteSecureEntries(keys: List<String>) {
+        if (keys.isEmpty()) return
+        val prefs = getSharedPreferences(SECURE_PREFS_NAME, Context.MODE_PRIVATE)
+        val ed = prefs.edit()
+        for (k in keys) ed.remove(k)
+        ed.commit()
+    }
+
     private fun setupVoiceRecorder(flutterEngine: FlutterEngine) {
         val ch = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, VOICE_RECORDER_CHANNEL)
         voiceRecorderChannel = ch
@@ -1274,6 +1524,15 @@ class MainActivity : AudioServiceActivity() {
     private fun startVoiceRecording(path: String) {
         releaseVoiceRecorder(deleteFile = true)
         val outFile = File(path)
+        val canonicalOut = outFile.canonicalPath
+        val canonicalCache = cacheDir.canonicalPath
+        val canonicalFiles = filesDir.canonicalPath
+        val insideAppDir =
+            canonicalOut.startsWith(canonicalCache + File.separator) ||
+                canonicalOut.startsWith(canonicalFiles + File.separator)
+        require(insideAppDir && canonicalOut.endsWith(".m4a", ignoreCase = true)) {
+            "Invalid voice recording output path"
+        }
         outFile.parentFile?.mkdirs()
         if (outFile.exists()) outFile.delete()
 
@@ -1402,6 +1661,11 @@ class MainActivity : AudioServiceActivity() {
         private const val VOICE_RECORDER_CHANNEL = "app.dnkradio/voice_recorder"
         private const val INTEGRITY_CHANNEL = "app.dnkradio/integrity"
         private const val TURNSTILE_CHANNEL = "app.dnkradio/turnstile"
+        private const val SECURE_STORAGE_CHANNEL = "app.dnkradio/secure_storage"
+        private const val ANDROID_KEYSTORE = "AndroidKeyStore"
+        private const val SECURE_KEY_ALIAS = "dnk_secure_storage_aes_v1"
+        private const val SECURE_PREFS_NAME = "dnk_secure_tokens_v1"
+        private const val AES_GCM_TRANSFORMATION = "AES/GCM/NoPadding"
         private val TURNSTILE_SITEKEY_REGEX = Regex("^[0-9a-zA-Z_-]{8,128}$")
         private val TURNSTILE_ACTION_REGEX = Regex("^[a-z0-9_-]{2,32}$")
         private val TRUSTED_TURNSTILE_HOSTS = setOf(

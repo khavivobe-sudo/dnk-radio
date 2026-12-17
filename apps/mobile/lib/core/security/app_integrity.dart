@@ -73,7 +73,9 @@ class AppIntegrity {
     if (trimmed == 'same-origin') return isWeb;
 
     final uri = Uri.tryParse(trimmed);
-    if (uri == null || !uri.hasScheme || uri.host.isEmpty) return false;
+    if (uri == null || !uri.hasScheme || uri.host.isEmpty || uri.userInfo.isNotEmpty) {
+      return false;
+    }
 
     final scheme = uri.scheme.toLowerCase();
     final host = uri.host.toLowerCase();
@@ -111,15 +113,51 @@ class AppIntegrity {
   }
 
   static bool _isUnsafePrivateHost(String host) {
-    if (host == 'localhost' || host == '127.0.0.1' || host == '::1') {
+    final clean = host
+        .trim()
+        .toLowerCase()
+        .replaceAll(RegExp(r'^\[|\]$'), '')
+        .replaceAll(RegExp(r'\.+$'), '');
+    if (clean.isEmpty) return true;
+    if (clean == 'localhost' ||
+        clean.endsWith('.localhost') ||
+        clean == '0.0.0.0' ||
+        clean == '169.254.169.254') {
       return true;
     }
-    if (host == '169.254.169.254' || host.startsWith('169.254.')) return true;
-    if (host.startsWith('10.') || host.startsWith('192.168.')) return true;
-    final match = RegExp(r'^172\.(\d{1,3})\.').firstMatch(host);
-    if (match != null) {
-      final octet = int.tryParse(match.group(1) ?? '') ?? -1;
+    if (clean.startsWith('0.') ||
+        clean.startsWith('127.') ||
+        clean.startsWith('169.254.') ||
+        clean.startsWith('10.') ||
+        clean.startsWith('192.168.')) {
+      return true;
+    }
+    // CGNAT 100.64.0.0/10
+    final cgnat = RegExp(r'^100\.(\d{1,3})\.').firstMatch(clean);
+    if (cgnat != null) {
+      final octet = int.tryParse(cgnat.group(1) ?? '') ?? -1;
+      if (octet >= 64 && octet <= 127) return true;
+    }
+    // RFC1918 172.16.0.0/12
+    final rfc1918 = RegExp(r'^172\.(\d{1,3})\.').firstMatch(clean);
+    if (rfc1918 != null) {
+      final octet = int.tryParse(rfc1918.group(1) ?? '') ?? -1;
       if (octet >= 16 && octet <= 31) return true;
+    }
+    // IPv6 loopback / unspecified / ULA (fc00::/7) / link-local (fe80::/10) / v4-mapped
+    if (clean.contains(':')) {
+      final zoneStripped = clean.split('%').first;
+      if (zoneStripped == '::' ||
+          zoneStripped == '::1' ||
+          zoneStripped.startsWith('fc') ||
+          zoneStripped.startsWith('fd') ||
+          zoneStripped.startsWith('fe8') ||
+          zoneStripped.startsWith('fe9') ||
+          zoneStripped.startsWith('fea') ||
+          zoneStripped.startsWith('feb') ||
+          zoneStripped.startsWith('::ffff:')) {
+        return true;
+      }
     }
     return false;
   }

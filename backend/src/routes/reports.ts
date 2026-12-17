@@ -65,7 +65,7 @@ export function createReportsRouter(deps: RouteDeps): Router {
     reportLimit,
     h(async (req, res) => {
       const body = parse(feedbackSchema, bodyOf(req));
-      res.json(await createFeedback(deps.db, currentUser(req), body));
+      res.json(await createFeedback(deps.db, currentUser(req), body, deps.config));
     }),
   );
 
