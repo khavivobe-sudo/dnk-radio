@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
 
 import 'package:dnk_radio/core/api/api_client.dart';
 import 'package:dnk_radio/core/api/clock_sync.dart';
@@ -6,6 +8,7 @@ import 'package:dnk_radio/core/api/socket_client.dart';
 import 'package:dnk_radio/core/config/app_config.dart';
 import 'package:dnk_radio/core/config/feature_flags.dart';
 import 'package:dnk_radio/core/config/remote_config.dart';
+import 'package:dnk_radio/core/storage/local_store.dart';
 import 'package:dnk_radio/services/audio/audio_level_relay.dart';
 import 'package:dnk_radio/services/audio/live_audio_engine.dart';
 import 'package:dnk_radio/services/audio/livekit_audio_engine.dart';
@@ -14,6 +17,9 @@ import 'package:dnk_radio/services/audio/media_engine_adapter.dart'
 import 'package:dnk_radio/services/audio/mic_permission.dart';
 import 'package:dnk_radio/services/audio/mic_profile.dart' show VoicePreset;
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
   test('LiveKitAudioEngine throws AudioEngineException when tokenFetcher returns null', () async {
@@ -73,40 +79,44 @@ void main() {
       deviceRouter: router,
     );
 
-    // radioWarm default: 64 kbps fullband Opus, dtx=false, red=true, instant mute
+    // radioWarm default: 96 kbps fullband Opus, zero AGC/HPF ducking across multi-speakers
     final warmCap = engine.debugBuildCaptureOptions();
     final warmPub = engine.debugBuildPublishOptions();
     expect(warmCap.echoCancellation, true);
     expect(warmCap.noiseSuppression, true);
-    expect(warmCap.autoGainControl, true);
-    expect(warmCap.highPassFilter, true);
+    expect(warmCap.autoGainControl, false);
+    expect(warmCap.highPassFilter, false);
+    expect(warmCap.voiceIsolation, false);
+    expect(warmCap.typingNoiseDetection, false);
     expect(warmCap.stopAudioCaptureOnMute, false);
     expect(warmPub.dtx, false);
     expect(warmPub.red, true);
-    expect(warmPub.encoding?.maxBitrate, 64000);
+    expect(warmPub.encoding?.maxBitrate, 96000);
 
-    // podcastCrisp: 80 kbps, disables AGC + HPF to preserve natural chest warmth
+    // podcastCrisp: 112 kbps, disables AGC + HPF + voiceIsolation for crisp studio timbre
     await engine.setVoicePreset(VoicePreset.podcastCrisp);
     final podCap = engine.debugBuildCaptureOptions();
     final podPub = engine.debugBuildPublishOptions();
     expect(podCap.noiseSuppression, true);
     expect(podCap.autoGainControl, false);
     expect(podCap.highPassFilter, false);
+    expect(podCap.voiceIsolation, false);
     expect(podPub.dtx, false);
     expect(podPub.red, true);
-    expect(podPub.encoding?.maxBitrate, 80000);
+    expect(podPub.encoding?.maxBitrate, 112000);
 
-    // noisyRoom: 48 kbps fullband speech + full DSP
+    // noisyRoom: 48 kbps fullband speech + AGC & HPF
     await engine.setVoicePreset(VoicePreset.noisyRoom);
     final noisyCap = engine.debugBuildCaptureOptions();
     final noisyPub = engine.debugBuildPublishOptions();
     expect(noisyCap.noiseSuppression, true);
+    expect(noisyCap.autoGainControl, true);
     expect(noisyCap.highPassFilter, true);
     expect(noisyPub.dtx, false);
     expect(noisyPub.red, true);
     expect(noisyPub.encoding?.maxBitrate, 48000);
 
-    // liveSinging / djMusicStereo: 128 kbps stereo, zero NS/AGC/HPF gating
+    // liveSinging / djMusicStereo: 160 kbps stereo, zero NS/AGC/HPF gating
     await engine.setBroadcastMode(AudioBroadcastMode.djMusicStereo);
     final singCap = engine.debugBuildCaptureOptions();
     final singPub = engine.debugBuildPublishOptions();
@@ -116,7 +126,7 @@ void main() {
     expect(singCap.highPassFilter, false);
     expect(singPub.dtx, false);
     expect(singPub.red, true);
-    expect(singPub.encoding?.maxBitrate, 128000);
+    expect(singPub.encoding?.maxBitrate, 160000);
 
     // Selected input device routing flows into capture options
     await engine.setAudioInputDevice('usb-headset-42');
@@ -172,5 +182,59 @@ void main() {
     unawaited(lk.reconnectToLiveEdge());
     await lk.dispose();
     socket.dispose();
+  });
+
+  test('AppConfig.ensureRemoteConfigLoaded deduplicates concurrent calls, caches LiveKit flag, and retries on failure', () async {
+    AppConfig.resetRemoteConfigCacheForTest();
+    SharedPreferences.setMockInitialValues(<String, Object>{});
+    final store = LocalStore(await SharedPreferences.getInstance());
+    final flags = FeatureFlags();
+    var calls = 0;
+    var failFirst = true;
+
+    final api = ApiClient(
+      baseUrl: 'https://api.dnkradio.test',
+      store: store,
+      clock: ClockSync(),
+      httpClient: MockClient((req) async {
+        calls++;
+        if (failFirst) {
+          return http.Response('not_found', 404);
+        }
+        return http.Response(
+          jsonEncode(<String, dynamic>{
+            'features': <String, dynamic>{'livekit': true, 'decree147': false},
+          }),
+          200,
+        );
+      }),
+    );
+
+    await AppConfig.ensureRemoteConfigLoaded(api, flags);
+    expect(calls, 1);
+    expect(AppConfig.useLiveKit, isFalse);
+
+    failFirst = false;
+    await Future.wait([
+      AppConfig.ensureRemoteConfigLoaded(api, flags),
+      AppConfig.ensureRemoteConfigLoaded(api, flags),
+    ]);
+    expect(calls, 2);
+    expect(AppConfig.useLiveKit, isTrue);
+
+    // Subsequent call after success hits cache without another HTTP request.
+    await AppConfig.ensureRemoteConfigLoaded(api, flags);
+    expect(calls, 2);
+
+    AppConfig.resetRemoteConfigCacheForTest();
+  });
+
+  test('web-platform.js reads image bytes via File.arrayBuffer with zero createObjectURL and playsInline multi-track audio', () {
+    final js = File('web/web-platform.js').readAsStringSync();
+    expect(js, contains('pickImageBytes'));
+    expect(js, contains('pickMultiImageBytes'));
+    expect(js, contains('arrayBuffer()'));
+    expect(js, contains('playsInline = true'));
+    expect(js.contains('createObjectURL'), isFalse);
   });
 }

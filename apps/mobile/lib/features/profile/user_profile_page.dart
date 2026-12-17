@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -347,15 +348,12 @@ class _UserProfilePageState extends State<UserProfilePage>
   void _reportUser() {
     final user = _user;
     if (user == null) return;
-    Navigator.of(context).push(
-      MaterialPageRoute<void>(
-        builder: (_) => ReportPage(
-          args: ReportArgs(
-            targetType: 'user',
-            targetId: user.id,
-            targetLabel: user.displayName,
-          ),
-        ),
+    unawaited(
+      showQuickReportSheet(
+        context,
+        targetType: 'user',
+        targetId: user.id,
+        targetLabel: user.displayName,
       ),
     );
   }
@@ -467,6 +465,16 @@ class _UserProfilePageState extends State<UserProfilePage>
       appBar: AppBar(
         title: Text(user?.displayName ?? 'Hồ sơ'),
         actions: [
+          if (user != null && !_isMe)
+            IconButton(
+              onPressed: _reportUser,
+              tooltip: 'Báo cáo người dùng',
+              icon: const Icon(
+                Icons.flag_outlined,
+                size: 20,
+                color: DnkColors.textSecondary,
+              ),
+            ),
           if (user != null)
             IconButton(
               onPressed: _openMenu,
@@ -516,7 +524,12 @@ class _UserProfilePageState extends State<UserProfilePage>
                       ),
                       slivers: [
                         SliverToBoxAdapter(child: _identity(user)),
-                        SliverToBoxAdapter(child: _userTabBar()),
+                        SliverPersistentHeader(
+                          pinned: true,
+                          delegate: _UserStickyGlassTabDelegate(
+                            child: _userTabBar(),
+                          ),
+                        ),
                         ..._activeTabSlivers(),
                         if (_tabs.index == 0 && _loadingMore)
                           const SliverToBoxAdapter(
@@ -542,33 +555,26 @@ class _UserProfilePageState extends State<UserProfilePage>
   }
 
   Widget _userTabBar() {
-    return Container(
-      margin: const EdgeInsets.only(top: 12),
-      decoration: const BoxDecoration(
-        border: Border(
-          top: BorderSide(color: DnkColors.borderSoft),
-          bottom: BorderSide(color: DnkColors.borderSoft),
-        ),
+    return TabBar(
+      controller: _tabs,
+      indicatorColor: DnkColors.goldBright,
+      indicatorWeight: 2.2,
+      indicatorSize: TabBarIndicatorSize.label,
+      labelColor: DnkColors.goldBright,
+      unselectedLabelColor: DnkColors.textTertiary,
+      dividerColor: Colors.transparent,
+      labelStyle: const TextStyle(
+        fontFamily: 'BeVietnamPro',
+        fontSize: 12,
+        fontWeight: FontWeight.w800,
       ),
-      child: TabBar(
-        controller: _tabs,
-        indicatorColor: DnkColors.goldBright,
-        indicatorWeight: 2,
-        labelColor: DnkColors.goldBright,
-        unselectedLabelColor: DnkColors.textTertiary,
-        labelStyle: const TextStyle(
-          fontFamily: 'BeVietnamPro',
-          fontSize: 12,
-          fontWeight: FontWeight.w700,
+      tabs: const [
+        Tab(icon: Icon(Icons.auto_awesome_mosaic_rounded, size: 17), text: 'Tác phẩm'),
+        Tab(
+          icon: Icon(Icons.person_pin_outlined, size: 17),
+          text: 'Được gắn thẻ',
         ),
-        tabs: const [
-          Tab(icon: Icon(Icons.grid_on_rounded, size: 18), text: 'Bài viết'),
-          Tab(
-            icon: Icon(Icons.person_pin_outlined, size: 18),
-            text: 'Được gắn thẻ',
-          ),
-        ],
-      ),
+      ],
     );
   }
 
@@ -663,8 +669,8 @@ class _UserProfilePageState extends State<UserProfilePage>
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: const TextStyle(
-                    fontFamily: 'BeVietnamPro',
-                    fontSize: 20,
+                    fontFamily: 'Playfair',
+                    fontSize: 22,
                     fontWeight: FontWeight.w700,
                     color: DnkColors.textPrimary,
                   ),
@@ -827,24 +833,40 @@ class _UserProfilePageState extends State<UserProfilePage>
             ),
           ],
           const SizedBox(height: 10),
-          Row(
-            children: [
-              DnkStatTile(value: _postsCount, label: 'Bài viết', compact: true),
-              const Flexible(child: StatDivider()),
-              DnkStatTile(
-                value: _followerCount,
-                label: 'Người theo dõi',
-                compact: true,
-                onTap: () => _openConnections(followers: true),
+          ClipRRect(
+            borderRadius: BorderRadius.circular(16),
+            child: BackdropFilter(
+              filter: ui.ImageFilter.blur(sigmaX: 10, sigmaY: 10),
+              child: Container(
+                padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 6),
+                decoration: BoxDecoration(
+                  color: DnkColors.surface2.withValues(alpha: 0.72),
+                  borderRadius: BorderRadius.circular(16),
+                  border: Border.all(
+                    color: DnkColors.gold.withValues(alpha: 0.28),
+                  ),
+                ),
+                child: Row(
+                  children: [
+                    DnkStatTile(value: _postsCount, label: 'Tác phẩm', compact: true),
+                    const Flexible(child: StatDivider()),
+                    DnkStatTile(
+                      value: _followerCount,
+                      label: 'Người theo dõi',
+                      compact: true,
+                      onTap: () => _openConnections(followers: true),
+                    ),
+                    const Flexible(child: StatDivider()),
+                    DnkStatTile(
+                      value: _followingCount,
+                      label: 'Đang theo dõi',
+                      compact: true,
+                      onTap: () => _openConnections(followers: false),
+                    ),
+                  ],
+                ),
               ),
-              const Flexible(child: StatDivider()),
-              DnkStatTile(
-                value: _followingCount,
-                label: 'Đang theo dõi',
-                compact: true,
-                onTap: () => _openConnections(followers: false),
-              ),
-            ],
+            ),
           ),
           if (!_isMe) ...[
             const SizedBox(height: 10),
@@ -1059,4 +1081,44 @@ class _UserProfilePageState extends State<UserProfilePage>
       ),
     );
   }
+}
+
+class _UserStickyGlassTabDelegate extends SliverPersistentHeaderDelegate {
+  const _UserStickyGlassTabDelegate({required this.child});
+
+  final Widget child;
+
+  @override
+  double get minExtent => 60;
+
+  @override
+  double get maxExtent => 60;
+
+  @override
+  Widget build(
+    BuildContext context,
+    double shrinkOffset,
+    bool overlapsContent,
+  ) {
+    return ClipRect(
+      child: BackdropFilter(
+        filter: ui.ImageFilter.blur(sigmaX: 12, sigmaY: 12),
+        child: Container(
+          decoration: BoxDecoration(
+            color: DnkColors.ink.withValues(alpha: 0.82),
+            border: Border(
+              top: BorderSide(color: DnkColors.gold.withValues(alpha: 0.22)),
+              bottom: BorderSide(color: DnkColors.borderSoft),
+            ),
+          ),
+          alignment: Alignment.center,
+          child: child,
+        ),
+      ),
+    );
+  }
+
+  @override
+  bool shouldRebuild(covariant _UserStickyGlassTabDelegate oldDelegate) =>
+      oldDelegate.child != child;
 }

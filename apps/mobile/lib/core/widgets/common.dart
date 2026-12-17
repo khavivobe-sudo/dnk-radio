@@ -1040,6 +1040,117 @@ String? _sniffImageMime(Uint8List b) {
 }
 
 // ============================================================================ media
+/// Safely picks a single image as in-memory bytes without `blob:` URL revocation.
+/// On Web, reads `File.arrayBuffer()` synchronously inside `<input onchange>`.
+Future<PickedImageData?> pickImageBytesSafely({
+  ImageSource source = ImageSource.gallery,
+  int maxDimension = 1600,
+  double quality = 0.88,
+  bool forceJpeg = false,
+}) async {
+  if (kIsWeb) {
+    final picked = await WebPlatformBridge.pickImageBytes(
+      maxDimension: maxDimension,
+      quality: quality,
+    );
+    if (picked == null) return null;
+    final sniffed = _sniffImageMime(picked.bytes);
+    if (!forceJpeg && sniffed != null && picked.bytes.length <= 4500 * 1024) {
+      return (bytes: picked.bytes, mimeType: sniffed, name: picked.name);
+    }
+    final normalized = await normalizePickedImageBytes(
+      picked.bytes,
+      name: picked.name,
+      hintedMime: picked.mimeType,
+      maxDimension: maxDimension,
+      quality: quality,
+      forceJpeg: forceJpeg,
+    );
+    return (bytes: normalized.bytes, mimeType: normalized.mimeType, name: picked.name);
+  }
+  final picker = ImagePicker();
+  final file = await picker.pickImage(
+    source: source,
+    maxWidth: maxDimension.toDouble(),
+    imageQuality: (quality * 100).round().clamp(30, 100),
+    requestFullMetadata: false,
+  );
+  if (file == null) return null;
+  final rawBytes = Uint8List.fromList(await file.readAsBytes());
+  final normalized = await normalizePickedImageBytes(
+    rawBytes,
+    name: file.name,
+    hintedMime: file.mimeType,
+    maxDimension: maxDimension,
+    quality: quality,
+    forceJpeg: forceJpeg,
+  );
+  return (bytes: normalized.bytes, mimeType: normalized.mimeType, name: file.name);
+}
+
+/// Safely picks up to [limit] images as normalized in-memory bytes.
+Future<List<PickedImageData>> pickMultiImageBytesSafely({
+  int maxDimension = 1600,
+  double quality = 0.88,
+  int limit = 9,
+}) async {
+  if (kIsWeb) {
+    final items = await WebPlatformBridge.pickMultiImageBytes(
+      maxDimension: maxDimension,
+      quality: quality,
+      maxCount: limit,
+    );
+    final out = <PickedImageData>[];
+    for (final picked in items.take(limit)) {
+      final sniffed = _sniffImageMime(picked.bytes);
+      if (sniffed != null && picked.bytes.length <= 4500 * 1024) {
+        out.add((bytes: picked.bytes, mimeType: sniffed, name: picked.name));
+      } else {
+        final norm = await normalizePickedImageBytes(
+          picked.bytes,
+          name: picked.name,
+          hintedMime: picked.mimeType,
+          maxDimension: maxDimension,
+          quality: quality,
+        );
+        out.add((bytes: norm.bytes, mimeType: norm.mimeType, name: picked.name));
+      }
+    }
+    return out;
+  }
+  final picker = ImagePicker();
+  List<XFile> picked = const [];
+  try {
+    picked = await picker.pickMultiImage(
+      maxWidth: maxDimension.toDouble(),
+      imageQuality: (quality * 100).round().clamp(30, 100),
+      requestFullMetadata: false,
+      limit: limit > 1 ? limit : null,
+    );
+  } catch (_) {
+    final single = await picker.pickImage(
+      source: ImageSource.gallery,
+      maxWidth: maxDimension.toDouble(),
+      imageQuality: (quality * 100).round().clamp(30, 100),
+      requestFullMetadata: false,
+    );
+    if (single != null) picked = [single];
+  }
+  final out = <PickedImageData>[];
+  for (final file in picked.take(limit)) {
+    final rawBytes = Uint8List.fromList(await file.readAsBytes());
+    final norm = await normalizePickedImageBytes(
+      rawBytes,
+      name: file.name,
+      hintedMime: file.mimeType,
+      maxDimension: maxDimension,
+      quality: quality,
+    );
+    out.add((bytes: norm.bytes, mimeType: norm.mimeType, name: file.name));
+  }
+  return out;
+}
+
 /// Picks an image from the gallery/camera, uploads it, and returns the remote
 /// descriptor. Shows a blocking progress overlay while uploading.
 Future<UploadedMedia?> pickAndUploadImage(
@@ -1049,26 +1160,11 @@ Future<UploadedMedia?> pickAndUploadImage(
   double maxWidth = 1600,
 }) async {
   try {
-    final picker = ImagePicker();
-    final effectiveSource = kIsWeb ? ImageSource.gallery : source;
-    final file = await picker.pickImage(
-      source: effectiveSource,
-      maxWidth: maxWidth,
-      imageQuality: 88,
-      requestFullMetadata: false,
-    );
-    if (file == null) return null;
-
-    final rawBytes = Uint8List.fromList(await file.readAsBytes());
-    if (!context.mounted) return null;
-
-    final normalized = await normalizePickedImageBytes(
-      rawBytes,
-      name: file.name,
-      hintedMime: file.mimeType,
+    final picked = await pickImageBytesSafely(
+      source: kIsWeb ? ImageSource.gallery : source,
       maxDimension: maxWidth.round().clamp(512, 2048),
     );
-    if (!context.mounted) return null;
+    if (picked == null || !context.mounted) return null;
 
     final api = context.api;
 
@@ -1079,8 +1175,8 @@ Future<UploadedMedia?> pickAndUploadImage(
     );
     try {
       final media = await api.uploadImage(
-        bytes: normalized.bytes,
-        mimeType: normalized.mimeType,
+        bytes: picked.bytes,
+        mimeType: picked.mimeType,
         purpose: purpose,
       );
       if (context.mounted) Navigator.of(context, rootNavigator: true).pop();

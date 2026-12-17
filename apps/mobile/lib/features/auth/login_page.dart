@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:math' as math;
+import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart' show kDebugMode, kIsWeb;
 import 'package:flutter/material.dart';
@@ -630,37 +631,42 @@ class _LoginPageState extends State<LoginPage> with SingleTickerProviderStateMix
                 padding: EdgeInsets.fromLTRB(compact ? 18 : 22, 4, compact ? 18 : 22, 22),
                 child: ConstrainedBox(
                   constraints: BoxConstraints(minHeight: math.max(0, constraints.maxHeight - 10)),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      FadeSlideIn(
-                        index: 0,
-                        child: _PortalScene(
-                          width: portalWidth,
-                          anim: _portal,
-                          reduced: reduced,
-                          palette: palette,
-                        ),
-                      ),
-                      SizedBox(height: compact ? 2 : 4),
-                      FadeSlideIn(index: 1, child: _wordmark(compact)),
-                      SizedBox(height: compact ? 12 : 16),
-                      if (_challenge2fa == null) ...[
-                        FadeSlideIn(
-                          index: 2,
-                          child: _AuthModeToggle(
-                            register: _mode == _AuthMode.register,
-                            onChanged: (value) =>
-                                _setMode(value ? _AuthMode.register : _AuthMode.login),
+                  child: Center(
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 460),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          FadeSlideIn(
+                            index: 0,
+                            child: _PortalScene(
+                              width: portalWidth,
+                              anim: _portal,
+                              reduced: reduced,
+                              palette: palette,
+                            ),
                           ),
-                        ),
-                        SizedBox(height: compact ? 8 : 10),
-                        FadeSlideIn(index: 3, child: _formCard(auth)),
-                      ] else
-                        FadeSlideIn(index: 2, child: _twoFactorCard(auth, _challenge2fa!)),
-                      SizedBox(height: compact ? 12 : 16),
-                      FadeSlideIn(index: 4, child: _footer()),
-                    ],
+                          SizedBox(height: compact ? 2 : 6),
+                          FadeSlideIn(index: 1, child: _wordmark(compact)),
+                          SizedBox(height: compact ? 12 : 16),
+                          if (_challenge2fa == null) ...[
+                            FadeSlideIn(
+                              index: 2,
+                              child: _AuthModeToggle(
+                                register: _mode == _AuthMode.register,
+                                onChanged: (value) =>
+                                    _setMode(value ? _AuthMode.register : _AuthMode.login),
+                              ),
+                            ),
+                            SizedBox(height: compact ? 10 : 12),
+                            FadeSlideIn(index: 3, child: _formCard(auth)),
+                          ] else
+                            FadeSlideIn(index: 2, child: _twoFactorCard(auth, _challenge2fa!)),
+                          SizedBox(height: compact ? 12 : 16),
+                          FadeSlideIn(index: 4, child: _footer()),
+                        ],
+                      ),
+                    ),
                   ),
                 ),
               ),
@@ -672,10 +678,10 @@ class _LoginPageState extends State<LoginPage> with SingleTickerProviderStateMix
   }
 
   double _portalWidth(Size size, bool compact) {
-    var width = math.min(size.width - 56, compact ? 228.0 : 272.0);
-    final maxHeight = size.height * (compact ? 0.25 : 0.29);
+    var width = math.min(size.width - 56, compact ? 218.0 : 258.0);
+    final maxHeight = size.height * (compact ? 0.24 : 0.28);
     if (maxHeight < width * 0.80) width = maxHeight / 0.80;
-    return width.clamp(180.0, 272.0);
+    return width.clamp(176.0, 258.0);
   }
 
   Widget _wordmark(bool compact) {
@@ -683,31 +689,44 @@ class _LoginPageState extends State<LoginPage> with SingleTickerProviderStateMix
       children: [
         GoldText(
           'DNK RADIO',
-          style: AppTheme.brandDisplay(compact ? 21 : 24, color: DnkColors.goldBright),
+          style: AppTheme.brandDisplay(compact ? 22 : 25.5, color: DnkColors.goldBright)
+              .copyWith(letterSpacing: compact ? 5.8 : 7.0),
         ),
-        const SizedBox(height: 7),
-        Text(
-          'NGÔI NHÀ ÂM NHẠC CỦA BẠN',
-          textAlign: TextAlign.center,
-          style: TextStyle(
-            fontFamily: 'BeVietnamPro',
-            fontSize: compact ? 8.6 : 9.4,
-            fontWeight: FontWeight.w600,
-            letterSpacing: 2.6,
-            color: DnkColors.gold.withValues(alpha: 0.90),
+        const SizedBox(height: 8),
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 3.5),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(DnkRadius.pill),
+            color: DnkColors.gold.withValues(alpha: 0.08),
+            border: Border.all(
+              color: DnkColors.gold.withValues(alpha: 0.24),
+              width: 0.75,
+            ),
+          ),
+          child: Text(
+            'NGÔI NHÀ ÂM NHẠC CỦA BẠN',
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              fontFamily: 'BeVietnamPro',
+              fontSize: compact ? 8.5 : 9.2,
+              fontWeight: FontWeight.w700,
+              letterSpacing: 2.4,
+              color: DnkColors.goldBright.withValues(alpha: 0.92),
+            ),
           ),
         ),
-        const SizedBox(height: 9),
-        const AnimatedGoldHairline(width: 96, thickness: 1.1),
+        const SizedBox(height: 10),
+        const AnimatedGoldHairline(width: 104, thickness: 1.15),
         const SizedBox(height: 10),
         Text(
           'Bước qua cánh cổng vòm để gặp những giọng ca đang thức cùng bạn.',
           textAlign: TextAlign.center,
           style: TextStyle(
             fontFamily: 'BeVietnamPro',
-            fontSize: compact ? 11.5 : 12.5,
+            fontSize: compact ? 11.8 : 12.6,
             height: 1.55,
-            color: DnkColors.textTertiary,
+            fontWeight: FontWeight.w400,
+            color: DnkColors.textSecondary.withValues(alpha: 0.88),
           ),
         ),
       ],
@@ -717,217 +736,217 @@ class _LoginPageState extends State<LoginPage> with SingleTickerProviderStateMix
   Widget _twoFactorCard(AuthState auth, Pending2faChallenge challenge) {
     final busy = _submitting || auth.busy;
     final expired = _otpRemainingSec <= 0;
-    return AnimatedGradientBorder(
-      borderRadius: BorderRadius.circular(DnkRadius.lg),
-      strokeWidth: 1.2,
-      child: Container(
-        decoration: BoxDecoration(
-          color: DnkColors.surface2.withValues(alpha: 0.80),
-          borderRadius: BorderRadius.circular(DnkRadius.lg),
-        ),
-        padding: const EdgeInsets.fromLTRB(16, 18, 16, 16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Row(
-              children: [
-                Container(
-                  width: 38,
-                  height: 38,
-                  decoration: BoxDecoration(
-                    shape: BoxShape.circle,
-                    color: DnkColors.gold.withValues(alpha: 0.14),
-                    border: Border.all(
-                      color: DnkColors.gold.withValues(alpha: 0.45),
-                    ),
-                  ),
-                  child: const Icon(
-                    Icons.verified_user_outlined,
-                    size: 19,
-                    color: DnkColors.goldBright,
-                  ),
-                ),
-                const SizedBox(width: 11),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      const Text(
-                        'Xác thực 2 lớp (2FA)',
-                        style: TextStyle(
-                          fontFamily: 'BeVietnamPro',
-                          fontSize: 15,
-                          fontWeight: FontWeight.w700,
-                          color: DnkColors.textPrimary,
-                        ),
-                      ),
-                      const SizedBox(height: 2),
-                      Text(
-                        'Đã gửi mã tới ${challenge.maskedEmail}',
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          fontFamily: 'BeVietnamPro',
-                          fontSize: 11.5,
-                          color: DnkColors.textSecondary,
-                        ),
-                      ),
+    return _ObsidianGlassCard(
+      padding: const EdgeInsets.fromLTRB(18, 20, 18, 16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Container(
+                width: 40,
+                height: 40,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  gradient: LinearGradient(
+                    begin: Alignment.topLeft,
+                    end: Alignment.bottomRight,
+                    colors: [
+                      DnkColors.gold.withValues(alpha: 0.24),
+                      DnkColors.goldDeep.withValues(alpha: 0.12),
                     ],
                   ),
+                  border: Border.all(
+                    color: DnkColors.goldBright.withValues(alpha: 0.50),
+                  ),
                 ),
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
-                  decoration: BoxDecoration(
+                child: const Icon(
+                  Icons.verified_user_outlined,
+                  size: 19,
+                  color: DnkColors.goldBright,
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      'Xác thực 2 lớp (2FA)',
+                      style: TextStyle(
+                        fontFamily: 'BeVietnamPro',
+                        fontSize: 15.5,
+                        fontWeight: FontWeight.w700,
+                        letterSpacing: -0.1,
+                        color: DnkColors.textPrimary,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      'Đã gửi mã tới ${challenge.maskedEmail}',
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontFamily: 'BeVietnamPro',
+                        fontSize: 11.5,
+                        color: DnkColors.textSecondary,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                decoration: BoxDecoration(
+                  color: (expired ? DnkColors.danger : DnkColors.gold)
+                      .withValues(alpha: 0.14),
+                  borderRadius: BorderRadius.circular(DnkRadius.pill),
+                  border: Border.all(
                     color: (expired ? DnkColors.danger : DnkColors.gold)
-                        .withValues(alpha: 0.14),
-                    borderRadius: BorderRadius.circular(DnkRadius.pill),
-                    border: Border.all(
-                      color: (expired ? DnkColors.danger : DnkColors.gold)
-                          .withValues(alpha: 0.4),
-                    ),
-                  ),
-                  child: Text(
-                    expired ? 'Hết hạn' : _formatCountdown(_otpRemainingSec),
-                    style: TextStyle(
-                      fontFamily: 'BeVietnamPro',
-                      fontSize: 11,
-                      fontWeight: FontWeight.w700,
-                      fontFeatures: const [FontFeature.tabularFigures()],
-                      color: expired ? DnkColors.danger : DnkColors.goldBright,
-                    ),
+                        .withValues(alpha: 0.45),
                   ),
                 ),
-              ],
-            ),
-            if (kDebugMode && (challenge.devCode ?? '').isNotEmpty) ...[
-              const SizedBox(height: 12),
-              GestureDetector(
-                onTap: () {
-                  _otp.text = challenge.devCode!;
-                  setState(() {
-                    _useRecoveryCode = false;
-                    _fieldErrors = const <String, String>{};
-                  });
-                },
-                child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 8),
-                  decoration: BoxDecoration(
-                    color: DnkColors.gold.withValues(alpha: 0.10),
-                    borderRadius: BorderRadius.circular(DnkRadius.sm),
-                    border: Border.all(
-                      color: DnkColors.gold.withValues(alpha: 0.35),
-                    ),
-                  ),
-                  child: Row(
-                    children: [
-                      const Icon(
-                        Icons.developer_mode_rounded,
-                        size: 15,
-                        color: DnkColors.goldBright,
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Text(
-                          'Debug OTP: ${challenge.devCode} (chạm để điền)',
-                          style: const TextStyle(
-                            fontFamily: 'BeVietnamPro',
-                            fontSize: 11.5,
-                            fontWeight: FontWeight.w600,
-                            color: DnkColors.goldBright,
-                          ),
-                        ),
-                      ),
-                    ],
+                child: Text(
+                  expired ? 'Hết hạn' : _formatCountdown(_otpRemainingSec),
+                  style: TextStyle(
+                    fontFamily: 'BeVietnamPro',
+                    fontSize: 11.2,
+                    fontWeight: FontWeight.w700,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                    color: expired ? DnkColors.danger : DnkColors.goldBright,
                   ),
                 ),
               ),
             ],
-            const SizedBox(height: 14),
-            _AuthField(
-              controller: _otp,
-              focusNode: _otpFocus,
-              label: _useRecoveryCode ? 'Mã khôi phục' : 'Mã OTP 6 chữ số',
-              hint: _useRecoveryCode ? 'XXXX-XXXX' : '000000',
-              icon: _useRecoveryCode
-                  ? Icons.vpn_key_outlined
-                  : Icons.pin_outlined,
-              keyboardType: _useRecoveryCode
-                  ? TextInputType.text
-                  : TextInputType.number,
-              textCapitalization: _useRecoveryCode
-                  ? TextCapitalization.characters
-                  : TextCapitalization.none,
-              textInputAction: TextInputAction.done,
-              autofillHints: const [AutofillHints.oneTimeCode],
-              errorText: _fieldErrors['otp'],
-              enabled: !busy,
-              onSubmitted: (_) => _submit2fa(),
-            ),
-            const SizedBox(height: 6),
-            Align(
-              alignment: Alignment.centerRight,
-              child: TextButton(
-                onPressed: busy
-                    ? null
-                    : () {
-                        Haptics.tap();
-                        _otp.clear();
-                        setState(() {
-                          _useRecoveryCode = !_useRecoveryCode;
-                          _fieldErrors = const <String, String>{};
-                          _formError = null;
-                        });
-                      },
-                style: TextButton.styleFrom(
-                  visualDensity: VisualDensity.compact,
-                  foregroundColor: DnkColors.gold,
-                ),
-                child: Text(
-                  _useRecoveryCode
-                      ? 'Dùng mã OTP 6 số qua email'
-                      : 'Dùng mã khôi phục 2FA',
-                  style: const TextStyle(
-                    fontFamily: 'BeVietnamPro',
-                    fontSize: 11.5,
-                    fontWeight: FontWeight.w600,
+          ),
+          if (kDebugMode && (challenge.devCode ?? '').isNotEmpty) ...[
+            const SizedBox(height: 12),
+            GestureDetector(
+              onTap: () {
+                _otp.text = challenge.devCode!;
+                setState(() {
+                  _useRecoveryCode = false;
+                  _fieldErrors = const <String, String>{};
+                });
+              },
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 8),
+                decoration: BoxDecoration(
+                  color: DnkColors.gold.withValues(alpha: 0.10),
+                  borderRadius: BorderRadius.circular(DnkRadius.sm),
+                  border: Border.all(
+                    color: DnkColors.gold.withValues(alpha: 0.35),
                   ),
                 ),
-              ),
-            ),
-            if (expired)
-              const Padding(
-                padding: EdgeInsets.only(top: 6),
-                child: _ErrorBanner(
-                  message:
-                      'Mã xác thực đã hết hạn. Quay lại đăng nhập để yêu cầu mã mới.',
+                child: Row(
+                  children: [
+                    const Icon(
+                      Icons.developer_mode_rounded,
+                      size: 15,
+                      color: DnkColors.goldBright,
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        'Debug OTP: ${challenge.devCode} (chạm để điền)',
+                        style: const TextStyle(
+                          fontFamily: 'BeVietnamPro',
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w600,
+                          color: DnkColors.goldBright,
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
-              )
-            else if (_formError != null)
-              Padding(
-                padding: const EdgeInsets.only(top: 6),
-                child: _ErrorBanner(message: _formError!),
-              ),
-            const SizedBox(height: 14),
-            BreathingCta(
-              enabled: !busy && !expired,
-              child: _SubmitButton(
-                label: 'Xác nhận & Đăng nhập',
-                icon: Icons.verified_rounded,
-                loading: _submitting,
-                onPressed: (busy || expired) ? null : _submit2fa,
-              ),
-            ),
-            const SizedBox(height: 8),
-            TextButton.icon(
-              onPressed: busy ? null : _cancel2faStep,
-              icon: const Icon(Icons.arrow_back_rounded, size: 16),
-              label: const Text('Quay lại đăng nhập'),
-              style: TextButton.styleFrom(
-                foregroundColor: DnkColors.textSecondary,
               ),
             ),
           ],
-        ),
+          const SizedBox(height: 14),
+          _AuthField(
+            controller: _otp,
+            focusNode: _otpFocus,
+            label: _useRecoveryCode ? 'Mã khôi phục' : 'Mã OTP 6 chữ số',
+            hint: _useRecoveryCode ? 'XXXX-XXXX' : '000000',
+            icon: _useRecoveryCode
+                ? Icons.vpn_key_outlined
+                : Icons.pin_outlined,
+            keyboardType: _useRecoveryCode
+                ? TextInputType.text
+                : TextInputType.number,
+            textCapitalization: _useRecoveryCode
+                ? TextCapitalization.characters
+                : TextCapitalization.none,
+            textInputAction: TextInputAction.done,
+            autofillHints: const [AutofillHints.oneTimeCode],
+            errorText: _fieldErrors['otp'],
+            enabled: !busy,
+            onSubmitted: (_) => _submit2fa(),
+          ),
+          const SizedBox(height: 6),
+          Align(
+            alignment: Alignment.centerRight,
+            child: TextButton(
+              onPressed: busy
+                  ? null
+                  : () {
+                      Haptics.tap();
+                      _otp.clear();
+                      setState(() {
+                        _useRecoveryCode = !_useRecoveryCode;
+                        _fieldErrors = const <String, String>{};
+                        _formError = null;
+                      });
+                    },
+              style: TextButton.styleFrom(
+                visualDensity: VisualDensity.compact,
+                foregroundColor: DnkColors.gold,
+              ),
+              child: Text(
+                _useRecoveryCode
+                    ? 'Dùng mã OTP 6 số qua email'
+                    : 'Dùng mã khôi phục 2FA',
+                style: const TextStyle(
+                  fontFamily: 'BeVietnamPro',
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+          ),
+          if (expired)
+            const Padding(
+              padding: EdgeInsets.only(top: 6),
+              child: _ErrorBanner(
+                message:
+                    'Mã xác thực đã hết hạn. Quay lại đăng nhập để yêu cầu mã mới.',
+              ),
+            )
+          else if (_formError != null)
+            Padding(
+              padding: const EdgeInsets.only(top: 6),
+              child: _ErrorBanner(message: _formError!),
+            ),
+          const SizedBox(height: 14),
+          BreathingCta(
+            enabled: !busy && !expired,
+            child: _SubmitButton(
+              label: 'Xác nhận & Đăng nhập',
+              icon: Icons.verified_rounded,
+              loading: _submitting,
+              onPressed: (busy || expired) ? null : _submit2fa,
+            ),
+          ),
+          const SizedBox(height: 8),
+          TextButton.icon(
+            onPressed: busy ? null : _cancel2faStep,
+            icon: const Icon(Icons.arrow_back_rounded, size: 16),
+            label: const Text('Quay lại đăng nhập'),
+            style: TextButton.styleFrom(
+              foregroundColor: DnkColors.textSecondary,
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -935,125 +954,96 @@ class _LoginPageState extends State<LoginPage> with SingleTickerProviderStateMix
   Widget _formCard(AuthState auth) {
     final busy = _submitting || auth.busy;
     final register = _mode == _AuthMode.register;
-    return AnimatedGradientBorder(
-      borderRadius: BorderRadius.circular(DnkRadius.lg),
-      strokeWidth: 1.2,
-      child: Container(
-        decoration: BoxDecoration(
-          color: DnkColors.surface2.withValues(alpha: 0.72),
-          borderRadius: BorderRadius.circular(DnkRadius.lg),
-        ),
-        padding: const EdgeInsets.fromLTRB(16, 16, 16, 16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            AutofillGroup(
-              child: AnimatedSize(
-                duration: const Duration(milliseconds: 380),
-                curve: const Cubic(0.20, 0.90, 0.15, 1.0),
-                alignment: Alignment.topCenter,
-                child: AnimatedSwitcher(
-                  duration: const Duration(milliseconds: 320),
-                  switchInCurve: const Cubic(0.20, 0.90, 0.15, 1.0),
-                  switchOutCurve: Curves.easeOut,
-                  layoutBuilder: (current, previous) => Stack(
-                    alignment: Alignment.topCenter,
-                    children: [...previous, ?current],
-                  ),
-                  transitionBuilder: (child, animation) => FadeTransition(
-                    opacity: animation,
-                    child: SizeTransition(
-                      sizeFactor: animation,
-                      alignment: Alignment.topCenter,
-                      child: child,
-                    ),
-                  ),
-                  child: Padding(
-                    key: ValueKey<bool>(register),
-                    padding: const EdgeInsets.only(top: 8),
-                    child: register ? _registerFields(busy) : _loginFields(busy),
-                  ),
-                ),
+    return _ObsidianGlassCard(
+      padding: const EdgeInsets.fromLTRB(17, 15, 17, 18),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Icon(
+                register ? Icons.auto_awesome_rounded : Icons.nightlight_round,
+                size: 14,
+                color: DnkColors.goldBright,
               ),
-            ),
-            AnimatedSize(
-              duration: const Duration(milliseconds: 220),
-              curve: Curves.easeOutCubic,
-              alignment: Alignment.topCenter,
-              child: _formError == null
-                  ? const SizedBox(width: double.infinity)
-                  : Padding(
-                      padding: const EdgeInsets.only(top: 14),
-                      child: _ErrorBanner(message: _formError!),
-                    ),
-            ),
-            if (_turnstileEnabled) ...[
-              const SizedBox(height: 12),
-              Container(
-                key: const ValueKey<String>('login-turnstile-status'),
-                padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 8),
-                decoration: BoxDecoration(
-                  color: (_turnstileToken.isNotEmpty
-                          ? const Color(0xFF2ED573)
-                          : DnkColors.gold)
-                      .withValues(alpha: 0.10),
-                  borderRadius: BorderRadius.circular(DnkRadius.sm),
-                  border: Border.all(
-                    color: (_turnstileToken.isNotEmpty
-                            ? const Color(0xFF2ED573)
-                            : DnkColors.gold)
-                        .withValues(alpha: 0.35),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  register
+                      ? 'Mở khóa không gian âm nhạc riêng của bạn'
+                      : 'Chào mừng trở lại ngôi nhà âm nhạc',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontFamily: 'BeVietnamPro',
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w600,
+                    letterSpacing: 0.1,
+                    color: DnkColors.textSecondary,
                   ),
-                ),
-                child: Row(
-                  children: [
-                    Icon(
-                      _turnstileToken.isNotEmpty
-                          ? Icons.verified_user_rounded
-                          : Icons.shield_outlined,
-                      size: 16,
-                      color: _turnstileToken.isNotEmpty
-                          ? const Color(0xFF4CE88E)
-                          : DnkColors.goldBright,
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        _turnstileToken.isNotEmpty
-                            ? 'Cloudflare Turnstile đã xác minh an toàn.'
-                            : (_turnstileStatus == 'error'
-                                ? 'Không tải được xác minh Turnstile — hãy thử lại.'
-                                : (!kIsWeb &&
-                                        (_turnstileStatus == 'ready' ||
-                                            _turnstileStatus == 'reset' ||
-                                            _turnstileStatus == 'cancelled' ||
-                                            _turnstileStatus == 'expired')
-                                    ? 'Bảo vệ bởi Cloudflare Turnstile — sẽ xác minh khi đăng nhập.'
-                                    : 'Đang xác minh chống bot Cloudflare Turnstile…')),
-                        style: const TextStyle(
-                          fontFamily: 'BeVietnamPro',
-                          fontSize: 11.5,
-                          fontWeight: FontWeight.w500,
-                          color: DnkColors.textSecondary,
-                        ),
-                      ),
-                    ),
-                  ],
                 ),
               ),
             ],
-            const SizedBox(height: 16),
-            BreathingCta(
-              enabled: !busy,
-              child: _SubmitButton(
-                label: register ? 'Tạo tài khoản' : 'Đăng nhập',
-                icon: register ? Icons.person_add_alt_1_rounded : Icons.login_rounded,
-                loading: _submitting,
-                onPressed: busy ? null : _submit,
+          ),
+          const SizedBox(height: 6),
+          AutofillGroup(
+            child: AnimatedSize(
+              duration: const Duration(milliseconds: 380),
+              curve: const Cubic(0.20, 0.90, 0.15, 1.0),
+              alignment: Alignment.topCenter,
+              child: AnimatedSwitcher(
+                duration: const Duration(milliseconds: 320),
+                switchInCurve: const Cubic(0.20, 0.90, 0.15, 1.0),
+                switchOutCurve: Curves.easeOut,
+                layoutBuilder: (current, previous) => Stack(
+                  alignment: Alignment.topCenter,
+                  children: [...previous, ?current],
+                ),
+                transitionBuilder: (child, animation) => FadeTransition(
+                  opacity: animation,
+                  child: SizeTransition(
+                    sizeFactor: animation,
+                    alignment: Alignment.topCenter,
+                    child: child,
+                  ),
+                ),
+                child: Padding(
+                  key: ValueKey<bool>(register),
+                  padding: const EdgeInsets.only(top: 6),
+                  child: register ? _registerFields(busy) : _loginFields(busy),
+                ),
               ),
             ),
+          ),
+          AnimatedSize(
+            duration: const Duration(milliseconds: 220),
+            curve: Curves.easeOutCubic,
+            alignment: Alignment.topCenter,
+            child: _formError == null
+                ? const SizedBox(width: double.infinity)
+                : Padding(
+                    padding: const EdgeInsets.only(top: 14),
+                    child: _ErrorBanner(message: _formError!),
+                  ),
+          ),
+          if (_turnstileEnabled) ...[
+            const SizedBox(height: 13),
+            _TurnstileStatusBox(
+              verified: _turnstileToken.isNotEmpty,
+              status: _turnstileStatus,
+            ),
           ],
-        ),
+          const SizedBox(height: 16),
+          BreathingCta(
+            enabled: !busy,
+            child: _SubmitButton(
+              label: register ? 'Tạo tài khoản' : 'Đăng nhập',
+              icon: register ? Icons.person_add_alt_1_rounded : Icons.login_rounded,
+              loading: _submitting,
+              onPressed: busy ? null : _submit,
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -1148,6 +1138,7 @@ class _LoginPageState extends State<LoginPage> with SingleTickerProviderStateMix
           enabled: !busy,
           onSubmitted: (_) => _confirmFocus.requestFocus(),
         ),
+        _PasswordStrengthMeter(controller: _password),
         const SizedBox(height: 13),
         _AuthField(
           controller: _confirm,
@@ -1217,6 +1208,286 @@ class _LoginPageState extends State<LoginPage> with SingleTickerProviderStateMix
 }
 
 // ============================================================================ form bits
+/// Obsidian-glassmorphic card with liquid-gold border shimmer and top glass sheen.
+class _ObsidianGlassCard extends StatelessWidget {
+  const _ObsidianGlassCard({
+    required this.child,
+    required this.padding,
+  });
+
+  final Widget child;
+  final EdgeInsetsGeometry padding;
+
+  @override
+  Widget build(BuildContext context) {
+    final radius = BorderRadius.circular(DnkRadius.lg);
+    return AnimatedGradientBorder(
+      borderRadius: radius,
+      strokeWidth: 1.35,
+      child: ClipRRect(
+        borderRadius: radius,
+        child: BackdropFilter(
+          filter: ui.ImageFilter.blur(sigmaX: 16, sigmaY: 16),
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              borderRadius: radius,
+              gradient: LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: [
+                  const Color(0xFF151020).withValues(alpha: 0.86),
+                  const Color(0xFF0C0914).withValues(alpha: 0.90),
+                ],
+              ),
+              boxShadow: [
+                BoxShadow(
+                  color: Colors.black.withValues(alpha: 0.48),
+                  blurRadius: 28,
+                  offset: const Offset(0, 12),
+                ),
+                BoxShadow(
+                  color: DnkColors.gold.withValues(alpha: 0.08),
+                  blurRadius: 24,
+                  spreadRadius: -4,
+                ),
+              ],
+            ),
+            child: Stack(
+              children: [
+                // Top inner glass specular highlight
+                Positioned(
+                  left: 20,
+                  right: 20,
+                  top: 0,
+                  child: Container(
+                    height: 1.2,
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        colors: [
+                          Colors.transparent,
+                          const Color(0xFFFFF5D8).withValues(alpha: 0.36),
+                          Colors.transparent,
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+                Padding(padding: padding, child: child),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _TurnstileStatusBox extends StatelessWidget {
+  const _TurnstileStatusBox({
+    required this.verified,
+    required this.status,
+  });
+
+  final bool verified;
+  final String status;
+
+  @override
+  Widget build(BuildContext context) {
+    final isError = status == 'error';
+    final accent = verified
+        ? const Color(0xFF3FE085)
+        : (isError ? DnkColors.danger : DnkColors.goldBright);
+    final label = verified
+        ? 'Cloudflare Turnstile đã xác minh an toàn.'
+        : (isError
+            ? 'Không tải được xác minh Turnstile — hãy thử lại.'
+            : (!kIsWeb &&
+                    (status == 'ready' ||
+                        status == 'reset' ||
+                        status == 'cancelled' ||
+                        status == 'expired')
+                ? 'Bảo vệ bởi Cloudflare Turnstile — sẽ xác minh khi đăng nhập.'
+                : 'Đang xác minh chống bot Cloudflare Turnstile…'));
+    final badge = verified
+        ? 'An toàn'
+        : (isError ? 'Lỗi' : (status == 'loading' ? 'Đang tải' : 'Bảo vệ'));
+
+    return Container(
+      key: const ValueKey<String>('login-turnstile-status'),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      decoration: BoxDecoration(
+        color: const Color(0xFF100C1A).withValues(alpha: 0.85),
+        borderRadius: BorderRadius.circular(DnkRadius.md),
+        border: Border.all(
+          color: accent.withValues(alpha: verified ? 0.45 : 0.32),
+          width: 1.0,
+        ),
+        boxShadow: [
+          BoxShadow(
+            color: accent.withValues(alpha: 0.08),
+            blurRadius: 12,
+          ),
+        ],
+      ),
+      child: Row(
+        children: [
+          Container(
+            width: 30,
+            height: 30,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              color: accent.withValues(alpha: 0.14),
+              border: Border.all(color: accent.withValues(alpha: 0.36)),
+            ),
+            child: Icon(
+              verified
+                  ? Icons.verified_user_rounded
+                  : (isError ? Icons.gpp_maybe_outlined : Icons.shield_outlined),
+              size: 16,
+              color: accent,
+            ),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              label,
+              style: const TextStyle(
+                fontFamily: 'BeVietnamPro',
+                fontSize: 11.4,
+                height: 1.35,
+                fontWeight: FontWeight.w500,
+                color: DnkColors.textSecondary,
+              ),
+            ),
+          ),
+          const SizedBox(width: 8),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 7.5, vertical: 3),
+            decoration: BoxDecoration(
+              color: accent.withValues(alpha: 0.14),
+              borderRadius: BorderRadius.circular(DnkRadius.pill),
+              border: Border.all(color: accent.withValues(alpha: 0.36), width: 0.7),
+            ),
+            child: Text(
+              badge,
+              style: TextStyle(
+                fontFamily: 'BeVietnamPro',
+                fontSize: 9.8,
+                fontWeight: FontWeight.w700,
+                color: accent,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Inline live password strength meter for the Registration flow.
+class _PasswordStrengthMeter extends StatelessWidget {
+  const _PasswordStrengthMeter({required this.controller});
+
+  final TextEditingController controller;
+
+  static ({int score, String label, Color color}) _evaluate(String value) {
+    if (value.isEmpty) {
+      return (score: 0, label: 'Tối thiểu 8 ký tự', color: DnkColors.textTertiary);
+    }
+    var score = 0;
+    if (value.length >= 8) score++;
+    if (RegExp(r'[A-Z]').hasMatch(value) && RegExp(r'[a-z]').hasMatch(value)) score++;
+    if (RegExp(r'\d').hasMatch(value)) score++;
+    if (RegExp(r'[^A-Za-z0-9]').hasMatch(value) || value.length >= 12) score++;
+
+    if (value.length < 8) {
+      return (score: 1, label: 'Chưa đủ 8 ký tự', color: DnkColors.danger);
+    }
+    return switch (score) {
+      <= 1 => (score: 1, label: 'Yếu · thêm chữ hoa hoặc số', color: DnkColors.danger),
+      2 => (score: 2, label: 'Trung bình · nên thêm ký tự đặc biệt', color: DnkColors.warning),
+      3 => (score: 3, label: 'Khá mạnh', color: DnkColors.goldBright),
+      _ => (score: 4, label: 'Mạnh · Bảo mật cao', color: DnkColors.success),
+    };
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return ValueListenableBuilder<TextEditingValue>(
+      valueListenable: controller,
+      builder: (context, value, _) {
+        final text = value.text;
+        if (text.isEmpty) return const SizedBox.shrink();
+        final info = _evaluate(text);
+        return Padding(
+          padding: const EdgeInsets.only(top: 8, left: 2, right: 2),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                children: [
+                  for (var i = 1; i <= 4; i++) ...[
+                    if (i > 1) const SizedBox(width: 5),
+                    Expanded(
+                      child: AnimatedContainer(
+                        duration: const Duration(milliseconds: 220),
+                        curve: Curves.easeOutCubic,
+                        height: 4,
+                        decoration: BoxDecoration(
+                          borderRadius: BorderRadius.circular(999),
+                          color: i <= info.score
+                              ? info.color
+                              : DnkColors.surface3.withValues(alpha: 0.9),
+                          boxShadow: i <= info.score
+                              ? [
+                                  BoxShadow(
+                                    color: info.color.withValues(alpha: 0.35),
+                                    blurRadius: 6,
+                                  ),
+                                ]
+                              : null,
+                        ),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+              const SizedBox(height: 5),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Expanded(
+                    child: Text(
+                      info.label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontFamily: 'BeVietnamPro',
+                        fontSize: 10.8,
+                        fontWeight: FontWeight.w600,
+                        color: info.color,
+                      ),
+                    ),
+                  ),
+                  Text(
+                    '${text.length} ký tự',
+                    style: const TextStyle(
+                      fontFamily: 'BeVietnamPro',
+                      fontSize: 10.2,
+                      fontFeatures: [FontFeature.tabularFigures()],
+                      color: DnkColors.textTertiary,
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+}
+
 class _AuthModeToggle extends StatelessWidget {
   const _AuthModeToggle({required this.register, required this.onChanged});
 
@@ -1226,12 +1497,22 @@ class _AuthModeToggle extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Container(
-      height: 44,
+      height: 48,
       padding: const EdgeInsets.all(4),
       decoration: BoxDecoration(
-        color: DnkColors.surface2.withValues(alpha: 0.9),
+        color: const Color(0xFF100C1A).withValues(alpha: 0.92),
         borderRadius: BorderRadius.circular(DnkRadius.pill),
-        border: Border.all(color: DnkColors.borderSoft),
+        border: Border.all(
+          color: DnkColors.gold.withValues(alpha: 0.24),
+          width: 1.0,
+        ),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.35),
+            blurRadius: 14,
+            offset: const Offset(0, 4),
+          ),
+        ],
       ),
       child: Stack(
         children: [
@@ -1244,12 +1525,24 @@ class _AuthModeToggle extends StatelessWidget {
               heightFactor: 1,
               child: DecoratedBox(
                 decoration: BoxDecoration(
-                  gradient: DnkColors.goldGradient,
+                  gradient: const LinearGradient(
+                    begin: Alignment.topLeft,
+                    end: Alignment.bottomRight,
+                    colors: [
+                      Color(0xFFFFF3C6),
+                      Color(0xFFE4B352),
+                      Color(0xFFB5773F),
+                    ],
+                  ),
                   borderRadius: BorderRadius.circular(DnkRadius.pill),
+                  border: Border.all(
+                    color: const Color(0xFFFFF8DF).withValues(alpha: 0.65),
+                    width: 0.8,
+                  ),
                   boxShadow: [
                     BoxShadow(
-                      color: DnkColors.gold.withValues(alpha: 0.26),
-                      blurRadius: 12,
+                      color: DnkColors.gold.withValues(alpha: 0.34),
+                      blurRadius: 14,
                       offset: const Offset(0, 2),
                     ),
                   ],
@@ -1278,9 +1571,10 @@ class _AuthModeToggle extends StatelessWidget {
             duration: const Duration(milliseconds: 220),
             style: TextStyle(
               fontFamily: 'BeVietnamPro',
-              fontSize: 13.5,
-              fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
-              color: selected ? DnkColors.textOnGold : DnkColors.textTertiary,
+              fontSize: 13.8,
+              letterSpacing: 0.15,
+              fontWeight: selected ? FontWeight.w800 : FontWeight.w500,
+              color: selected ? DnkColors.textOnGold : DnkColors.textSecondary,
             ),
             child: Text(label),
           ),
@@ -1290,7 +1584,7 @@ class _AuthModeToggle extends StatelessWidget {
   }
 }
 
-class _AuthField extends StatelessWidget {
+class _AuthField extends StatefulWidget {
   const _AuthField({
     required this.controller,
     required this.label,
@@ -1324,37 +1618,161 @@ class _AuthField extends StatelessWidget {
   final TextCapitalization textCapitalization;
 
   @override
+  State<_AuthField> createState() => _AuthFieldState();
+}
+
+class _AuthFieldState extends State<_AuthField> {
+  FocusNode? _ownedNode;
+  bool _focused = false;
+
+  FocusNode get _effectiveNode => widget.focusNode ?? (_ownedNode ??= FocusNode());
+
+  @override
+  void initState() {
+    super.initState();
+    _effectiveNode.addListener(_onFocusChange);
+    _focused = _effectiveNode.hasFocus;
+  }
+
+  @override
+  void didUpdateWidget(covariant _AuthField oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.focusNode != widget.focusNode) {
+      (oldWidget.focusNode ?? _ownedNode)?.removeListener(_onFocusChange);
+      _effectiveNode.addListener(_onFocusChange);
+      _focused = _effectiveNode.hasFocus;
+    }
+  }
+
+  void _onFocusChange() {
+    if (!mounted) return;
+    final next = _effectiveNode.hasFocus;
+    if (next != _focused) setState(() => _focused = next);
+  }
+
+  @override
+  void dispose() {
+    (widget.focusNode ?? _ownedNode)?.removeListener(_onFocusChange);
+    _ownedNode?.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
-    return TextField(
-      controller: controller,
-      focusNode: focusNode,
-      enabled: enabled,
-      obscureText: obscure,
-      keyboardType: keyboardType,
-      textInputAction: textInputAction,
-      autofillHints: autofillHints,
-      onSubmitted: onSubmitted,
-      textCapitalization: textCapitalization,
-      autocorrect: false,
-      enableSuggestions: false,
-      cursorColor: DnkColors.gold,
-      style: const TextStyle(fontFamily: 'BeVietnamPro', fontSize: 14.5, color: DnkColors.textPrimary),
-      decoration: InputDecoration(
-        labelText: label,
-        hintText: hint,
-        errorText: errorText,
-        errorMaxLines: 2,
-        errorStyle: const TextStyle(fontSize: 11, height: 1.35, color: DnkColors.danger),
-        prefixIcon: icon == null ? null : Icon(icon, size: 19),
-        suffixIcon: onToggleObscure == null
-            ? null
-            : IconButton(
-                onPressed: onToggleObscure,
-                tooltip: obscure ? 'Hiện mật khẩu' : 'Ẩn mật khẩu',
-                color: DnkColors.textTertiary,
-                iconSize: 19,
-                icon: Icon(obscure ? Icons.visibility_outlined : Icons.visibility_off_outlined),
-              ),
+    final hasError = (widget.errorText ?? '').isNotEmpty;
+    return AnimatedContainer(
+      duration: const Duration(milliseconds: 180),
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(DnkRadius.md),
+        boxShadow: _focused
+            ? [
+                BoxShadow(
+                  color: (hasError ? DnkColors.danger : DnkColors.gold)
+                      .withValues(alpha: 0.16),
+                  blurRadius: 14,
+                  spreadRadius: -2,
+                ),
+              ]
+            : null,
+      ),
+      child: TextField(
+        controller: widget.controller,
+        focusNode: _effectiveNode,
+        enabled: widget.enabled,
+        obscureText: widget.obscure,
+        keyboardType: widget.keyboardType,
+        textInputAction: widget.textInputAction,
+        autofillHints: widget.autofillHints,
+        onSubmitted: widget.onSubmitted,
+        textCapitalization: widget.textCapitalization,
+        autocorrect: false,
+        enableSuggestions: false,
+        cursorColor: DnkColors.goldBright,
+        style: const TextStyle(
+          fontFamily: 'BeVietnamPro',
+          fontSize: 14.5,
+          fontWeight: FontWeight.w500,
+          color: DnkColors.textPrimary,
+        ),
+        decoration: InputDecoration(
+          filled: true,
+          fillColor: _focused
+              ? const Color(0xFF1A1426).withValues(alpha: 0.94)
+              : const Color(0xFF120D1B).withValues(alpha: 0.86),
+          labelText: widget.label,
+          hintText: widget.hint,
+          errorText: widget.errorText,
+          errorMaxLines: 2,
+          labelStyle: TextStyle(
+            fontFamily: 'BeVietnamPro',
+            fontSize: 13.5,
+            color: hasError
+                ? DnkColors.danger
+                : (_focused ? DnkColors.goldBright : DnkColors.textSecondary),
+          ),
+          hintStyle: TextStyle(
+            fontFamily: 'BeVietnamPro',
+            fontSize: 13.5,
+            color: DnkColors.textTertiary.withValues(alpha: 0.72),
+          ),
+          errorStyle: const TextStyle(
+            fontFamily: 'BeVietnamPro',
+            fontSize: 11.2,
+            height: 1.35,
+            fontWeight: FontWeight.w500,
+            color: DnkColors.danger,
+          ),
+          enabledBorder: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(DnkRadius.md),
+            borderSide: BorderSide(
+              color: DnkColors.gold.withValues(alpha: 0.16),
+              width: 1.0,
+            ),
+          ),
+          focusedBorder: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(DnkRadius.md),
+            borderSide: const BorderSide(
+              color: DnkColors.goldBright,
+              width: 1.45,
+            ),
+          ),
+          errorBorder: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(DnkRadius.md),
+            borderSide: BorderSide(
+              color: DnkColors.danger.withValues(alpha: 0.85),
+              width: 1.15,
+            ),
+          ),
+          focusedErrorBorder: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(DnkRadius.md),
+            borderSide: const BorderSide(
+              color: DnkColors.danger,
+              width: 1.5,
+            ),
+          ),
+          prefixIcon: widget.icon == null
+              ? null
+              : Icon(
+                  widget.icon,
+                  size: 19,
+                  color: hasError
+                      ? DnkColors.danger
+                      : (_focused ? DnkColors.goldBright : DnkColors.textTertiary),
+                ),
+          suffixIcon: widget.onToggleObscure == null
+              ? null
+              : IconButton(
+                  onPressed: widget.onToggleObscure,
+                  tooltip: widget.obscure ? 'Hiện mật khẩu' : 'Ẩn mật khẩu',
+                  color: _focused ? DnkColors.goldBright : DnkColors.textTertiary,
+                  iconSize: 19,
+                  icon: Icon(
+                    widget.obscure
+                        ? Icons.visibility_outlined
+                        : Icons.visibility_off_outlined,
+                  ),
+                ),
+        ),
       ),
     );
   }
@@ -1390,18 +1808,34 @@ class _SubmitButton extends StatelessWidget {
             height: 54,
             child: GoldShimmer(
               borderRadius: BorderRadius.circular(DnkRadius.md + 3),
-              opacity: 0.28,
+              opacity: 0.30,
               animate: enabled,
               child: Container(
                 decoration: BoxDecoration(
-                  gradient: enabled ? DnkColors.goldSheen : null,
+                  gradient: enabled
+                      ? const LinearGradient(
+                          begin: Alignment.topLeft,
+                          end: Alignment.bottomRight,
+                          colors: [
+                            Color(0xFFFFF4CA),
+                            Color(0xFFE7B657),
+                            Color(0xFFB5773F),
+                          ],
+                        )
+                      : null,
                   color: enabled ? null : DnkColors.surface3,
                   borderRadius: BorderRadius.circular(DnkRadius.md + 3),
+                  border: enabled
+                      ? Border.all(
+                          color: const Color(0xFFFFF8DF).withValues(alpha: 0.55),
+                          width: 0.9,
+                        )
+                      : null,
                   boxShadow: enabled
                       ? [
                           BoxShadow(
-                            color: DnkColors.gold.withValues(alpha: 0.30),
-                            blurRadius: 20,
+                            color: DnkColors.gold.withValues(alpha: 0.34),
+                            blurRadius: 22,
                             offset: const Offset(0, 7),
                           ),
                         ]
@@ -1431,7 +1865,7 @@ class _SubmitButton extends StatelessWidget {
                                 style: const TextStyle(
                                   fontFamily: 'BeVietnamPro',
                                   fontSize: 15.5,
-                                  fontWeight: FontWeight.w700,
+                                  fontWeight: FontWeight.w800,
                                   letterSpacing: 0.2,
                                   color: DnkColors.textOnGold,
                                 ),
@@ -1459,14 +1893,14 @@ class _ErrorBanner extends StatelessWidget {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
       decoration: BoxDecoration(
-        color: DnkColors.danger.withValues(alpha: 0.09),
+        color: DnkColors.danger.withValues(alpha: 0.11),
         borderRadius: BorderRadius.circular(DnkRadius.sm),
-        border: Border.all(color: DnkColors.danger.withValues(alpha: 0.34)),
+        border: Border.all(color: DnkColors.danger.withValues(alpha: 0.42)),
       ),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Icon(Icons.info_outline_rounded, size: 16, color: DnkColors.danger),
+          const Icon(Icons.error_outline_rounded, size: 16, color: DnkColors.danger),
           const SizedBox(width: 8),
           Expanded(
             child: Text(
@@ -1475,6 +1909,7 @@ class _ErrorBanner extends StatelessWidget {
                 fontFamily: 'BeVietnamPro',
                 fontSize: 12,
                 height: 1.45,
+                fontWeight: FontWeight.w500,
                 color: DnkColors.danger,
               ),
             ),

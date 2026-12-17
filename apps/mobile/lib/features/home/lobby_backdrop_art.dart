@@ -222,12 +222,14 @@ class LobbyRoomBackdrop extends StatelessWidget {
     required this.room,
     this.isTop1 = false,
     this.featuredPoster = false,
+    this.cleanCover = false,
     this.cacheWidth = 640,
   });
 
   final Room room;
   final bool isTop1;
   final bool featuredPoster;
+  final bool cleanCover;
   final int cacheWidth;
 
   @override
@@ -261,12 +263,13 @@ class LobbyRoomBackdrop extends StatelessWidget {
         fit: StackFit.expand,
         children: [
           decorativeIllustration,
-          _PhotoEditorialScrim(
-            hasPhoto: false,
-            isTop1: isTop1,
-            featuredPoster: featuredPoster,
-          ),
-          cornerFiligree,
+          if (!cleanCover)
+            _PhotoEditorialScrim(
+              hasPhoto: false,
+              isTop1: isTop1,
+              featuredPoster: featuredPoster,
+            ),
+          if (!cleanCover) cornerFiligree,
         ],
       );
     }
@@ -298,12 +301,29 @@ class LobbyRoomBackdrop extends StatelessWidget {
       children: [
         decorativeIllustration,
         photoLayer,
-        _PhotoEditorialScrim(
-          hasPhoto: true,
-          isTop1: isTop1,
-          featuredPoster: featuredPoster,
-        ),
-        cornerFiligree,
+        if (cleanCover)
+          const DecoratedBox(
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                colors: [
+                  Color(0x2806040C),
+                  Colors.transparent,
+                  Color(0x5506040C),
+                ],
+                stops: [0.0, 0.5, 1.0],
+              ),
+            ),
+          )
+        else ...[
+          _PhotoEditorialScrim(
+            hasPhoto: true,
+            isTop1: isTop1,
+            featuredPoster: featuredPoster,
+          ),
+          cornerFiligree,
+        ],
       ],
     );
   }

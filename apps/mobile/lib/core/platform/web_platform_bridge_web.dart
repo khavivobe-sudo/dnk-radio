@@ -33,6 +33,17 @@ extension type _DnkJsBridge(JSObject _) implements JSObject {
   external JSPromise<JSBoolean> recoverFromStaleBundle(bool force);
   external JSPromise<JSBoolean> unlockLiveKitAudio();
   external bool setLiveKitAudioOutput(String cid, double volume, bool muted);
+  external JSPromise<JSAny?> pickImageBytes(
+    String accept,
+    int maxDimension,
+    double quality,
+  );
+  external JSPromise<JSAny?> pickMultiImageBytes(
+    String accept,
+    int maxDimension,
+    double quality,
+    int maxCount,
+  );
   external JSPromise<JSAny?> normalizeImageBytes(
     JSUint8Array bytes,
     String mimeType,
@@ -40,6 +51,16 @@ extension type _DnkJsBridge(JSObject _) implements JSObject {
     double quality,
     bool forceJpeg,
   );
+}
+
+extension type _PickedImageResult(JSObject _) implements JSObject {
+  external JSUint8Array? get bytes;
+  external JSString? get mimeType;
+  external JSString? get name;
+}
+
+extension type _PickedMultiImageResult(JSObject _) implements JSObject {
+  external JSArray<JSAny?>? get items;
 }
 
 extension type _NormalizedImageResult(JSObject _) implements JSObject {
@@ -273,6 +294,59 @@ bool setLiveKitAudioOutput(
     return _jsBridge?.setLiveKitAudioOutput(cid, volume, muted) ?? false;
   } catch (_) {
     return false;
+  }
+}
+
+Future<({Uint8List bytes, String mimeType, String name})?> pickImageBytes({
+  String accept = 'image/*',
+  int maxDimension = 1600,
+  double quality = 0.88,
+}) async {
+  try {
+    final b = _jsBridge;
+    if (b == null) return null;
+    final raw = await b.pickImageBytes(accept, maxDimension, quality).toDart;
+    if (raw == null || raw.isUndefinedOrNull) return null;
+    final res = raw as _PickedImageResult;
+    final bytes = res.bytes?.toDart;
+    if (bytes == null || bytes.isEmpty) return null;
+    final mime = res.mimeType?.toDart ?? 'image/jpeg';
+    final name = res.name?.toDart ?? 'image.jpg';
+    return (bytes: bytes, mimeType: mime, name: name);
+  } catch (_) {
+    return null;
+  }
+}
+
+Future<List<({Uint8List bytes, String mimeType, String name})>> pickMultiImageBytes({
+  String accept = 'image/*',
+  int maxDimension = 1600,
+  double quality = 0.88,
+  int maxCount = 9,
+}) async {
+  try {
+    final b = _jsBridge;
+    if (b == null) return const [];
+    final raw = await b.pickMultiImageBytes(accept, maxDimension, quality, maxCount).toDart;
+    if (raw == null || raw.isUndefinedOrNull) return const [];
+    final res = raw as _PickedMultiImageResult;
+    final items = res.items?.toDart;
+    if (items == null || items.isEmpty) return const [];
+    final out = <({Uint8List bytes, String mimeType, String name})>[];
+    for (final entry in items) {
+      if (entry == null || entry.isUndefinedOrNull) continue;
+      final item = entry as _PickedImageResult;
+      final bytes = item.bytes?.toDart;
+      if (bytes == null || bytes.isEmpty) continue;
+      out.add((
+        bytes: bytes,
+        mimeType: item.mimeType?.toDart ?? 'image/jpeg',
+        name: item.name?.toDart ?? 'image.jpg',
+      ));
+    }
+    return out;
+  } catch (_) {
+    return const [];
   }
 }
 

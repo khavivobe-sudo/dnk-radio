@@ -836,23 +836,12 @@ class _LiveRoomViewState extends State<_LiveRoomView> {
     }
     setState(() => _mediaBusy = true);
     try {
-      final picker = ImagePicker();
-      final file = await picker.pickImage(
+      final picked = await pickImageBytesSafely(
         source: kIsWeb ? ImageSource.gallery : source,
-        maxWidth: 1600,
-        imageQuality: 88,
-        requestFullMetadata: false,
-      );
-      if (file == null) return;
-      final rawBytes = Uint8List.fromList(await file.readAsBytes());
-      final normalized = await normalizePickedImageBytes(
-        rawBytes,
-        name: file.name,
-        hintedMime: file.mimeType,
         maxDimension: 1440,
       );
-      if (!mounted) return;
-      await controller.sendImageBytes(normalized.bytes, mimeType: normalized.mimeType);
+      if (picked == null || !mounted) return;
+      await controller.sendImageBytes(picked.bytes, mimeType: picked.mimeType);
     } catch (e) {
       if (mounted) {
         showSnack(
@@ -1559,7 +1548,7 @@ class _LiveRoomViewState extends State<_LiveRoomView> {
           GlassIconButton(
             icon: Icons.keyboard_arrow_down_rounded,
             tooltip: 'Thu nhỏ',
-            size: 30,
+            size: 28,
             onTap: () => Navigator.of(context).maybePop(),
           ),
           const SizedBox(width: 4),
@@ -1624,10 +1613,16 @@ class _LiveRoomViewState extends State<_LiveRoomView> {
                     ),
                     if (dj != null && !controller.isDj && dj.id != controller.myId) ...[
                       const SizedBox(width: 4),
-                      _HeaderFollowPill(
-                        following: _djFollowing ?? dj.isFollowing,
-                        busy: _djFollowBusy,
-                        onTap: () => _toggleFollowDj(dj),
+                      Flexible(
+                        child: FittedBox(
+                          fit: BoxFit.scaleDown,
+                          alignment: Alignment.centerLeft,
+                          child: _HeaderFollowPill(
+                            following: _djFollowing ?? dj.isFollowing,
+                            busy: _djFollowBusy,
+                            onTap: () => _toggleFollowDj(dj),
+                          ),
+                        ),
                       ),
                     ],
                   ],
@@ -1649,6 +1644,16 @@ class _LiveRoomViewState extends State<_LiveRoomView> {
                         ),
                       ),
                     ),
+                    if (controller.usingLiveKit) ...[
+                      const SizedBox(width: 4),
+                      const Flexible(
+                        child: FittedBox(
+                          fit: BoxFit.scaleDown,
+                          alignment: Alignment.centerLeft,
+                          child: LiveKitHdPill(),
+                        ),
+                      ),
+                    ],
                   ],
                 ),
                 // v3.10.0 — sliding listener faces. Sits under the topic line and
@@ -1686,7 +1691,7 @@ class _LiveRoomViewState extends State<_LiveRoomView> {
               onTap: () => showViewersSheet(context, controller: controller),
             ),
           ),
-          const SizedBox(width: 4),
+          const SizedBox(width: 3),
           // v3.5.0 - background music. Always visible (a listener needs it to turn
           // the music down); the sheet itself decides what the user may change.
           Stack(
@@ -1695,7 +1700,7 @@ class _LiveRoomViewState extends State<_LiveRoomView> {
               GlassIconButton(
                 icon: Icons.music_note_rounded,
                 tooltip: 'Nhạc nền phòng',
-                size: 30,
+                size: 28,
                 onTap: () => _openMusicSheet(controller),
               ),
               if (_musicPlaying)
@@ -1713,18 +1718,26 @@ class _LiveRoomViewState extends State<_LiveRoomView> {
                 ),
             ],
           ),
-          const SizedBox(width: 4),
+          const SizedBox(width: 3),
+          if (!controller.isDj) ...[
+            RoomReportButton(
+              roomId: controller.roomId,
+              roomTitle: controller.room?.title,
+              size: 28,
+            ),
+            const SizedBox(width: 3),
+          ],
           GlassIconButton(
             icon: Icons.more_horiz_rounded,
             tooltip: 'Tuỳ chọn',
-            size: 30,
+            size: 28,
             onTap: () => showRoomMoreMenu(context, controller: controller),
           ),
-          const SizedBox(width: 4),
+          const SizedBox(width: 3),
           GlassIconButton(
             icon: Icons.close_rounded,
             tooltip: controller.isDj ? 'Kết thúc phòng Live' : 'Rời phòng',
-            size: 30,
+            size: 28,
             onTap: () => _confirmCloseOrLeave(controller),
           ),
         ],

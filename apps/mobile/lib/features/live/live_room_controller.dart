@@ -9,6 +9,8 @@ import '../../core/api/api_client.dart';
 import '../../core/api/api_exception.dart';
 import '../../core/api/socket_client.dart';
 import '../../core/app_services.dart';
+import '../../core/config/app_config.dart';
+import '../../core/config/feature_flags.dart';
 import '../../core/models/models.dart';
 import '../../core/router/routes.dart';
 import '../../core/state/app_settings.dart';
@@ -18,7 +20,6 @@ import '../../core/state/mini_player.dart';
 import '../../core/state/session_cleanup.dart';
 import '../../core/utils/formatters.dart';
 import '../../services/audio/background_audio_handler.dart';
-import '../../core/config/app_config.dart';
 import '../../services/audio/live_audio_engine.dart';
 import '../../services/audio/livekit_audio_engine.dart';
 import '../../services/audio/audio_level_relay.dart';
@@ -120,6 +121,7 @@ class LiveRoomController extends ChangeNotifier implements LiveAudioSession, Hea
     required this.auth,
     required this.settings,
     required this.miniPlayer,
+    this.flags,
     LiveAudioEngine? engine,
     GiftAudioEngine? giftAudio,
   })  : _providedEngine = engine,
@@ -166,6 +168,7 @@ class LiveRoomController extends ChangeNotifier implements LiveAudioSession, Hea
       auth: auth,
       settings: services.settings,
       miniPlayer: mini,
+      flags: services.flags,
     );
     current = controller;
     controller._routeOpen = true;
@@ -181,8 +184,11 @@ class LiveRoomController extends ChangeNotifier implements LiveAudioSession, Hea
   final AuthState auth;
   final AppSettings settings;
   final MiniPlayerState miniPlayer;
+  final FeatureFlags? flags;
   final LiveAudioEngine? _providedEngine;
   final ValueNotifier<bool> needsAudioGestureNotifier = ValueNotifier<bool>(false);
+
+  bool get usingLiveKit => _engine is LiveKitAudioEngine;
 
   Future<void> resumeLiveAudio() async {
     final e = _engine;
@@ -2153,6 +2159,10 @@ class LiveRoomController extends ChangeNotifier implements LiveAudioSession, Hea
   // ------------------------------------------------------------------ audio
   Future<void> _createEngineAndConnect() async {
     if (_engine != null || _disposed || _ended) return;
+    if (_providedEngine == null) {
+      await AppConfig.ensureRemoteConfigLoaded(api, flags ?? FeatureFlags());
+      if (_disposed || _ended) return;
+    }
     // TURN credentials are issued by the server (rotating, never embedded in
     // the APK). Empty list → the engine falls back to its built-in STUN.
     final iceServers = _providedEngine == null ? await api.iceServers() : const <Map<String, dynamic>>[];

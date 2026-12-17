@@ -2,16 +2,19 @@ import 'dart:async';
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
 
 import '../../core/api/api_exception.dart';
 import '../../core/app_services.dart';
 import '../../core/models/models.dart';
+import '../../core/state/auth_state.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/utils/formatters.dart';
 import '../../core/widgets/common.dart';
 import '../common/motion.dart';
 import '../common/ui.dart';
 import '../profile/user_profile_page.dart';
+import '../settings/report_page.dart';
 import '../vip/vip_badge.dart';
 import 'comments_sheet.dart';
 import 'community_api.dart';
@@ -24,6 +27,7 @@ import 'ig_post_menu.dart';
 import 'ig_routes.dart';
 import 'poll_widget.dart';
 import 'post_detail_page.dart';
+import 'repost_sheet.dart';
 import 'share_sheet.dart';
 import 'social_v390_models.dart';
 
@@ -52,6 +56,8 @@ class IgPostCard extends StatefulWidget {
     this.showMenu = true,
     this.poll,
     this.onPollChanged,
+    this.initialRepostCount = 0,
+    this.initialSaveCount = 0,
   });
 
   final Post post;
@@ -63,6 +69,8 @@ class IgPostCard extends StatefulWidget {
   final bool showMenu;
   final PostPoll? poll;
   final ValueChanged<PostPoll>? onPollChanged;
+  final int initialRepostCount;
+  final int initialSaveCount;
 
   @override
   State<IgPostCard> createState() => _IgPostCardState();
@@ -120,6 +128,10 @@ class _IgPostCardState extends State<IgPostCard> with TickerProviderStateMixin {
   bool _captionExpanded = false;
   bool _busyLike = false;
   bool _busySave = false;
+  late int _repostCount = widget.initialRepostCount;
+  late int _saveCount = widget.initialSaveCount > 0
+      ? widget.initialSaveCount
+      : (_post.savedByMe ? 1 : 0);
   TapGestureRecognizer? _usernameTap;
 
   @override
@@ -136,7 +148,20 @@ class _IgPostCardState extends State<IgPostCard> with TickerProviderStateMixin {
         a.viewerSentBouquet != b.viewerSentBouquet ||
         a.savedByMe != b.savedByMe ||
         a.editedAt != b.editedAt) {
-      setState(() => _post = b);
+      setState(() {
+        _post = b;
+        if (a.savedByMe != b.savedByMe) {
+          _saveCount = (_saveCount + (b.savedByMe ? 1 : -1)).clamp(0, 1 << 30);
+        }
+      });
+    }
+    if (oldWidget.initialRepostCount != widget.initialRepostCount &&
+        widget.initialRepostCount > _repostCount) {
+      setState(() => _repostCount = widget.initialRepostCount);
+    }
+    if (oldWidget.initialSaveCount != widget.initialSaveCount &&
+        widget.initialSaveCount > _saveCount) {
+      setState(() => _saveCount = widget.initialSaveCount);
     }
   }
 
@@ -252,9 +277,13 @@ class _IgPostCardState extends State<IgPostCard> with TickerProviderStateMixin {
     if (_busySave) return;
     Haptics.tap();
     final previous = _post;
+    final prevSaveCount = _saveCount;
     final nextSaved = !previous.savedByMe;
     final optimistic = previous.copyWith(savedByMe: nextSaved);
-    setState(() => _post = optimistic);
+    setState(() {
+      _post = optimistic;
+      _saveCount = (prevSaveCount + (nextSaved ? 1 : -1)).clamp(0, 1 << 30);
+    });
     widget.onChanged?.call(optimistic);
     _busySave = true;
     try {
@@ -266,16 +295,51 @@ class _IgPostCardState extends State<IgPostCard> with TickerProviderStateMixin {
       IgEvents.instance.savesChanged();
     } on ApiException catch (e) {
       if (!mounted) return;
-      setState(() => _post = previous);
+      setState(() {
+        _post = previous;
+        _saveCount = prevSaveCount;
+      });
       widget.onChanged?.call(previous);
       showSnack(context, e.friendly, isError: true);
     } catch (_) {
       if (!mounted) return;
-      setState(() => _post = previous);
+      setState(() {
+        _post = previous;
+        _saveCount = prevSaveCount;
+      });
       widget.onChanged?.call(previous);
     } finally {
       _busySave = false;
     }
+  }
+
+  Future<void> _openRepost() async {
+    Haptics.tap();
+    final authorLabel = _post.author.displayName.isNotEmpty
+        ? _post.author.displayName
+        : _post.author.username;
+    final reposted = await showRepostSheet(
+      context,
+      postId: _post.id,
+      authorName: authorLabel,
+    );
+    if (!reposted || !mounted) return;
+    setState(() => _repostCount += 1);
+  }
+
+  void _openReport() {
+    Haptics.tap();
+    final authorLabel = _post.author.displayName.isNotEmpty
+        ? _post.author.displayName
+        : _post.author.username;
+    unawaited(
+      showQuickReportSheet(
+        context,
+        targetType: 'post',
+        targetId: _post.id,
+        targetLabel: 'Bài viết của $authorLabel',
+      ),
+    );
   }
 
   Future<void> _openComments() async {
@@ -339,6 +403,13 @@ class _IgPostCardState extends State<IgPostCard> with TickerProviderStateMixin {
     final cleanCaption = (voiceNote?.cleanText ?? _post.content).trim();
     final hasImages = _post.imageUrls.isNotEmpty;
     final multiImage = _post.imageUrls.length > 1;
+    String? myId;
+    try {
+      myId = context.select<AuthState, String?>((a) => a.user?.id);
+    } catch (_) {
+      myId = null;
+    }
+    final isOwn = myId != null && myId.isNotEmpty && myId == author.id;
 
     return RepaintBoundary(
       child: Container(
@@ -447,6 +518,20 @@ class _IgPostCardState extends State<IgPostCard> with TickerProviderStateMixin {
                       ),
                     ),
                   ),
+                if (!isOwn)
+                  IconButton(
+                    key: ValueKey<String>('ig-report-btn-${_post.id}'),
+                    tooltip: 'Báo cáo bài viết',
+                    visualDensity: VisualDensity.compact,
+                    constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
+                    padding: EdgeInsets.zero,
+                    onPressed: _openReport,
+                    icon: Icon(
+                      Icons.flag_outlined,
+                      size: 18,
+                      color: DnkColors.textTertiary.withValues(alpha: 0.9),
+                    ),
+                  ),
                 if (widget.showMenu)
                   IconButton(
                     tooltip: 'Tuỳ chọn',
@@ -501,42 +586,108 @@ class _IgPostCardState extends State<IgPostCard> with TickerProviderStateMixin {
                         Haptics.tap();
                         unawaited(_setLiked(!_post.likedByMe));
                       },
-                      child: ScaleTransition(
-                        scale: _heartBtnScale,
-                        child: Icon(
-                          _post.likedByMe
-                              ? Icons.favorite_rounded
-                              : Icons.favorite_border_rounded,
-                          size: 25,
-                          color: _post.likedByMe
-                              ? DnkColors.heart
-                              : DnkColors.textPrimary,
-                        ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          ScaleTransition(
+                            scale: _heartBtnScale,
+                            child: Icon(
+                              _post.likedByMe
+                                  ? Icons.favorite_rounded
+                                  : Icons.favorite_border_rounded,
+                              size: 24,
+                              color: _post.likedByMe
+                                  ? DnkColors.heart
+                                  : DnkColors.textPrimary,
+                            ),
+                          ),
+                          if (_post.likeCount > 0) ...[
+                            const SizedBox(width: 3),
+                            Text(
+                              formatCount(_post.likeCount),
+                              style: TextStyle(
+                                fontFamily: 'BeVietnamPro',
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w700,
+                                color: _post.likedByMe
+                                    ? DnkColors.heart
+                                    : DnkColors.textSecondary,
+                              ),
+                            ),
+                          ],
+                        ],
                       ),
                     ),
-                    const SizedBox(width: 6),
+                    const SizedBox(width: 4),
                     // Comment
                     _IgIconTap(
                       tooltip: 'Bình luận',
                       onTap: _openComments,
-                      child: const Icon(
-                        Icons.mode_comment_outlined,
-                        size: 23,
-                        color: DnkColors.textPrimary,
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Icon(
+                            Icons.mode_comment_outlined,
+                            size: 22,
+                            color: DnkColors.textPrimary,
+                          ),
+                          if (_post.commentCount > 0) ...[
+                            const SizedBox(width: 3),
+                            Text(
+                              formatCount(_post.commentCount),
+                              style: const TextStyle(
+                                fontFamily: 'BeVietnamPro',
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w700,
+                                color: DnkColors.textSecondary,
+                              ),
+                            ),
+                          ],
+                        ],
                       ),
                     ),
-                    const SizedBox(width: 6),
+                    const SizedBox(width: 4),
+                    // Repost / Quote
+                    _IgIconTap(
+                      tooltip: 'Đăng lại / Trích dẫn',
+                      onTap: _openRepost,
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            Icons.repeat_rounded,
+                            size: 21,
+                            color: _repostCount > 0
+                                ? DnkColors.jade
+                                : DnkColors.textPrimary,
+                          ),
+                          if (_repostCount > 0) ...[
+                            const SizedBox(width: 3),
+                            Text(
+                              formatCount(_repostCount),
+                              style: const TextStyle(
+                                fontFamily: 'BeVietnamPro',
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w700,
+                                color: DnkColors.jade,
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: 4),
                     // Share
                     _IgIconTap(
                       tooltip: 'Chia sẻ',
                       onTap: _openShare,
                       child: const Icon(
                         Icons.send_outlined,
-                        size: 22,
+                        size: 21,
                         color: DnkColors.textPrimary,
                       ),
                     ),
-                    const SizedBox(width: 6),
+                    const SizedBox(width: 4),
                     // v8.0.0 — Compact TikTok-style Bouquet Tip shortcut (opens comments & bouquet tip)
                     _IgIconTap(
                       tooltip: _post.viewerSentBouquet
@@ -548,7 +699,7 @@ class _IgPostCardState extends State<IgPostCard> with TickerProviderStateMixin {
                         children: [
                           Icon(
                             Icons.local_florist_rounded,
-                            size: 21,
+                            size: 20,
                             color: _post.viewerSentBouquet || _post.bouquetCount > 0
                                 ? const Color(0xFFFF7AA2)
                                 : DnkColors.textPrimary,
@@ -559,7 +710,7 @@ class _IgPostCardState extends State<IgPostCard> with TickerProviderStateMixin {
                               '${_post.bouquetCount}',
                               style: const TextStyle(
                                 fontFamily: 'BeVietnamPro',
-                                fontSize: 12,
+                                fontSize: 11.5,
                                 fontWeight: FontWeight.w700,
                                 color: Color(0xFFFF9DB9),
                               ),
@@ -569,18 +720,37 @@ class _IgPostCardState extends State<IgPostCard> with TickerProviderStateMixin {
                       ),
                     ),
                     const Spacer(),
-                    // Bookmark
+                    // Bookmark / Save with counter
                     _IgIconTap(
                       tooltip: _post.savedByMe ? 'Bỏ lưu' : 'Lưu bài viết',
                       onTap: _toggleSave,
-                      child: Icon(
-                        _post.savedByMe
-                            ? Icons.bookmark_rounded
-                            : Icons.bookmark_border_rounded,
-                        size: 24,
-                        color: _post.savedByMe
-                            ? DnkColors.goldBright
-                            : DnkColors.textPrimary,
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            _post.savedByMe
+                                ? Icons.bookmark_rounded
+                                : Icons.bookmark_border_rounded,
+                            size: 23,
+                            color: _post.savedByMe
+                                ? DnkColors.goldBright
+                                : DnkColors.textPrimary,
+                          ),
+                          if (_saveCount > 0) ...[
+                            const SizedBox(width: 2.5),
+                            Text(
+                              formatCount(_saveCount),
+                              style: TextStyle(
+                                fontFamily: 'BeVietnamPro',
+                                fontSize: 11,
+                                fontWeight: FontWeight.w700,
+                                color: _post.savedByMe
+                                    ? DnkColors.goldBright
+                                    : DnkColors.textSecondary,
+                              ),
+                            ),
+                          ],
+                        ],
                       ),
                     ),
                   ],

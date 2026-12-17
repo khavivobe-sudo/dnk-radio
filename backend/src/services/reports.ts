@@ -18,7 +18,7 @@ import {
 } from '../lib/shapes.ts';
 import { decodeCursor, parsePageQuery } from '../lib/validate.ts';
 import { descCursorClause, paginateDesc } from '../lib/paging.ts';
-import { emitAdmins } from '../realtime/broadcast.ts';
+import { disconnectUserSockets, emitAdmins } from '../realtime/broadcast.ts';
 import { actorOf, createNotification } from './notifications.ts';
 import { adminStopRoom } from './rooms.ts';
 
@@ -229,6 +229,7 @@ export async function resolveReport(
         targetUserId,
       ]);
       await db.run('UPDATE refresh_tokens SET revoked = 1 WHERE user_id = ? AND revoked = 0', [targetUserId]);
+      disconnectUserSockets(targetUserId, { reason: 'account_banned' });
       await createNotification(db, {
         userId: targetUserId,
         type: 'admin',

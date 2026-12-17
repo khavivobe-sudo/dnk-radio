@@ -7,7 +7,6 @@ import 'package:provider/provider.dart';
 import '../../core/api/api_exception.dart';
 import '../../core/app_services.dart';
 import '../../core/models/models.dart';
-import '../../core/router/routes.dart';
 import '../../core/state/auth_state.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/utils/formatters.dart';
@@ -32,8 +31,8 @@ import 'ig_post_menu.dart';
 import 'ig_routes.dart';
 import 'poll_widget.dart';
 import 'reaction_bar.dart';
+import 'repost_sheet.dart';
 import 'share_sheet.dart';
-import 'social_v390_api.dart';
 import 'social_v390_models.dart';
 import 'stream_scene.dart';
 
@@ -95,6 +94,8 @@ class _PostDetailPageState extends State<PostDetailPage>
 
   /// v3.9.0: the poll attached to this post (null = no poll).
   PostPoll? _poll;
+  int _repostCount = 0;
+  int _saveCount = 0;
 
   /// Comment ids whose reply thread is collapsed by the reader.
   final Set<String> _collapsedThreads = <String>{};
@@ -130,6 +131,7 @@ class _PostDetailPageState extends State<PostDetailPage>
       if (!mounted) return;
       setState(() {
         _post = loadedPost;
+        _saveCount = _saveCount > 0 ? _saveCount : (loadedPost.savedByMe ? 1 : 0);
         _comments = page.items;
         _cursor = page.nextCursor;
         _hasMore = page.nextCursor != null;
@@ -137,7 +139,7 @@ class _PostDetailPageState extends State<PostDetailPage>
         _error = null;
       });
       unawaited(_loadReactions());
-      unawaited(_loadPoll());
+      unawaited(_loadPostExtras());
     } on ApiException catch (error) {
       if (!mounted) return;
       setState(() {
@@ -184,16 +186,38 @@ class _PostDetailPageState extends State<PostDetailPage>
     }
   }
 
-  /// v3.9.0: hydrate the poll. A backend without the field (or without the
-  /// endpoint) yields `null`, and the poll section simply does not render.
-  Future<void> _loadPoll() async {
+  /// v3.9.0: hydrate the poll, repostCount, and saveCount from raw post DTO.
+  Future<void> _loadPostExtras() async {
     try {
-      final poll = await SocialV390Api(context.api).pollOf(widget.postId);
+      final raw = await context.api.raw('GET', '/api/v1/posts/${widget.postId}');
+      final dto = raw['post'] is Map
+          ? (raw['post'] as Map).map((k, v) => MapEntry('$k', v))
+          : raw;
+      final poll = PostPoll.tryParse(dto['poll'], fallbackPostId: widget.postId);
+      final reposts = (dto['repostCount'] as num?)?.toInt();
+      final saves = (dto['saveCount'] as num?)?.toInt();
       if (!mounted) return;
-      if (poll != null) setState(() => _poll = poll);
+      setState(() {
+        if (poll != null) _poll = poll;
+        if (reposts != null && reposts > _repostCount) _repostCount = reposts;
+        if (saves != null && saves > _saveCount) _saveCount = saves;
+      });
     } catch (_) {
-      // Additive feature: never surface an error for a missing poll.
+      // Additive feature: never surface an error for missing metadata.
     }
+  }
+
+  Future<void> _openRepost() async {
+    final post = _post;
+    if (post == null) return;
+    Haptics.tap();
+    final reposted = await showRepostSheet(
+      context,
+      postId: post.id,
+      authorName: post.author.displayName,
+    );
+    if (!reposted || !mounted) return;
+    setState(() => _repostCount += 1);
   }
 
   /// Called by [ReactionBar] with the predicted state, then the server state.
@@ -492,8 +516,12 @@ class _PostDetailPageState extends State<PostDetailPage>
     final post = _post;
     if (post == null) return;
     final wasSaved = post.savedByMe;
+    final prevCount = _saveCount;
     final api = context.api;
-    setState(() => _post = post.copyWith(savedByMe: !wasSaved));
+    setState(() {
+      _post = post.copyWith(savedByMe: !wasSaved);
+      _saveCount = (prevCount + (wasSaved ? -1 : 1)).clamp(0, 1 << 30);
+    });
     try {
       if (wasSaved) {
         await IgApi(api).unsave(post.id);
@@ -505,7 +533,10 @@ class _PostDetailPageState extends State<PostDetailPage>
       showSnack(context, wasSaved ? 'Đã bỏ lưu bài viết' : 'Đã lưu bài viết');
     } on ApiException catch (error) {
       if (!mounted) return;
-      setState(() => _post = post);
+      setState(() {
+        _post = post;
+        _saveCount = prevCount;
+      });
       showSnack(context, error.friendly, isError: true);
     }
   }
@@ -535,15 +566,12 @@ class _PostDetailPageState extends State<PostDetailPage>
   void _reportPost() {
     final post = _post;
     if (post == null) return;
-    Navigator.of(context).push(
-      MaterialPageRoute<void>(
-        builder: (_) => ReportPage(
-          args: ReportArgs(
-            targetType: 'post',
-            targetId: post.id,
-            targetLabel: 'Bài viết của ${post.author.displayName}',
-          ),
-        ),
+    unawaited(
+      showQuickReportSheet(
+        context,
+        targetType: 'post',
+        targetId: post.id,
+        targetLabel: 'Bài viết của ${post.author.displayName}',
       ),
     );
   }
@@ -587,6 +615,17 @@ class _PostDetailPageState extends State<PostDetailPage>
           style: InkType.serif(16, color: StreamPalette.paperEdge),
         ),
         actions: [
+          if (_post != null &&
+              _post!.author.id != context.read<AuthState>().user?.id)
+            IconButton(
+              tooltip: 'Báo cáo bài viết',
+              onPressed: _reportPost,
+              icon: const Icon(
+                Icons.flag_outlined,
+                size: 20,
+                color: StreamPalette.paperEdge,
+              ),
+            ),
           IconButton(
             onPressed: _openMenu,
             icon: const Icon(
@@ -759,7 +798,11 @@ class _PostDetailPageState extends State<PostDetailPage>
             _inkDivider(),
             const SizedBox(height: 10),
             // ---- reactions + actions
-            Row(
+            Wrap(
+              spacing: 12,
+              runSpacing: 8,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              alignment: WrapAlignment.spaceBetween,
               children: [
                 ReactionBar(
                   postId: widget.postId,
@@ -771,13 +814,16 @@ class _PostDetailPageState extends State<PostDetailPage>
                     total: _reaction.total,
                   ),
                 ),
-                const Spacer(),
                 _InkMeta(
                   icon: Icons.mode_comment_outlined,
                   label: formatCount(post.commentCount),
                   onTap: _openCommentsSheet,
                 ),
-                const SizedBox(width: 12),
+                _InkMeta(
+                  icon: Icons.repeat_rounded,
+                  label: _repostCount > 0 ? formatCount(_repostCount) : 'Đăng lại',
+                  onTap: _openRepost,
+                ),
                 _InkMeta(
                   icon: post.viewerSentBouquet
                       ? Icons.local_florist_rounded
@@ -787,7 +833,15 @@ class _PostDetailPageState extends State<PostDetailPage>
                       : 'Tặng hoa',
                   onTap: _openCommentsSheet,
                 ),
-                const SizedBox(width: 12),
+                _InkMeta(
+                  icon: post.savedByMe
+                      ? Icons.bookmark_rounded
+                      : Icons.bookmark_border_rounded,
+                  label: _saveCount > 0
+                      ? formatCount(_saveCount)
+                      : (post.savedByMe ? 'Đã lưu' : 'Lưu'),
+                  onTap: _toggleSave,
+                ),
                 _InkMeta(
                   icon: Icons.ios_share_rounded,
                   label: 'Chia sẻ',
@@ -795,6 +849,40 @@ class _PostDetailPageState extends State<PostDetailPage>
                 ),
               ],
             ),
+            if (_reaction.total > 0) ...[
+              const SizedBox(height: 8),
+              GestureDetector(
+                onTap: () => showReactionSheet(
+                  context,
+                  postId: widget.postId,
+                  total: _reaction.total,
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Icon(
+                      Icons.favorite_rounded,
+                      size: 13,
+                      color: Color(0xFFB8425A),
+                    ),
+                    const SizedBox(width: 5),
+                    Text(
+                      '${formatCount(_reaction.total)} lượt cảm xúc · Xem ai đã thích',
+                      style: InkType.caption.copyWith(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w700,
+                        color: StreamPalette.inkSoft,
+                      ),
+                    ),
+                    const Icon(
+                      Icons.chevron_right_rounded,
+                      size: 15,
+                      color: StreamPalette.inkSoft,
+                    ),
+                  ],
+                ),
+              ),
+            ],
             const SizedBox(height: 12),
             // ---- per-emoji breakdown (only when someone actually reacted)
             if (_reaction.hasAny) _ReactionBreakdown(state: _reaction),

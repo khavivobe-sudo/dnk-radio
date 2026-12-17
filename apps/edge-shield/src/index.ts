@@ -25,7 +25,7 @@ interface EdgeCache {
 }
 
 const DEFAULT_ORIGIN_BASE_URL = 'https://dnk-api-production.up.railway.app';
-const DEFAULT_CACHE_EPOCH = 'v881-b97-fortress';
+const DEFAULT_CACHE_EPOCH = 'v890-b98-fortress';
 const SHIELD_HEADER_VALUE = 'cloudflare-fortress-v85';
 const MAX_UPLOAD_BODY_BYTES = 22 * 1024 * 1024; // 22 MB safety ceiling (covers 15 MB music + multipart framing)
 const MAX_ADMIN_PORTAL_BODY_BYTES = 128 * 1024; // 128 KB strict cap for Zero-Trust Admin Control Plane API

@@ -9,6 +9,412 @@ import '../../core/widgets/common.dart';
 import '../../core/widgets/delight.dart';
 import '../common/dnk_ui.dart';
 
+/// Unified one-tap quick report bottom sheet used across Live Rooms,
+/// Community posts, comments, and user profiles.
+///
+/// Submits via `POST /api/v1/reports` (`context.api.createReport`) and returns
+/// `true` if a report was submitted, `false`/`null` if cancelled.
+Future<bool?> showQuickReportSheet(
+  BuildContext context, {
+  required String targetType,
+  required String targetId,
+  String? targetLabel,
+}) {
+  Haptics.tap();
+  return showModalBottomSheet<bool>(
+    context: context,
+    isScrollControlled: true,
+    useSafeArea: true,
+    backgroundColor: Colors.transparent,
+    barrierColor: Colors.black.withValues(alpha: 0.68),
+    builder: (ctx) => _QuickReportSheet(
+      targetType: targetType,
+      targetId: targetId,
+      targetLabel: targetLabel,
+      parentContext: context,
+    ),
+  );
+}
+
+class _QuickReportSheet extends StatefulWidget {
+  const _QuickReportSheet({
+    required this.targetType,
+    required this.targetId,
+    required this.parentContext,
+    this.targetLabel,
+  });
+
+  final String targetType;
+  final String targetId;
+  final String? targetLabel;
+  final BuildContext parentContext;
+
+  @override
+  State<_QuickReportSheet> createState() => _QuickReportSheetState();
+}
+
+class _QuickReportSheetState extends State<_QuickReportSheet> {
+  static const List<({String value, String label, IconData icon})> _reasons = [
+    (value: 'spam', label: 'Spam / Quảng cáo', icon: Icons.campaign_outlined),
+    (
+      value: 'abuse',
+      label: 'Xúc phạm / Quấy rối',
+      icon: Icons.sentiment_very_dissatisfied_outlined,
+    ),
+    (
+      value: 'nudity',
+      label: 'Nội dung nhạy cảm',
+      icon: Icons.visibility_off_outlined,
+    ),
+    (value: 'scam', label: 'Lừa đảo', icon: Icons.gpp_bad_outlined),
+    (value: 'copyright', label: 'Bản quyền', icon: Icons.copyright_outlined),
+    (value: 'other', label: 'Khác', icon: Icons.more_horiz_rounded),
+  ];
+
+  final TextEditingController _note = TextEditingController();
+  String? _selectedReason;
+  bool _submitting = false;
+  String? _errorText;
+
+  @override
+  void dispose() {
+    _note.dispose();
+    super.dispose();
+  }
+
+  String get _targetKindLabel {
+    switch (widget.targetType) {
+      case 'room':
+        return 'Phòng Live';
+      case 'post':
+        return 'Bài viết';
+      case 'user':
+        return 'Người dùng';
+      case 'comment':
+        return 'Bình luận';
+      default:
+        return 'Nội dung';
+    }
+  }
+
+  Future<void> _submit() async {
+    if (_submitting) return;
+    if (_selectedReason == null) {
+      setState(() => _errorText = 'Vui lòng chọn một lý do báo cáo.');
+      Haptics.tap();
+      return;
+    }
+    FocusScope.of(context).unfocus();
+    setState(() {
+      _submitting = true;
+      _errorText = null;
+    });
+    final note = _note.text.trim();
+    try {
+      await context.api.createReport(
+        targetType: widget.targetType,
+        targetId: widget.targetId,
+        reason: _selectedReason!,
+        description: note.isEmpty ? null : note,
+      );
+      if (!mounted) return;
+      Haptics.impact();
+      Navigator.of(context).pop(true);
+      if (widget.parentContext.mounted) {
+        showSnack(
+          widget.parentContext,
+          'Đã gửi báo cáo tới Admin xử lý kịp thời',
+        );
+      }
+    } on ApiException catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _submitting = false;
+        _errorText = e.friendly;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _submitting = false;
+        _errorText = 'Không gửi được báo cáo. Vui lòng thử lại.';
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final bottomInset = MediaQuery.viewInsetsOf(context).bottom;
+    final cleanLabel = (widget.targetLabel ?? '').trim();
+    return Padding(
+      padding: EdgeInsets.only(bottom: bottomInset),
+      child: Container(
+        decoration: const BoxDecoration(
+          color: DnkColors.surface,
+          borderRadius: BorderRadius.vertical(top: Radius.circular(DnkRadius.xl)),
+          border: Border(top: BorderSide(color: DnkColors.border)),
+        ),
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(18, 10, 18, 22),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Center(
+                child: Container(
+                  width: 38,
+                  height: 4,
+                  decoration: BoxDecoration(
+                    color: DnkColors.borderSoft,
+                    borderRadius: BorderRadius.circular(999),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 14),
+              Row(
+                children: [
+                  Container(
+                    width: 40,
+                    height: 40,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      color: DnkColors.danger.withValues(alpha: 0.14),
+                      border: Border.all(
+                        color: DnkColors.danger.withValues(alpha: 0.45),
+                      ),
+                    ),
+                    child: const Icon(
+                      Icons.flag_rounded,
+                      size: 20,
+                      color: DnkColors.danger,
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Báo cáo $_targetKindLabel',
+                          style: const TextStyle(
+                            fontFamily: 'BeVietnamPro',
+                            fontSize: 16,
+                            fontWeight: FontWeight.w800,
+                            color: DnkColors.textPrimary,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          cleanLabel.isEmpty
+                              ? 'Mã nội dung: ${widget.targetId}'
+                              : cleanLabel,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            fontFamily: 'BeVietnamPro',
+                            fontSize: 11.5,
+                            color: DnkColors.textTertiary,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  IconButton(
+                    onPressed: _submitting
+                        ? null
+                        : () => Navigator.of(context).pop(false),
+                    icon: const Icon(
+                      Icons.close_rounded,
+                      size: 20,
+                      color: DnkColors.textSecondary,
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 14),
+              const Text(
+                'Chọn lý do báo cáo',
+                style: TextStyle(
+                  fontFamily: 'BeVietnamPro',
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w700,
+                  color: DnkColors.textSecondary,
+                ),
+              ),
+              const SizedBox(height: 10),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  for (final r in _reasons)
+                    _QuickReasonChip(
+                      label: r.label,
+                      icon: r.icon,
+                      selected: _selectedReason == r.value,
+                      onTap: () {
+                        Haptics.tap();
+                        setState(() {
+                          _selectedReason = r.value;
+                          _errorText = null;
+                        });
+                      },
+                    ),
+                ],
+              ),
+              const SizedBox(height: 14),
+              TextField(
+                controller: _note,
+                enabled: !_submitting,
+                maxLines: 3,
+                minLines: 2,
+                maxLength: 500,
+                style: const TextStyle(
+                  fontFamily: 'BeVietnamPro',
+                  fontSize: 13,
+                  height: 1.45,
+                  color: DnkColors.textPrimary,
+                ),
+                cursorColor: DnkColors.gold,
+                decoration: InputDecoration(
+                  hintText: 'Ghi chú thêm cho Admin (không bắt buộc)…',
+                  hintStyle: const TextStyle(
+                    fontFamily: 'BeVietnamPro',
+                    fontSize: 12.5,
+                    color: DnkColors.textTertiary,
+                  ),
+                  filled: true,
+                  fillColor: DnkColors.surface2,
+                  counterStyle: const TextStyle(
+                    fontSize: 10,
+                    color: DnkColors.textTertiary,
+                  ),
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(DnkRadius.md),
+                    borderSide: const BorderSide(color: DnkColors.borderSoft),
+                  ),
+                  enabledBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(DnkRadius.md),
+                    borderSide: const BorderSide(color: DnkColors.borderSoft),
+                  ),
+                  focusedBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(DnkRadius.md),
+                    borderSide: const BorderSide(color: DnkColors.gold),
+                  ),
+                ),
+              ),
+              if (_errorText != null) ...[
+                const SizedBox(height: 6),
+                Text(
+                  _errorText!,
+                  style: const TextStyle(
+                    fontFamily: 'BeVietnamPro',
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: DnkColors.danger,
+                  ),
+                ),
+              ],
+              const SizedBox(height: 8),
+              Row(
+                children: const [
+                  Icon(
+                    Icons.privacy_tip_outlined,
+                    size: 14,
+                    color: DnkColors.gold,
+                  ),
+                  SizedBox(width: 7),
+                  Expanded(
+                    child: Text(
+                      'Danh tính người báo cáo được bảo mật tuyệt đối.',
+                      style: TextStyle(
+                        fontFamily: 'BeVietnamPro',
+                        fontSize: 11,
+                        color: DnkColors.textTertiary,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 14),
+              PrimaryButton(
+                label: _submitting ? 'Đang gửi báo cáo…' : 'Gửi báo cáo ngay',
+                icon: Icons.send_rounded,
+                loading: _submitting,
+                onPressed: _submitting ? null : _submit,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _QuickReasonChip extends StatelessWidget {
+  const _QuickReasonChip({
+    required this.label,
+    required this.icon,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final String label;
+  final IconData icon;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      onTap: onTap,
+      behavior: HitTestBehavior.opaque,
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 160),
+        curve: Curves.easeOutCubic,
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+        decoration: BoxDecoration(
+          gradient: selected ? DnkColors.goldGradient : null,
+          color: selected ? null : DnkColors.surface2,
+          borderRadius: BorderRadius.circular(DnkRadius.pill),
+          border: Border.all(
+            color: selected
+                ? DnkColors.goldBright
+                : DnkColors.borderSoft.withValues(alpha: 0.9),
+          ),
+          boxShadow: selected
+              ? [
+                  BoxShadow(
+                    color: DnkColors.gold.withValues(alpha: 0.25),
+                    blurRadius: 10,
+                    offset: const Offset(0, 2),
+                  ),
+                ]
+              : null,
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              selected ? Icons.check_circle_rounded : icon,
+              size: 15,
+              color: selected ? DnkColors.textOnGold : DnkColors.textSecondary,
+            ),
+            const SizedBox(width: 6),
+            Text(
+              label,
+              style: TextStyle(
+                fontFamily: 'BeVietnamPro',
+                fontSize: 12,
+                fontWeight: selected ? FontWeight.w800 : FontWeight.w600,
+                color: selected ? DnkColors.textOnGold : DnkColors.textPrimary,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 /// Moderation report form: reason, description, optional screenshot.
 class ReportPage extends StatefulWidget {
   const ReportPage({super.key, required this.args});

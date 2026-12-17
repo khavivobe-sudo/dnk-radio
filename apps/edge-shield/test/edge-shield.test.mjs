@@ -145,7 +145,7 @@ test('Zero-Egress Edge Cache caches /canvaskit, /assets, /icons, /gift-assets & 
   // First GET /assets/app/bundle.m4a -> MISS (1 origin hit)
   const r1 = await handleEdgeShieldRequest(
     new Request('https://app.dunukha.store/assets/app/bundle.m4a'),
-    { ASSET_CACHE_EPOCH: 'v881-b97-fortress' },
+    { ASSET_CACHE_EPOCH: 'v890-b98-fortress' },
     undefined,
     { fetchImpl: mockFetch, cache },
   );
@@ -162,7 +162,7 @@ test('Zero-Egress Edge Cache caches /canvaskit, /assets, /icons, /gift-assets & 
   // Second GET -> HIT (0 new origin hits!)
   const r2 = await handleEdgeShieldRequest(
     new Request('https://app.dunukha.store/assets/app/bundle.m4a'),
-    { ASSET_CACHE_EPOCH: 'v881-b97-fortress' },
+    { ASSET_CACHE_EPOCH: 'v890-b98-fortress' },
     undefined,
     { fetchImpl: mockFetch, cache },
   );
@@ -204,7 +204,7 @@ test('Zero-Egress Edge Cache caches /canvaskit, /assets, /icons, /gift-assets & 
   };
   const e1 = await handleEdgeShieldRequest(
     new Request('https://app.dunukha.store/canvaskit/canvaskit.wasm'),
-    { ASSET_CACHE_EPOCH: 'v881-b97-fortress' },
+    { ASSET_CACHE_EPOCH: 'v890-b98-fortress' },
     undefined,
     { fetchImpl: etagFetch, cache: etagCache },
   );
@@ -214,7 +214,7 @@ test('Zero-Egress Edge Cache caches /canvaskit, /assets, /icons, /gift-assets & 
     new Request('https://app.dunukha.store/canvaskit/canvaskit.wasm', {
       headers: { 'If-None-Match': 'W/"abc123"' },
     }),
-    { ASSET_CACHE_EPOCH: 'v881-b97-fortress' },
+    { ASSET_CACHE_EPOCH: 'v890-b98-fortress' },
     undefined,
     { fetchImpl: etagFetch, cache: etagCache },
   );
@@ -993,7 +993,7 @@ test('Red-Team v9.0: Admin Control-Plane Edge Gate blocks cross-origin/oversized
   assert.equal(capturedReq.body, null);
 });
 
-test('Upload 22 MB cap, CSP preservation, and default cache epoch v881-b97-fortress enforcement', async () => {
+test('Upload 22 MB cap, CSP preservation, and default cache epoch v890-b98-fortress enforcement', async () => {
   let originCalls = 0;
   const cache = createMemoryCache();
   const mockFetch = async () => {
@@ -1064,7 +1064,7 @@ test('Upload 22 MB cap, CSP preservation, and default cache epoch v881-b97-fortr
   assert.match(htmlCsp, /script-src[^;]*https:\/\/static\.cloudflareinsights\.com/);
   assert.match(htmlCsp, /connect-src[^;]*https:\/\/cloudflareinsights\.com/);
 
-  // Default epoch key uses v881-b97-fortress when env.ASSET_CACHE_EPOCH is omitted
+  // Default epoch key uses v890-b98-fortress when env.ASSET_CACHE_EPOCH is omitted
   const assetMiss = await handleEdgeShieldRequest(
     new Request('https://app.dunukha.store/assets/fonts/roboto.woff2'),
     {},
@@ -1074,7 +1074,7 @@ test('Upload 22 MB cap, CSP preservation, and default cache epoch v881-b97-fortr
   assert.equal(assetMiss.status, 200);
   assert.equal(assetMiss.headers.get('x-dnk-edge-cache'), 'MISS');
   assert.ok(
-    [...cache.store.keys()].some((k) => k.includes('__dnk_epoch=v881-b97-fortress')),
-    'default cache key must include v881-b97-fortress epoch',
+    [...cache.store.keys()].some((k) => k.includes('__dnk_epoch=v890-b98-fortress')),
+    'default cache key must include v890-b98-fortress epoch',
   );
 });

@@ -118,11 +118,21 @@ function isLiveKitNotFoundError(err: unknown): boolean {
 
 async function withBoundedLiveKitSync<T>(promise: Promise<T>): Promise<T | undefined> {
   let timer: NodeJS.Timeout | undefined;
+  let timedOut = false;
+  // Prevent late rejections after the 1.5s sync timeout from turning into
+  // unhandled rejections while still propagating in-window errors to callers.
+  const guarded = promise.catch((err) => {
+    if (timedOut) return undefined;
+    throw err;
+  });
   try {
     return await Promise.race([
-      promise,
+      guarded,
       new Promise<undefined>((resolve) => {
-        timer = setTimeout(() => resolve(undefined), SYNC_TIMEOUT_MS);
+        timer = setTimeout(() => {
+          timedOut = true;
+          resolve(undefined);
+        }, SYNC_TIMEOUT_MS);
         timer.unref?.();
       }),
     ]);

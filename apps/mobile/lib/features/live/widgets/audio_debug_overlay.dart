@@ -8,6 +8,7 @@ import '../../../core/config/feature_flags.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../services/audio/audio_level_monitor.dart';
 import '../../../services/audio/live_audio_engine.dart';
+import '../../../services/audio/livekit_audio_engine.dart';
 
 /// Live audio diagnostics panel, pinned to the top-right of the live room.
 ///
@@ -125,6 +126,7 @@ class AudioDebugOverlayState extends State<AudioDebugOverlay> {
     final latencyMode = engine.latencyMode;
 
     return <(String, String)>[
+      ('Transport', engine is LiveKitAudioEngine ? 'LiveKit HD' : 'WebRTC P2P'),
       ('RTT', _ms(rtt)),
       ('Jitter', _ms(jitter)),
       // The governor's live target, with a mark when the path is stressed:
@@ -250,6 +252,26 @@ class AudioDebugOverlayState extends State<AudioDebugOverlay> {
                   color: green,
                 ),
               ),
+              if (widget.engine is LiveKitAudioEngine) ...[
+                const SizedBox(width: 6),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                  decoration: BoxDecoration(
+                    color: green.withValues(alpha: 0.16),
+                    borderRadius: BorderRadius.circular(4),
+                    border: Border.all(color: green.withValues(alpha: 0.55)),
+                  ),
+                  child: const Text(
+                    'LiveKit HD',
+                    style: TextStyle(
+                      fontFamily: 'BeVietnamPro',
+                      fontSize: 8.5,
+                      fontWeight: FontWeight.w700,
+                      color: green,
+                    ),
+                  ),
+                ),
+              ],
             ],
           ),
           const SizedBox(height: 5),

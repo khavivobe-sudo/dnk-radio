@@ -3,7 +3,6 @@ import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
-import 'package:image_picker/image_picker.dart';
 import 'package:permission_handler/permission_handler.dart';
 
 import '../../core/api/api_exception.dart';
@@ -296,48 +295,22 @@ class _CreatePostPageState extends State<CreatePostPage> {
     Haptics.tap();
     setState(() => _pickingImages = true);
     try {
-      final picker = ImagePicker();
-      List<XFile> picked = const [];
-      try {
-        picked = await picker.pickMultiImage(
-          maxWidth: 1600,
-          imageQuality: 88,
-          requestFullMetadata: false,
-          limit: remaining > 1 ? remaining : null,
-        );
-      } catch (_) {
-        // Fallback to single image pick on web/older platforms.
-        final single = await picker.pickImage(
-          source: ImageSource.gallery,
-          maxWidth: 1600,
-          imageQuality: 88,
-          requestFullMetadata: false,
-        );
-        if (single != null) picked = [single];
-      }
+      final picked = await pickMultiImageBytesSafely(
+        maxDimension: 1600,
+        quality: 0.88,
+        limit: remaining,
+      );
       if (picked.isEmpty || !mounted) return;
-      final added = <_PendingPostImage>[];
-      for (final file in picked.take(remaining)) {
-        final rawBytes = Uint8List.fromList(await file.readAsBytes());
-        final normalized = await normalizePickedImageBytes(
-          rawBytes,
-          name: file.name,
-          hintedMime: file.mimeType,
-          maxDimension: 1600,
-        );
-        added.add(
+      final added = <_PendingPostImage>[
+        for (final item in picked)
           _PendingPostImage(
-            bytes: normalized.bytes,
-            mimeType: normalized.mimeType,
-            name: file.name,
+            bytes: item.bytes,
+            mimeType: item.mimeType,
+            name: item.name,
           ),
-        );
-      }
+      ];
       if (!mounted) return;
       setState(() => _images.addAll(added));
-      if (picked.length > remaining) {
-        showSnack(context, 'Đã chọn tối đa $_maxImages ảnh.');
-      }
     } catch (e) {
       if (!mounted) return;
       showSnack(

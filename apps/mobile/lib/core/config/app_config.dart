@@ -1,3 +1,9 @@
+import 'package:flutter/foundation.dart';
+
+import '../api/api_client.dart';
+import 'feature_flags.dart';
+import 'remote_config.dart';
+
 /// Compile-time configuration.
 ///
 /// Everything is overridable at build time so the same source can point at a
@@ -13,8 +19,8 @@ class AppConfig {
   const AppConfig._();
 
   static const String appName = 'DNK Radio';
-  static const String version = '8.8.1';
-  static const String buildNumber = '97';
+  static const String version = '8.9.0';
+  static const String buildNumber = '98';
 
   /// True when `--dart-define=BASE_API_URL=...` was explicitly supplied at build time.
   static const bool hasExplicitBaseApiUrl = bool.hasEnvironment('BASE_API_URL');
@@ -87,9 +93,46 @@ class AppConfig {
       effectiveGoogleServerClientId.isNotEmpty || googleIosClientId.isNotEmpty;
 
   static bool _remoteLiveKitEnabled = false;
+  static bool _remoteConfigLoaded = false;
+  static Future<void>? _remoteConfigInFlight;
 
   /// True when `/api/v1/config` reports `features.livekit == true`.
   static bool get useLiveKit => _remoteLiveKitEnabled;
+
+  /// Fetches and applies `/api/v1/config` once per session (deduplicated across
+  /// concurrent room joins / deep links), retrying cleanly after failures.
+  static Future<void> ensureRemoteConfigLoaded(
+    ApiClient api,
+    FeatureFlags flags, {
+    Duration timeout = const Duration(seconds: 4),
+  }) {
+    if (_remoteConfigLoaded) return Future<void>.value();
+    final inflight = _remoteConfigInFlight;
+    if (inflight != null) return inflight;
+    final future = () async {
+      try {
+        final cfg = await api.appConfig().timeout(timeout);
+        applyRemoteConfig(cfg, flags);
+        _remoteConfigLoaded = true;
+      } catch (_) {
+        // Offline / transient failures leave `_remoteConfigLoaded = false`
+        // so the next deep link or room entry retries fetching remote config.
+      } finally {
+        _remoteConfigInFlight = null;
+      }
+    }();
+    _remoteConfigInFlight = future;
+    return future;
+  }
+
+  @visibleForTesting
+  static void resetRemoteConfigCacheForTest() {
+    _remoteConfigLoaded = false;
+    _remoteConfigInFlight = null;
+    _remoteLiveKitEnabled = false;
+    _remoteDecree147Enabled = false;
+    _remoteGoogleServerClientId = null;
+  }
 
   /// Applies `features.livekit` from `GET /config`. Safe to call repeatedly.
   static void applyRemoteLiveKitEnabled(Object? raw) {

@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
 
 import '../../core/api/api_exception.dart';
 import '../../core/app_services.dart';
@@ -10,12 +11,12 @@ import '../../core/state/auth_state.dart';
 import '../../core/state/live_presence_state.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/theme/day_phase.dart';
+import '../../core/utils/formatters.dart';
 import '../../core/widgets/common.dart';
 import '../chat/dm_entry.dart';
 import '../common/ui.dart';
 import '../search/search_page.dart';
 import '../vip/vip_badge.dart';
-import 'package:provider/provider.dart';
 import 'activity_page.dart';
 import 'communities_page.dart';
 import 'create_post_page.dart';
@@ -25,6 +26,7 @@ import 'ig_grid.dart';
 import 'ig_post_card.dart';
 import 'ig_routes.dart';
 import 'locked_post_card.dart';
+import 'social_v390_models.dart';
 import 'stories_rail.dart';
 
 /// The **Cộng đồng** tab, built with an authentic Instagram home architecture:
@@ -46,8 +48,21 @@ class CommunityTabPage extends StatefulWidget {
 
 enum _Segment { feed, following, explore, groups }
 
+enum _FeedFilter {
+  all('Tất cả', Icons.apps_rounded),
+  featured('Nổi bật', Icons.local_fire_department_rounded),
+  photos('Ảnh đẹp', Icons.photo_library_rounded),
+  audio('Âm thanh', Icons.graphic_eq_rounded),
+  polls('Bình chọn', Icons.poll_rounded);
+
+  const _FeedFilter(this.label, this.icon);
+  final String label;
+  final IconData icon;
+}
+
 class _CommunityTabPageState extends State<CommunityTabPage> {
   _Segment _segment = _Segment.feed;
+  _FeedFilter _feedFilter = _FeedFilter.all;
   int _refreshTick = 0;
 
   void _select(_Segment segment) {
@@ -58,6 +73,12 @@ class _CommunityTabPageState extends State<CommunityTabPage> {
     }
     Haptics.tap();
     setState(() => _segment = segment);
+  }
+
+  void _selectFeedFilter(_FeedFilter filter) {
+    if (_feedFilter == filter) return;
+    Haptics.tap();
+    setState(() => _feedFilter = filter);
   }
 
   Future<void> _openCreatePost() async {
@@ -103,6 +124,8 @@ class _CommunityTabPageState extends State<CommunityTabPage> {
                 _Segment.feed => _IgVerticalFeed(
                   key: const ValueKey('feed'),
                   filter: 'all',
+                  kindFilter: _feedFilter,
+                  onResetKindFilter: () => _selectFeedFilter(_FeedFilter.all),
                   refreshTick: _refreshTick,
                   header: _feedHeader(),
                   emptyTitle: 'Chưa có bài viết nào',
@@ -114,6 +137,8 @@ class _CommunityTabPageState extends State<CommunityTabPage> {
                 _Segment.following => _IgVerticalFeed(
                   key: const ValueKey('following'),
                   filter: 'following',
+                  kindFilter: _feedFilter,
+                  onResetKindFilter: () => _selectFeedFilter(_FeedFilter.all),
                   refreshTick: _refreshTick,
                   header: _feedHeader(),
                   emptyTitle: 'Bạn chưa theo dõi ai',
@@ -270,9 +295,78 @@ class _CommunityTabPageState extends State<CommunityTabPage> {
         _QuickComposerCard(onCompose: _openCreatePost),
         const _LiveSpotlightStrip(),
         _segments(),
-        TrendingVibeStrip(onSelectHashtag: (tag) => openHashtag(context, tag)),
+        _quickFilterStrip(),
+        _TrendingDiscoveryBar(
+          refreshTick: _refreshTick,
+          onSelectHashtag: (tag) => openHashtag(context, tag),
+        ),
         const SizedBox(height: 6),
       ],
+    );
+  }
+
+  Widget _quickFilterStrip() {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(0, 2, 0, 6),
+      child: SizedBox(
+        height: 30,
+        child: ListView.separated(
+          scrollDirection: Axis.horizontal,
+          physics: const BouncingScrollPhysics(),
+          padding: const EdgeInsets.symmetric(horizontal: 12),
+          itemCount: _FeedFilter.values.length,
+          separatorBuilder: (_, _) => const SizedBox(width: 6),
+          itemBuilder: (context, index) {
+            final item = _FeedFilter.values[index];
+            final selected = _feedFilter == item;
+            return GestureDetector(
+              onTap: () => _selectFeedFilter(item),
+              behavior: HitTestBehavior.opaque,
+              child: AnimatedContainer(
+                duration: const Duration(milliseconds: 170),
+                curve: Curves.easeOutCubic,
+                padding: const EdgeInsets.symmetric(horizontal: 10),
+                alignment: Alignment.center,
+                decoration: BoxDecoration(
+                  color: selected
+                      ? DnkColors.gold.withValues(alpha: 0.22)
+                      : DnkColors.surface2.withValues(alpha: 0.72),
+                  borderRadius: BorderRadius.circular(999),
+                  border: Border.all(
+                    color: selected
+                        ? DnkColors.goldBright
+                        : DnkColors.borderSoft.withValues(alpha: 0.55),
+                  ),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      item.icon,
+                      size: 13,
+                      color: selected
+                          ? DnkColors.goldBright
+                          : DnkColors.textTertiary,
+                    ),
+                    const SizedBox(width: 4),
+                    Text(
+                      item.label,
+                      style: TextStyle(
+                        fontFamily: 'BeVietnamPro',
+                        fontSize: 11.2,
+                        fontWeight: selected ? FontWeight.w800 : FontWeight.w600,
+                        color: selected
+                            ? DnkColors.goldBright
+                            : DnkColors.textSecondary,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            );
+          },
+        ),
+      ),
     );
   }
 
@@ -334,7 +428,10 @@ class _CommunityTabPageState extends State<CommunityTabPage> {
               ),
             ),
           ),
-          TrendingVibeStrip(onSelectHashtag: (tag) => openHashtag(context, tag)),
+          _TrendingDiscoveryBar(
+            refreshTick: _refreshTick,
+            onSelectHashtag: (tag) => openHashtag(context, tag),
+          ),
           const SizedBox(height: 6),
         ],
       ),
@@ -551,6 +648,8 @@ class _IgVerticalFeed extends StatefulWidget {
   const _IgVerticalFeed({
     super.key,
     required this.filter,
+    required this.kindFilter,
+    required this.onResetKindFilter,
     required this.refreshTick,
     required this.header,
     required this.emptyTitle,
@@ -560,6 +659,8 @@ class _IgVerticalFeed extends StatefulWidget {
   });
 
   final String filter;
+  final _FeedFilter kindFilter;
+  final VoidCallback onResetKindFilter;
   final int refreshTick;
   final Widget header;
   final String emptyTitle;
@@ -575,6 +676,9 @@ class _IgVerticalFeedState extends State<_IgVerticalFeed> {
   final ScrollController _scroll = ScrollController();
 
   List<Post> _posts = const [];
+  final Map<String, PostPoll> _polls = <String, PostPoll>{};
+  final Map<String, int> _repostCounts = <String, int>{};
+  final Map<String, int> _saveCounts = <String, int>{};
   String? _cursor;
   bool _hasMore = false;
   bool _loading = true;
@@ -614,6 +718,30 @@ class _IgVerticalFeedState extends State<_IgVerticalFeed> {
     }
   }
 
+  List<Post> _parseRawFeedPage(Map<String, dynamic> rawJson, {bool reset = false}) {
+    if (reset) {
+      _polls.clear();
+      _repostCounts.clear();
+      _saveCounts.clear();
+    }
+    final rawItems = rawJson['items'];
+    if (rawItems is! List) return const [];
+    final parsed = <Post>[];
+    for (final entry in rawItems) {
+      if (entry is! Map) continue;
+      final map = entry.map((k, v) => MapEntry('$k', v));
+      final post = Post.fromJson(map);
+      parsed.add(post);
+      final poll = PostPoll.tryParse(map['poll'], fallbackPostId: post.id);
+      if (poll != null) _polls[post.id] = poll;
+      final reposts = (map['repostCount'] as num?)?.toInt();
+      if (reposts != null) _repostCounts[post.id] = reposts;
+      final saves = (map['saveCount'] as num?)?.toInt();
+      if (saves != null) _saveCounts[post.id] = saves;
+    }
+    return parsed;
+  }
+
   Future<void> _load({bool silent = false}) async {
     if (!mounted) return;
     if (!silent) {
@@ -623,15 +751,32 @@ class _IgVerticalFeedState extends State<_IgVerticalFeed> {
       });
     }
     try {
-      final page = await context.dnk.api.feed(
-        limit: 20,
-        filter: widget.filter,
+      final rawJson = await context.dnk.api.raw(
+        'GET',
+        '/api/v1/feed',
+        query: {'limit': 20, 'filter': widget.filter},
       );
       if (!mounted) return;
+      var items = _parseRawFeedPage(rawJson, reset: true);
+      var nextCursor = rawJson['nextCursor'] is String &&
+              (rawJson['nextCursor'] as String).isNotEmpty
+          ? rawJson['nextCursor'] as String
+          : null;
+      if (items.isEmpty) {
+        final fallback = await context.dnk.api.feed(
+          limit: 20,
+          filter: widget.filter,
+        );
+        if (!mounted) return;
+        if (fallback.items.isNotEmpty) {
+          items = fallback.items;
+          nextCursor = fallback.nextCursor;
+        }
+      }
       setState(() {
-        _posts = page.items;
-        _cursor = page.nextCursor;
-        _hasMore = page.hasMore;
+        _posts = items;
+        _cursor = nextCursor;
+        _hasMore = nextCursor != null;
         _loading = false;
         _error = null;
       });
@@ -654,26 +799,55 @@ class _IgVerticalFeedState extends State<_IgVerticalFeed> {
     if (_loadingMore || !_hasMore || _cursor == null) return;
     setState(() => _loadingMore = true);
     try {
-      final page = await context.dnk.api.feed(
-        cursor: _cursor,
-        limit: 20,
-        filter: widget.filter,
+      final rawJson = await context.dnk.api.raw(
+        'GET',
+        '/api/v1/feed',
+        query: {'cursor': _cursor, 'limit': 20, 'filter': widget.filter},
       );
       if (!mounted) return;
+      final items = _parseRawFeedPage(rawJson);
+      final nextCursor = rawJson['nextCursor'] is String &&
+              (rawJson['nextCursor'] as String).isNotEmpty
+          ? rawJson['nextCursor'] as String
+          : null;
       final seen = <String>{for (final p in _posts) p.id};
       final unique = [
-        for (final p in page.items)
+        for (final p in items)
           if (seen.add(p.id)) p,
       ];
       setState(() {
         _posts = [..._posts, ...unique];
-        _cursor = page.nextCursor;
-        _hasMore = page.hasMore;
+        _cursor = nextCursor;
+        _hasMore = nextCursor != null;
         _loadingMore = false;
       });
     } catch (_) {
       if (!mounted) return;
       setState(() => _loadingMore = false);
+    }
+  }
+
+  int _engagementScore(Post p) =>
+      p.likeCount * 2 +
+      p.commentCount * 3 +
+      p.bouquetCount * 5 +
+      (_repostCounts[p.id] ?? 0) * 4;
+
+  List<Post> _visiblePosts() {
+    switch (widget.kindFilter) {
+      case _FeedFilter.all:
+        return _posts;
+      case _FeedFilter.featured:
+        final hot = _posts.where((p) => _engagementScore(p) > 0).toList();
+        final list = hot.isNotEmpty ? hot : List<Post>.from(_posts);
+        list.sort((a, b) => _engagementScore(b).compareTo(_engagementScore(a)));
+        return list;
+      case _FeedFilter.photos:
+        return _posts.where((p) => p.imageUrls.isNotEmpty).toList();
+      case _FeedFilter.audio:
+        return _posts.where((p) => PostVoiceNote.hasVoice(p.content)).toList();
+      case _FeedFilter.polls:
+        return _posts.where((p) => _polls.containsKey(p.id)).toList();
     }
   }
 
@@ -694,6 +868,7 @@ class _IgVerticalFeedState extends State<_IgVerticalFeed> {
   @override
   Widget build(BuildContext context) {
     final palette = DayPhaseScope.paletteOf(context);
+    final visible = _visiblePosts();
     return RefreshIndicator(
       color: palette.accent,
       backgroundColor: palette.surface2,
@@ -723,11 +898,23 @@ class _IgVerticalFeedState extends State<_IgVerticalFeed> {
                 onAction: widget.onEmptyAction,
               ),
             )
+          else if (visible.isEmpty)
+            SliverFillRemaining(
+              hasScrollBody: false,
+              child: EmptyState(
+                icon: widget.kindFilter.icon,
+                title: 'Chưa có bài viết "${widget.kindFilter.label}"',
+                message:
+                    'Chưa có bài viết phù hợp bộ lọc này trong luồng vừa tải.',
+                actionLabel: 'Xem tất cả',
+                onAction: widget.onResetKindFilter,
+              ),
+            )
           else
             SliverList.builder(
-              itemCount: _posts.length,
+              itemCount: visible.length,
               itemBuilder: (context, index) {
-                final post = _posts[index];
+                final post = visible[index];
                 if (post.isLocked) {
                   return Padding(
                     padding: const EdgeInsets.symmetric(
@@ -748,6 +935,12 @@ class _IgVerticalFeedState extends State<_IgVerticalFeed> {
                 return IgPostCard(
                   key: ValueKey<String>('ig-post-${post.id}'),
                   post: post,
+                  poll: _polls[post.id],
+                  initialRepostCount: _repostCounts[post.id] ?? 0,
+                  initialSaveCount: _saveCounts[post.id] ?? 0,
+                  onPollChanged: (nextPoll) => setState(() {
+                    _polls[post.id] = nextPoll;
+                  }),
                   onChanged: _updatePost,
                   onDeleted: _removePost,
                 );
@@ -771,6 +964,136 @@ class _IgVerticalFeedState extends State<_IgVerticalFeed> {
             ),
           const SliverToBoxAdapter(child: SizedBox(height: 84)),
         ],
+      ),
+    );
+  }
+}
+
+/// Trending hashtag & topic discovery bar: merges live trending hashtags from
+/// `GET /api/v1/hashtags/trending` with signature DNK Radio topics.
+class _TrendingDiscoveryBar extends StatefulWidget {
+  const _TrendingDiscoveryBar({
+    required this.refreshTick,
+    required this.onSelectHashtag,
+  });
+
+  final int refreshTick;
+  final ValueChanged<String> onSelectHashtag;
+
+  @override
+  State<_TrendingDiscoveryBar> createState() => _TrendingDiscoveryBarState();
+}
+
+class _TrendingDiscoveryBarState extends State<_TrendingDiscoveryBar> {
+  static const List<(String tag, String emoji)> _fallbackVibes =
+      <(String, String)>[
+    ('TamSuDem', '🌙'),
+    ('HatLive', '🎤'),
+    ('RadioChill', '🎧'),
+    ('ChuaLanh', '✨'),
+    ('GocNho', '☕'),
+    ('KetBan', '💫'),
+  ];
+
+  List<({String tag, int count, String emoji})> _topics = [
+    for (final (tag, emoji) in _fallbackVibes)
+      (tag: tag, count: 0, emoji: emoji),
+  ];
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) => _load());
+  }
+
+  @override
+  void didUpdateWidget(covariant _TrendingDiscoveryBar oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.refreshTick != widget.refreshTick) {
+      unawaited(_load());
+    }
+  }
+
+  Future<void> _load() async {
+    try {
+      final live = await IgApi(context.dnk.api).trendingHashtags(limit: 8);
+      if (!mounted || live.isEmpty) return;
+      final merged = <({String tag, int count, String emoji})>[];
+      final seen = <String>{};
+      for (final item in live) {
+        final clean = item.tag.replaceFirst(RegExp(r'^#+'), '').trim();
+        if (clean.isEmpty || !seen.add(clean.toLowerCase())) continue;
+        merged.add((tag: clean, count: item.postCount, emoji: '🔥'));
+      }
+      for (final (tag, emoji) in _fallbackVibes) {
+        if (seen.add(tag.toLowerCase())) {
+          merged.add((tag: tag, count: 0, emoji: emoji));
+        }
+      }
+      setState(() => _topics = merged);
+    } catch (_) {
+      // Keep signature Radio vibe chips silently when offline.
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      height: 30,
+      child: ListView.separated(
+        scrollDirection: Axis.horizontal,
+        physics: const BouncingScrollPhysics(),
+        padding: const EdgeInsets.symmetric(horizontal: 12),
+        itemCount: _topics.length,
+        separatorBuilder: (_, _) => const SizedBox(width: 6),
+        itemBuilder: (context, index) {
+          final topic = _topics[index];
+          return GestureDetector(
+            onTap: () {
+              Haptics.tap();
+              widget.onSelectHashtag(topic.tag);
+            },
+            child: Container(
+              alignment: Alignment.center,
+              padding: const EdgeInsets.symmetric(horizontal: 10),
+              decoration: BoxDecoration(
+                color: DnkColors.surface2.withValues(alpha: 0.78),
+                borderRadius: BorderRadius.circular(DnkRadius.pill),
+                border: Border.all(
+                  color: topic.count > 0
+                      ? DnkColors.gold.withValues(alpha: 0.38)
+                      : DnkColors.borderSoft.withValues(alpha: 0.65),
+                ),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    '${topic.emoji} #${topic.tag}',
+                    style: const TextStyle(
+                      fontFamily: 'BeVietnamPro',
+                      fontSize: 11,
+                      fontWeight: FontWeight.w700,
+                      color: DnkColors.textSecondary,
+                    ),
+                  ),
+                  if (topic.count > 0) ...[
+                    const SizedBox(width: 4),
+                    Text(
+                      formatCount(topic.count),
+                      style: const TextStyle(
+                        fontFamily: 'BeVietnamPro',
+                        fontSize: 10,
+                        fontWeight: FontWeight.w700,
+                        color: DnkColors.goldBright,
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          );
+        },
       ),
     );
   }
@@ -869,6 +1192,13 @@ class _QuickComposerCard extends StatelessWidget {
                   icon: Icons.mic_rounded,
                   label: 'Ghi âm',
                   color: const Color(0xFFFF86B4),
+                  onTap: onCompose,
+                ),
+                const SizedBox(width: 6),
+                _composerActionChip(
+                  icon: Icons.poll_rounded,
+                  label: 'Bình chọn',
+                  color: const Color(0xFF7AC2FF),
                   onTap: onCompose,
                 ),
                 const SizedBox(width: 6),

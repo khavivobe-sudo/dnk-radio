@@ -60,26 +60,13 @@ class _CreateRoomPageState extends State<CreateRoomPage> {
     if (_uploadingCover) return;
     Haptics.tap();
     try {
-      final picker = ImagePicker();
-      // Preserve Ultra-HD native source detail (no aggressive 1600px / 88% squeeze).
-      final file = await picker.pickImage(
+      final picked = await pickImageBytesSafely(
         source: ImageSource.gallery,
-        maxWidth: 2400,
-        maxHeight: 3600,
-        imageQuality: 100,
-        requestFullMetadata: false,
-      );
-      if (file == null || !mounted) return;
-      final rawBytes = Uint8List.fromList(await file.readAsBytes());
-      final normalized = await normalizePickedImageBytes(
-        rawBytes,
-        name: file.name,
-        hintedMime: file.mimeType,
         maxDimension: 2048,
         quality: 0.90,
       );
-      if (!mounted) return;
-      await _editAndUploadCover(normalized.bytes);
+      if (picked == null || !mounted) return;
+      await _editAndUploadCover(picked.bytes);
     } catch (e) {
       if (mounted) {
         showSnack(context, 'Không chọn được ảnh bìa: $e', isError: true);

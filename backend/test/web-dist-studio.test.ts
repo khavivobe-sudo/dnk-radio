@@ -97,7 +97,7 @@ test('PWA manifest.json is valid JSON with standalone desktop/mobile support and
   assert.equal(versionRes.status, 200);
   const versionInfo = (await versionRes.json()) as Record<string, unknown>;
   assert.equal(manifest.version, versionInfo.version, 'manifest.json version must stay synced with version.json');
-  assert.equal(manifest.version, '8.8.1');
+  assert.equal(manifest.version, '8.9.0');
   assert.equal(manifest.orientation, 'any');
   assert.ok(Array.isArray(manifest.shortcuts) && manifest.shortcuts.length >= 2);
 
@@ -310,11 +310,11 @@ test('Compiled web-dist uses clean single-column layout (zero sidebars/toolbar),
     );
   }
 
-  // 2. Clean centered desktop stage key & v8.8.x release label compiled into bundle
+  // 2. Clean centered desktop stage key & v8.9.x release label compiled into bundle
   assert.match(
     indexHtml,
-    /v8\.8\.\d+/,
-    'Expected v8.8.x release label in web-dist/index.html',
+    /v8\.9\.\d+/,
+    'Expected v8.9.x release label in web-dist/index.html',
   );
   assert.equal(
     mainJs.includes('web-clean-stage-frame'),

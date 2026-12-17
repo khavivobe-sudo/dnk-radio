@@ -325,18 +325,6 @@ class LiveKitAudioEngine implements LiveAudioEngine {
         stopAudioCaptureOnMute: false,
       );
     }
-    if (_voicePreset == VoicePreset.podcastCrisp) {
-      return lk.AudioCaptureOptions(
-        deviceId: preferredDevice,
-        echoCancellation: true,
-        noiseSuppression: true,
-        autoGainControl: false,
-        highPassFilter: false,
-        voiceIsolation: true,
-        typingNoiseDetection: true,
-        stopAudioCaptureOnMute: false,
-      );
-    }
     if (_voicePreset == VoicePreset.noisyRoom) {
       return lk.AudioCaptureOptions(
         deviceId: preferredDevice,
@@ -344,20 +332,21 @@ class LiveKitAudioEngine implements LiveAudioEngine {
         noiseSuppression: true,
         autoGainControl: true,
         highPassFilter: true,
-        voiceIsolation: true,
-        typingNoiseDetection: true,
+        voiceIsolation: false,
+        typingNoiseDetection: false,
         stopAudioCaptureOnMute: false,
       );
     }
-    // radioWarm: balanced warm broadcast voice
+    // radioWarm & podcastCrisp: preserve natural studio dynamics across 3–8
+    // simultaneous speakers with zero AGC pumping or HPF thinning.
     return lk.AudioCaptureOptions(
       deviceId: preferredDevice,
       echoCancellation: true,
       noiseSuppression: true,
-      autoGainControl: true,
-      highPassFilter: true,
-      voiceIsolation: true,
-      typingNoiseDetection: true,
+      autoGainControl: false,
+      highPassFilter: false,
+      voiceIsolation: false,
+      typingNoiseDetection: false,
       stopAudioCaptureOnMute: false,
     );
   }
@@ -370,6 +359,7 @@ class LiveKitAudioEngine implements LiveAudioEngine {
         dtx: false,
         red: true,
         encoding: lk.AudioEncoding.presetMusicHighQualityStereo.copyWith(
+          maxBitrate: 160000,
           bitratePriority: lk.Priority.high,
           networkPriority: lk.Priority.high,
         ),
@@ -380,28 +370,31 @@ class LiveKitAudioEngine implements LiveAudioEngine {
         dtx: false,
         red: true,
         encoding: lk.AudioEncoding(
-          maxBitrate: 80000,
+          maxBitrate: 112000,
           bitratePriority: lk.Priority.high,
           networkPriority: lk.Priority.high,
         ),
       );
     }
     if (_voicePreset == VoicePreset.noisyRoom) {
-      return lk.AudioPublishOptions(
+      return const lk.AudioPublishOptions(
         dtx: false,
         red: true,
-        encoding: lk.AudioEncoding.presetMusic.copyWith(
+        encoding: lk.AudioEncoding(
+          maxBitrate: 48000,
           bitratePriority: lk.Priority.high,
+          networkPriority: lk.Priority.high,
         ),
       );
     }
-    // radioWarm (default): rich 64 kbps fullband Opus without comfort-noise pumping
+    // radioWarm (default): 96 kbps fullband Opus without comfort-noise pumping
     return const lk.AudioPublishOptions(
       dtx: false,
       red: true,
       encoding: lk.AudioEncoding(
-        maxBitrate: 64000,
+        maxBitrate: 96000,
         bitratePriority: lk.Priority.high,
+        networkPriority: lk.Priority.high,
       ),
     );
   }
@@ -582,11 +575,11 @@ class LiveKitAudioEngine implements LiveAudioEngine {
       ..on<lk.TrackSubscribedEvent>((event) {
         if (event.track is lk.RemoteAudioTrack) {
           unawaited(_applyOutputVolume());
-          if (kIsWeb && !_needsAudioPlaybackGesture) {
+          if (kIsWeb) {
             unawaited(
               WebPlatformBridge.unlockLiveKitAudio().then((unlocked) {
-                if (!_disposed && !unlocked) {
-                  _setAudioGestureNeeded(true);
+                if (!_disposed) {
+                  _setAudioGestureNeeded(!unlocked);
                 }
               }),
             );
@@ -654,7 +647,7 @@ class LiveKitAudioEngine implements LiveAudioEngine {
   /// Marks engine failed if an outer retry controller exhausts connection attempts.
   void markFailed() => _setState(AudioEngineState.failed);
 
-  /// Waits up to 2s for `ParticipantPermissionsUpdatedEvent` granting `canPublish`,
+  /// Waits up to 3s for `ParticipantPermissionsUpdatedEvent` granting `canPublish`,
   /// falling back to a clean reconnect so the server mints a publisher token.
   Future<bool> _ensureCanPublish() async {
     final room = _room;
@@ -673,7 +666,7 @@ class LiveKitAudioEngine implements LiveAudioEngine {
     var granted = false;
     try {
       granted = await completer.future.timeout(
-        const Duration(seconds: 2),
+        const Duration(seconds: 3),
         onTimeout: () => room.localParticipant?.permissions.canPublish == true,
       );
     } finally {

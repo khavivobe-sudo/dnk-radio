@@ -1,9 +1,11 @@
 ﻿import 'dart:async';
 import 'dart:math' as math;
+import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../core/api/api_exception.dart';
 import '../../core/app_services.dart';
@@ -18,6 +20,7 @@ import '../../core/widgets/common.dart';
 import '../../core/widgets/skeletons.dart';
 import '../chat/dm_entry.dart';
 import '../chat/dm_inbox_state.dart';
+import '../social/family_emblems.dart';
 import '../social/ig_api.dart';
 import '../social/ig_collection_page.dart';
 import '../social/ig_events.dart';
@@ -82,6 +85,12 @@ class _ProfilePageState extends State<ProfilePage>
   bool _loadingSaved = false;
   int _seenSavesRev = IgEvents.instance.savesRevision;
 
+  // Artistic atmosphere & Clan crest
+  static const String _atmospherePrefsKey = 'dnk_profile_atmosphere';
+  ProfileAtmosphere _atmosphere = ProfileAtmosphere.goldenMoon;
+  String? _clanName;
+  String? _clanEmblemId;
+
   @override
   void initState() {
     super.initState();
@@ -95,8 +104,155 @@ class _ProfilePageState extends State<ProfilePage>
       myId: context.read<AuthState>().user?.id,
     );
     _dm!.addListener(_onDmChanged);
+    unawaited(_loadAtmosphere());
     WidgetsBinding.instance.addPostFrameCallback((_) => _load());
     unawaited(_loadStreak());
+  }
+
+  Future<void> _loadAtmosphere() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final saved = prefs.getString(_atmospherePrefsKey);
+      if (!mounted || saved == null) return;
+      final parsed = ProfileAtmosphere.fromId(saved);
+      if (parsed != _atmosphere) {
+        setState(() => _atmosphere = parsed);
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _setAtmosphere(ProfileAtmosphere next) async {
+    Haptics.tap();
+    setState(() => _atmosphere = next);
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_atmospherePrefsKey, next.id);
+    } catch (_) {}
+  }
+
+  Future<void> _pickAtmosphere() async {
+    Haptics.tap();
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: Colors.transparent,
+      barrierColor: Colors.black.withValues(alpha: 0.68),
+      builder: (ctx) => Container(
+        decoration: const BoxDecoration(
+          color: DnkColors.surface,
+          borderRadius: BorderRadius.vertical(top: Radius.circular(DnkRadius.xl)),
+          border: Border(top: BorderSide(color: DnkColors.border)),
+        ),
+        padding: EdgeInsets.fromLTRB(
+          18,
+          12,
+          18,
+          MediaQuery.paddingOf(ctx).bottom + 20,
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Center(
+              child: Container(
+                width: 38,
+                height: 4,
+                decoration: BoxDecoration(
+                  color: DnkColors.borderSoft,
+                  borderRadius: BorderRadius.circular(999),
+                ),
+              ),
+            ),
+            const SizedBox(height: 14),
+            const Text(
+              'Không gian nghệ thuật hồ sơ',
+              style: TextStyle(
+                fontFamily: 'Playfair',
+                fontSize: 18,
+                fontWeight: FontWeight.w700,
+                color: DnkColors.textPrimary,
+              ),
+            ),
+            const SizedBox(height: 4),
+            const Text(
+              'Chọn bầu trời cực quang & sắc thái cho khu vườn cá nhân của bạn.',
+              style: TextStyle(
+                fontFamily: 'BeVietnamPro',
+                fontSize: 11.5,
+                color: DnkColors.textTertiary,
+              ),
+            ),
+            const SizedBox(height: 14),
+            for (final item in ProfileAtmosphere.values)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(14),
+                  onTap: () {
+                    Navigator.of(ctx).pop();
+                    unawaited(_setAtmosphere(item));
+                  },
+                  child: AnimatedContainer(
+                    duration: const Duration(milliseconds: 160),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 10,
+                    ),
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        colors: [
+                          item.skyTint.withValues(alpha: 0.9),
+                          item.auroraSecondary.withValues(
+                            alpha: item == _atmosphere ? 0.25 : 0.10,
+                          ),
+                        ],
+                      ),
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(
+                        color: item == _atmosphere
+                            ? item.accent
+                            : DnkColors.borderSoft,
+                      ),
+                    ),
+                    child: Row(
+                      children: [
+                        Container(
+                          width: 34,
+                          height: 34,
+                          decoration: BoxDecoration(
+                            shape: BoxShape.circle,
+                            gradient: LinearGradient(
+                              colors: [item.auroraPrimary, item.auroraSecondary],
+                            ),
+                          ),
+                          child: Icon(item.icon, size: 17, color: Colors.white),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Text(
+                            item.label,
+                            style: const TextStyle(
+                              fontFamily: 'BeVietnamPro',
+                              fontSize: 13.5,
+                              fontWeight: FontWeight.w700,
+                              color: DnkColors.textPrimary,
+                            ),
+                          ),
+                        ),
+                        if (item == _atmosphere)
+                          Icon(
+                            Icons.check_circle_rounded,
+                            size: 20,
+                            color: item.accent,
+                          ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
   }
 
   void _onTabChanged() {
@@ -223,6 +379,7 @@ class _ProfilePageState extends State<ProfilePage>
         _loading = false;
         _error = null;
       });
+      unawaited(_loadMyClan());
     } on ApiException catch (error) {
       if (!mounted) return;
       setState(() {
@@ -235,6 +392,29 @@ class _ProfilePageState extends State<ProfilePage>
         _loading = false;
         _error = error;
       });
+    }
+  }
+
+  Future<void> _loadMyClan() async {
+    try {
+      final raw = await context.api.raw('GET', '/api/v1/v6/teams');
+      final myTeam = raw['myTeam'];
+      if (!mounted) return;
+      if (myTeam is Map) {
+        final name = '${myTeam['name'] ?? ''}'.trim();
+        final emblemId = '${myTeam['emblemId'] ?? 'phoenix_gold'}'.trim();
+        setState(() {
+          _clanName = name.isEmpty ? null : name;
+          _clanEmblemId = emblemId.isEmpty ? null : emblemId;
+        });
+      } else {
+        setState(() {
+          _clanName = null;
+          _clanEmblemId = null;
+        });
+      }
+    } catch (_) {
+      // Clan showcase is optional if offline.
     }
   }
 
@@ -497,6 +677,11 @@ class _ProfilePageState extends State<ProfilePage>
                     diamonds: user.diamonds ?? 0,
                     unlimitedDiamonds: user.isUnlimitedDiamonds,
                     streak: _streak,
+                    atmosphere: _atmosphere,
+                    onSelectAtmosphere: _pickAtmosphere,
+                    clanName: _clanName,
+                    clanEmblemId: _clanEmblemId,
+                    isOnline: true,
                     onCompose: _composePost,
                     onEdit: _openEdit,
                     editPill: _EditProfilePill(onTap: _openEdit),
@@ -522,7 +707,13 @@ class _ProfilePageState extends State<ProfilePage>
                         ),
                         slivers: [
                           SliverToBoxAdapter(child: _gardenStats(user, auth)),
-                          SliverToBoxAdapter(child: _profileTabBar()),
+                          SliverPersistentHeader(
+                            pinned: true,
+                            delegate: _StickyGlassTabBarDelegate(
+                              atmosphere: _atmosphere,
+                              child: _profileTabBar(),
+                            ),
+                          ),
                           ..._activeTabSlivers(),
                           if (_tabs.index == 0 && _loadingMore)
                             const SliverToBoxAdapter(
@@ -547,38 +738,30 @@ class _ProfilePageState extends State<ProfilePage>
   }
 
   Widget _profileTabBar() {
-    return Container(
-      margin: const EdgeInsets.only(top: 14),
-      decoration: BoxDecoration(
-        color: StreamPalette.night0.withValues(alpha: 0.62),
-        border: Border(
-          top: BorderSide(color: DnkColors.gold.withValues(alpha: 0.20)),
-          bottom: BorderSide(color: DnkColors.gold.withValues(alpha: 0.16)),
-        ),
+    return TabBar(
+      controller: _tabs,
+      indicatorColor: _atmosphere.accent,
+      indicatorWeight: 2.4,
+      indicatorSize: TabBarIndicatorSize.label,
+      labelColor: _atmosphere.accent,
+      unselectedLabelColor: DnkColors.textTertiary,
+      dividerColor: Colors.transparent,
+      labelStyle: const TextStyle(
+        fontFamily: 'BeVietnamPro',
+        fontSize: 11.5,
+        fontWeight: FontWeight.w800,
       ),
-      child: TabBar(
-        controller: _tabs,
-        indicatorColor: DnkColors.goldBright,
-        indicatorWeight: 2,
-        labelColor: DnkColors.goldBright,
-        unselectedLabelColor: DnkColors.textTertiary,
-        labelStyle: const TextStyle(
-          fontFamily: 'BeVietnamPro',
-          fontSize: 11.5,
-          fontWeight: FontWeight.w700,
+      tabs: const [
+        Tab(icon: Icon(Icons.auto_awesome_mosaic_rounded, size: 17), text: 'Tác phẩm'),
+        Tab(
+          icon: Icon(Icons.person_pin_outlined, size: 17),
+          text: 'Được gắn thẻ',
         ),
-        tabs: const [
-          Tab(icon: Icon(Icons.grid_on_rounded, size: 18), text: 'Bài viết'),
-          Tab(
-            icon: Icon(Icons.person_pin_outlined, size: 18),
-            text: 'Gắn thẻ',
-          ),
-          Tab(
-            icon: Icon(Icons.bookmark_border_rounded, size: 18),
-            text: 'Đã lưu',
-          ),
-        ],
-      ),
+        Tab(
+          icon: Icon(Icons.bookmark_rounded, size: 17),
+          text: 'Đã lưu',
+        ),
+      ],
     );
   }
 
@@ -722,46 +905,16 @@ class _ProfilePageState extends State<ProfilePage>
 
   Widget _gardenStats(User user, AuthState auth) {
     return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 4, 16, 0),
-      // Each block (stats → VIP → wallet → actions) rises into
-      // place 55 ms after the previous one instead of appearing all at once.
+      padding: const EdgeInsets.fromLTRB(16, 6, 16, 0),
+      // Each block (glass stats ribbon → badge showcase → VIP → wallet → actions)
+      // rises into place 55 ms after the previous one.
       child: DnkStagger(
         step: const Duration(milliseconds: 55),
         initialDelay: const Duration(milliseconds: 120),
         children: [
-          IntrinsicHeight(
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                ProfileGardenStat(
-                  value: _postsCount,
-                  label: 'Bài viết',
-                  icon: Icons.grid_on_rounded,
-                ),
-                const SizedBox(width: 8),
-                ProfileGardenStat(
-                  value: _followerCount,
-                  label: 'Người theo dõi',
-                  icon: Icons.people_outline_rounded,
-                  onTap: () => _openConnections(followers: true),
-                ),
-                const SizedBox(width: 8),
-                ProfileGardenStat(
-                  value: _followingCount,
-                  label: 'Đang theo dõi',
-                  icon: Icons.person_add_alt_outlined,
-                  onTap: () => _openConnections(followers: false),
-                ),
-                const SizedBox(width: 8),
-                ProfileGardenStat(
-                  value: _streak,
-                  label: 'Ngày sáng',
-                  icon: Icons.local_fire_department_outlined,
-                  highlight: _streak > 0,
-                ),
-              ],
-            ),
-          ),
+          _glassStatsRibbon(user),
+          const SizedBox(height: 10),
+          _badgeShowcaseRow(user),
           const SizedBox(height: 12),
           _vipCard(user),
           const SizedBox(height: 10),
@@ -826,6 +979,243 @@ class _ProfilePageState extends State<ProfilePage>
             ],
           ),
         ],
+      ),
+    );
+  }
+
+  Widget _glassStatsRibbon(User user) {
+    final unlimited = user.isUnlimitedDiamonds;
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(18),
+      child: BackdropFilter(
+        filter: ui.ImageFilter.blur(sigmaX: 12, sigmaY: 12),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 11),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(18),
+            gradient: LinearGradient(
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+              colors: [
+                _atmosphere.skyTint.withValues(alpha: 0.85),
+                StreamPalette.night0.withValues(alpha: 0.78),
+              ],
+            ),
+            border: Border.all(
+              color: _atmosphere.accent.withValues(alpha: 0.34),
+            ),
+            boxShadow: [
+              BoxShadow(
+                color: _atmosphere.auroraPrimary.withValues(alpha: 0.12),
+                blurRadius: 16,
+                offset: const Offset(0, 4),
+              ),
+            ],
+          ),
+          child: Row(
+            children: [
+              _ribbonCell(
+                value: formatCount(_followerCount),
+                label: 'Người theo dõi',
+                onTap: () => _openConnections(followers: true),
+              ),
+              _ribbonDivider(),
+              _ribbonCell(
+                value: formatCount(_followingCount),
+                label: 'Đang theo dõi',
+                onTap: () => _openConnections(followers: false),
+              ),
+              _ribbonDivider(),
+              _ribbonCell(
+                value: formatCount(_postsCount),
+                label: 'Bài viết',
+                onTap: () => _tabs.animateTo(0),
+              ),
+              _ribbonDivider(),
+              _ribbonCell(
+                value: '$_streak',
+                label: 'Chuỗi ngày',
+                accent: _streak > 0 ? _atmosphere.accent : null,
+              ),
+              _ribbonDivider(),
+              _ribbonCell(
+                value: unlimited ? '∞' : formatCount(user.diamonds ?? 0),
+                label: 'Kim cương',
+                accent: DnkColors.goldBright,
+                onTap: _openWallet,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _ribbonDivider() => Container(
+        width: 1,
+        height: 26,
+        color: _atmosphere.accent.withValues(alpha: 0.18),
+      );
+
+  Widget _ribbonCell({
+    required String value,
+    required String label,
+    Color? accent,
+    VoidCallback? onTap,
+  }) {
+    return Expanded(
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(10),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 2),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text(
+                  value,
+                  maxLines: 1,
+                  style: TextStyle(
+                    fontFamily: 'BeVietnamPro',
+                    fontSize: 15,
+                    fontWeight: FontWeight.w800,
+                    color: accent ?? StreamPalette.paper,
+                  ),
+                ),
+              ),
+              const SizedBox(height: 2),
+              FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  style: TextStyle(
+                    fontFamily: 'BeVietnamPro',
+                    fontSize: 9.2,
+                    fontWeight: FontWeight.w600,
+                    color: StreamPalette.paperEdge.withValues(alpha: 0.85),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _badgeShowcaseRow(User user) {
+    final vipStyle = VipStyles.of(user.vipTier);
+    return SizedBox(
+      height: 36,
+      child: ListView(
+        scrollDirection: Axis.horizontal,
+        physics: const BouncingScrollPhysics(),
+        children: [
+          _showcaseBadgePill(
+            onTap: () => AppNav.push(Routes.vip),
+            borderColor: vipStyle.color.withValues(alpha: 0.55),
+            leading: VipBadge(level: user.vipTier, compact: true, showMember: true),
+            label: vipStyle.name,
+            textColor: vipStyle.color,
+          ),
+          const SizedBox(width: 8),
+          _showcaseBadgePill(
+            onTap: () {
+              Haptics.tap();
+              AppNav.push(Routes.teams);
+            },
+            borderColor: _atmosphere.accent.withValues(alpha: 0.45),
+            leading: (_clanEmblemId ?? '').isNotEmpty
+                ? FamilyEmblemBadge(
+                    emblemId: _clanEmblemId!,
+                    size: 20,
+                    showGlow: false,
+                  )
+                : Icon(
+                    Icons.shield_moon_rounded,
+                    size: 15,
+                    color: _atmosphere.accent,
+                  ),
+            label: (_clanName ?? '').isNotEmpty ? _clanName! : 'Gia nhập Gia tộc',
+            textColor: StreamPalette.paper,
+          ),
+          const SizedBox(width: 8),
+          _showcaseBadgePill(
+            borderColor: DnkColors.gold.withValues(alpha: 0.35),
+            leading: const Icon(
+              Icons.military_tech_rounded,
+              size: 15,
+              color: DnkColors.goldBright,
+            ),
+            label: 'Cấp ${user.level}',
+            textColor: DnkColors.goldBright,
+          ),
+          if (_streak > 0) ...[
+            const SizedBox(width: 8),
+            _showcaseBadgePill(
+              borderColor: DnkColors.warning.withValues(alpha: 0.45),
+              leading: const Icon(
+                Icons.local_fire_department_rounded,
+                size: 15,
+                color: DnkColors.warning,
+              ),
+              label: 'Bền bỉ $_streak ngày',
+              textColor: DnkColors.warning,
+            ),
+          ],
+          if (_postsCount >= 5) ...[
+            const SizedBox(width: 8),
+            _showcaseBadgePill(
+              borderColor: DnkColors.jade.withValues(alpha: 0.45),
+              leading: const Icon(
+                Icons.auto_stories_rounded,
+                size: 14,
+                color: DnkColors.jade,
+              ),
+              label: 'Tác giả tích cực',
+              textColor: DnkColors.jade,
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _showcaseBadgePill({
+    required Widget leading,
+    required String label,
+    required Color borderColor,
+    required Color textColor,
+    VoidCallback? onTap,
+  }) {
+    return GestureDetector(
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+        decoration: BoxDecoration(
+          color: StreamPalette.night0.withValues(alpha: 0.72),
+          borderRadius: BorderRadius.circular(999),
+          border: Border.all(color: borderColor),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            leading,
+            const SizedBox(width: 6),
+            Text(
+              label,
+              style: TextStyle(
+                fontFamily: 'BeVietnamPro',
+                fontSize: 11,
+                fontWeight: FontWeight.w700,
+                color: textColor,
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -1387,6 +1777,50 @@ class _EditProfilePill extends StatelessWidget {
       ),
     );
   }
+}
+
+class _StickyGlassTabBarDelegate extends SliverPersistentHeaderDelegate {
+  const _StickyGlassTabBarDelegate({
+    required this.atmosphere,
+    required this.child,
+  });
+
+  final ProfileAtmosphere atmosphere;
+  final Widget child;
+
+  @override
+  double get minExtent => 64;
+
+  @override
+  double get maxExtent => 64;
+
+  @override
+  Widget build(
+    BuildContext context,
+    double shrinkOffset,
+    bool overlapsContent,
+  ) {
+    return ClipRect(
+      child: BackdropFilter(
+        filter: ui.ImageFilter.blur(sigmaX: 14, sigmaY: 14),
+        child: Container(
+          decoration: BoxDecoration(
+            color: atmosphere.skyTint.withValues(alpha: 0.78),
+            border: Border(
+              top: BorderSide(color: atmosphere.accent.withValues(alpha: 0.22)),
+              bottom: BorderSide(color: atmosphere.accent.withValues(alpha: 0.16)),
+            ),
+          ),
+          alignment: Alignment.center,
+          child: child,
+        ),
+      ),
+    );
+  }
+
+  @override
+  bool shouldRebuild(covariant _StickyGlassTabBarDelegate oldDelegate) =>
+      oldDelegate.atmosphere != atmosphere || oldDelegate.child != child;
 }
 
 class _ProfileShellSkeleton extends StatelessWidget {

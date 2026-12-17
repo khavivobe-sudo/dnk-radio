@@ -597,25 +597,14 @@ class _StoryComposeSheetState extends State<_StoryComposeSheet> {
   Future<void> _pickPhoto(ImageSource source) async {
     Haptics.tap();
     try {
-      final picker = ImagePicker();
-      final file = await picker.pickImage(
+      final picked = await pickImageBytesSafely(
         source: kIsWeb ? ImageSource.gallery : source,
-        maxWidth: 1600,
-        imageQuality: 88,
-        requestFullMetadata: false,
-      );
-      if (file == null) return;
-      final rawBytes = Uint8List.fromList(await file.readAsBytes());
-      final normalized = await normalizePickedImageBytes(
-        rawBytes,
-        name: file.name,
-        hintedMime: file.mimeType,
         maxDimension: 1600,
       );
-      if (!mounted) return;
+      if (picked == null || !mounted) return;
       setState(() {
-        _photoBytes = normalized.bytes;
-        _photoMime = normalized.mimeType;
+        _photoBytes = picked.bytes;
+        _photoMime = picked.mimeType;
       });
     } catch (e) {
       if (!mounted) return;

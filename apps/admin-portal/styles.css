@@ -2055,3 +2055,53 @@ body.privacy-mode .pii-value:hover {
     max-width: none;
   }
 }
+
+/* ==========================================================================
+   REPORTS PREVIEW & 1-CLICK INTERVENTION ACTIONS
+   ========================================================================== */
+
+.report-preview-box {
+  margin-top: 6px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.035);
+  border: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-width: 340px;
+}
+
+.report-preview-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+  line-height: 1.35;
+  word-break: break-word;
+}
+
+.report-preview-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
+.report-quick-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  max-width: 290px;
+}
+
+.btn-amber-outline {
+  background: rgba(245, 165, 36, 0.12);
+  border-color: rgba(245, 165, 36, 0.42);
+  color: #ffd17a;
+}
+
+.btn-amber-outline:hover:not(:disabled) {
+  background: rgba(245, 165, 36, 0.22);
+}

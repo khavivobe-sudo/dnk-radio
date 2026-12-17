@@ -4,6 +4,8 @@ import 'dart:typed_data';
 import 'web_platform_bridge_stub.dart'
     if (dart.library.js_interop) 'web_platform_bridge_web.dart' as impl;
 
+typedef PickedImageData = ({Uint8List bytes, String mimeType, String name});
+
 /// Safe, zero-dependency bridge to DNK Radio's same-origin `web-platform.js`
 /// runtime helpers (MediaSession API, dynamic document title & theme-color,
 /// PWA install prompt, fullscreen toggle, clipboard copy, `?room=` deep link).
@@ -68,6 +70,34 @@ abstract final class WebPlatformBridge {
     required bool muted,
   }) =>
       impl.setLiveKitAudioOutput(cid, volume: volume, muted: muted);
+
+  /// Picks one image via a native `<input type="file">` reading `arrayBuffer()`
+  /// synchronously inside `onchange` (no `blob:` URLs) on Web.
+  static Future<PickedImageData?> pickImageBytes({
+    String accept = 'image/*',
+    int maxDimension = 1600,
+    double quality = 0.88,
+  }) =>
+      impl.pickImageBytes(
+        accept: accept,
+        maxDimension: maxDimension,
+        quality: quality,
+      );
+
+  /// Picks multiple images via `<input type="file" multiple>` reading
+  /// `arrayBuffer()` directly on Web.
+  static Future<List<PickedImageData>> pickMultiImageBytes({
+    String accept = 'image/*',
+    int maxDimension = 1600,
+    double quality = 0.88,
+    int maxCount = 9,
+  }) =>
+      impl.pickMultiImageBytes(
+        accept: accept,
+        maxDimension: maxDimension,
+        quality: quality,
+        maxCount: maxCount,
+      );
 
   /// On Web, downscales and normalizes browser-picked photos (including large
   /// camera shots, HEIC on Safari, AVIF, BMP, PNG) into crisp upload-safe JPEG

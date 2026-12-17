@@ -5,7 +5,6 @@ import 'package:provider/provider.dart';
 import '../../core/api/api_exception.dart';
 import '../../core/app_services.dart';
 import '../../core/models/models.dart';
-import '../../core/router/routes.dart';
 import '../../core/state/auth_state.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/widgets/common.dart';
@@ -229,16 +228,11 @@ Future<void> showIgPostMenu(
         icon: Icons.flag_outlined,
         danger: true,
         onTap: () {
-          Navigator.of(context).push(
-            MaterialPageRoute<void>(
-              builder: (_) => ReportPage(
-                args: ReportArgs(
-                  targetType: 'post',
-                  targetId: resolvedPostId,
-                  targetLabel: 'Bài viết của ${resolvedAuthorName ?? 'người dùng'}',
-                ),
-              ),
-            ),
+          showQuickReportSheet(
+            context,
+            targetType: 'post',
+            targetId: resolvedPostId,
+            targetLabel: 'Bài viết của ${resolvedAuthorName ?? 'người dùng'}',
           );
         },
       ),

@@ -491,7 +491,10 @@ export function createRtcRouter(deps: RouteDeps): Router {
           } else {
             const shouldPublish = await resolveLiveKitCanPublish(deps.db, roomId, identity);
             const currentCanPublish = evt.participant.permission?.canPublish;
-            if (typeof currentCanPublish === 'boolean' && currentCanPublish !== shouldPublish) {
+            if (
+              (typeof currentCanPublish === 'boolean' && currentCanPublish !== shouldPublish) ||
+              (currentCanPublish === undefined && shouldPublish)
+            ) {
               void updateLiveKitParticipantPermission(roomId, identity, shouldPublish);
             }
           }

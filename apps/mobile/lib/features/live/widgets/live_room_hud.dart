@@ -4,6 +4,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 
 import '../../../core/theme/app_colors.dart';
+import '../../settings/report_page.dart' show showQuickReportSheet;
 import 'floating_reactions.dart';
 
 /// The emoji row that sits above the chat composer in the live room.
@@ -458,6 +459,90 @@ class _UrgentPulseState extends State<_UrgentPulse>
         );
       },
       child: widget.child,
+    );
+  }
+}
+
+/// Compact pill indicating LiveKit Cloud SFU HD voice transport is active.
+class LiveKitHdPill extends StatelessWidget {
+  const LiveKitHdPill({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      key: const ValueKey<String>('livekit-hd-pill'),
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+      decoration: BoxDecoration(
+        color: DnkColors.live.withValues(alpha: 0.14),
+        borderRadius: BorderRadius.circular(DnkRadius.pill),
+        border: Border.all(color: DnkColors.goldBright.withValues(alpha: 0.45)),
+      ),
+      child: const Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(Icons.graphic_eq_rounded, size: 10.5, color: DnkColors.goldBright),
+          SizedBox(width: 3),
+          Text(
+            'LiveKit HD',
+            style: TextStyle(
+              fontFamily: 'BeVietnamPro',
+              fontSize: 9.5,
+              fontWeight: FontWeight.w700,
+              letterSpacing: 0.2,
+              height: 1.1,
+              color: DnkColors.goldBright,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Visible top-bar report button for non-DJ room listeners and guests.
+class RoomReportButton extends StatelessWidget {
+  const RoomReportButton({
+    super.key,
+    required this.roomId,
+    this.roomTitle,
+    this.size = 30,
+  });
+
+  final String roomId;
+  final String? roomTitle;
+  final double size;
+
+  @override
+  Widget build(BuildContext context) {
+    return Tooltip(
+      message: 'Báo cáo phòng Live',
+      child: Material(
+        color: DnkColors.ink.withValues(alpha: 0.42),
+        shape: const CircleBorder(),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          key: const ValueKey<String>('room-report-button'),
+          onTap: () => showQuickReportSheet(
+            context,
+            targetType: 'room',
+            targetId: roomId,
+            targetLabel: roomTitle,
+          ),
+          child: Container(
+            width: size,
+            height: size,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              border: Border.all(color: DnkColors.borderSoft.withValues(alpha: 0.65)),
+            ),
+            child: const Icon(
+              Icons.flag_outlined,
+              size: 16,
+              color: DnkColors.textSecondary,
+            ),
+          ),
+        ),
+      ),
     );
   }
 }

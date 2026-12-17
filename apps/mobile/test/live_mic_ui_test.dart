@@ -1,8 +1,13 @@
+import 'package:dnk_radio/core/api/clock_sync.dart';
+import 'package:dnk_radio/core/api/socket_client.dart';
 import 'package:dnk_radio/core/theme/app_colors.dart';
 import 'package:dnk_radio/core/theme/app_theme.dart';
+import 'package:dnk_radio/features/live/widgets/audio_debug_overlay.dart';
 import 'package:dnk_radio/features/live/widgets/connection_banner.dart';
+import 'package:dnk_radio/features/live/widgets/live_room_hud.dart';
 import 'package:dnk_radio/features/live/widgets/mic_level_bar.dart';
 import 'package:dnk_radio/features/live/widgets/speaking_ring.dart';
+import 'package:dnk_radio/services/audio/livekit_audio_engine.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -363,5 +368,40 @@ void main() {
     // Banner text must fit the narrow column without an overflow assertion.
     expect(find.textContaining('Đang kết nối lại'), findsOneWidget);
     expect(DnkColors.goldBright, isNotNull);
+  });
+
+  testWidgets('LiveKitHdPill, RoomReportButton, and AudioDebugOverlay render LiveKit HD status cleanly', (tester) async {
+    final socket = SocketClient(clock: ClockSync());
+    final lk = LiveKitAudioEngine(socket, tokenFetcher: (_) async => null);
+
+    await tester.pumpWidget(
+      host(
+        Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                LiveKitHdPill(),
+                SizedBox(width: 6),
+                RoomReportButton(roomId: 'room-1', roomTitle: 'Phòng Đêm'),
+              ],
+            ),
+            AudioDebugOverlay(engine: lk, ignoreFeatureFlag: true),
+          ],
+        ),
+      ),
+    );
+    await tester.pump();
+
+    expect(find.byKey(const ValueKey<String>('livekit-hd-pill')), findsOneWidget);
+    expect(find.byKey(const ValueKey<String>('room-report-button')), findsOneWidget);
+    expect(find.text('LiveKit HD'), findsNWidgets(3));
+    expect(tester.takeException(), isNull);
+
+    await tester.runAsync(() async {
+      await lk.dispose();
+    });
+    socket.dispose();
   });
 }

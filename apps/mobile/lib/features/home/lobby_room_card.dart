@@ -64,12 +64,14 @@ class LobbyRoomCard extends StatelessWidget {
     required this.room,
     required this.onTap,
     this.featured = false,
+    this.grid = false,
     this.rank,
   });
 
   final Room room;
   final VoidCallback onTap;
   final bool featured;
+  final bool grid;
 
   /// 1-based live ranking position in the lobby (`1`, `2`, `3`, `4`...).
   /// When null, no rank badge is shown.
@@ -88,7 +90,7 @@ class LobbyRoomCard extends StatelessWidget {
         final rankLabel =
             rank != null && rank! > 0 ? 'Hạng $rank. ' : '';
         final viewportHeight = MediaQuery.sizeOf(context).height;
-        final useUltraCompact = !featured && viewportHeight < 280;
+        final useUltraCompact = !featured && !grid && viewportHeight < 280;
 
         return Semantics(
           button: true,
@@ -101,9 +103,11 @@ class LobbyRoomCard extends StatelessWidget {
             child: RepaintBoundary(
               child: featured
                   ? _featuredCard(context)
-                  : (useUltraCompact
-                      ? _ultraCompactCard(context)
-                      : _photoFirstCard(context)),
+                  : (grid
+                      ? _gridPosterCard(context)
+                      : (useUltraCompact
+                          ? _ultraCompactCard(context)
+                          : _photoFirstCard(context))),
             ),
           ),
         );
@@ -266,11 +270,11 @@ class LobbyRoomCard extends StatelessWidget {
   }
 
   /// Primary photo-first live room card (~126 dp height):
-  /// 2-column layout (`[Circular DJ LIVE Frame] + [Full-width Content Stack]`):
+  /// 2-column layout (`[2:3 Cover Art + DJ LIVE Frame] + [Content Stack]`):
   /// * Row 1: Warm translucent gold topic pill + Rank emblem (left) · Emerald
   ///   `Mới` badge or speaker stack (right)
-  /// * Row 2: Full-width crisp bold room title (unobstructed over cover photo!)
-  /// * Row 3: Full-width DJ name + compact VIP badge
+  /// * Row 2: Full-width crisp bold room title
+  /// * Row 3: DJ name + compact VIP badge + live pulsing mic-seat indicator (`X/Y ghế`)
   /// * Row 4: Sparkling stats (`★ · 💎 · 👤`) on left + compact `Vào nghe` CTA
   Widget _photoFirstCard(BuildContext context) {
     final topic = (room.topic ?? '').trim();
@@ -280,23 +284,26 @@ class LobbyRoomCard extends StatelessWidget {
         .where((s) => !s.isLocked && s.isOccupied && s.user != null)
         .take(3)
         .toList(growable: false);
+    final openSeats = room.seats.where((s) => !s.isLocked).length;
+    final totalSeats = openSeats > 0 ? openSeats : 8;
+    final occupiedSeats =
+        room.seats.where((s) => !s.isLocked && s.isOccupied).length;
 
     return _decorativeShell(
       radius: 20,
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(12, 10.5, 12, 10.5),
+        padding: const EdgeInsets.fromLTRB(10, 10, 11.5, 10),
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.center,
           children: [
-            // Left: Small circular DJ avatar frame with glowing LIVE ring & red LIVE pill
-            _CircularDjLiveFrame(
-              user: room.dj,
-              size: 54,
+            // Left: Crisp 2:3 framed cover art + pulsing LIVE badge + circular DJ frame
+            _CoverThumbWithDj(
+              room: room,
               isTop1: _isTop1,
             ),
-            const SizedBox(width: 12),
+            const SizedBox(width: 11),
 
-            // Right (full remaining width): Topic/Rank/Mới · Title · DJ/VIP · Stats + CTA
+            // Right (full remaining width): Topic/Rank/Mới · Title · DJ/VIP/Mic · Stats + CTA
             Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -337,7 +344,7 @@ class LobbyRoomCard extends StatelessWidget {
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: _t(
-                      15.4,
+                      15.0,
                       w: FontWeight.w800,
                       h: 1.18,
                       ls: -0.2,
@@ -351,9 +358,9 @@ class LobbyRoomCard extends StatelessWidget {
                       ],
                     ),
                   ),
-                  const SizedBox(height: 3),
+                  const SizedBox(height: 3.5),
 
-                  // Row 3: Full-width DJ Display Name + optional VIP badge
+                  // Row 3: DJ Display Name + Host VIP Badge + Live Pulsing Mic-Seat Pill (`X/8 ghế`)
                   Row(
                     crossAxisAlignment: CrossAxisAlignment.center,
                     children: [
@@ -363,7 +370,7 @@ class LobbyRoomCard extends StatelessWidget {
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: _t(
-                            12.2,
+                            12.0,
                             w: FontWeight.w600,
                             c: const Color(0xFFEDE4F4),
                             shadows: const [
@@ -377,9 +384,14 @@ class LobbyRoomCard extends StatelessWidget {
                         ),
                       ),
                       if (vipTier > 0) ...[
-                        const SizedBox(width: 6),
+                        const SizedBox(width: 5),
                         VipBadge(level: vipTier, compact: true),
                       ],
+                      const SizedBox(width: 6),
+                      _LiveMicSeatPill(
+                        occupied: occupiedSeats,
+                        total: totalSeats,
+                      ),
                     ],
                   ),
                   const SizedBox(height: 6.5),
@@ -407,6 +419,141 @@ class LobbyRoomCard extends StatelessWidget {
             ),
           ],
         ),
+      ),
+    );
+  }
+
+  /// 2:3 vertical luxury poster card for the Grid view mode.
+  Widget _gridPosterCard(BuildContext context) {
+    final topic = (room.topic ?? '').trim();
+    final vipTier = room.dj?.vipTier ?? 0;
+    final isNew = _isNewlyOpened(room);
+    final openSeats = room.seats.where((s) => !s.isLocked).length;
+    final totalSeats = openSeats > 0 ? openSeats : 8;
+    final occupiedSeats =
+        room.seats.where((s) => !s.isLocked && s.isOccupied).length;
+    final capacityLabel = room.maxListeners > 0 && room.maxListeners <= 50
+        ? '${room.listenerCount}/${room.maxListeners}'
+        : _compactNumber(room.listenerCount);
+
+    return _decorativeShell(
+      radius: 20,
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          LobbyRoomBackdrop(
+            room: room,
+            isTop1: _isTop1,
+            featuredPoster: true,
+            cacheWidth: 420,
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(9, 9, 9, 9),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    _MiniLiveTag(),
+                    const Spacer(),
+                    if (isNew)
+                      const _NewRoomPill()
+                    else if (rank != null && rank! > 0)
+                      _RankBadge(rank: rank!),
+                  ],
+                ),
+                const Spacer(),
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  children: [
+                    _CircularDjLiveFrame(
+                      user: room.dj,
+                      size: 32,
+                      isTop1: _isTop1,
+                      compactBadge: true,
+                    ),
+                    const SizedBox(width: 6),
+                    if (topic.isNotEmpty)
+                      Expanded(
+                        child: Align(
+                          alignment: Alignment.bottomLeft,
+                          child: _warmTopicTag(topic, compact: true),
+                        ),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  room.title,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: _t(
+                    13.2,
+                    w: FontWeight.w800,
+                    h: 1.15,
+                    c: _isTop1 ? const Color(0xFFFFFAEC) : Colors.white,
+                    shadows: const [
+                      Shadow(
+                        color: Color(0xD605020A),
+                        blurRadius: 6,
+                        offset: Offset(0, 1),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 3.5),
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        room.dj?.displayName ?? 'DJ',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: _t(
+                          11.0,
+                          w: FontWeight.w600,
+                          c: const Color(0xFFEDE4F4),
+                        ),
+                      ),
+                    ),
+                    if (vipTier > 0) ...[
+                      const SizedBox(width: 4),
+                      FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: VipBadge(level: vipTier, compact: true),
+                      ),
+                    ],
+                  ],
+                ),
+                const SizedBox(height: 6),
+                Row(
+                  children: [
+                    _LiveMicSeatPill(
+                      occupied: occupiedSeats,
+                      total: totalSeats,
+                      compact: true,
+                    ),
+                    const Spacer(),
+                    Icon(
+                      Icons.person_rounded,
+                      size: 11.5,
+                      color: const Color(0xFFF0E8F6),
+                    ),
+                    const SizedBox(width: 2.5),
+                    Text(
+                      capacityLabel,
+                      style: _t(
+                        10.6,
+                        w: FontWeight.w700,
+                        c: const Color(0xFFF3ECF8),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -668,9 +815,6 @@ class LobbyRoomCard extends StatelessWidget {
     final capacityLabel = room.maxListeners > 0 && room.maxListeners <= 50
         ? '${room.listenerCount}/${room.maxListeners}'
         : _compactNumber(room.listenerCount);
-    final occupiedSeats =
-        room.seats.where((s) => !s.isLocked && s.isOccupied).length;
-    final totalOpenSeats = room.seats.where((s) => !s.isLocked).length;
 
     final statShadow = const [
       Shadow(
@@ -739,26 +883,6 @@ class LobbyRoomCard extends StatelessWidget {
             shadows: statShadow,
           ),
         ),
-
-        // Subtle live mic seat indicator when room has active guest seats
-        if (!compact && totalOpenSeats > 0 && occupiedSeats > 0) ...[
-          const SizedBox(width: 8),
-          Icon(
-            Icons.mic_rounded,
-            size: 11,
-            color: DnkColors.goldBright.withValues(alpha: 0.92),
-          ),
-          const SizedBox(width: 2),
-          Text(
-            '$occupiedSeats/$totalOpenSeats',
-            style: _t(
-              10.6,
-              w: FontWeight.w700,
-              c: DnkColors.goldBright,
-              shadows: statShadow,
-            ),
-          ),
-        ],
       ],
     );
   }
@@ -1478,4 +1602,176 @@ class _BouquetHeartEmblemPainter extends CustomPainter {
   @override
   bool shouldRepaint(covariant _BouquetHeartEmblemPainter old) =>
       old.phase != phase;
+}
+
+/// Framed 2:3 portrait cover art thumbnail with pulsing LIVE badge and
+/// circular DJ avatar tucked cleanly at the bottom-right corner.
+class _CoverThumbWithDj extends StatelessWidget {
+  const _CoverThumbWithDj({
+    required this.room,
+    required this.isTop1,
+  });
+
+  final Room room;
+  final bool isTop1;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: 72,
+      height: 98,
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(
+          color: isTop1
+              ? DnkColors.goldBright.withValues(alpha: 0.85)
+              : DnkColors.gold.withValues(alpha: 0.38),
+          width: isTop1 ? 1.25 : 0.95,
+        ),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.45),
+            blurRadius: 10,
+            offset: const Offset(0, 4),
+          ),
+        ],
+      ),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(13),
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            LobbyRoomBackdrop(
+              room: room,
+              isTop1: isTop1,
+              cleanCover: true,
+              cacheWidth: 320,
+            ),
+            const Positioned(
+              top: 5,
+              left: 5,
+              child: _MiniLiveTag(),
+            ),
+            Positioned(
+              right: 4,
+              bottom: 4,
+              child: _CircularDjLiveFrame(
+                user: room.dj,
+                size: 28,
+                isTop1: isTop1,
+                compactBadge: true,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _MiniLiveTag extends StatelessWidget {
+  const _MiniLiveTag();
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 5.5, vertical: 2),
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(999),
+        gradient: const LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [Color(0xFFFF4668), Color(0xFFD9113B)],
+        ),
+        border: Border.all(
+          color: Colors.white.withValues(alpha: 0.72),
+          width: 0.75,
+        ),
+        boxShadow: [
+          BoxShadow(
+            color: const Color(0xFFFF244E).withValues(alpha: 0.48),
+            blurRadius: 6,
+          ),
+        ],
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const PulsingLiveDot(size: 3.5, color: Colors.white),
+          const SizedBox(width: 3),
+          const Text(
+            'LIVE',
+            style: TextStyle(
+              fontFamily: 'BeVietnamPro',
+              fontSize: 7.4,
+              fontWeight: FontWeight.w900,
+              letterSpacing: 0.5,
+              color: Colors.white,
+              height: 1.05,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Live pulsing mic-seat indicator pill (`X/8 ghế`).
+class _LiveMicSeatPill extends StatelessWidget {
+  const _LiveMicSeatPill({
+    required this.occupied,
+    required this.total,
+    this.compact = false,
+  });
+
+  final int occupied;
+  final int total;
+  final bool compact;
+
+  @override
+  Widget build(BuildContext context) {
+    final active = occupied > 0;
+    final accent = active ? DnkColors.goldBright : DnkColors.textSecondary;
+    return Container(
+      padding: EdgeInsets.symmetric(
+        horizontal: compact ? 5.5 : 6.5,
+        vertical: compact ? 1.8 : 2.2,
+      ),
+      decoration: BoxDecoration(
+        color: const Color(0xFF100A1B).withValues(alpha: 0.78),
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(
+          color: (active ? DnkColors.goldBright : DnkColors.border)
+              .withValues(alpha: active ? 0.45 : 0.65),
+          width: 0.75,
+        ),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          PulsingLiveDot(
+            size: compact ? 3.5 : 4.0,
+            color: active ? DnkColors.success : DnkColors.gold,
+          ),
+          const SizedBox(width: 3.5),
+          Icon(
+            Icons.mic_rounded,
+            size: compact ? 9.5 : 10.5,
+            color: accent,
+          ),
+          const SizedBox(width: 2),
+          Text(
+            '$occupied/$total ghế',
+            style: TextStyle(
+              fontFamily: 'BeVietnamPro',
+              fontSize: compact ? 9.0 : 9.6,
+              fontWeight: FontWeight.w700,
+              color: accent,
+              height: 1.05,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
 }

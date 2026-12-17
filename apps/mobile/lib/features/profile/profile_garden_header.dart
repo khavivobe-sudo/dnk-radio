@@ -7,18 +7,87 @@
 // arrives through the constructor.
 //
 // Public names (previously `_`-prefixed) so `profile_page.dart` can import them.
+import 'dart:math' as math;
+import 'dart:ui' as ui;
+
 import 'package:flutter/material.dart';
 
+import '../../core/app_services.dart';
 import '../../core/models/models.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/utils/formatters.dart';
 import '../../core/widgets/common.dart';
 import '../common/motion.dart';
-import '../../core/app_services.dart';
+import '../social/family_emblems.dart';
 import '../social/stream_scene.dart';
 import '../common/ui.dart';
 import '../vip/vip_badge.dart';
 import 'garden_scene.dart';
+
+/// Selectable artistic atmospheres for the personal profile canvas.
+enum ProfileAtmosphere {
+  goldenMoon(
+    id: 'golden_moon',
+    label: 'Đêm Trăng Vàng',
+    icon: Icons.nights_stay_rounded,
+    auroraPrimary: Color(0xFFFFCF6E),
+    auroraSecondary: Color(0xFF7B5CFF),
+    skyTint: Color(0xFF0B0E1D),
+    accent: Color(0xFFFFD875),
+  ),
+  mysticAurora(
+    id: 'mystic_aurora',
+    label: 'Cực Quang Huyền Ảo',
+    icon: Icons.auto_awesome_rounded,
+    auroraPrimary: Color(0xFF42F5C8),
+    auroraSecondary: Color(0xFF8C6EFF),
+    skyTint: Color(0xFF07131C),
+    accent: Color(0xFF66FFE0),
+  ),
+  imperialSunset(
+    id: 'imperial_sunset',
+    label: 'Hoàng Hôn Cổ Phong',
+    icon: Icons.wb_twilight_rounded,
+    auroraPrimary: Color(0xFFFF8E53),
+    auroraSecondary: Color(0xFFC94B6D),
+    skyTint: Color(0xFF1A0D12),
+    accent: Color(0xFFFFB27A),
+  ),
+  nightRuby(
+    id: 'night_ruby',
+    label: 'Hồng Ngọc Đêm',
+    icon: Icons.diamond_rounded,
+    auroraPrimary: Color(0xFFFF6CA8),
+    auroraSecondary: Color(0xFF9E44FF),
+    skyTint: Color(0xFF140919),
+    accent: Color(0xFFFF96C2),
+  );
+
+  const ProfileAtmosphere({
+    required this.id,
+    required this.label,
+    required this.icon,
+    required this.auroraPrimary,
+    required this.auroraSecondary,
+    required this.skyTint,
+    required this.accent,
+  });
+
+  final String id;
+  final String label;
+  final IconData icon;
+  final Color auroraPrimary;
+  final Color auroraSecondary;
+  final Color skyTint;
+  final Color accent;
+
+  static ProfileAtmosphere fromId(String? raw) {
+    for (final a in values) {
+      if (a.id == raw) return a;
+    }
+    return ProfileAtmosphere.goldenMoon;
+  }
+}
 
 /// Default resolver: returns the raw path unchanged.
 ///
@@ -49,6 +118,12 @@ class ProfileGardenHeader extends StatelessWidget {
     this.height = kProfileGardenHeight,
     this.disableParallax = false,
     this.topBar,
+    this.atmosphere = ProfileAtmosphere.goldenMoon,
+    this.onSelectAtmosphere,
+    this.clanName,
+    this.clanEmblemId,
+    this.isOnline = true,
+    this.lastSeenAt,
   });
 
   /// When true the page paints the [GardenScene] itself as a fixed backdrop
@@ -78,6 +153,20 @@ class ProfileGardenHeader extends StatelessWidget {
   final VoidCallback onCompose;
   final VoidCallback onEdit;
 
+  /// Artistic atmosphere preset applied to the aurora & constellation sky.
+  final ProfileAtmosphere atmosphere;
+
+  /// Optional tap callback for switching profile atmosphere.
+  final VoidCallback? onSelectAtmosphere;
+
+  /// Optional Gia tộc (Clan) showcase on the header.
+  final String? clanName;
+  final String? clanEmblemId;
+
+  /// Online / last-active indicator for the identity plaque.
+  final bool isOnline;
+  final DateTime? lastSeenAt;
+
   /// The owner-only 'edit profile' pill. Injected rather than built here so
   /// this file stays free of the page's navigation/state wiring.
   final Widget editPill;
@@ -95,13 +184,26 @@ class ProfileGardenHeader extends StatelessWidget {
   Widget build(BuildContext context) {
     final compact = height < 355;
     final topPad = MediaQuery.maybePaddingOf(context)?.top ?? 0;
-    final scene = GardenScene(
-      height: height,
-      fixedSeconds: debugSeconds,
-      followers: followers,
-      posts: posts,
-      diamonds: unlimitedDiamonds ? 1000 : diamonds,
-      streak: streak,
+    final reduceMotion =
+        debugSeconds != null ||
+        (MediaQuery.maybeDisableAnimationsOf(context) ?? false);
+    final scene = Stack(
+      fit: StackFit.expand,
+      children: [
+        GardenScene(
+          height: height,
+          fixedSeconds: debugSeconds,
+          followers: followers,
+          posts: posts,
+          diamonds: unlimitedDiamonds ? 1000 : diamonds,
+          streak: streak,
+        ),
+        _AuroraConstellationLayer(
+          atmosphere: atmosphere,
+          animate: !reduceMotion,
+          fixedSeconds: debugSeconds,
+        ),
+      ],
     );
     const textShadow = <Shadow>[
       Shadow(
@@ -115,6 +217,13 @@ class ProfileGardenHeader extends StatelessWidget {
         offset: Offset(0, 0.5),
       ),
     ];
+    final activityText = formatExactLastActive(
+      lastSeenAt,
+      isOnline: isOnline,
+    );
+    final poeticSignature = (user.bio ?? '').trim().isNotEmpty
+        ? user.bio!.trim()
+        : 'Khẽ chạm tần số tâm hồn · Sóng đêm DNK';
 
     return SizedBox(
       height: height,
@@ -223,7 +332,60 @@ class ProfileGardenHeader extends StatelessWidget {
               top: 0,
               child: topBar!,
             ),
-          // Compact unified seamless bottom-anchored identity dock (zero boxed card!).
+          if (onSelectAtmosphere != null)
+            Positioned(
+              top: topPad + (topBar != null ? 50 : 12),
+              right: 14,
+              child: GestureDetector(
+                onTap: onSelectAtmosphere,
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 4.5,
+                  ),
+                  decoration: BoxDecoration(
+                    color: atmosphere.skyTint.withValues(alpha: 0.72),
+                    borderRadius: BorderRadius.circular(999),
+                    border: Border.all(
+                      color: atmosphere.accent.withValues(alpha: 0.55),
+                    ),
+                    boxShadow: [
+                      BoxShadow(
+                        color: atmosphere.auroraPrimary.withValues(alpha: 0.24),
+                        blurRadius: 10,
+                      ),
+                    ],
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        atmosphere.icon,
+                        size: 12.5,
+                        color: atmosphere.accent,
+                      ),
+                      const SizedBox(width: 5),
+                      Text(
+                        atmosphere.label,
+                        style: TextStyle(
+                          fontFamily: 'BeVietnamPro',
+                          fontSize: 10,
+                          fontWeight: FontWeight.w700,
+                          color: atmosphere.accent,
+                        ),
+                      ),
+                      const SizedBox(width: 2),
+                      Icon(
+                        Icons.keyboard_arrow_down_rounded,
+                        size: 13,
+                        color: atmosphere.accent,
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          // Compact unified seamless bottom-anchored artistic identity plaque
           Positioned(
             left: 14,
             right: 14,
@@ -242,48 +404,21 @@ class ProfileGardenHeader extends StatelessWidget {
                         displayName: user.displayName,
                         initials: user.initials,
                       ),
-                      child: VipSupremeAura(
+                      child: _VinylSoundwaveAvatar(
+                        size: compact ? 48 : 52,
                         vipTier: user.vipTier,
-                        size: (compact ? 42 : 46) + 3.6,
-                        animate: debugSeconds == null,
-                        child: Container(
-                          padding: const EdgeInsets.all(1.8),
-                          decoration: BoxDecoration(
-                            shape: BoxShape.circle,
-                            gradient: user.vipTier >= 10
-                                ? const LinearGradient(
-                                    begin: Alignment.topLeft,
-                                    end: Alignment.bottomRight,
-                                    colors: [
-                                      Color(0xFFFFF4BE),
-                                      Color(0xFFFFBC38),
-                                      Color(0xFFFF689C),
-                                      Color(0xFFFFE57C),
-                                    ],
-                                  )
-                                : DnkColors.goldGradient,
-                            boxShadow: [
-                              BoxShadow(
-                                color: (user.vipTier >= 10
-                                        ? const Color(0xFFFFC846)
-                                        : DnkColors.gold)
-                                    .withValues(alpha: user.vipTier >= 10 ? 0.52 : 0.40),
-                                blurRadius: user.vipTier >= 10 ? 15 : 12,
-                                spreadRadius: 0.6,
-                              ),
-                            ],
-                          ),
-                          child: DnkAvatar(
-                            imageUrl: avatarUrlBuilder(user.avatarUrl),
-                            initials: user.initials,
-                            size: compact ? 42 : 46,
-                            live: user.isLive,
-                            borderColor: DnkColors.ink,
-                          ),
+                        accent: atmosphere.accent,
+                        animate: !reduceMotion,
+                        child: DnkAvatar(
+                          imageUrl: avatarUrlBuilder(user.avatarUrl),
+                          initials: user.initials,
+                          size: compact ? 42 : 46,
+                          live: user.isLive,
+                          borderColor: DnkColors.ink,
                         ),
                       ),
                     ),
-                    const SizedBox(width: 10),
+                    const SizedBox(width: 11),
                     Expanded(
                       child: Column(
                         mainAxisSize: MainAxisSize.min,
@@ -296,56 +431,116 @@ class ProfileGardenHeader extends StatelessWidget {
                                   user.displayName,
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
-                                  style: InkType.serif(
-                                    compact ? 17.5 : 19.0,
+                                  style: TextStyle(
+                                    fontFamily: 'Playfair',
+                                    fontSize: compact ? 18.5 : 20.5,
+                                    fontWeight: FontWeight.w700,
+                                    letterSpacing: 0.2,
                                     color: StreamPalette.paper,
-                                  ).copyWith(shadows: textShadow),
+                                    shadows: textShadow,
+                                  ),
                                 ),
                               ),
                               if (user.vipTier > 0) ...[
                                 const SizedBox(width: 6),
                                 VipBadge(level: user.vipTier, compact: true),
                               ],
-                              const SizedBox(width: 6),
+                              const SizedBox(width: 5),
                               LevelBadge(level: user.level),
+                              if ((clanEmblemId ?? '').isNotEmpty) ...[
+                                const SizedBox(width: 5),
+                                FamilyEmblemBadge(
+                                  emblemId: clanEmblemId!,
+                                  size: 20,
+                                  showGlow: false,
+                                ),
+                              ],
                             ],
                           ),
-                          const SizedBox(height: 2),
-                          Row(
+                          const SizedBox(height: 3),
+                          Wrap(
+                            spacing: 6,
+                            runSpacing: 4,
+                            crossAxisAlignment: WrapCrossAlignment.center,
                             children: [
-                              Flexible(
-                                child: Text(
-                                  '@${user.username}',
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: InkType.caption.copyWith(
-                                    fontSize: 10.5,
-                                    color: StreamPalette.paperWarm,
-                                    shadows: textShadow,
-                                  ),
+                              Text(
+                                '@${user.username}',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: InkType.caption.copyWith(
+                                  fontSize: 10.5,
+                                  color: StreamPalette.paperWarm,
+                                  shadows: textShadow,
                                 ),
                               ),
-                              const SizedBox(width: 6),
-                              Flexible(
-                                fit: FlexFit.loose,
-                                child: ProfileStreakChip(streak: streak),
-                              ),
+                              if (activityText.isNotEmpty)
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 7,
+                                    vertical: 2,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: isOnline
+                                        ? DnkColors.jade.withValues(alpha: 0.18)
+                                        : StreamPalette.night2.withValues(
+                                            alpha: 0.65,
+                                          ),
+                                    borderRadius: BorderRadius.circular(999),
+                                    border: Border.all(
+                                      color: isOnline
+                                          ? DnkColors.jade.withValues(
+                                              alpha: 0.55,
+                                            )
+                                          : StreamPalette.paperEdge.withValues(
+                                              alpha: 0.3,
+                                            ),
+                                    ),
+                                  ),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Container(
+                                        width: 5.5,
+                                        height: 5.5,
+                                        decoration: BoxDecoration(
+                                          shape: BoxShape.circle,
+                                          color: isOnline
+                                              ? DnkColors.jade
+                                              : DnkColors.textTertiary,
+                                        ),
+                                      ),
+                                      const SizedBox(width: 4),
+                                      Text(
+                                        activityText,
+                                        style: TextStyle(
+                                          fontFamily: 'BeVietnamPro',
+                                          fontSize: 9.2,
+                                          fontWeight: FontWeight.w700,
+                                          color: isOnline
+                                              ? DnkColors.jade
+                                              : StreamPalette.paperWarm,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ProfileStreakChip(streak: streak),
                             ],
                           ),
-                          if ((user.bio ?? '').trim().isNotEmpty) ...[
-                            const SizedBox(height: 2),
-                            Text(
-                              user.bio!.trim(),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: InkType.body.copyWith(
-                                fontSize: 10.5,
-                                height: 1.25,
-                                color: StreamPalette.paper.withValues(alpha: 0.85),
-                                shadows: textShadow,
-                              ),
+                          const SizedBox(height: 3),
+                          Text(
+                            poeticSignature,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontFamily: 'Playfair',
+                              fontStyle: FontStyle.italic,
+                              fontSize: 11.5,
+                              height: 1.25,
+                              color: StreamPalette.paper.withValues(alpha: 0.88),
+                              shadows: textShadow,
                             ),
-                          ],
+                          ),
                         ],
                       ),
                     ),
@@ -364,10 +559,10 @@ class ProfileGardenHeader extends StatelessWidget {
                     ? ProfileEmptyGardenCta(onCompose: onCompose)
                     : Row(
                         children: [
-                          const Icon(
+                          Icon(
                             Icons.auto_awesome_rounded,
                             size: 11,
-                            color: DnkColors.goldBright,
+                            color: atmosphere.accent,
                           ),
                           const SizedBox(width: 5),
                           Expanded(
@@ -405,6 +600,358 @@ class ProfileGardenHeader extends StatelessWidget {
     if (parts.isEmpty) return 'Khu vườn của bạn đang trống, hãy đăng bài để chia sẻ';
     return 'Vườn của bạn có ${parts.join(' · ')}';
   }
+}
+
+/// Animated aurora ribbons, golden constellation lines, and drifting stardust
+/// overlaid gently across the profile sky.
+class _AuroraConstellationLayer extends StatefulWidget {
+  const _AuroraConstellationLayer({
+    required this.atmosphere,
+    required this.animate,
+    this.fixedSeconds,
+  });
+
+  final ProfileAtmosphere atmosphere;
+  final bool animate;
+  final double? fixedSeconds;
+
+  @override
+  State<_AuroraConstellationLayer> createState() =>
+      _AuroraConstellationLayerState();
+}
+
+class _AuroraConstellationLayerState extends State<_AuroraConstellationLayer>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _ctrl = AnimationController(
+    vsync: this,
+    duration: const Duration(seconds: 24),
+  );
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.animate) _ctrl.repeat();
+  }
+
+  @override
+  void didUpdateWidget(covariant _AuroraConstellationLayer oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.animate && !_ctrl.isAnimating) {
+      _ctrl.repeat();
+    } else if (!widget.animate && _ctrl.isAnimating) {
+      _ctrl.stop();
+    }
+  }
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return IgnorePointer(
+      child: RepaintBoundary(
+        child: AnimatedBuilder(
+          animation: _ctrl,
+          builder: (_, _) {
+            final t = widget.fixedSeconds != null
+                ? (widget.fixedSeconds! / 24.0) % 1.0
+                : (widget.animate ? _ctrl.value : 0.25);
+            return CustomPaint(
+              painter: _AuroraConstellationPainter(
+                atmosphere: widget.atmosphere,
+                t: t,
+              ),
+            );
+          },
+        ),
+      ),
+    );
+  }
+}
+
+class _AuroraConstellationPainter extends CustomPainter {
+  _AuroraConstellationPainter({
+    required this.atmosphere,
+    required this.t,
+  });
+
+  final ProfileAtmosphere atmosphere;
+  final double t;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (size.width <= 0 || size.height <= 0) return;
+    final w = size.width;
+    final h = size.height;
+    final phase = t * math.pi * 2;
+
+    // 1. Subtle atmosphere sky wash
+    canvas.drawRect(
+      Offset.zero & size,
+      Paint()
+        ..shader = LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [
+            atmosphere.skyTint.withValues(alpha: 0.42),
+            atmosphere.auroraSecondary.withValues(alpha: 0.10),
+            Colors.transparent,
+          ],
+          stops: const [0.0, 0.45, 0.9],
+        ).createShader(Offset.zero & size),
+    );
+
+    // 2. Sweeping aurora ribbon
+    final auroraPath = Path()
+      ..moveTo(-w * 0.1, h * 0.24)
+      ..cubicTo(
+        w * 0.25,
+        h * (0.10 + 0.05 * math.sin(phase)),
+        w * 0.62,
+        h * (0.34 + 0.05 * math.cos(phase)),
+        w * 1.12,
+        h * (0.16 + 0.04 * math.sin(phase + 1.2)),
+      );
+    canvas.drawPath(
+      auroraPath,
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = h * 0.16
+        ..strokeCap = StrokeCap.round
+        ..maskFilter = const ui.MaskFilter.blur(ui.BlurStyle.normal, 26)
+        ..shader = LinearGradient(
+          colors: [
+            atmosphere.auroraSecondary.withValues(alpha: 0.22),
+            atmosphere.auroraPrimary.withValues(alpha: 0.26),
+            atmosphere.accent.withValues(alpha: 0.14),
+          ],
+        ).createShader(Offset.zero & size),
+    );
+
+    // 3. Golden constellation network
+    final stars = <Offset>[
+      Offset(w * 0.14, h * 0.16),
+      Offset(w * 0.28, h * 0.11),
+      Offset(w * 0.42, h * 0.19),
+      Offset(w * 0.56, h * 0.12),
+      Offset(w * 0.72, h * 0.20),
+      Offset(w * 0.86, h * 0.13),
+    ];
+    final linePaint = Paint()
+      ..color = atmosphere.accent.withValues(alpha: 0.22)
+      ..strokeWidth = 0.85;
+    for (var i = 0; i < stars.length - 1; i++) {
+      canvas.drawLine(stars[i], stars[i + 1], linePaint);
+    }
+    for (var i = 0; i < stars.length; i++) {
+      final twinkle = 0.45 + 0.55 * ((math.sin(phase * 2 + i * 1.1) + 1) / 2);
+      canvas.drawCircle(
+        stars[i],
+        2.0 + twinkle * 1.4,
+        Paint()
+          ..color = atmosphere.accent.withValues(alpha: 0.28 * twinkle)
+          ..maskFilter = const ui.MaskFilter.blur(ui.BlurStyle.normal, 3),
+      );
+      canvas.drawCircle(
+        stars[i],
+        1.25,
+        Paint()..color = Colors.white.withValues(alpha: 0.65 + 0.35 * twinkle),
+      );
+    }
+
+    // 4. Drifting golden stardust motes
+    final rng = math.Random(42);
+    for (var i = 0; i < 16; i++) {
+      final baseX = rng.nextDouble() * w;
+      final baseY = rng.nextDouble() * h * 0.68;
+      final dx = math.sin(phase + i * 0.7) * 6.0;
+      final dy = math.cos(phase + i * 0.9) * 4.5;
+      final alpha = 0.25 + 0.5 * ((math.sin(phase * 3 + i) + 1) / 2);
+      canvas.drawCircle(
+        Offset(baseX + dx, baseY + dy),
+        0.9 + rng.nextDouble() * 1.1,
+        Paint()..color = atmosphere.accent.withValues(alpha: alpha),
+      );
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _AuroraConstellationPainter oldDelegate) =>
+      oldDelegate.t != t || oldDelegate.atmosphere != atmosphere;
+}
+
+/// Spinning vinyl-record & golden soundwave halo framing the profile avatar.
+class _VinylSoundwaveAvatar extends StatefulWidget {
+  const _VinylSoundwaveAvatar({
+    required this.size,
+    required this.vipTier,
+    required this.accent,
+    required this.animate,
+    required this.child,
+  });
+
+  final double size;
+  final int vipTier;
+  final Color accent;
+  final bool animate;
+  final Widget child;
+
+  @override
+  State<_VinylSoundwaveAvatar> createState() => _VinylSoundwaveAvatarState();
+}
+
+class _VinylSoundwaveAvatarState extends State<_VinylSoundwaveAvatar>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _spin = AnimationController(
+    vsync: this,
+    duration: const Duration(seconds: 9),
+  );
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.animate) _spin.repeat();
+  }
+
+  @override
+  void didUpdateWidget(covariant _VinylSoundwaveAvatar oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.animate && !_spin.isAnimating) {
+      _spin.repeat();
+    } else if (!widget.animate && _spin.isAnimating) {
+      _spin.stop();
+    }
+  }
+
+  @override
+  void dispose() {
+    _spin.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final outer = widget.size + 14;
+    return SizedBox(
+      width: outer,
+      height: outer,
+      child: Stack(
+        alignment: Alignment.center,
+        children: [
+          AnimatedBuilder(
+            animation: _spin,
+            builder: (_, _) => CustomPaint(
+              size: Size.square(outer),
+              painter: _VinylHaloPainter(
+                angle: widget.animate ? _spin.value * math.pi * 2 : 0.4,
+                accent: widget.accent,
+                vipTier: widget.vipTier,
+              ),
+            ),
+          ),
+          VipSupremeAura(
+            vipTier: widget.vipTier,
+            size: widget.size,
+            animate: widget.animate,
+            child: Container(
+              padding: const EdgeInsets.all(2),
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                gradient: widget.vipTier >= 10
+                    ? const LinearGradient(
+                        begin: Alignment.topLeft,
+                        end: Alignment.bottomRight,
+                        colors: [
+                          Color(0xFFFFF4BE),
+                          Color(0xFFFFBC38),
+                          Color(0xFFFF689C),
+                          Color(0xFFFFE57C),
+                        ],
+                      )
+                    : LinearGradient(
+                        colors: [widget.accent, DnkColors.gold],
+                      ),
+              ),
+              child: widget.child,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _VinylHaloPainter extends CustomPainter {
+  _VinylHaloPainter({
+    required this.angle,
+    required this.accent,
+    required this.vipTier,
+  });
+
+  final double angle;
+  final Color accent;
+  final int vipTier;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final center = size.center(Offset.zero);
+    final radius = size.shortestSide / 2;
+
+    // Dark vinyl groove disc
+    canvas.drawCircle(
+      center,
+      radius - 2,
+      Paint()
+        ..color = const Color(0xCC0D0E16)
+        ..style = PaintingStyle.fill,
+    );
+    canvas.drawCircle(
+      center,
+      radius - 3.5,
+      Paint()
+        ..color = accent.withValues(alpha: 0.25)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 0.8,
+    );
+
+    // Spinning specular sweep arc
+    canvas.drawArc(
+      Rect.fromCircle(center: center, radius: radius - 2.5),
+      angle,
+      math.pi * 0.65,
+      false,
+      Paint()
+        ..color = accent.withValues(alpha: 0.85)
+        ..style = PaintingStyle.stroke
+        ..strokeCap = StrokeCap.round
+        ..strokeWidth = 2.0,
+    );
+
+    // Soundwave tick rays around outer rim
+    const bars = 20;
+    final rayPaint = Paint()
+      ..strokeWidth = 1.4
+      ..strokeCap = StrokeCap.round;
+    for (var i = 0; i < bars; i++) {
+      final a = (i / bars) * math.pi * 2 + angle * 0.5;
+      final wave = 0.35 + 0.65 * ((math.sin(angle * 3 + i * 1.3) + 1) / 2);
+      final r0 = radius - 1.5;
+      final r1 = r0 + 2.5 * wave;
+      rayPaint.color = accent.withValues(alpha: 0.30 + 0.45 * wave);
+      canvas.drawLine(
+        Offset(center.dx + math.cos(a) * r0, center.dy + math.sin(a) * r0),
+        Offset(center.dx + math.cos(a) * r1, center.dy + math.sin(a) * r1),
+        rayPaint,
+      );
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _VinylHaloPainter oldDelegate) =>
+      oldDelegate.angle != angle || oldDelegate.accent != accent;
 }
 
 class ProfileStreakChip extends StatelessWidget {

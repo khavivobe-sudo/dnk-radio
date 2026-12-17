@@ -12,6 +12,7 @@ import {
   buildKycReviewPayload,
   buildLiveHoursCsv,
   buildMembersCsv,
+  buildQuickReportResolutionPayload,
   classifyAuditActionGroup,
   combineAuditVerificationVerdicts,
   computeRowEconomics,
@@ -24,8 +25,10 @@ import {
   formatFortressTelemetrySummary,
   formatKycStatusMeta,
   formatOnlinePlatformSummary,
+  formatReportReasonLabel,
   formatSecurityPostureMeta,
   formatSessionCountdown,
+  getAvailableReportQuickActions,
   IAP_UNIT_ECONOMICS_TABLE,
   isDecoupledProductionHost,
   maskPiiDisplay,
@@ -758,4 +761,42 @@ test('Admin Portal Edge Worker Red-Team: blocks scanner UAs, header smuggling, o
   });
   assert.equal(partialMisconfigRes.status, 503);
   assert.equal(partialMisconfigRes.headers.get('x-dnk-access-gate'), 'armed');
+});
+
+test('Admin Portal Reports 1-click intervention payloads, context actions, reason labels, and live pending badge', () => {
+  const htmlSource = readFileSync(path.join(PORTAL_ROOT, 'index.html'), 'utf8');
+  assert.match(htmlSource, /id="reports-pending-pill"/);
+  assert.match(htmlSource, /id="subbadge-reports"/);
+  assert.match(htmlSource, /id="badge-inbox-open"/);
+
+  assert.equal(formatReportReasonLabel('abuse'), 'Xúc phạm / Quấy rối');
+  assert.equal(formatReportReasonLabel('spam'), 'Spam / Quảng cáo');
+
+  const roomActs = getAvailableReportQuickActions({ targetType: 'room' }).map((a) => a.action);
+  assert.deepEqual(roomActs, ['stop_room', 'warn', 'ban_user', 'none']);
+
+  const postActs = getAvailableReportQuickActions({ targetType: 'post' }).map((a) => a.action);
+  assert.deepEqual(postActs, ['delete_post', 'warn', 'ban_user', 'none']);
+
+  const userActs = getAvailableReportQuickActions({ targetType: 'user' }).map((a) => a.action);
+  assert.deepEqual(userActs, ['warn', 'ban_user', 'stop_room', 'none']);
+
+  const stopPayload = buildQuickReportResolutionPayload(
+    { targetType: 'room', targetLabel: 'Room: Night Talk' },
+    'stop_room',
+  );
+  assert.equal(stopPayload.status, 'resolved');
+  assert.equal(stopPayload.action, 'stop_room');
+  assert.ok(stopPayload.reason.length >= 3);
+
+  const delPayload = buildQuickReportResolutionPayload(
+    { targetType: 'post', targetLabel: 'Post: Spam' },
+    'delete_post',
+  );
+  assert.equal(delPayload.status, 'resolved');
+  assert.equal(delPayload.action, 'delete_post');
+
+  const dismissPayload = buildQuickReportResolutionPayload({ targetType: 'user', targetLabel: 'User: Test' }, 'none');
+  assert.equal(dismissPayload.status, 'dismissed');
+  assert.equal(dismissPayload.action, 'none');
 });

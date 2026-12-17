@@ -8,9 +8,11 @@ import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 import 'package:image_picker/image_picker.dart' show ImageSource;
 import 'package:permission_handler/permission_handler.dart';
 import 'package:provider/provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../core/api/api_exception.dart';
 import '../../core/app_services.dart';
+import '../../core/models/models.dart' show Room;
 import '../../core/router/routes.dart';
 import '../../core/state/auth_state.dart';
 import '../../core/state/mini_player.dart';
@@ -91,6 +93,7 @@ class _DmChatPageState extends State<DmChatPage> with WidgetsBindingObserver {
   String? _highlightedMessageId;
   Timer? _highlightTimer;
   bool _revealing = false;
+  DmChatMood _mood = DmChatMood.royalGold;
 
   String? _cursor;
   bool _hasMore = false;
@@ -161,10 +164,36 @@ class _DmChatPageState extends State<DmChatPage> with WidgetsBindingObserver {
       if (mounted) setState(() {});
     });
     _scroll.addListener(_onScroll);
+    unawaited(_loadChatMood());
     WidgetsBinding.instance.addPostFrameCallback((_) {
       unawaited(_initE2ee());
       unawaited(_load());
     });
+  }
+
+  String get _moodPrefsKey => 'dm_chat_mood_${widget.conversation.id}';
+
+  Future<void> _loadChatMood() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString(_moodPrefsKey);
+      if (!mounted || raw == null) return;
+      final loaded = DmChatMood.fromId(raw);
+      if (loaded != _mood) {
+        setState(() => _mood = loaded);
+      }
+    } catch (_) {
+      // Fallback to default royalGold if preferences unavailable.
+    }
+  }
+
+  Future<void> _setChatMood(DmChatMood next) async {
+    Haptics.tap();
+    setState(() => _mood = next);
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_moodPrefsKey, next.id);
+    } catch (_) {}
   }
 
   Future<void> _initE2ee({bool forcePeerRefresh = false}) async {
@@ -809,7 +838,7 @@ class _DmChatPageState extends State<DmChatPage> with WidgetsBindingObserver {
 
   String _presenceLabel() {
     final label = formatExactLastActive(_peerLastSeen, isOnline: _peerOnline);
-    return label.isNotEmpty ? label : 'Ngoại tuyến';
+    return label.isNotEmpty ? label : 'Hoạt động gần đây';
   }
 
   void _signalTyping() {
@@ -964,9 +993,17 @@ class _DmChatPageState extends State<DmChatPage> with WidgetsBindingObserver {
     if (_editing != null) return;
     final stickerId = await showDmStickerPicker(context, api: DmApi(_api));
     if (!mounted || stickerId == null || stickerId.isEmpty) return;
+    await _sendStickerById(stickerId);
+  }
+
+  Future<void> _sendStickerById(String stickerId, {String? emoji}) async {
+    if (_editing != null || stickerId.isEmpty) return;
     final replyTo = _replyingTo;
-    final local = _localMessage(type: 'sticker', replyTo: replyTo).copyWith(
+    final local = _localMessage(
+      type: 'sticker',
+      replyTo: replyTo,
       stickerId: stickerId,
+      stickerEmoji: emoji,
     );
     setState(() {
       _messages.add(local);
@@ -997,7 +1034,11 @@ class _DmChatPageState extends State<DmChatPage> with WidgetsBindingObserver {
         _failLocal(local.id);
         if (replyTo != null) _replyingTo = replyTo;
       });
-      showSnack(context, 'Không gửi được nhãn dán. Chạm để thử lại.', isError: true);
+      showSnack(
+        context,
+        'Không gửi được nhãn dán. Chạm để thử lại.',
+        isError: true,
+      );
     }
   }
 
@@ -1262,6 +1303,185 @@ class _DmChatPageState extends State<DmChatPage> with WidgetsBindingObserver {
         '🎧 Cùng vào nghe phòng Live "${live.title}" với mình nhé!\ndnkradio://live/${live.roomId}';
     _input.text = inviteText;
     await _sendText();
+  }
+
+  Future<void> _sendRoomInvite(String roomId, String title) async {
+    if (roomId.isEmpty || _sending) return;
+    Haptics.impact();
+    _input.text =
+        '🎧 Cùng vào nghe phòng Live "$title" với mình nhé!\ndnkradio://live/$roomId';
+    await _sendText();
+  }
+
+  Future<void> _openThemePickerSheet() async {
+    Haptics.tap();
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: Colors.transparent,
+      barrierColor: Colors.black.withValues(alpha: 0.65),
+      builder: (ctx) => Container(
+        decoration: const BoxDecoration(
+          color: DnkColors.surface,
+          borderRadius: BorderRadius.vertical(top: Radius.circular(DnkRadius.xl)),
+          border: Border(top: BorderSide(color: DnkColors.border)),
+        ),
+        padding: EdgeInsets.fromLTRB(
+          18,
+          12,
+          18,
+          MediaQuery.paddingOf(ctx).bottom + 20,
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Center(
+              child: Container(
+                width: 38,
+                height: 4,
+                decoration: BoxDecoration(
+                  color: DnkColors.borderSoft,
+                  borderRadius: BorderRadius.circular(999),
+                ),
+              ),
+            ),
+            const SizedBox(height: 14),
+            const Text(
+              'Chủ đề sắc thái trò chuyện',
+              style: TextStyle(
+                fontFamily: 'BeVietnamPro',
+                fontSize: 16,
+                fontWeight: FontWeight.w800,
+                color: DnkColors.textPrimary,
+              ),
+            ),
+            const SizedBox(height: 4),
+            const Text(
+              'Lưu riêng cho cuộc trò chuyện này trên thiết bị của bạn.',
+              style: TextStyle(
+                fontFamily: 'BeVietnamPro',
+                fontSize: 11.5,
+                color: DnkColors.textTertiary,
+              ),
+            ),
+            const SizedBox(height: 14),
+            for (final item in DmChatMood.values)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(14),
+                  onTap: () {
+                    Navigator.of(ctx).pop();
+                    unawaited(_setChatMood(item));
+                  },
+                  child: AnimatedContainer(
+                    duration: const Duration(milliseconds: 160),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 10,
+                    ),
+                    decoration: BoxDecoration(
+                      color: item == _mood
+                          ? item.accent.withValues(alpha: 0.14)
+                          : DnkColors.surface2,
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(
+                        color: item == _mood
+                            ? item.accent
+                            : DnkColors.borderSoft,
+                      ),
+                    ),
+                    child: Row(
+                      children: [
+                        Container(
+                          width: 30,
+                          height: 30,
+                          decoration: BoxDecoration(
+                            shape: BoxShape.circle,
+                            gradient: LinearGradient(colors: item.bubbleGradient),
+                          ),
+                          alignment: Alignment.center,
+                          child: Text(
+                            item.emoji,
+                            style: const TextStyle(fontSize: 14),
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Text(
+                            item.label,
+                            style: const TextStyle(
+                              fontFamily: 'BeVietnamPro',
+                              fontSize: 13.5,
+                              fontWeight: FontWeight.w700,
+                              color: DnkColors.textPrimary,
+                            ),
+                          ),
+                        ),
+                        if (item == _mood)
+                          Icon(
+                            Icons.check_circle_rounded,
+                            size: 20,
+                            color: item.accent,
+                          ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _openQuickActionsSheet() async {
+    if (_editing != null) return;
+    Haptics.tap();
+    final activeLive = LiveRoomController.current;
+    final mini = context.read<MiniPlayerState>();
+    final miniRoom = mini.hasSession ? mini.room : null;
+
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      barrierColor: Colors.black.withValues(alpha: 0.65),
+      builder: (ctx) => _DmQuickActionSheet(
+        mood: _mood,
+        activeLive: activeLive != null && !activeLive.isEnded ? activeLive : null,
+        miniRoom: miniRoom,
+        onLoadLiveRooms: () async {
+          try {
+            final paged = await _api.rooms(limit: 5);
+            return paged.items.where((r) => r.isLive).toList(growable: false);
+          } catch (_) {
+            return const <Room>[];
+          }
+        },
+        onInviteRoom: (roomId, title) {
+          Navigator.of(ctx).pop();
+          unawaited(_sendRoomInvite(roomId, title));
+        },
+        onSendSticker: (stickerId) {
+          Navigator.of(ctx).pop();
+          unawaited(_sendStickerById(stickerId));
+        },
+        onSendGreeting: (text) {
+          Navigator.of(ctx).pop();
+          _input.text = text;
+          unawaited(_sendText());
+        },
+        onOpenTheme: () {
+          Navigator.of(ctx).pop();
+          unawaited(_openThemePickerSheet());
+        },
+        onPickPhoto: (camera) {
+          Navigator.of(ctx).pop();
+          unawaited(_sendImage(camera: camera));
+        },
+      ),
+    );
   }
 
   Future<void> _finishRecording() async {
@@ -2111,21 +2331,11 @@ class _DmChatPageState extends State<DmChatPage> with WidgetsBindingObserver {
                       ),
                     ),
                   ),
-                GestureDetector(
-                  onDoubleTap: message.isDeleted
-                      ? null
-                      : () {
-                          Haptics.impact();
-                          _toggleReaction(message, '❤️');
-                        },
-                  onHorizontalDragEnd: message.isDeleted
-                      ? null
-                      : (details) {
-                          if ((details.primaryVelocity ?? 0).abs() > 260) {
-                            Haptics.tap();
-                            _startReply(message);
-                          }
-                        },
+                DmSwipeToReply(
+                  mine: mine,
+                  enabled: !message.isDeleted,
+                  onReply: () => _startReply(message),
+                  onDoubleTapHeart: () => _toggleReaction(message, '❤️'),
                   child: bubble,
                 ),
                 if (message.reactions.isNotEmpty)
@@ -2167,10 +2377,11 @@ class _DmChatPageState extends State<DmChatPage> with WidgetsBindingObserver {
   @override
   Widget build(BuildContext context) {
     final other = widget.conversation.otherUser;
-    final palette = DayPhaseScope.paletteOf(context);
     final slots = _timelineSlots();
-    return Scaffold(
-      backgroundColor: palette.ink,
+    return DmThemeScope(
+      mood: _mood,
+      child: Scaffold(
+      backgroundColor: _mood.backdropTop,
       appBar: AppBar(
         titleSpacing: 0,
         title: Row(
@@ -2300,6 +2511,15 @@ class _DmChatPageState extends State<DmChatPage> with WidgetsBindingObserver {
               ),
             ),
           IconButton(
+            onPressed: _openThemePickerSheet,
+            tooltip: 'Chủ đề trò chuyện',
+            icon: Icon(
+              Icons.palette_outlined,
+              size: 20,
+              color: _mood.accent,
+            ),
+          ),
+          IconButton(
             onPressed: _openSearch,
             tooltip: 'Tìm tin nhắn',
             icon: const Icon(
@@ -2325,9 +2545,18 @@ class _DmChatPageState extends State<DmChatPage> with WidgetsBindingObserver {
           const SizedBox(width: 4),
         ],
       ),
-      body: GoldArrivalFlash(
-        trigger: _arrivalTick,
-        child: Column(
+      body: AnimatedContainer(
+        duration: const Duration(milliseconds: 280),
+        decoration: BoxDecoration(
+          gradient: LinearGradient(
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
+            colors: [_mood.backdropTop, _mood.backdropBottom],
+          ),
+        ),
+        child: GoldArrivalFlash(
+          trigger: _arrivalTick,
+          child: Column(
           children: [
             if (other != null && other.isLive && (other.liveRoomId ?? '').isNotEmpty)
               InkWell(
@@ -2518,6 +2747,8 @@ class _DmChatPageState extends State<DmChatPage> with WidgetsBindingObserver {
           ],
         ),
       ),
+      ),
+      ),
     );
   }
 
@@ -2696,24 +2927,33 @@ class _DmChatPageState extends State<DmChatPage> with WidgetsBindingObserver {
               : Row(
                   children: [
                     if (!editing) ...[
+                      _ComposerIcon(
+                        icon: Icons.add_circle_outline_rounded,
+                        color: _mood.accent,
+                        onTap: _openQuickActionsSheet,
+                      ),
                       if (!kIsWeb)
                         _ComposerIcon(
                           icon: Icons.photo_camera_outlined,
+                          color: _mood.accent,
                           onTap: () => _sendImage(camera: true),
                         ),
                       _ComposerIcon(
                         icon: Icons.photo_library_outlined,
+                        color: _mood.accent,
                         onTap: () => _sendImage(camera: false),
                       ),
                       // Stickers (v3.5.0): a one-tap emoji-art picker, no upload.
                       _ComposerIcon(
                         icon: Icons.emoji_emotions_outlined,
+                        color: _mood.accent,
                         onTap: _pickSticker,
                       ),
                       if (LiveRoomController.current != null &&
                           !LiveRoomController.current!.isEnded)
                         _ComposerIcon(
                           icon: Icons.podcasts_rounded,
+                          color: DnkColors.live,
                           onTap: _sendActiveLiveInvite,
                         ),
                     ] else
@@ -2817,24 +3057,24 @@ class _DmChatPageState extends State<DmChatPage> with WidgetsBindingObserver {
             child: Container(
               width: 42,
               height: 42,
-              decoration: const BoxDecoration(
+              decoration: BoxDecoration(
                 shape: BoxShape.circle,
-                gradient: DnkColors.goldGradient,
+                gradient: LinearGradient(colors: _mood.bubbleGradient),
               ),
               child: _uploading
-                  ? const Padding(
-                      padding: EdgeInsets.all(12),
+                  ? Padding(
+                      padding: const EdgeInsets.all(12),
                       child: CircularProgressIndicator(
                         strokeWidth: 2,
                         valueColor: AlwaysStoppedAnimation<Color>(
-                          DnkColors.textOnGold,
+                          _mood.bubbleText,
                         ),
                       ),
                     )
                   : Icon(
                       editing ? Icons.check_rounded : Icons.send_rounded,
                       size: 19,
-                      color: DnkColors.textOnGold,
+                      color: _mood.bubbleText,
                     ),
             ),
           )
@@ -3016,10 +3256,15 @@ class _TimelineSlot {
 }
 
 class _ComposerIcon extends StatelessWidget {
-  const _ComposerIcon({required this.icon, required this.onTap});
+  const _ComposerIcon({
+    required this.icon,
+    required this.onTap,
+    this.color = DnkColors.goldBright,
+  });
 
   final IconData icon;
   final VoidCallback onTap;
+  final Color color;
 
   @override
   Widget build(BuildContext context) {
@@ -3029,8 +3274,307 @@ class _ComposerIcon extends StatelessWidget {
         onTap();
       },
       child: Padding(
-        padding: const EdgeInsets.all(7),
-        child: Icon(icon, size: 22, color: DnkColors.goldBright),
+        padding: const EdgeInsets.all(6),
+        child: Icon(icon, size: 21, color: color),
+      ),
+    );
+  }
+}
+
+class _DmQuickActionSheet extends StatefulWidget {
+  const _DmQuickActionSheet({
+    required this.mood,
+    required this.activeLive,
+    required this.miniRoom,
+    required this.onLoadLiveRooms,
+    required this.onInviteRoom,
+    required this.onSendSticker,
+    required this.onSendGreeting,
+    required this.onOpenTheme,
+    required this.onPickPhoto,
+  });
+
+  final DmChatMood mood;
+  final LiveRoomController? activeLive;
+  final Room? miniRoom;
+  final Future<List<Room>> Function() onLoadLiveRooms;
+  final void Function(String roomId, String title) onInviteRoom;
+  final ValueChanged<String> onSendSticker;
+  final ValueChanged<String> onSendGreeting;
+  final VoidCallback onOpenTheme;
+  final ValueChanged<bool> onPickPhoto;
+
+  @override
+  State<_DmQuickActionSheet> createState() => _DmQuickActionSheetState();
+}
+
+class _DmQuickActionSheetState extends State<_DmQuickActionSheet> {
+  static const List<({String id, String label})> _luxuryStickers = [
+    (id: 'nv_cun_chao', label: 'Chào thân'),
+    (id: 'nv_meo_vui', label: 'Tươi vui'),
+    (id: 'nv_tho_hon', label: 'Yêu thương'),
+    (id: 'nv_meo_dj', label: 'DJ Night'),
+    (id: 'yeu_thuong', label: 'Thả tim'),
+    (id: 'tim_rong', label: 'Tri kỷ'),
+  ];
+
+  static const List<String> _greetings = [
+    '✨ Chúc bạn một buổi tối thật nhiều năng lượng tích cực!',
+    '🎙️ Lên sóng DNK Radio cùng mình nhé!',
+    '🌹 Gửi bạn ngàn hoa & lời chúc rực rỡ nhất!',
+  ];
+
+  List<Room> _liveRooms = const [];
+  bool _loadingRooms = true;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_load());
+  }
+
+  Future<void> _load() async {
+    final rooms = await widget.onLoadLiveRooms();
+    if (!mounted) return;
+    setState(() {
+      _liveRooms = rooms;
+      _loadingRooms = false;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final currentRoomId = widget.activeLive?.roomId ?? widget.miniRoom?.id;
+    final currentRoomTitle = widget.activeLive?.title ?? widget.miniRoom?.title ?? 'Phòng Live';
+    return Container(
+      decoration: const BoxDecoration(
+        color: DnkColors.surface,
+        borderRadius: BorderRadius.vertical(top: Radius.circular(DnkRadius.xl)),
+        border: Border(top: BorderSide(color: DnkColors.border)),
+      ),
+      child: SingleChildScrollView(
+        padding: EdgeInsets.fromLTRB(
+          18,
+          12,
+          18,
+          MediaQuery.paddingOf(context).bottom + 20,
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Center(
+              child: Container(
+                width: 38,
+                height: 4,
+                decoration: BoxDecoration(
+                  color: DnkColors.borderSoft,
+                  borderRadius: BorderRadius.circular(999),
+                ),
+              ),
+            ),
+            const SizedBox(height: 14),
+            Row(
+              children: [
+                Icon(Icons.auto_awesome_rounded, size: 18, color: widget.mood.accent),
+                const SizedBox(width: 8),
+                const Text(
+                  'Tác vụ nhanh & Lời chào sang trọng',
+                  style: TextStyle(
+                    fontFamily: 'BeVietnamPro',
+                    fontSize: 15.5,
+                    fontWeight: FontWeight.w800,
+                    color: DnkColors.textPrimary,
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 14),
+            if (currentRoomId != null && currentRoomId.isNotEmpty) ...[
+              InkWell(
+                borderRadius: BorderRadius.circular(14),
+                onTap: () => widget.onInviteRoom(currentRoomId, currentRoomTitle),
+                child: Container(
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      colors: [
+                        DnkColors.live.withValues(alpha: 0.22),
+                        widget.mood.accent.withValues(alpha: 0.14),
+                      ],
+                    ),
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(color: DnkColors.live.withValues(alpha: 0.5)),
+                  ),
+                  child: Row(
+                    children: [
+                      const Icon(Icons.podcasts_rounded, color: DnkColors.live, size: 22),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Text(
+                              'Mời vào phòng Live đang nghe',
+                              style: TextStyle(
+                                fontFamily: 'BeVietnamPro',
+                                fontSize: 13,
+                                fontWeight: FontWeight.w800,
+                                color: DnkColors.textPrimary,
+                              ),
+                            ),
+                            Text(
+                              currentRoomTitle,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontSize: 11.5,
+                                color: DnkColors.textSecondary,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const Icon(Icons.send_rounded, size: 18, color: DnkColors.goldBright),
+                    ],
+                  ),
+                ),
+              ),
+              const SizedBox(height: 12),
+            ] else if (!_loadingRooms && _liveRooms.isNotEmpty) ...[
+              const Text(
+                'Mời vào phòng Live đang phát sóng',
+                style: TextStyle(
+                  fontFamily: 'BeVietnamPro',
+                  fontSize: 12,
+                  fontWeight: FontWeight.w700,
+                  color: DnkColors.textSecondary,
+                ),
+              ),
+              const SizedBox(height: 8),
+              SizedBox(
+                height: 44,
+                child: ListView.separated(
+                  scrollDirection: Axis.horizontal,
+                  itemCount: _liveRooms.length,
+                  separatorBuilder: (_, _) => const SizedBox(width: 8),
+                  itemBuilder: (_, i) {
+                    final r = _liveRooms[i];
+                    return ActionChip(
+                      backgroundColor: DnkColors.surface2,
+                      side: BorderSide(color: DnkColors.live.withValues(alpha: 0.45)),
+                      avatar: const Icon(Icons.podcasts_rounded, size: 15, color: DnkColors.live),
+                      label: Text(
+                        r.title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w700,
+                          color: DnkColors.textPrimary,
+                        ),
+                      ),
+                      onPressed: () => widget.onInviteRoom(r.id, r.title),
+                    );
+                  },
+                ),
+              ),
+              const SizedBox(height: 12),
+            ],
+            const Text(
+              'Sticker chào sang trọng (gửi ngay)',
+              style: TextStyle(
+                fontFamily: 'BeVietnamPro',
+                fontSize: 12,
+                fontWeight: FontWeight.w700,
+                color: DnkColors.textSecondary,
+              ),
+            ),
+            const SizedBox(height: 8),
+            SizedBox(
+              height: 92,
+              child: ListView.separated(
+                scrollDirection: Axis.horizontal,
+                itemCount: _luxuryStickers.length,
+                separatorBuilder: (_, _) => const SizedBox(width: 10),
+                itemBuilder: (_, i) {
+                  final item = _luxuryStickers[i];
+                  return GestureDetector(
+                    onTap: () => widget.onSendSticker(item.id),
+                    child: Container(
+                      width: 78,
+                      padding: const EdgeInsets.all(6),
+                      decoration: BoxDecoration(
+                        color: DnkColors.surface2,
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(
+                          color: widget.mood.accent.withValues(alpha: 0.3),
+                        ),
+                      ),
+                      child: Column(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          DmStickerArt(stickerId: item.id, size: 54),
+                          const SizedBox(height: 3),
+                          Text(
+                            item.label,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontSize: 9.5,
+                              fontWeight: FontWeight.w600,
+                              color: DnkColors.textSecondary,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  );
+                },
+              ),
+            ),
+            const SizedBox(height: 12),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                for (final g in _greetings)
+                  ActionChip(
+                    backgroundColor: DnkColors.surface2,
+                    side: BorderSide(color: widget.mood.accent.withValues(alpha: 0.35)),
+                    label: Text(
+                      g,
+                      style: const TextStyle(
+                        fontSize: 11.5,
+                        color: DnkColors.textPrimary,
+                      ),
+                    ),
+                    onPressed: () => widget.onSendGreeting(g),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 14),
+            Row(
+              children: [
+                Expanded(
+                  child: OutlinedButton.icon(
+                    onPressed: widget.onOpenTheme,
+                    icon: Icon(Icons.palette_outlined, size: 17, color: widget.mood.accent),
+                    label: const Text('Chủ đề chat'),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: OutlinedButton.icon(
+                    onPressed: () => widget.onPickPhoto(false),
+                    icon: Icon(Icons.photo_library_outlined, size: 17, color: widget.mood.accent),
+                    label: const Text('Gửi ảnh'),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
       ),
     );
   }

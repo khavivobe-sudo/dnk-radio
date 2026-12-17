@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { createHmac } from 'node:crypto';
 import { existsSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -81,6 +82,37 @@ function buildValidTinyJpeg() {
     0x01, 0x01, 0x00, 0x48, 0x00, 0x48, 0x00, 0x00, 0xff, 0xc0, 0x00, 0x0b,
     0x08, 0x00, 0x01, 0x00, 0x01, 0x01, 0x01, 0x11, 0x00, 0xff, 0xd9,
   ]);
+}
+
+function generateTotp(base32Secret, nowMs = Date.now()) {
+  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+  const clean = base32Secret.toUpperCase().replace(/[^A-Z2-7]/g, '');
+  let bits = 0;
+  let value = 0;
+  const bytes = [];
+  for (const ch of clean) {
+    const idx = alphabet.indexOf(ch);
+    if (idx < 0) continue;
+    value = (value << 5) | idx;
+    bits += 5;
+    if (bits >= 8) {
+      bytes.push((value >>> (bits - 8)) & 0xff);
+      bits -= 8;
+    }
+  }
+  const key = Buffer.from(bytes);
+  const counter = BigInt(Math.floor(nowMs / 30_000));
+  const msg = Buffer.alloc(8);
+  msg.writeBigUInt64BE(counter, 0);
+  const hmac = createHmac('sha1', key).update(msg).digest();
+  const offset = hmac[hmac.length - 1] & 0x0f;
+  const code =
+    (((hmac[offset] & 0x7f) << 24) |
+      ((hmac[offset + 1] & 0xff) << 16) |
+      ((hmac[offset + 2] & 0xff) << 8) |
+      (hmac[offset + 3] & 0xff)) %
+    1_000_000;
+  return String(code).padStart(6, '0');
 }
 
 async function connectSocket(token) {
@@ -960,11 +992,242 @@ async function main() {
     // 15. Edge Origin bypass test (403 when EDGE_ORIGIN_SECRET configured)
     await runEdgeOriginBypassTest();
 
-    // End room cleanly before deleting accounts
+    // End room cleanly before running dedicated v8.9.0 4-speaker + report-to-admin checks
     await api('POST', `/api/v1/rooms/${roomId}/end`, {
       token: host.accessToken,
       body: { reason: 'qa_sec_done' },
     }).catch(() => {});
+
+    // 16. 4-speaker simultaneous LiveKit audio (1 DJ + 3 seated speakers, 10s, bidirectional subscribe, zero dropouts)
+    {
+      const room4Res = expect2xx(
+        await api('POST', '/api/v1/rooms', {
+          token: host.accessToken,
+          body: { title: `QA 4-Speaker Studio ${runId}`, topic: 'Âm nhạc', guestSeatCount: 4, audioMode: 'speech_mono' },
+        }),
+        'create 4-speaker room',
+      );
+      const room4Id = room4Res.room?.id ?? room4Res.id;
+      const fourSpeakers = [host, speakers[0], speakers[1], speakers[2]];
+      for (const u of [speakers[0], speakers[1], speakers[2], listener]) {
+        expect2xx(await api('POST', `/api/v1/rooms/${room4Id}/join`, { token: u.accessToken }), `room4 join ${u.idx}`);
+      }
+      for (let sIdx = 0; sIdx < 3; sIdx += 1) {
+        const sp = speakers[sIdx];
+        expect2xx(await api('POST', `/api/v1/rooms/${room4Id}/seats/${sIdx}/request`, { token: sp.accessToken }), `room4 seat ${sIdx} req`);
+        expect2xx(
+          await api('POST', `/api/v1/rooms/${room4Id}/seats/${sIdx}/accept`, { token: host.accessToken, body: { userId: sp.id } }),
+          `room4 seat ${sIdx} accept`,
+        );
+      }
+
+      const participants = [...fourSpeakers, listener];
+      const tokens4 = [];
+      for (const u of participants) {
+        const tok = expect2xx(
+          await api('POST', '/api/v1/rtc/livekit/token', { token: u.accessToken, body: { roomId: room4Id } }),
+          `room4 livekit token ${u.idx}`,
+        );
+        tokens4.push({ user: u, ...tok });
+      }
+
+      const stop4 = { stopped: false };
+      const rooms4 = [];
+      const sources4 = [];
+      const streams4 = [];
+      // Map<receiverUserId, Map<publisherUserId, { firstHalfFrames, secondHalfFrames, maxRms }>>
+      const matrix = new Map();
+      let streamWindowStartMs = 0;
+      const midpointMs = 5_000;
+
+      try {
+        for (const entry of tokens4) {
+          const r = new Room();
+          rooms4.push(r);
+          const rxMap = new Map();
+          matrix.set(entry.user.id, rxMap);
+
+          r.on(RoomEvent.TrackSubscribed, (track, _pub, participant) => {
+            if (track.kind !== TrackKind.KIND_AUDIO) return;
+            const pid = participant.identity;
+            let st = rxMap.get(pid);
+            if (!st) {
+              st = { firstHalfFrames: 0, secondHalfFrames: 0, maxRms: 0 };
+              rxMap.set(pid, st);
+            }
+            const stream = new AudioStream(track, 48000, 1);
+            streams4.push(stream);
+            (async () => {
+              try {
+                for await (const frame of stream) {
+                  let sumSq = 0;
+                  const d = frame.data;
+                  for (let k = 0; k < d.length; k += 1) sumSq += d[k] * d[k];
+                  const rms = d.length > 0 ? Math.sqrt(sumSq / d.length) : 0;
+                  const anchor = streamWindowStartMs || Date.now();
+                  if (Date.now() - anchor < midpointMs) st.firstHalfFrames += 1;
+                  else st.secondHalfFrames += 1;
+                  if (rms > st.maxRms) st.maxRms = rms;
+                  if (stop4.stopped) break;
+                }
+              } catch {
+                // Stream closed during teardown.
+              }
+            })();
+          });
+
+          await r.connect(entry.url, entry.token, { autoSubscribe: true, dynacast: true });
+          entry.room = r;
+        }
+
+        const pubLoops4 = [];
+        for (let i = 0; i < 4; i += 1) {
+          const entry = tokens4[i];
+          const src = new AudioSource(48000, 1);
+          sources4.push(src);
+          const trk = LocalAudioTrack.createAudioTrack(`studio-mic-${i}`, src);
+          await entry.room.localParticipant.publishTrack(trk, new TrackPublishOptions({ source: TrackSource.SOURCE_MICROPHONE }));
+          const freq = 350 + i * 140;
+          pubLoops4.push(
+            (async () => {
+              let offset = 0;
+              const t0 = Date.now();
+              while (!stop4.stopped && Date.now() - t0 < 10_500) {
+                const frame = generateSineFrame(freq, offset, 48000, 480);
+                offset += 480;
+                await src.captureFrame(frame);
+              }
+            })(),
+          );
+        }
+        streamWindowStartMs = Date.now();
+
+        await new Promise((r) => setTimeout(r, 10_500));
+        stop4.stopped = true;
+        await Promise.allSettled(pubLoops4);
+
+        const speakerIds = fourSpeakers.map((u) => u.id);
+        let verifiedLinks = 0;
+        const dropouts = [];
+        for (const rx of participants) {
+          const rxMap = matrix.get(rx.id);
+          const expectedPublishers = speakerIds.filter((pid) => pid !== rx.id);
+          for (const pid of expectedPublishers) {
+            const st = rxMap?.get(pid);
+            const total = (st?.firstHalfFrames ?? 0) + (st?.secondHalfFrames ?? 0);
+            if (st && st.firstHalfFrames >= 40 && st.secondHalfFrames >= 40 && st.maxRms > 120) {
+              verifiedLinks += 1;
+            } else {
+              dropouts.push(
+                `${rx.idx}<-${pid.slice(0, 6)}(h1=${st?.firstHalfFrames ?? 0},h2=${st?.secondHalfFrames ?? 0},tot=${total},rms=${Math.round(st?.maxRms ?? 0)})`,
+              );
+            }
+          }
+        }
+        assert.equal(dropouts.length, 0, `4-speaker dropouts/silent links: ${dropouts.join('; ')}`);
+        assert.equal(verifiedLinks, 16, `expected 16 full-duplex+listener links (4*3 + 1*4), got ${verifiedLinks}`);
+        pass('16. 4-speaker simultaneous LiveKit audio (10s)', `16/16 remote audio links continuous across both halves (0 dropouts)`);
+      } finally {
+        stop4.stopped = true;
+        for (const s of streams4) await s.cancel().catch(() => {});
+        for (const src of sources4) await src.close().catch(() => {});
+        for (const r of rooms4) await r.disconnect().catch(() => {});
+        await api('POST', `/api/v1/rooms/${room4Id}/end`, { token: host.accessToken, body: { reason: 'qa_4spk_done' } }).catch(() => {});
+      }
+    }
+
+    // 17. Report Room + Report Post -> Admin Portal Resolution (delete_post & stop_room)
+    {
+      const repDj = speakers[4];
+      const repAuthor = speakers[5];
+      const repRoomRes = expect2xx(
+        await api('POST', '/api/v1/rooms', {
+          token: repDj.accessToken,
+          body: { title: `QA Reported Room ${runId}`, topic: 'Tâm sự', guestSeatCount: 4 },
+        }),
+        'create reported room',
+      );
+      const repRoomId = repRoomRes.room?.id ?? repRoomRes.id;
+
+      const repPostRes = expect2xx(
+        await api('POST', '/api/v1/posts', {
+          token: repAuthor.accessToken,
+          body: { content: `QA Reported Spam Post ${runId}`, visibility: 'public' },
+        }),
+        'create reported post',
+      );
+      const repPostId = repPostRes.post?.id ?? repPostRes.id;
+
+      const rRoom = expect2xx(
+        await api('POST', '/api/v1/reports', {
+          token: listener.accessToken,
+          body: { targetType: 'room', targetId: repRoomId, reason: 'abuse', description: 'QA room abuse report' },
+        }),
+        'listener report room',
+      );
+      const rPost = expect2xx(
+        await api('POST', '/api/v1/reports', {
+          token: listener.accessToken,
+          body: { targetType: 'post', targetId: repPostId, reason: 'spam', description: 'QA post spam report' },
+        }),
+        'listener report post',
+      );
+
+      const adminUa = 'dnk-qa-admin-portal/1.0';
+      const adminSecret = process.env.ADMIN_PORTAL_TOTP_SECRET || 'JBSWY3DPEHPK3PXP';
+      const adminPw = process.env.ADMIN_THUYDUY_PASSWORD || 'dev-only-admin-pw-not-for-prod-1';
+      const portalSession = expect2xx(
+        await api('POST', '/api/v1/admin-portal/auth/login', {
+          headers: { 'user-agent': adminUa },
+          body: { username: 'thuyduy', password: adminPw, totpCode: generateTotp(adminSecret) },
+        }),
+        'admin portal login',
+      );
+
+      const queue = expect2xx(
+        await api('GET', '/api/v1/admin-portal/reports?status=pending', {
+          token: portalSession.accessToken,
+          headers: { 'user-agent': adminUa },
+        }),
+        'admin portal list pending reports',
+      );
+      assert.ok(queue.pendingCount >= 2, `expected pendingCount >= 2, got ${queue.pendingCount}`);
+      const roomReportItem = queue.items.find((x) => x.id === rRoom.report.id);
+      const postReportItem = queue.items.find((x) => x.id === rPost.report.id);
+      assert.equal(roomReportItem?.targetPreview?.kind, 'room');
+      assert.equal(roomReportItem?.targetPreview?.isLive, true);
+      assert.equal(roomReportItem?.targetPreview?.title, `QA Reported Room ${runId}`);
+      assert.equal(postReportItem?.targetPreview?.kind, 'post');
+      assert.equal(postReportItem?.targetPreview?.deleted, false);
+      assert.ok((postReportItem?.targetPreview?.excerpt ?? '').includes(`QA Reported Spam Post ${runId}`));
+
+      // Admin 1-click delete_post + stop_room
+      expect2xx(
+        await api('POST', `/api/v1/admin-portal/reports/${rPost.report.id}/resolve`, {
+          token: portalSession.accessToken,
+          headers: { 'user-agent': adminUa },
+          body: { status: 'resolved', action: 'delete_post', reason: 'QA 1-click delete post intervention' },
+        }),
+        'admin resolve delete_post',
+      );
+      expect2xx(
+        await api('POST', `/api/v1/admin-portal/reports/${rRoom.report.id}/resolve`, {
+          token: portalSession.accessToken,
+          headers: { 'user-agent': adminUa },
+          body: { status: 'resolved', action: 'stop_room', reason: 'QA 1-click stop room intervention' },
+        }),
+        'admin resolve stop_room',
+      );
+
+      // Verify post is deleted (404) and room is stopped (status === 'ended')
+      const postAfter = await api('GET', `/api/v1/posts/${repPostId}`, { token: listener.accessToken });
+      assert.equal(postAfter.status, 404, `expected 404 for deleted post, got ${postAfter.status}`);
+
+      const roomAfter = expect2xx(await api('GET', `/api/v1/rooms/${repRoomId}`, { token: listener.accessToken }), 'get stopped room');
+      assert.equal((roomAfter.room ?? roomAfter).status, 'ended', `expected room status='ended', got ${JSON.stringify(roomAfter)}`);
+
+      pass('17. Report Room + Post -> Admin Portal 1-click resolution', `pendingCount=${queue.pendingCount}, delete_post->404, stop_room->ended`);
+    }
   } catch (err) {
     fail('Security & Network E2E', err);
   } finally {
@@ -995,9 +1258,9 @@ async function main() {
     }
     if (users.length > 0) {
       if (deletedCount === users.length) {
-        pass('16. Cleanup QA accounts', `${deletedCount}/${users.length} accounts soft-deleted`);
+        pass('18. Cleanup QA accounts', `${deletedCount}/${users.length} accounts soft-deleted`);
       } else {
-        fail('16. Cleanup QA accounts', `only deleted ${deletedCount}/${users.length}`);
+        fail('18. Cleanup QA accounts', `only deleted ${deletedCount}/${users.length}`);
       }
     }
     await dispose().catch(() => {});

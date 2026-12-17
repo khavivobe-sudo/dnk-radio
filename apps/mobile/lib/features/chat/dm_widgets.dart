@@ -22,6 +22,288 @@ import 'dm_models.dart';
 import 'dm_stickers.dart';
 
 // ============================================================================
+// per-chat visual mood / accent themes & swipe-to-reply
+// ============================================================================
+
+/// Visual mood & accent theme selectable per DM conversation and persisted in
+/// `SharedPreferences`.
+enum DmChatMood {
+  royalGold(
+    id: 'royal_gold',
+    label: 'Vàng Hoàng Gia',
+    emoji: '✨',
+    accent: DnkColors.goldBright,
+    bubbleGradient: [Color(0xFFF0CE8E), DnkColors.gold, Color(0xFFC79443)],
+    bubbleText: DnkColors.textOnGold,
+    backdropTop: Color(0xFF0A0910),
+    backdropBottom: Color(0xFF14111D),
+  ),
+  auroraMidnight(
+    id: 'aurora_midnight',
+    label: 'Cực Quang Đêm',
+    emoji: '🌌',
+    accent: Color(0xFF56E2C8),
+    bubbleGradient: [Color(0xFF7AF0DA), Color(0xFF34C4AD), Color(0xFF1B8D82)],
+    bubbleText: Color(0xFF04221E),
+    backdropTop: Color(0xFF061117),
+    backdropBottom: Color(0xFF0C1D28),
+  ),
+  velvetRose(
+    id: 'velvet_rose',
+    label: 'Hồng Nhung Ấm',
+    emoji: '🌹',
+    accent: Color(0xFFFF88B4),
+    bubbleGradient: [Color(0xFFFFB2CF), Color(0xFFE86A9A), Color(0xFFB54173)],
+    bubbleText: Color(0xFF280614),
+    backdropTop: Color(0xFF130911),
+    backdropBottom: Color(0xFF22101D),
+  ),
+  jadeZen(
+    id: 'jade_zen',
+    label: 'Ngọc Bích Tĩnh',
+    emoji: '🪷',
+    accent: Color(0xFF72E89E),
+    bubbleGradient: [Color(0xFFA6F5C4), Color(0xFF47C77D), Color(0xFF269358)],
+    bubbleText: Color(0xFF062313),
+    backdropTop: Color(0xFF07120D),
+    backdropBottom: Color(0xFF0F2119),
+  ),
+  sunsetAmber(
+    id: 'sunset_amber',
+    label: 'Hoàng Hôn Ấm',
+    emoji: '🌅',
+    accent: Color(0xFFFFA564),
+    bubbleGradient: [Color(0xFFFFC591), Color(0xFFE68344), Color(0xFFB75424)],
+    bubbleText: Color(0xFF2B1004),
+    backdropTop: Color(0xFF150C0A),
+    backdropBottom: Color(0xFF24130F),
+  );
+
+  const DmChatMood({
+    required this.id,
+    required this.label,
+    required this.emoji,
+    required this.accent,
+    required this.bubbleGradient,
+    required this.bubbleText,
+    required this.backdropTop,
+    required this.backdropBottom,
+  });
+
+  final String id;
+  final String label;
+  final String emoji;
+  final Color accent;
+  final List<Color> bubbleGradient;
+  final Color bubbleText;
+  final Color backdropTop;
+  final Color backdropBottom;
+
+  static DmChatMood fromId(String? raw) {
+    for (final m in values) {
+      if (m.id == raw) return m;
+    }
+    return DmChatMood.royalGold;
+  }
+}
+
+/// Provides the active [DmChatMood] to descendant DM bubbles.
+class DmThemeScope extends InheritedWidget {
+  const DmThemeScope({
+    super.key,
+    required this.mood,
+    required super.child,
+  });
+
+  final DmChatMood mood;
+
+  static DmChatMood of(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<DmThemeScope>()?.mood ??
+      DmChatMood.royalGold;
+
+  @override
+  bool updateShouldNotify(DmThemeScope oldWidget) => oldWidget.mood != mood;
+}
+
+/// Swipe-to-reply wrapper around a chat bubble with a tactile reply indicator
+/// and automatic spring-back.
+class DmSwipeToReply extends StatefulWidget {
+  const DmSwipeToReply({
+    super.key,
+    required this.mine,
+    required this.enabled,
+    required this.onReply,
+    required this.child,
+    this.onDoubleTapHeart,
+  });
+
+  final bool mine;
+  final bool enabled;
+  final VoidCallback onReply;
+  final VoidCallback? onDoubleTapHeart;
+  final Widget child;
+
+  @override
+  State<DmSwipeToReply> createState() => _DmSwipeToReplyState();
+}
+
+class _DmSwipeToReplyState extends State<DmSwipeToReply>
+    with SingleTickerProviderStateMixin {
+  double _dragOffset = 0;
+  bool _triggered = false;
+
+  late final AnimationController _heartCtrl = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 620),
+  );
+
+  @override
+  void dispose() {
+    _heartCtrl.dispose();
+    super.dispose();
+  }
+
+  void _handleDragUpdate(DragUpdateDetails details) {
+    if (!widget.enabled) return;
+    // Allow dragging inward: mine drags left (negative), peer drags right (positive),
+    // while also tolerating small inward drags in either direction.
+    final delta = details.delta.dx;
+    final next = (_dragOffset + delta).clamp(
+      widget.mine ? -74.0 : -14.0,
+      widget.mine ? 14.0 : 74.0,
+    );
+    final pastThreshold = next.abs() >= 44;
+    if (pastThreshold && !_triggered) {
+      _triggered = true;
+      Haptics.impact();
+    } else if (!pastThreshold && _triggered) {
+      _triggered = false;
+    }
+    setState(() => _dragOffset = next);
+  }
+
+  void _handleDragEnd(DragEndDetails details) {
+    if (!widget.enabled) return;
+    final shouldReply =
+        _triggered || (details.primaryVelocity ?? 0).abs() > 360;
+    setState(() {
+      _dragOffset = 0;
+      _triggered = false;
+    });
+    if (shouldReply) {
+      Haptics.tap();
+      widget.onReply();
+    }
+  }
+
+  void _handleDragCancel() {
+    if (_dragOffset != 0) {
+      setState(() {
+        _dragOffset = 0;
+        _triggered = false;
+      });
+    }
+  }
+
+  void _triggerDoubleTap() {
+    if (!widget.enabled || widget.onDoubleTapHeart == null) return;
+    Haptics.impact();
+    _heartCtrl.forward(from: 0);
+    widget.onDoubleTapHeart!();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final mood = DmThemeScope.of(context);
+    final progress = (_dragOffset.abs() / 46.0).clamp(0.0, 1.0);
+    return GestureDetector(
+      behavior: HitTestBehavior.translucent,
+      onDoubleTap:
+          widget.enabled && widget.onDoubleTapHeart != null ? _triggerDoubleTap : null,
+      onHorizontalDragUpdate: widget.enabled ? _handleDragUpdate : null,
+      onHorizontalDragEnd: widget.enabled ? _handleDragEnd : null,
+      onHorizontalDragCancel: widget.enabled ? _handleDragCancel : null,
+      child: Stack(
+        alignment: widget.mine ? Alignment.centerRight : Alignment.centerLeft,
+        clipBehavior: Clip.none,
+        children: [
+          if (progress > 0.05)
+            Positioned(
+              left: widget.mine ? null : 4,
+              right: widget.mine ? 4 : null,
+              child: Opacity(
+                opacity: progress,
+                child: Transform.scale(
+                  scale: 0.65 + 0.4 * progress,
+                  child: Container(
+                    width: 30,
+                    height: 30,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      color: mood.accent.withValues(
+                        alpha: _triggered ? 0.30 : 0.14,
+                      ),
+                      border: Border.all(
+                        color: mood.accent.withValues(
+                          alpha: _triggered ? 0.9 : 0.4,
+                        ),
+                      ),
+                    ),
+                    child: Icon(
+                      Icons.reply_rounded,
+                      size: 16,
+                      color: mood.accent,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          AnimatedContainer(
+            duration: _dragOffset == 0
+                ? const Duration(milliseconds: 190)
+                : Duration.zero,
+            curve: Curves.easeOutCubic,
+            transform: Matrix4.translationValues(_dragOffset, 0, 0),
+            child: widget.child,
+          ),
+          IgnorePointer(
+            child: AnimatedBuilder(
+              animation: _heartCtrl,
+              builder: (context, _) {
+                if (_heartCtrl.isDismissed) return const SizedBox.shrink();
+                final v = _heartCtrl.value;
+                final scale = v < 0.35
+                    ? Curves.elasticOut.transform((v / 0.35).clamp(0.0, 1.0)) * 1.1
+                    : 1.1 - ((v - 0.35) / 0.65) * 0.25;
+                final opacity =
+                    v < 0.6 ? 1.0 : (1.0 - (v - 0.6) / 0.4).clamp(0.0, 1.0);
+                return Positioned.fill(
+                  child: Center(
+                    child: Opacity(
+                      opacity: opacity,
+                      child: Transform.scale(
+                        scale: scale.clamp(0.2, 1.4),
+                        child: Transform.translate(
+                          offset: Offset(0, -18 * v),
+                          child: const Text(
+                            '❤️',
+                            style: TextStyle(fontSize: 32),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                );
+              },
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+// ============================================================================
 // bubbles
 // ============================================================================
 
@@ -50,6 +332,7 @@ class DmTextBubble extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final mood = DmThemeScope.of(context);
     final sharedPost = message.sharedPost;
     if (sharedPost != null) {
       return DmBubbleGesture(
@@ -89,7 +372,7 @@ class DmTextBubble extends StatelessWidget {
                 fontFamily: 'BeVietnamPro',
                 fontSize: 14.5,
                 height: 1.5,
-                color: mine ? DnkColors.textOnGold : StreamPalette.ink,
+                color: mine ? mood.bubbleText : StreamPalette.ink,
               ),
             ),
             if (invitedRoomId != null && invitedRoomId.isNotEmpty) ...[
@@ -350,7 +633,14 @@ class DmImageBubble extends StatelessWidget {
               ),
             ),
           GestureDetector(
-            onTap: url.isEmpty ? null : () => showDmImage(context, url),
+            onTap: url.isEmpty
+                ? null
+                : () => showDmImage(
+                      context,
+                      url,
+                      caption: message.text,
+                      senderName: message.senderName,
+                    ),
             onLongPress: onLongPress == null
                 ? null
                 : () {
@@ -1315,6 +1605,7 @@ class _BubbleShell extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final mood = DmThemeScope.of(context);
     final grouping = DmBubbleGrouping.of(context);
     final near = Radius.circular(grouping.first ? 18 : 5);
     final nearBottom = Radius.circular(grouping.last ? 3 : 5);
@@ -1324,10 +1615,10 @@ class _BubbleShell extends StatelessWidget {
       padding: const EdgeInsets.fromLTRB(12, 9, 12, 7),
       decoration: BoxDecoration(
         gradient: mine
-            ? const LinearGradient(
+            ? LinearGradient(
                 begin: Alignment.topLeft,
                 end: Alignment.bottomRight,
-                colors: [Color(0xFFF0CE8E), DnkColors.gold, Color(0xFFC79443)],
+                colors: mood.bubbleGradient,
               )
             : const LinearGradient(
                 begin: Alignment.topLeft,
@@ -1342,9 +1633,9 @@ class _BubbleShell extends StatelessWidget {
         ),
         border: Border.all(
           color: highlighted
-              ? DnkColors.goldBright
+              ? mood.accent
               : (mine
-                    ? DnkColors.goldDeep.withValues(alpha: 0.7)
+                    ? mood.bubbleGradient.last.withValues(alpha: 0.75)
                     : StreamPalette.paperEdge.withValues(alpha: 0.9)),
           width: highlighted ? 1.8 : 1,
         ),
@@ -1356,7 +1647,7 @@ class _BubbleShell extends StatelessWidget {
           ),
           if (highlighted)
             BoxShadow(
-              color: DnkColors.gold.withValues(alpha: 0.45),
+              color: mood.accent.withValues(alpha: 0.45),
               blurRadius: 22,
               spreadRadius: 1,
             ),
@@ -1380,8 +1671,9 @@ class _BubbleMeta extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final color = (mine ? DnkColors.textOnGold : StreamPalette.inkSoft)
-        .withValues(alpha: 0.65);
+    final mood = DmThemeScope.of(context);
+    final color = (mine ? mood.bubbleText : StreamPalette.inkSoft)
+        .withValues(alpha: 0.68);
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
@@ -1455,7 +1747,7 @@ class DmTicks extends StatelessWidget {
   }
 }
 
-/// A three-dot “đang nhập…” bubble on the peer side.
+/// An animated soundwave “đang nhập…” bubble on the peer side.
 class DmTypingBubble extends StatefulWidget {
   const DmTypingBubble({super.key, required this.name});
 
@@ -1480,11 +1772,13 @@ class _DmTypingBubbleState extends State<DmTypingBubble>
 
   @override
   Widget build(BuildContext context) {
+    final mood = DmThemeScope.of(context);
+    final reduce = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
         Container(
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+          padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 9),
           decoration: BoxDecoration(
             color: StreamPalette.paper,
             borderRadius: const BorderRadius.only(
@@ -1493,36 +1787,51 @@ class _DmTypingBubbleState extends State<DmTypingBubble>
               bottomLeft: Radius.circular(5),
               bottomRight: Radius.circular(18),
             ),
-            border: Border.all(color: StreamPalette.paperEdge),
+            border: Border.all(
+              color: mood.accent.withValues(alpha: 0.5),
+            ),
+            boxShadow: [
+              BoxShadow(
+                color: mood.accent.withValues(alpha: 0.14),
+                blurRadius: 10,
+                offset: const Offset(0, 3),
+              ),
+            ],
           ),
           child: AnimatedBuilder(
             animation: _controller,
             builder: (context, _) => Row(
               mainAxisSize: MainAxisSize.min,
               children: [
-                for (var i = 0; i < 3; i++)
-                  Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 2),
-                    child: Transform.translate(
-                      offset: Offset(
-                        0,
-                        -3 *
-                            math
-                                .sin(
-                                  (_controller.value * math.pi * 2) - i * 0.9,
-                                )
-                                .clamp(-1, 1),
-                      ),
-                      child: Container(
-                        width: 6,
-                        height: 6,
-                        decoration: const BoxDecoration(
-                          shape: BoxShape.circle,
-                          color: StreamPalette.inkSoft,
+                for (var i = 0; i < 5; i++)
+                  Builder(
+                    builder: (_) {
+                      final phase = (_controller.value * math.pi * 2) - i * 0.72;
+                      final wave = reduce ? 0.55 : (0.35 + 0.65 * ((math.sin(phase) + 1) / 2));
+                      return Container(
+                        width: 3,
+                        height: 5 + wave * 11,
+                        margin: const EdgeInsets.symmetric(horizontal: 1.5),
+                        decoration: BoxDecoration(
+                          borderRadius: BorderRadius.circular(999),
+                          color: StreamPalette.inkSoft.withValues(
+                            alpha: 0.45 + 0.45 * wave,
+                          ),
                         ),
-                      ),
-                    ),
+                      );
+                    },
                   ),
+                const SizedBox(width: 7),
+                Text(
+                  'đang soạn tin…',
+                  style: TextStyle(
+                    fontFamily: 'BeVietnamPro',
+                    fontSize: 10.5,
+                    fontWeight: FontWeight.w600,
+                    fontStyle: FontStyle.italic,
+                    color: StreamPalette.inkSoft.withValues(alpha: 0.85),
+                  ),
+                ),
               ],
             ),
           ),
@@ -1572,37 +1881,190 @@ class _SendingChip extends StatelessWidget {
   }
 }
 
-/// Full-screen image viewer for image messages.
-Future<void> showDmImage(BuildContext context, String url) {
-  return showDialog<void>(
-    context: context,
-    barrierColor: Colors.black.withValues(alpha: 0.92),
-    builder: (dialogContext) => Dialog(
-      backgroundColor: Colors.transparent,
-      insetPadding: const EdgeInsets.all(10),
-      child: Stack(
-        alignment: Alignment.center,
+/// Fullscreen pinch-to-zoom image lightbox for DM photos.
+Future<void> showDmImage(
+  BuildContext context,
+  String url, {
+  String? caption,
+  String? senderName,
+}) {
+  return Navigator.of(context).push(
+    PageRouteBuilder<void>(
+      opaque: false,
+      barrierColor: Colors.black.withValues(alpha: 0.96),
+      pageBuilder: (_, _, _) => _DmImageLightbox(
+        url: url,
+        caption: caption,
+        senderName: senderName,
+      ),
+      transitionsBuilder: (_, anim, _, child) =>
+          FadeTransition(opacity: anim, child: child),
+    ),
+  );
+}
+
+class _DmImageLightbox extends StatefulWidget {
+  const _DmImageLightbox({
+    required this.url,
+    this.caption,
+    this.senderName,
+  });
+
+  final String url;
+  final String? caption;
+  final String? senderName;
+
+  @override
+  State<_DmImageLightbox> createState() => _DmImageLightboxState();
+}
+
+class _DmImageLightboxState extends State<_DmImageLightbox> {
+  final TransformationController _transform = TransformationController();
+  double _scale = 1.0;
+
+  @override
+  void dispose() {
+    _transform.dispose();
+    super.dispose();
+  }
+
+  void _toggleDoubleTapZoom() {
+    Haptics.tap();
+    if (_scale > 1.2) {
+      _transform.value = Matrix4.identity();
+      setState(() => _scale = 1.0);
+    } else {
+      _transform.value = Matrix4.diagonal3Values(2.3, 2.3, 1.0);
+      setState(() => _scale = 2.3);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final cleanCaption = (widget.caption ?? '').trim();
+    final sender = (widget.senderName ?? '').trim();
+    return Scaffold(
+      backgroundColor: Colors.black,
+      body: Stack(
+        fit: StackFit.expand,
         children: [
-          InteractiveViewer(
-            minScale: 0.8,
-            maxScale: 4,
-            child: ClipRRect(
-              borderRadius: BorderRadius.circular(14),
-              child: RemoteImage(url: url),
+          GestureDetector(
+            onDoubleTap: _toggleDoubleTapZoom,
+            child: InteractiveViewer(
+              transformationController: _transform,
+              minScale: 0.8,
+              maxScale: 5.0,
+              onInteractionEnd: (_) {
+                final s = _transform.value.getMaxScaleOnAxis();
+                if (mounted) setState(() => _scale = s);
+              },
+              child: Center(
+                child: RemoteImage(
+                  url: widget.url,
+                  fit: BoxFit.contain,
+                ),
+              ),
             ),
           ),
           Positioned(
-            top: 4,
-            right: 4,
-            child: IconButton(
-              onPressed: () => Navigator.of(dialogContext).pop(),
-              icon: const Icon(Icons.close_rounded, color: Colors.white),
+            top: 0,
+            left: 0,
+            right: 0,
+            child: Container(
+              padding: EdgeInsets.fromLTRB(
+                8,
+                MediaQuery.paddingOf(context).top + 6,
+                8,
+                12,
+              ),
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  colors: [
+                    Colors.black.withValues(alpha: 0.78),
+                    Colors.transparent,
+                  ],
+                ),
+              ),
+              child: Row(
+                children: [
+                  IconButton(
+                    onPressed: () => Navigator.of(context).pop(),
+                    icon: const Icon(Icons.close_rounded, color: Colors.white),
+                  ),
+                  const SizedBox(width: 4),
+                  Expanded(
+                    child: Text(
+                      sender.isNotEmpty ? sender : 'Ảnh tin nhắn',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontFamily: 'BeVietnamPro',
+                        fontSize: 14.5,
+                        fontWeight: FontWeight.w700,
+                        color: Colors.white,
+                      ),
+                    ),
+                  ),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 9,
+                      vertical: 4,
+                    ),
+                    decoration: BoxDecoration(
+                      color: Colors.white.withValues(alpha: 0.14),
+                      borderRadius: BorderRadius.circular(999),
+                    ),
+                    child: Text(
+                      '${_scale.toStringAsFixed(1)}x',
+                      style: const TextStyle(
+                        fontFamily: 'BeVietnamPro',
+                        fontSize: 11,
+                        fontWeight: FontWeight.w700,
+                        color: Colors.white,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                ],
+              ),
             ),
           ),
+          if (cleanCaption.isNotEmpty)
+            Positioned(
+              left: 16,
+              right: 16,
+              bottom: MediaQuery.paddingOf(context).bottom + 20,
+              child: Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 14,
+                  vertical: 10,
+                ),
+                decoration: BoxDecoration(
+                  color: Colors.black.withValues(alpha: 0.68),
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(
+                    color: Colors.white.withValues(alpha: 0.16),
+                  ),
+                ),
+                child: Text(
+                  cleanCaption,
+                  maxLines: 3,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontFamily: 'BeVietnamPro',
+                    fontSize: 13,
+                    height: 1.4,
+                    color: Colors.white,
+                  ),
+                ),
+              ),
+            ),
         ],
       ),
-    ),
-  );
+    );
+  }
 }
 
 /// Centered day pill used between bubbles.

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
@@ -85,6 +86,7 @@ class _HomePageState extends State<HomePage> {
   String? _cursor;
   bool _loadingMore = false;
   bool _hasMore = true;
+  bool _gridMode = false;
 
   static const List<({String code, String label})> _sortOptions = [
     (code: 'popular', label: 'Phổ biến'),
@@ -335,6 +337,11 @@ class _HomePageState extends State<HomePage> {
       _hasMore = true;
     });
     await _refreshRooms();
+  }
+
+  void _toggleGridMode() {
+    Haptics.tap();
+    setState(() => _gridMode = !_gridMode);
   }
 
   Future<void> _toggleUpcomingReminder(ScheduledRoom item) async {
@@ -630,47 +637,53 @@ class _HomePageState extends State<HomePage> {
   Widget _appBar(User? user) {
     return SliverAppBar(
       pinned: true,
-      toolbarHeight: 64,
+      toolbarHeight: 66,
       leadingWidth: 44,
       backgroundColor: Colors.transparent,
       surfaceTintColor: Colors.transparent,
       elevation: 0,
       scrolledUnderElevation: 0,
       titleSpacing: 0,
-      // MD3 top app bar: the surface is transparent at rest and a
-      // surface-container wash fades in as content scrolls beneath it — the
-      // scrolled-under state the spec describes, done with brand ink so the
-      // window light still reads at the top of the lobby.
+      // Frosted obsidian-glass header wash that deepens smoothly as content scrolls under it.
       flexibleSpace: IgnorePointer(
         child: AnimatedBuilder(
           animation: _scrollFade,
           builder: (context, _) {
             final fade = _scrollFade.value;
-            return SizedBox.expand(
-              child: DecoratedBox(
-                decoration: BoxDecoration(
-                  color: Color.lerp(
-                    Colors.transparent,
-                    Md3.surfaceContainer.withValues(alpha: 0.94),
-                    fade,
-                  ),
-                  border: Border(
-                    bottom: BorderSide(
-                      color: Md3.outlineVariant.withValues(alpha: 0.42 * fade),
-                    ),
-                  ),
+            return ClipRect(
+              child: BackdropFilter(
+                filter: ui.ImageFilter.blur(
+                  sigmaX: 8 + 10 * fade,
+                  sigmaY: 8 + 10 * fade,
                 ),
-                child: DecoratedBox(
-                  decoration: BoxDecoration(
-                    gradient: LinearGradient(
-                      begin: Alignment.topCenter,
-                      end: Alignment.bottomCenter,
-                      colors: [
-                        DnkColors.ink.withValues(alpha: 0.55 * (1 - fade)),
-                        DnkColors.ink.withValues(alpha: 0.12 * (1 - fade)),
-                        Colors.transparent,
-                      ],
-                      stops: const [0.0, 0.62, 1.0],
+                child: SizedBox.expand(
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      color: Color.lerp(
+                        const Color(0xFF0A0712).withValues(alpha: 0.42),
+                        const Color(0xFF100B1B).withValues(alpha: 0.90),
+                        fade,
+                      ),
+                      border: Border(
+                        bottom: BorderSide(
+                          color: DnkColors.gold.withValues(alpha: 0.08 + 0.24 * fade),
+                          width: 0.8,
+                        ),
+                      ),
+                    ),
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        gradient: LinearGradient(
+                          begin: Alignment.topCenter,
+                          end: Alignment.bottomCenter,
+                          colors: [
+                            DnkColors.ink.withValues(alpha: 0.48 * (1 - fade)),
+                            DnkColors.ink.withValues(alpha: 0.10 * (1 - fade)),
+                            Colors.transparent,
+                          ],
+                          stops: const [0.0, 0.62, 1.0],
+                        ),
+                      ),
                     ),
                   ),
                 ),
@@ -679,9 +692,6 @@ class _HomePageState extends State<HomePage> {
           },
         ),
       ),
-      // MD3 puts the navigation affordance at the leading edge. The drawer was
-      // previously reachable only from the profile tab; the lobby having its own
-      // menu button is the single biggest navigation fix in this upgrade.
       leading: const _NavMenuButton(),
       title: Row(
         children: [
@@ -699,50 +709,63 @@ class _HomePageState extends State<HomePage> {
                     'DNK Radio',
                     maxLines: 1,
                     style: AppTheme.brandDisplay(
-                      14,
+                      14.5,
                       color: DnkColors.goldBright,
                     ),
                   ),
                 ),
-                const SizedBox(height: 1),
-                // MD3 supporting line: presence, live when the socket says so.
+                const SizedBox(height: 2),
+                // Live pulse radar & frosted online counter
                 Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     if (_presence.totalOnline > 0) ...[
-                      PulsingLiveDot(
-                        size: 4,
-                        color: DnkColors.success.withValues(alpha: 0.9),
-                      ),
+                      const _LivePulseRadar(size: 13),
                       const SizedBox(width: 4),
-                      Flexible(child: Text(
-                        _presence.totalOnline >= 1000
-                            ? '${(_presence.totalOnline / 1000).toStringAsFixed(1)}K online'
-                            : '${_presence.totalOnline} online',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          fontFamily: 'BeVietnamPro',
-                          fontSize: 9.5,
-                          height: 1,
-                          letterSpacing: 0.2,
-                          fontWeight: FontWeight.w500,
-                          color: DnkColors.textTertiary,
+                      Flexible(
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1.5),
+                          decoration: BoxDecoration(
+                            color: DnkColors.success.withValues(alpha: 0.10),
+                            borderRadius: BorderRadius.circular(999),
+                            border: Border.all(
+                              color: DnkColors.success.withValues(alpha: 0.28),
+                              width: 0.65,
+                            ),
+                          ),
+                          child: Text(
+                            _presence.totalOnline >= 1000
+                                ? '${(_presence.totalOnline / 1000).toStringAsFixed(1)}K online'
+                                : '${_presence.totalOnline} online',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontFamily: 'BeVietnamPro',
+                              fontSize: 9.2,
+                              height: 1.05,
+                              letterSpacing: 0.2,
+                              fontWeight: FontWeight.w700,
+                              fontFeatures: [FontFeature.tabularFigures()],
+                              color: Color(0xFF9AF2BE),
+                            ),
+                          ),
                         ),
-                      )),
+                      ),
                     ] else
-                      const Flexible(child: Text(
-                        'ngôi nhà âm nhạc',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontFamily: 'BeVietnamPro',
-                          fontSize: 9.5,
-                          height: 1,
-                          letterSpacing: 0.6,
-                          color: DnkColors.textTertiary,
+                      const Flexible(
+                        child: Text(
+                          'ngôi nhà âm nhạc',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontFamily: 'BeVietnamPro',
+                            fontSize: 9.5,
+                            height: 1,
+                            letterSpacing: 0.6,
+                            color: DnkColors.textTertiary,
+                          ),
                         ),
-                      )),
+                      ),
                   ],
                 ),
               ],
@@ -1155,6 +1178,8 @@ class _HomePageState extends State<HomePage> {
         onSort: _selectSort,
         liveCount: _visibleRooms.length,
         onlineCount: _presence.totalOnline,
+        isGrid: _gridMode,
+        onToggleGrid: _toggleGridMode,
         onRefresh: () {
           Haptics.tap();
           _load();
@@ -1272,6 +1297,32 @@ class _HomePageState extends State<HomePage> {
               : 'Thử chọn danh mục khác hoặc tự mở phòng mới cho chủ đề $topicLabel.',
           onCreate: _openCreateRoom,
           onSchedule: _openUpcomingSheet,
+        ),
+      );
+    }
+    if (_gridMode) {
+      return SliverPadding(
+        padding: const EdgeInsets.fromLTRB(14, 10, 14, 0),
+        sliver: SliverGrid.builder(
+          gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+            crossAxisCount: 2,
+            mainAxisSpacing: 11,
+            crossAxisSpacing: 10,
+            childAspectRatio: 0.68,
+          ),
+          itemCount: visible.length,
+          itemBuilder: (context, index) {
+            final room = visible[index];
+            return GestureDetector(
+              onLongPress: () => _showRoomAiPreview(room),
+              child: LobbyRoomCard(
+                room: room,
+                rank: index + 1,
+                grid: true,
+                onTap: () => _openRoom(room),
+              ),
+            );
+          },
         ),
       );
     }
@@ -1760,11 +1811,23 @@ class _TopIconButton extends StatelessWidget {
       icon: Stack(
         clipBehavior: Clip.none,
         children: [
-          Icon(icon, size: 21, color: DnkColors.textPrimary),
+          Container(
+            width: 34,
+            height: 34,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              color: const Color(0xFF171124).withValues(alpha: 0.72),
+              border: Border.all(
+                color: DnkColors.gold.withValues(alpha: 0.22),
+                width: 0.75,
+              ),
+            ),
+            child: Icon(icon, size: 18.5, color: DnkColors.textPrimary),
+          ),
           if (badgeCount > 0)
             Positioned(
-              right: -6,
-              top: -5,
+              right: -3,
+              top: -3,
               child: Container(
                 constraints: const BoxConstraints(minWidth: 16, minHeight: 16),
                 padding: const EdgeInsets.symmetric(horizontal: 4),
@@ -1790,4 +1853,88 @@ class _TopIconButton extends StatelessWidget {
       ),
     );
   }
+}
+
+/// Animated live pulse radar rings used beside the online counter in the lobby header.
+class _LivePulseRadar extends StatefulWidget {
+  const _LivePulseRadar({this.size = 13});
+
+  final double size;
+
+  @override
+  State<_LivePulseRadar> createState() => _LivePulseRadarState();
+}
+
+class _LivePulseRadarState extends State<_LivePulseRadar>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _c = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 1800),
+  );
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (reduceMotion(context)) {
+      if (_c.isAnimating) _c.stop();
+      _c.value = 0.45;
+    } else if (!_c.isAnimating) {
+      _c.repeat();
+    }
+  }
+
+  @override
+  void dispose() {
+    _c.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      width: widget.size,
+      height: widget.size,
+      child: RepaintBoundary(
+        child: CustomPaint(
+          painter: _RadarPulsePainter(progress: _c),
+        ),
+      ),
+    );
+  }
+}
+
+class _RadarPulsePainter extends CustomPainter {
+  _RadarPulsePainter({required this.progress}) : super(repaint: progress);
+
+  final Animation<double> progress;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final c = Offset(size.width / 2, size.height / 2);
+    final maxR = size.shortestSide / 2;
+    final p = progress.value;
+
+    for (final offset in [0.0, 0.5]) {
+      final t = (p + offset) % 1.0;
+      final r = 2.0 + (maxR - 2.0) * t;
+      final alpha = (1.0 - t) * 0.65;
+      canvas.drawCircle(
+        c,
+        r,
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.1
+          ..color = DnkColors.success.withValues(alpha: alpha),
+      );
+    }
+
+    canvas.drawCircle(
+      c,
+      2.3,
+      Paint()..color = DnkColors.success,
+    );
+  }
+
+  @override
+  bool shouldRepaint(covariant _RadarPulsePainter old) => false;
 }

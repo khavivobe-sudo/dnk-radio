@@ -1,12 +1,44 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import test from 'node:test';
+import { io as ioClient, type Socket } from 'socket.io-client';
 import { AccessToken, TokenVerifier } from 'livekit-server-sdk';
 import { reloadConfig } from '../src/config.ts';
 import { clearAllCaches } from '../src/middleware/cacheInvalidation.ts';
 import { _setLiveKitRoomClientForTest, type LiveKitClientLike } from '../src/services/livekit.ts';
 import { sweepStaleRooms, sweepStaleSeats } from '../src/jobs/roomReaper.ts';
 import { startTestServer } from './helpers.ts';
+
+function connectSocket(baseUrl: string, token: string): Promise<Socket> {
+  const socket = ioClient(baseUrl, {
+    path: '/rt',
+    auth: { token },
+    transports: ['websocket'],
+    reconnection: false,
+    forceNew: true,
+  });
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('socket connect timeout')), 5_000);
+    socket.once('connect', () => {
+      clearTimeout(timer);
+      resolve(socket);
+    });
+    socket.once('connect_error', (err) => {
+      clearTimeout(timer);
+      reject(err);
+    });
+  });
+}
+
+function waitForEvent<T>(socket: Socket, event: string, timeoutMs = 4_000): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`Timed out waiting for ${event}`)), timeoutMs);
+    socket.once(event, (payload: T) => {
+      clearTimeout(timer);
+      resolve(payload);
+    });
+  });
+}
 
 const TEST_KEY = 'API_test_key_01';
 const TEST_SECRET = 'secret_test_value_minimum_32_characters_ok';
@@ -422,4 +454,117 @@ test('LiveKit signaling syncs host-mute, unseated managers, kick/leave eviction,
   const reaped = await sweepStaleRooms(srv.runtime.db);
   assert.equal(reaped.length, 1);
   assert.ok(deletedRooms.includes(roomId), 'sweepStaleRooms must delete LiveKit room');
+});
+
+test('LiveKit supports 9+ simultaneous fullband speakers, syncs permission BEFORE seat:update, and guards late rejections', async (t) => {
+  clearAllCaches();
+  const eventsOrder: string[] = [];
+  let delayThenReject = false;
+
+  const mockClient: LiveKitClientLike = {
+    async updateParticipant(_room, identity, options) {
+      if (delayThenReject) {
+        await new Promise((r) => setTimeout(r, 1_650));
+        throw new Error('late network drop after 1.5s timeout');
+      }
+      await new Promise((r) => setTimeout(r, 30));
+      eventsOrder.push(`lk:update:${identity}:${Boolean(options?.permission?.canPublish)}`);
+      return {};
+    },
+    async deleteRoom() {
+      return {};
+    },
+  };
+  _setLiveKitRoomClientForTest(mockClient);
+  t.after(() => _setLiveKitRoomClientForTest(null));
+
+  const srv = await startTestServer({
+    env: {
+      LIVEKIT_URL: TEST_URL,
+      LIVEKIT_API_KEY: TEST_KEY,
+      LIVEKIT_API_SECRET: TEST_SECRET,
+      DECREE147_ENFORCE: 'false',
+    },
+  });
+  t.after(() => srv.close());
+
+  const dj = await srv.devLogin('lk_9speakers_dj@dnkradio.test');
+  const created = await srv.api<{ id: string }>('POST', '/api/v1/rooms', {
+    token: dj.accessToken,
+    body: { title: 'Studio 9 Speakers', guestSeatCount: 8 },
+  });
+  assert.equal(created.status, 200);
+  const roomId = created.body.id;
+
+  const djSocket = await connectSocket(srv.baseUrl, dj.accessToken);
+  try {
+    const snapshotReady = waitForEvent(djSocket, 'room:snapshot', 5_000);
+    djSocket.emit('room:join', { roomId });
+    await snapshotReady;
+
+    djSocket.on('seat:update', (payload: { reason?: string; actorId?: string }) => {
+      if (payload?.reason === 'accept' && payload.actorId) {
+        eventsOrder.push(`socket:seat:update:${payload.actorId}`);
+      }
+    });
+
+    const verifier = new TokenVerifier(TEST_KEY, TEST_SECRET);
+    const speakers = [];
+    for (let i = 0; i < 8; i++) {
+      const speaker = await srv.devLogin(`lk_speaker_${i}@dnkradio.test`);
+      speakers.push(speaker);
+      assert.equal((await srv.api('POST', `/api/v1/rooms/${roomId}/join`, { token: speaker.accessToken, body: {} })).status, 200);
+      assert.equal(
+        (await srv.api('POST', `/api/v1/rooms/${roomId}/seats/${i}/request`, { token: speaker.accessToken, body: {} })).status,
+        200,
+      );
+      const updatePromise = waitForEvent<{ reason?: string; actorId?: string }>(djSocket, 'seat:update', 3_000);
+      const acceptRes = await srv.api('POST', `/api/v1/rooms/${roomId}/seats/${i}/accept`, {
+        token: dj.accessToken,
+        body: { userId: speaker.user.id },
+      });
+      assert.equal(acceptRes.status, 200);
+      await updatePromise;
+
+      const lkIdx = eventsOrder.indexOf(`lk:update:${speaker.user.id}:true`);
+      const sockIdx = eventsOrder.indexOf(`socket:seat:update:${speaker.user.id}`);
+      assert.ok(lkIdx >= 0 && sockIdx > lkIdx, `LiveKit permission must finish BEFORE seat:update (lk=${lkIdx}, sock=${sockIdx})`);
+    }
+
+    // Verify DJ + all 8 seated guests (9 total speakers) receive full microphone publish grants
+    for (const user of [dj, ...speakers]) {
+      const tokRes = await srv.api<{ token: string; canPublish: boolean }>('POST', '/api/v1/rtc/livekit/token', {
+        token: user.accessToken,
+        body: { roomId },
+      });
+      assert.equal(tokRes.status, 200);
+      assert.equal(tokRes.body.canPublish, true);
+      const claims = await verifier.verify(tokRes.body.token);
+      assert.equal(claims.video?.canPublish, true);
+      assert.equal(claims.video?.canSubscribe, true);
+      assert.equal(claims.video?.canPublishData, false);
+      assert.deepEqual(claims.video?.canPublishSources, ['microphone']);
+    }
+
+    // Listener #10 stays subscribe-only
+    const listener = await srv.devLogin('lk_listener_10@dnkradio.test');
+    assert.equal((await srv.api('POST', `/api/v1/rooms/${roomId}/join`, { token: listener.accessToken, body: {} })).status, 200);
+    const listenerTok = await srv.api<{ token: string; canPublish: boolean }>('POST', '/api/v1/rtc/livekit/token', {
+      token: listener.accessToken,
+      body: { roomId },
+    });
+    assert.equal(listenerTok.status, 200);
+    assert.equal(listenerTok.body.canPublish, false);
+
+    // Late rejection after 1.5s sync timeout must never throw unhandledRejection or block leaveSeat
+    delayThenReject = true;
+    const leaveRes = await srv.api('POST', `/api/v1/rooms/${roomId}/seats/0/leave`, {
+      token: speakers[0].accessToken,
+      body: {},
+    });
+    assert.equal(leaveRes.status, 200);
+    await new Promise((r) => setTimeout(r, 250));
+  } finally {
+    djSocket.disconnect();
+  }
 });

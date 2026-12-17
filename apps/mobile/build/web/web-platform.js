@@ -571,12 +571,19 @@
 
     unlockLiveKitAudio: function () {
       try {
-        var elements = document.querySelectorAll('#livekit_audio_container audio, audio[id^="livekit_audio_"]');
+        var nodes = document.querySelectorAll('#livekit_audio_container audio, audio[id^="livekit_audio_"]');
+        var seen = [];
         var tasks = [];
         var blocked = false;
-        for (var i = 0; i < elements.length; i++) {
-          var el = elements[i];
-          if (el && typeof el.play === 'function') {
+        for (var i = 0; i < nodes.length; i++) {
+          var el = nodes[i];
+          if (!el || seen.indexOf(el) !== -1) continue;
+          seen.push(el);
+          try {
+            el.playsInline = true;
+            el.autoplay = true;
+          } catch (_attrErr) {}
+          if (typeof el.play === 'function') {
             try {
               var p = el.play();
               if (p && typeof p.then === 'function') {
@@ -592,7 +599,10 @@
               }
             } catch (syncErr) {
               var sName = syncErr && syncErr.name ? String(syncErr.name) : '';
-              if (sName === 'NotAllowedError') blocked = true;
+              var sMsg = syncErr && syncErr.message ? String(syncErr.message) : '';
+              if (sName === 'NotAllowedError' || sMsg.indexOf('NotAllowedError') !== -1) {
+                blocked = true;
+              }
             }
           }
         }
@@ -730,33 +740,7 @@
         var blob = new Blob([rawBytes], { type: inMime });
 
         function decodeViaImageElement() {
-          return new Promise(function (resolve, reject) {
-            if (typeof Image !== 'function') {
-              reject(new Error('no_image_decoder'));
-              return;
-            }
-            var canObjectUrl = typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function';
-            if (canObjectUrl) {
-              var objUrl = URL.createObjectURL(blob);
-              var img = new Image();
-              img.onerror = function () {
-                try { URL.revokeObjectURL(objUrl); } catch (_e) {}
-                decodeViaFileReader().then(resolve, reject);
-              };
-              img.onload = function () {
-                try { URL.revokeObjectURL(objUrl); } catch (_e) {}
-                resolve({
-                  source: img,
-                  width: img.naturalWidth || img.width,
-                  height: img.naturalHeight || img.height,
-                  release: function () {},
-                });
-              };
-              img.src = objUrl;
-              return;
-            }
-            decodeViaFileReader().then(resolve, reject);
-          });
+          return decodeViaFileReader();
         }
 
         function decodeViaFileReader() {
@@ -893,7 +877,171 @@
         return Promise.resolve(null);
       }
     },
+
+    pickImageBytes: function (accept, maxDimension, quality) {
+      return pickImageFiles(accept, maxDimension, quality, false, 1).then(function (list) {
+        return list && list.length > 0 ? list[0] : null;
+      });
+    },
+
+    pickMultiImageBytes: function (accept, maxDimension, quality, maxCount) {
+      var limit = typeof maxCount === 'number' && maxCount >= 1 && maxCount <= 20 ? Math.floor(maxCount) : 9;
+      return pickImageFiles(accept, maxDimension, quality, true, limit).then(function (list) {
+        return { items: list || [] };
+      });
+    },
   });
+
+  function sniffMimeFromBytes(u8, fallbackMime, name) {
+    if (u8 && u8.length >= 3 && u8[0] === 0xff && u8[1] === 0xd8 && u8[2] === 0xff) return 'image/jpeg';
+    if (
+      u8 &&
+      u8.length >= 8 &&
+      u8[0] === 0x89 &&
+      u8[1] === 0x50 &&
+      u8[2] === 0x4e &&
+      u8[3] === 0x47
+    ) {
+      return 'image/png';
+    }
+    if (
+      u8 &&
+      u8.length >= 12 &&
+      u8[0] === 0x52 &&
+      u8[1] === 0x49 &&
+      u8[2] === 0x46 &&
+      u8[3] === 0x46 &&
+      u8[8] === 0x57 &&
+      u8[9] === 0x45 &&
+      u8[10] === 0x42 &&
+      u8[11] === 0x50
+    ) {
+      return 'image/webp';
+    }
+    if (u8 && u8.length >= 6 && u8[0] === 0x47 && u8[1] === 0x49 && u8[2] === 0x46 && u8[3] === 0x38) {
+      return 'image/gif';
+    }
+    var m = typeof fallbackMime === 'string' ? fallbackMime.trim().toLowerCase() : '';
+    if (m && m.indexOf('image/') === 0) return m;
+    var n = typeof name === 'string' ? name.toLowerCase() : '';
+    if (n.endsWith('.png')) return 'image/png';
+    if (n.endsWith('.webp')) return 'image/webp';
+    if (n.endsWith('.gif')) return 'image/gif';
+    return 'image/jpeg';
+  }
+
+  function pickImageFiles(accept, maxDimension, quality, multiple, limit) {
+    if (!document || typeof document.createElement !== 'function') {
+      return Promise.resolve([]);
+    }
+    var acceptAttr = typeof accept === 'string' && accept.trim() ? accept.trim() : 'image/*';
+    var maxDim = typeof maxDimension === 'number' && maxDimension >= 128 && maxDimension <= 4096
+      ? Math.floor(maxDimension)
+      : 1600;
+    var q = typeof quality === 'number' && quality >= 0.3 && quality <= 0.96 ? quality : 0.88;
+    return new Promise(function (resolve) {
+      var input = document.createElement('input');
+      input.type = 'file';
+      input.accept = acceptAttr;
+      input.multiple = Boolean(multiple);
+      input.style.position = 'fixed';
+      input.style.left = '-9999px';
+      input.style.top = '-9999px';
+      input.style.opacity = '0';
+      input.style.pointerEvents = 'none';
+
+      var settled = false;
+      var focusTimer = null;
+
+      function cleanup() {
+        if (focusTimer !== null) {
+          clearTimeout(focusTimer);
+          focusTimer = null;
+        }
+        window.removeEventListener('focus', onWindowFocus, true);
+        input.removeEventListener('change', onChange);
+        input.removeEventListener('cancel', onCancel);
+        try {
+          if (input.parentNode) input.parentNode.removeChild(input);
+        } catch (_rmErr) {}
+      }
+
+      function finish(list) {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolve(list || []);
+      }
+
+      function onCancel() {
+        finish([]);
+      }
+
+      function onWindowFocus() {
+        if (settled) return;
+        if (focusTimer !== null) clearTimeout(focusTimer);
+        focusTimer = setTimeout(function () {
+          if (!settled) finish([]);
+        }, 650);
+      }
+
+      function readOneFile(file) {
+        return file.arrayBuffer().then(function (ab) {
+          var rawBytes = new Uint8Array(ab);
+          var rawName = typeof file.name === 'string' && file.name.trim() ? file.name.trim() : 'image.jpg';
+          var inMime = sniffMimeFromBytes(rawBytes, file.type, rawName);
+          return bridge.normalizeImageBytes(rawBytes, inMime, maxDim, q, false).then(
+            function (norm) {
+              if (norm && norm.bytes && norm.bytes.byteLength > 0) {
+                return {
+                  bytes: norm.bytes,
+                  mimeType: norm.mimeType || inMime,
+                  name: rawName,
+                };
+              }
+              return { bytes: rawBytes, mimeType: inMime, name: rawName };
+            },
+            function () {
+              return { bytes: rawBytes, mimeType: inMime, name: rawName };
+            },
+          );
+        });
+      }
+
+      function onChange() {
+        if (settled) return;
+        if (focusTimer !== null) {
+          clearTimeout(focusTimer);
+          focusTimer = null;
+        }
+        // Read File.arrayBuffer() synchronously in onchange (ZERO blob object URLs).
+        var selected = input.files ? Array.prototype.slice.call(input.files, 0, limit) : [];
+        if (selected.length === 0) {
+          finish([]);
+          return;
+        }
+        Promise.all(selected.map(readOneFile)).then(
+          function (results) {
+            finish(results.filter(function (r) { return r && r.bytes && r.bytes.byteLength > 0; }));
+          },
+          function () {
+            finish([]);
+          },
+        );
+      }
+
+      input.addEventListener('change', onChange);
+      input.addEventListener('cancel', onCancel);
+      window.addEventListener('focus', onWindowFocus, true);
+
+      try {
+        (document.body || document.documentElement).appendChild(input);
+        input.click();
+      } catch (_clickErr) {
+        finish([]);
+      }
+    });
+  }
 
   try {
     Object.defineProperty(window, '__dnkWebBridge', {

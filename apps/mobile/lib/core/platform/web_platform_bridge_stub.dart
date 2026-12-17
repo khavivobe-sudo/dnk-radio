@@ -46,6 +46,21 @@ bool setLiveKitAudioOutput(
 }) =>
     false;
 
+Future<({Uint8List bytes, String mimeType, String name})?> pickImageBytes({
+  String accept = 'image/*',
+  int maxDimension = 1600,
+  double quality = 0.88,
+}) async =>
+    null;
+
+Future<List<({Uint8List bytes, String mimeType, String name})>> pickMultiImageBytes({
+  String accept = 'image/*',
+  int maxDimension = 1600,
+  double quality = 0.88,
+  int maxCount = 9,
+}) async =>
+    const [];
+
 Future<({Uint8List bytes, String mimeType})?> normalizeImageForUpload(
   Uint8List bytes, {
   String mimeType = 'image/jpeg',

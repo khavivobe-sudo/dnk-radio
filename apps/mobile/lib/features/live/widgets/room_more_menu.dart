@@ -6,7 +6,6 @@ import 'package:provider/provider.dart';
 
 import '../../../core/app_services.dart';
 import '../../../core/platform/live_pip.dart';
-import '../../../core/router/routes.dart';
 import '../../../core/state/app_settings.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_theme.dart';
@@ -15,6 +14,7 @@ import '../../../core/widgets/common.dart';
 import '../../../services/audio/media_engine_adapter.dart';
 import '../live_room_controller.dart';
 import '../v6_highload_room_engine.dart';
+import '../../settings/report_page.dart' show showQuickReportSheet;
 import 'gift_leaderboard_sheet.dart';
 import 'mic_queue_sheet.dart';
 import 'moderation_sheet.dart';
@@ -344,14 +344,18 @@ class _RoomMoreMenuSheetState extends State<_RoomMoreMenuSheet> {
             ),
             _ActionTile(
               icon: Icons.flag_outlined,
-              label: 'Báo cáo phòng',
+              label: 'Báo cáo phòng Live',
               danger: true,
-              onTap: () => _closeThen(() {
-                AppNav.push(
-                  Routes.report,
-                  args: ReportArgs(targetType: 'room', targetId: _c.roomId, targetLabel: _c.title),
+              onTap: () {
+                final hostContext = Navigator.of(context).context;
+                Navigator.of(context).pop();
+                showQuickReportSheet(
+                  hostContext,
+                  targetType: 'room',
+                  targetId: _c.roomId,
+                  targetLabel: _c.room?.title,
                 );
-              }),
+              },
             ),
             if (isDj)
               _ActionTile(

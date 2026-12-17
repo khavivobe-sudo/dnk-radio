@@ -382,3 +382,127 @@ test('Live Hours PR Payroll, Live Monitor Force-Stop, Member Deep Inspector, Rep
   const chain = await verifyAuditHashChain(audits.items);
   assert.equal(chain.valid, true, `Audit hash chain broken at ${chain.brokenAtId}`);
 });
+
+test('Reports for rooms & posts trigger admin notifications, rich previews, and 1-click interventions', async () => {
+  const adminIp = '198.51.100.30';
+  const session = expectOk(await portalLogin(adminIp), 'admin login');
+  const authHeaders = { 'x-forwarded-for': adminIp };
+
+  const djViolator = await server.devLogin(uniqueEmail('rep_dj'), { displayName: 'DJ Violator' });
+  const postAuthor = await server.devLogin(uniqueEmail('rep_author'), { displayName: 'Post Author' });
+  const reporter = await server.devLogin(uniqueEmail('rep_user'), { displayName: 'Reporter User' });
+
+  const liveRoom = expectOk<{ id: string }>(
+    await server.api('POST', '/api/v1/rooms', {
+      token: djViolator.accessToken,
+      body: { title: 'Phòng vi phạm nội quy 1-click', topic: 'Tâm sự' },
+    }),
+    'create reported room',
+  );
+  const badPost = expectOk<{ id?: string; post?: { id: string } }>(
+    await server.api('POST', '/api/v1/posts', {
+      token: postAuthor.accessToken,
+      body: { content: 'Bài viết quảng cáo spam cần xóa ngay lập tức', visibility: 'public' },
+    }),
+    'create reported post',
+  );
+  const badPostId = badPost.post?.id ?? badPost.id!;
+
+  // Report both room and post
+  const rRoom = expectOk<{ report: { id: string } }>(
+    await server.api('POST', '/api/v1/reports', {
+      token: reporter.accessToken,
+      body: { targetType: 'room', targetId: liveRoom.id, reason: 'abuse', description: 'Phát âm thanh kích động' },
+    }),
+    'report room',
+  );
+  const rPost = expectOk<{ report: { id: string } }>(
+    await server.api('POST', '/api/v1/reports', {
+      token: reporter.accessToken,
+      body: { targetType: 'post', targetId: badPostId, reason: 'spam', description: 'Link spam quảng cáo' },
+    }),
+    'report post',
+  );
+  const rUser = expectOk<{ report: { id: string } }>(
+    await server.api('POST', '/api/v1/reports', {
+      token: reporter.accessToken,
+      body: { targetType: 'user', targetId: djViolator.user.id, reason: 'scam', description: 'Tài khoản lừa đảo' },
+    }),
+    'report user',
+  );
+
+  // Admin portal queue must return pendingCount and structured room/post previews
+  const queue = expectOk<{
+    pendingCount: number;
+    items: Array<{
+      id: string;
+      targetType: string;
+      targetPreview?: { kind?: string; isLive?: boolean; title?: string; excerpt?: string; deleted?: boolean; ownerId?: string };
+    }>;
+  }>(
+    await server.api('GET', '/api/v1/admin-portal/reports?status=pending', {
+      token: session.accessToken,
+      headers: authHeaders,
+    }),
+    'list pending reports with preview',
+  );
+  assert.ok(queue.pendingCount >= 3);
+  const roomRep = queue.items.find((x) => x.id === rRoom.report.id);
+  assert.equal(roomRep?.targetPreview?.kind, 'room');
+  assert.equal(roomRep?.targetPreview?.isLive, true);
+  assert.equal(roomRep?.targetPreview?.title, 'Phòng vi phạm nội quy 1-click');
+  assert.equal(roomRep?.targetPreview?.ownerId, djViolator.user.id);
+
+  const postRep = queue.items.find((x) => x.id === rPost.report.id);
+  assert.equal(postRep?.targetPreview?.kind, 'post');
+  assert.equal(postRep?.targetPreview?.deleted, false);
+  assert.match(postRep?.targetPreview?.excerpt ?? '', /Bài viết quảng cáo spam/);
+  assert.equal(postRep?.targetPreview?.ownerId, postAuthor.user.id);
+
+  // 1-click stop_room intervention stops live room
+  expectOk(
+    await server.api('POST', `/api/v1/admin-portal/reports/${rRoom.report.id}/resolve`, {
+      token: session.accessToken,
+      headers: authHeaders,
+      body: { status: 'resolved', action: 'stop_room', reason: 'Dừng phòng Live vi phạm từ hàng đợi báo cáo (1-click)' },
+    }),
+    '1-click stop_room',
+  );
+  const roomRow = await server.runtime.db.one<{ status: string }>('SELECT status FROM rooms WHERE id = ?', [liveRoom.id]);
+  assert.equal(roomRow?.status, 'ended');
+
+  // 1-click delete_post intervention soft-deletes post
+  expectOk(
+    await server.api('POST', `/api/v1/admin-portal/reports/${rPost.report.id}/resolve`, {
+      token: session.accessToken,
+      headers: authHeaders,
+      body: { status: 'resolved', action: 'delete_post', reason: 'Xóa bài viết vi phạm từ hàng đợi báo cáo (1-click)' },
+    }),
+    '1-click delete_post',
+  );
+  const postRow = await server.runtime.db.one<{ deleted: number }>('SELECT deleted FROM posts WHERE id = ?', [badPostId]);
+  assert.equal(Number(postRow?.deleted), 1);
+
+  // 1-click ban_user intervention bans user & severs tokens
+  expectOk(
+    await server.api('POST', `/api/v1/admin-portal/reports/${rUser.report.id}/resolve`, {
+      token: session.accessToken,
+      headers: authHeaders,
+      body: { status: 'resolved', action: 'ban_user', reason: 'Khóa tài khoản vi phạm từ hàng đợi báo cáo (1-click)' },
+    }),
+    '1-click ban_user',
+  );
+  const userRow = await server.runtime.db.one<{ is_banned: number }>('SELECT is_banned FROM users WHERE id = ?', [
+    djViolator.user.id,
+  ]);
+  assert.equal(Number(userRow?.is_banned), 1);
+
+  const afterQueue = expectOk<{ pendingCount: number }>(
+    await server.api('GET', '/api/v1/admin-portal/reports?status=pending', {
+      token: session.accessToken,
+      headers: authHeaders,
+    }),
+    'pending count zero after 1-click interventions',
+  );
+  assert.equal(afterQueue.pendingCount, 0);
+});

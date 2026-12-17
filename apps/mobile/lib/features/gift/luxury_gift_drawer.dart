@@ -531,20 +531,79 @@ class GiftTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final vip = isVipGift(gift.code);
-    Widget body = Container(
+    Widget body = AnimatedContainer(
+      duration: const Duration(milliseconds: 180),
+      curve: Curves.easeOutCubic,
       margin: EdgeInsets.all(vip ? 2.5 : 0),
       decoration: BoxDecoration(
-        color: Colors.white.withValues(alpha: selected ? 0.12 : 0.06),
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: selected
+              ? const [Color(0xFF2D231A), Color(0xFF1A152C), Color(0xFF0E0F1B)]
+              : const [Color(0xFF1A182D), Color(0xFF111220), Color(0xFF0B0C16)],
+        ),
         borderRadius: BorderRadius.circular(16),
         border: vip
             ? null
-            : Border.all(color: selected ? _gold : Colors.white.withValues(alpha: 0.10), width: selected ? 1.6 : 1),
+            : Border.all(
+                color: selected ? _gold : _gold.withValues(alpha: 0.16),
+                width: selected ? 1.6 : 0.9,
+              ),
+        boxShadow: selected
+            ? [
+                BoxShadow(
+                  color: _gold.withValues(alpha: 0.38),
+                  blurRadius: 14,
+                  spreadRadius: 0.5,
+                ),
+                BoxShadow(
+                  color: const Color(0xFF6AE8FF).withValues(alpha: 0.12),
+                  blurRadius: 10,
+                ),
+              ]
+            : const [],
       ),
-      padding: const EdgeInsets.fromLTRB(5, 6, 5, 6),
+      padding: const EdgeInsets.fromLTRB(5, 5, 5, 5),
       child: Column(
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
-          Expanded(child: Center(child: AutoAlphaIcon(giftId: gift.code, size: 48))),
+          Expanded(
+            child: Center(
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Container(
+                  width: 54,
+                  height: 54,
+                  alignment: Alignment.center,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    gradient: RadialGradient(
+                      colors: selected
+                          ? const [
+                              Color(0x4DFFDC7A),
+                              Color(0x286AE8FF),
+                              Color(0x000B0C16),
+                            ]
+                          : const [
+                              Color(0x286AE8FF),
+                              Color(0x18FFD678),
+                              Color(0x000B0C16),
+                            ],
+                      stops: const [0.0, 0.58, 1.0],
+                    ),
+                    border: Border.all(
+                      color: selected
+                          ? _gold.withValues(alpha: 0.55)
+                          : Colors.white.withValues(alpha: 0.08),
+                      width: selected ? 1.0 : 0.6,
+                    ),
+                  ),
+                  child: AutoAlphaIcon(giftId: gift.code, size: 50),
+                ),
+              ),
+            ),
+          ),
           const SizedBox(height: 2),
           SizedBox(
             height: 26,
@@ -554,7 +613,12 @@ class GiftTile extends StatelessWidget {
                 maxLines: 2,
                 textAlign: TextAlign.center,
                 overflow: TextOverflow.ellipsis,
-                style: const TextStyle(color: Colors.white, fontSize: 10.5, fontWeight: FontWeight.w700, height: 1.15),
+                style: TextStyle(
+                  color: selected ? const Color(0xFFFFF7E2) : Colors.white,
+                  fontSize: 10.5,
+                  fontWeight: FontWeight.w700,
+                  height: 1.15,
+                ),
               ),
             ),
           ),

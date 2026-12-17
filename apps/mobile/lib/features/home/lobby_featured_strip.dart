@@ -206,7 +206,7 @@ class LobbyFeaturedLiveStrip extends StatelessWidget {
                 )
               else
                 SizedBox(
-                  height: 196,
+                  height: 204,
                   child: ListView.separated(
                     scrollDirection: Axis.horizontal,
                     physics: const BouncingScrollPhysics(),
@@ -253,6 +253,10 @@ class _HeroPosterCard extends StatelessWidget {
     final topic = (room.topic ?? '').trim();
     final visual = LobbyTopicVisuals.of(topic);
     final vipTier = room.dj?.vipTier ?? 0;
+    final seated = room.seats
+        .where((s) => !s.isLocked && s.isOccupied && s.user != null)
+        .take(3)
+        .toList(growable: false);
 
     return Semantics(
       button: true,
@@ -264,8 +268,8 @@ class _HeroPosterCard extends StatelessWidget {
         scale: 0.975,
         child: RepaintBoundary(
           child: Container(
-            width: 164,
-            height: 196,
+            width: 168,
+            height: 204,
             decoration: BoxDecoration(
               borderRadius: BorderRadius.circular(22),
               gradient: _isHero
@@ -338,6 +342,25 @@ class _HeroPosterCard extends StatelessWidget {
                               child: _FrostedListenerChip(
                                 count: room.listenerCount,
                               ),
+                            ),
+                          ],
+                        ),
+
+                        const SizedBox(height: 6),
+
+                        // Spotlight stage live speaker avatar stack + animated audio visualizer
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            if (seated.isNotEmpty)
+                              _StageAvatarStack(seated: seated)
+                            else
+                              const SizedBox.shrink(),
+                            _StageAudioVisualizerBars(
+                              animate: !reduce,
+                              color: _isHero
+                                  ? const Color(0xFFFFE588)
+                                  : visual.chipAccent,
                             ),
                           ],
                         ),
@@ -472,6 +495,10 @@ class _SingleRoomSpotlightPoster extends StatelessWidget {
     final topic = (room.topic ?? '').trim();
     final visual = LobbyTopicVisuals.of(topic);
     final vipTier = room.dj?.vipTier ?? 0;
+    final seated = room.seats
+        .where((s) => !s.isLocked && s.isOccupied && s.user != null)
+        .take(3)
+        .toList(growable: false);
 
     return Semantics(
       button: true,
@@ -483,7 +510,7 @@ class _SingleRoomSpotlightPoster extends StatelessWidget {
         scale: 0.985,
         child: RepaintBoundary(
           child: Container(
-            height: 144,
+            height: 148,
             decoration: BoxDecoration(
               borderRadius: BorderRadius.circular(22),
               gradient: const LinearGradient(
@@ -560,6 +587,15 @@ class _SingleRoomSpotlightPoster extends StatelessWidget {
                               ),
                             ],
                             const Spacer(),
+                            _StageAudioVisualizerBars(
+                              animate: !reduce,
+                              color: const Color(0xFFFFE68C),
+                            ),
+                            const SizedBox(width: 7),
+                            if (seated.isNotEmpty) ...[
+                              _StageAvatarStack(seated: seated),
+                              const SizedBox(width: 6),
+                            ],
                             _FrostedListenerChip(count: room.listenerCount),
                           ],
                         ),
@@ -940,4 +976,183 @@ class _StripAvatarRingPainter extends CustomPainter {
   @override
   bool shouldRepaint(covariant _StripAvatarRingPainter old) =>
       old.phase != phase || old.isHero != isHero;
+}
+
+class _StageAudioVisualizerBars extends StatelessWidget {
+  const _StageAudioVisualizerBars({
+    required this.animate,
+    required this.color,
+  });
+
+  final bool animate;
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+      decoration: BoxDecoration(
+        color: const Color(0xFF0C0716).withValues(alpha: 0.65),
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(
+          color: color.withValues(alpha: 0.34),
+          width: 0.7,
+        ),
+      ),
+      child: SizedBox(
+        width: 22,
+        height: 12,
+        child: RepaintBoundary(
+          child: animate
+              ? AnimatedBuilder(
+                  animation: LobbyAmbientClock.instance,
+                  builder: (_, _) => CustomPaint(
+                    painter: _StageVisualizerPainter(
+                      phase: LobbyAmbientClock.instance.value,
+                      color: color,
+                    ),
+                  ),
+                )
+              : CustomPaint(
+                  painter: _StageVisualizerPainter(
+                    phase: 0.28,
+                    color: color,
+                  ),
+                ),
+        ),
+      ),
+    );
+  }
+}
+
+class _StageVisualizerPainter extends CustomPainter {
+  const _StageVisualizerPainter({
+    required this.phase,
+    required this.color,
+  });
+
+  final double phase;
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    const bars = 5;
+    const barW = 2.2;
+    final gap = (size.width - bars * barW) / (bars - 1);
+    final p = Paint()
+      ..shader = LinearGradient(
+        begin: Alignment.bottomCenter,
+        end: Alignment.topCenter,
+        colors: [color, const Color(0xFFFF7AA8)],
+      ).createShader(Offset.zero & size);
+
+    for (var i = 0; i < bars; i++) {
+      final wave = 0.25 +
+          0.75 *
+              (0.5 +
+                  0.5 *
+                      math.sin(phase * math.pi * 4.0 + i * 1.15));
+      final h = math.max(3.0, size.height * wave);
+      final x = i * (barW + gap);
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(
+          Rect.fromLTWH(x, size.height - h, barW, h),
+          const Radius.circular(1.2),
+        ),
+        p,
+      );
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _StageVisualizerPainter old) =>
+      old.phase != phase || old.color != color;
+}
+
+class _StageAvatarStack extends StatelessWidget {
+  const _StageAvatarStack({required this.seated});
+
+  final List<Seat> seated;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.fromLTRB(3, 2, 5, 2),
+      decoration: BoxDecoration(
+        color: const Color(0xFF0C0716).withValues(alpha: 0.65),
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(
+          color: DnkColors.goldBright.withValues(alpha: 0.28),
+          width: 0.7,
+        ),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          SizedBox(
+            width: 11.5 * seated.length + 7,
+            height: 18,
+            child: Stack(
+              children: [
+                for (var i = 0; i < seated.length; i++)
+                  Positioned(
+                    left: i * 10.5,
+                    child: _StageSeatDot(
+                      rawUrl: seated[i].user?.avatarUrl,
+                      initials: seated[i].user?.initials ?? '?',
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 2),
+          const Icon(
+            Icons.mic_rounded,
+            size: 10,
+            color: DnkColors.goldBright,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _StageSeatDot extends StatelessWidget {
+  const _StageSeatDot({required this.rawUrl, required this.initials});
+
+  final String? rawUrl;
+  final String initials;
+
+  @override
+  Widget build(BuildContext context) {
+    final resolved = _resolveAvatarUrl(context, rawUrl);
+    final isAsset = resolved != null && resolved.startsWith('asset://');
+    final avatar = DnkAvatar(
+      imageUrl: isAsset ? null : resolved,
+      initials: initials,
+      size: 17,
+      borderColor: const Color(0xFF140D20),
+    );
+    if (!isAsset) return avatar;
+    return SizedBox(
+      width: 17,
+      height: 17,
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          avatar,
+          Padding(
+            padding: const EdgeInsets.all(1),
+            child: ClipOval(
+              child: Image.asset(
+                resolved.substring('asset://'.length),
+                cacheWidth: 64,
+                fit: BoxFit.cover,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
 }

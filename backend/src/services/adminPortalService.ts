@@ -18,7 +18,7 @@ import { ApiError, badRequest, forbidden, notFound } from '../lib/errors.ts';
 import { uuid } from '../lib/ids.ts';
 import { logger } from '../lib/logger.ts';
 import { decryptPii, encryptPii } from '../lib/piiVault.ts';
-import { flag, type UserRow } from '../lib/shapes.ts';
+import { flag, inClause, type UserRow } from '../lib/shapes.ts';
 import { verifyEdgeOriginProofHeader } from '../middleware/edgeOriginGuard.ts';
 import { inspectAndSanitizeObject } from '../middleware/requestFirewall.ts';
 import { presence } from '../realtime/presence.ts';
@@ -1874,7 +1874,7 @@ export async function listPortalGlobalBroadcasts(db: Db): Promise<{
 export async function listPortalReports(
   db: Db,
   query: { status?: string; targetType?: string; limit?: number },
-): Promise<{ items: Array<Record<string, unknown>> }> {
+): Promise<{ items: Array<Record<string, unknown>>; pendingCount: number }> {
   const limit = Math.max(1, Math.min(200, Number(query.limit ?? 100)));
   const where: string[] = ['1 = 1'];
   const params: Array<string | number> = [];
@@ -1886,51 +1886,203 @@ export async function listPortalReports(
     where.push('r.target_type = ?');
     params.push(query.targetType);
   }
-  const rows = await db.all<{
-    id: string;
-    reporter_id: string;
-    reporter_username: string | null;
-    reporter_display_name: string | null;
-    target_type: string;
-    target_id: string;
-    target_label: string;
-    reason: string;
-    description: string | null;
-    screenshot_url: string | null;
-    status: string;
-    resolution_action: string | null;
-    admin_note: string | null;
-    created_at: number;
-    resolved_at: number | null;
-  }>(
-    `SELECT r.id, r.reporter_id, u.username AS reporter_username, u.display_name AS reporter_display_name,
-            r.target_type, r.target_id, r.target_label, r.reason, r.description, r.screenshot_url,
-            r.status, r.resolution_action, r.admin_note, r.created_at, r.resolved_at
-       FROM reports r
-       LEFT JOIN users u ON u.id = r.reporter_id
-      WHERE ${where.join(' AND ')}
-      ORDER BY CASE WHEN r.status = 'pending' THEN 0 ELSE 1 END, r.created_at DESC
-      LIMIT ?`,
-    [...params, limit],
-  );
+  const [rows, pendingRow] = await Promise.all([
+    db.all<{
+      id: string;
+      reporter_id: string;
+      reporter_username: string | null;
+      reporter_display_name: string | null;
+      target_type: string;
+      target_id: string;
+      target_label: string;
+      reason: string;
+      description: string | null;
+      screenshot_url: string | null;
+      status: string;
+      resolution_action: string | null;
+      admin_note: string | null;
+      created_at: number;
+      resolved_at: number | null;
+    }>(
+      `SELECT r.id, r.reporter_id, u.username AS reporter_username, u.display_name AS reporter_display_name,
+              r.target_type, r.target_id, r.target_label, r.reason, r.description, r.screenshot_url,
+              r.status, r.resolution_action, r.admin_note, r.created_at, r.resolved_at
+         FROM reports r
+         LEFT JOIN users u ON u.id = r.reporter_id
+        WHERE ${where.join(' AND ')}
+        ORDER BY CASE WHEN r.status = 'pending' THEN 0 ELSE 1 END, r.created_at DESC
+        LIMIT ?`,
+      [...params, limit],
+    ),
+    db.one<{ c: number }>("SELECT COUNT(1) AS c FROM reports WHERE status = 'pending'"),
+  ]);
+
+  const roomIds = [...new Set(rows.filter((r) => r.target_type === 'room').map((r) => r.target_id))];
+  const postIds = [...new Set(rows.filter((r) => r.target_type === 'post').map((r) => r.target_id))];
+  const commentIds = [...new Set(rows.filter((r) => r.target_type === 'comment').map((r) => r.target_id))];
+  const userIds = [...new Set(rows.filter((r) => r.target_type === 'user').map((r) => r.target_id))];
+
+  const roomClause = roomIds.length > 0 ? inClause(roomIds) : null;
+  const postClause = postIds.length > 0 ? inClause(postIds) : null;
+  const commentClause = commentIds.length > 0 ? inClause(commentIds) : null;
+  const userClause = userIds.length > 0 ? inClause(userIds) : null;
+
+  const [roomPreviews, postPreviews, commentPreviews, userPreviews] = await Promise.all([
+    roomClause
+      ? db.all<{
+          id: string;
+          title: string;
+          topic: string | null;
+          status: string;
+          dj_id: string;
+          dj_username: string | null;
+          dj_display_name: string | null;
+        }>(
+          `SELECT rm.id, rm.title, rm.topic, rm.status, rm.dj_id, u.username AS dj_username, u.display_name AS dj_display_name
+             FROM rooms rm
+             LEFT JOIN users u ON u.id = rm.dj_id
+            WHERE rm.id IN (${roomClause.sql})`,
+          roomClause.params,
+        )
+      : Promise.resolve([]),
+    postClause
+      ? db.all<{
+          id: string;
+          content: string | null;
+          image_urls: string | null;
+          deleted: number | boolean;
+          author_id: string;
+          author_username: string | null;
+          author_display_name: string | null;
+        }>(
+          `SELECT p.id, p.content, p.image_urls, p.deleted, p.author_id, u.username AS author_username, u.display_name AS author_display_name
+             FROM posts p
+             LEFT JOIN users u ON u.id = p.author_id
+            WHERE p.id IN (${postClause.sql})`,
+          postClause.params,
+        )
+      : Promise.resolve([]),
+    commentClause
+      ? db.all<{
+          id: string;
+          post_id: string;
+          content: string | null;
+          deleted: number | boolean;
+          author_id: string;
+          author_username: string | null;
+          author_display_name: string | null;
+        }>(
+          `SELECT c.id, c.post_id, c.content, c.deleted, c.author_id, u.username AS author_username, u.display_name AS author_display_name
+             FROM comments c
+             LEFT JOIN users u ON u.id = c.author_id
+            WHERE c.id IN (${commentClause.sql})`,
+          commentClause.params,
+        )
+      : Promise.resolve([]),
+    userClause
+      ? db.all<{
+          id: string;
+          username: string;
+          display_name: string | null;
+          is_banned: number | boolean;
+        }>(`SELECT id, username, display_name, is_banned FROM users WHERE id IN (${userClause.sql})`, userClause.params)
+      : Promise.resolve([]),
+  ]);
+
+  const roomMap = new Map(roomPreviews.map((x) => [x.id, x]));
+  const postMap = new Map(postPreviews.map((x) => [x.id, x]));
+  const commentMap = new Map(commentPreviews.map((x) => [x.id, x]));
+  const userMap = new Map(userPreviews.map((x) => [x.id, x]));
+
+  const parseFirstImageUrl = (raw: string | null): string | null => {
+    if (!raw) return null;
+    try {
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) && typeof parsed[0] === 'string' ? parsed[0] : null;
+    } catch {
+      return null;
+    }
+  };
+
   return {
-    items: rows.map((r) => ({
-      id: r.id,
-      reporterId: r.reporter_id,
-      reporterUsername: r.reporter_username ?? r.reporter_id,
-      reporterDisplayName: r.reporter_display_name ?? r.reporter_username ?? 'Người dùng',
-      targetType: r.target_type,
-      targetId: r.target_id,
-      targetLabel: r.target_label,
-      reason: r.reason,
-      description: r.description,
-      screenshotUrl: r.screenshot_url,
-      status: r.status,
-      resolutionAction: r.resolution_action,
-      adminNote: r.admin_note,
-      createdAt: Number(r.created_at),
-      resolvedAt: r.resolved_at !== null && r.resolved_at !== undefined ? Number(r.resolved_at) : null,
-    })),
+    pendingCount: Number(pendingRow?.c ?? 0),
+    items: rows.map((r) => {
+      let targetPreview: Record<string, unknown> | null = null;
+      if (r.target_type === 'room') {
+        const rm = roomMap.get(r.target_id);
+        if (rm) {
+          targetPreview = {
+            kind: 'room',
+            title: rm.title,
+            topic: rm.topic,
+            status: rm.status,
+            isLive: rm.status === 'live',
+            listenersCount: rm.status === 'live' ? presence.count(rm.id) : 0,
+            ownerId: rm.dj_id,
+            ownerUsername: rm.dj_username ?? rm.dj_id,
+            ownerDisplayName: rm.dj_display_name ?? rm.dj_username ?? 'DJ',
+          };
+        }
+      } else if (r.target_type === 'post') {
+        const p = postMap.get(r.target_id);
+        if (p) {
+          const mediaUrl = parseFirstImageUrl(p.image_urls);
+          targetPreview = {
+            kind: 'post',
+            excerpt: String(p.content ?? '').trim().slice(0, 180),
+            mediaUrl,
+            mediaType: mediaUrl ? 'image' : null,
+            deleted: flag(p.deleted),
+            ownerId: p.author_id,
+            ownerUsername: p.author_username ?? p.author_id,
+            ownerDisplayName: p.author_display_name ?? p.author_username ?? 'Tác giả',
+          };
+        }
+      } else if (r.target_type === 'comment') {
+        const c = commentMap.get(r.target_id);
+        if (c) {
+          targetPreview = {
+            kind: 'comment',
+            postId: c.post_id,
+            excerpt: String(c.content ?? '').trim().slice(0, 180),
+            deleted: flag(c.deleted),
+            ownerId: c.author_id,
+            ownerUsername: c.author_username ?? c.author_id,
+            ownerDisplayName: c.author_display_name ?? c.author_username ?? 'Tác giả',
+          };
+        }
+      } else if (r.target_type === 'user') {
+        const u = userMap.get(r.target_id);
+        if (u) {
+          targetPreview = {
+            kind: 'user',
+            ownerId: u.id,
+            ownerUsername: u.username,
+            ownerDisplayName: u.display_name ?? u.username,
+            isBanned: flag(u.is_banned),
+          };
+        }
+      }
+
+      return {
+        id: r.id,
+        reporterId: r.reporter_id,
+        reporterUsername: r.reporter_username ?? r.reporter_id,
+        reporterDisplayName: r.reporter_display_name ?? r.reporter_username ?? 'Người dùng',
+        targetType: r.target_type,
+        targetId: r.target_id,
+        targetLabel: r.target_label,
+        targetPreview,
+        reason: r.reason,
+        description: r.description,
+        screenshotUrl: r.screenshot_url,
+        status: r.status,
+        resolutionAction: r.resolution_action,
+        adminNote: r.admin_note,
+        createdAt: Number(r.created_at),
+        resolvedAt: r.resolved_at !== null && r.resolved_at !== undefined ? Number(r.resolved_at) : null,
+      };
+    }),
   };
 }
 

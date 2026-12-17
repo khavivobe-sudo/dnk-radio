@@ -240,24 +240,16 @@ class _FeedPageState extends State<FeedPage> {
                 GestureDetector(
                   onTap: () async {
                     try {
-                      final file = await ImagePicker().pickImage(
+                      final picked = await pickImageBytesSafely(
                         source: ImageSource.gallery,
-                        maxWidth: 1280,
-                        imageQuality: 85,
-                        requestFullMetadata: false,
-                      );
-                      if (file == null) return;
-                      final rawBytes = Uint8List.fromList(await file.readAsBytes());
-                      final normalized = await normalizePickedImageBytes(
-                        rawBytes,
-                        name: file.name,
-                        hintedMime: file.mimeType,
                         maxDimension: 1280,
+                        quality: 0.85,
                       );
+                      if (picked == null) return;
                       if (!dialogOpen || !ctx.mounted) return;
                       setDialogState(() {
-                        pickedBytes = normalized.bytes;
-                        pickedMime = normalized.mimeType;
+                        pickedBytes = picked.bytes;
+                        pickedMime = picked.mimeType;
                       });
                     } catch (_) {
                       if (mounted) {

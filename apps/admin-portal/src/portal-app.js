@@ -805,6 +805,90 @@ export function buildMembersCsv(items) {
   return `\uFEFF${rows.join('\r\n')}`;
 }
 
+const REPORT_REASON_LABELS = {
+  spam: 'Spam / Quảng cáo',
+  abuse: 'Xúc phạm / Quấy rối',
+  nudity: 'Nội dung nhạy cảm',
+  violence: 'Bạo lực / Kích động',
+  scam: 'Lừa đảo / Gian lận',
+  copyright: 'Vi phạm bản quyền',
+  other: 'Lý do khác',
+};
+
+/**
+ * Translates raw backend report reason codes into crisp Vietnamese labels for the SOC queue.
+ */
+export function formatReportReasonLabel(reason) {
+  const key = String(reason || '').trim().toLowerCase();
+  return REPORT_REASON_LABELS[key] || String(reason || 'Khác');
+}
+
+/**
+ * Builds the canonical payload for 1-click report intervention buttons in Tab 4 Reports.
+ */
+export function buildQuickReportResolutionPayload(report, action) {
+  const targetType = String(report?.targetType || 'item');
+  const targetLabel = String(report?.targetLabel || report?.targetId || '').trim();
+  const suffix = targetLabel ? ` (${targetLabel.slice(0, 80)})` : '';
+  switch (action) {
+    case 'stop_room':
+      return {
+        status: 'resolved',
+        action: 'stop_room',
+        reason: `Dừng phòng Live vi phạm từ hàng đợi báo cáo (1-click)${suffix}`,
+      };
+    case 'delete_post':
+      return {
+        status: 'resolved',
+        action: 'delete_post',
+        reason: `Xóa ${targetType === 'comment' ? 'bình luận' : 'bài viết'} vi phạm từ hàng đợi báo cáo (1-click)${suffix}`,
+      };
+    case 'warn':
+      return {
+        status: 'resolved',
+        action: 'warn',
+        reason: `Gửi cảnh cáo vi phạm từ hàng đợi báo cáo (1-click)${suffix}`,
+      };
+    case 'ban_user':
+      return {
+        status: 'resolved',
+        action: 'ban_user',
+        reason: `Khóa tài khoản vi phạm từ hàng đợi báo cáo (1-click)${suffix}`,
+      };
+    case 'none':
+    default:
+      return {
+        status: 'dismissed',
+        action: 'none',
+        reason: `Bỏ qua báo cáo sau khi kiểm duyệt (1-click)${suffix}`,
+      };
+  }
+}
+
+/**
+ * Returns context-aware 1-click intervention buttons tailored to the reported targetType.
+ */
+export function getAvailableReportQuickActions(report) {
+  const targetType = String(report?.targetType || 'user');
+  const actions = [];
+  if (targetType === 'room') {
+    actions.push({ action: 'stop_room', label: 'Dừng phòng Live', variantClass: 'btn-danger' });
+  } else if (targetType === 'post' || targetType === 'comment') {
+    actions.push({
+      action: 'delete_post',
+      label: targetType === 'comment' ? 'Xóa bình luận' : 'Xóa bài viết',
+      variantClass: 'btn-danger',
+    });
+  }
+  actions.push({ action: 'warn', label: 'Cảnh cáo', variantClass: 'btn-amber-outline' });
+  actions.push({ action: 'ban_user', label: 'Khóa tài khoản', variantClass: 'btn-danger-outline' });
+  if (targetType === 'user') {
+    actions.push({ action: 'stop_room', label: 'Dừng phòng Live', variantClass: 'btn-ghost' });
+  }
+  actions.push({ action: 'none', label: 'Bỏ qua', variantClass: 'btn-ghost' });
+  return actions;
+}
+
 // ===========================================================================
 // BROWSER CONTROLLER (strictly DOM APIs — zero HTML string sinks)
 // ===========================================================================
@@ -1767,6 +1851,12 @@ if (typeof document !== 'undefined') {
     const subFb = document.getElementById('subbadge-feedback');
     if (subRep) subRep.textContent = String(o.pendingReports ?? 0);
     if (subFb) subFb.textContent = String(o.openFeedbackCount ?? 0);
+    const pendingPill = document.getElementById('reports-pending-pill');
+    if (pendingPill) {
+      const pendingCount = Number(o.pendingReports || 0);
+      pendingPill.textContent = `Chờ xử lý: ${pendingCount}`;
+      pendingPill.className = `badge ${pendingCount > 0 ? 'badge-crimson' : 'badge-emerald'}`;
+    }
 
     if (o.emergencyLockdown) {
       syncLockdownBanner(o.emergencyLockdown);
@@ -3739,7 +3829,103 @@ if (typeof document !== 'undefined') {
     });
   }
 
-  function renderReports(items) {
+  function syncPendingReportBadges(pendingCount) {
+    const count = Math.max(0, Number(pendingCount || 0));
+    const subRep = document.getElementById('subbadge-reports');
+    if (subRep) subRep.textContent = String(count);
+    const pill = document.getElementById('reports-pending-pill');
+    if (pill) {
+      pill.textContent = `Chờ xử lý: ${count}`;
+      pill.className = `badge ${count > 0 ? 'badge-crimson' : 'badge-emerald'}`;
+    }
+    const subFbCount = Number(document.getElementById('subbadge-feedback')?.textContent || 0);
+    setNavBadge('badge-inbox-open', count + (Number.isFinite(subFbCount) ? subFbCount : 0));
+  }
+
+  async function executeQuickReportAction(r, action, buttons) {
+    const payload = buildQuickReportResolutionPayload(r, action);
+    buttons.forEach((btn) => {
+      if (btn) btn.disabled = true;
+    });
+    try {
+      const res = await apiFetch(`/api/v1/admin-portal/reports/${encodeURIComponent(r.id)}/resolve`, {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      });
+      const label =
+        action === 'none'
+          ? 'Đã bỏ qua báo cáo'
+          : `Đã thực thi: ${getAvailableReportQuickActions(r).find((a) => a.action === action)?.label || action}`;
+      showToast(label, `Audit Hash: ${String(res.auditHash).slice(0, 14)}…`);
+      await Promise.all([loadOverview(), loadReports()]);
+    } catch (err) {
+      showToast('Không thể xử lý báo cáo', sanitizeClientErrorMessage(err?.message, 'Lỗi xử lý báo cáo'), 'error');
+      buttons.forEach((btn) => {
+        if (btn) btn.disabled = false;
+      });
+    }
+  }
+
+  function renderReportTargetPreview(r) {
+    const p = r.targetPreview;
+    const typeLabel =
+      r.targetType === 'room'
+        ? 'Phòng Live'
+        : r.targetType === 'post'
+          ? 'Bài viết'
+          : r.targetType === 'comment'
+            ? 'Bình luận'
+            : 'Người dùng';
+    const badges = [makeBadge(typeLabel, 'cyan')];
+    if (p?.kind === 'room') {
+      badges.push(makeBadge(p.isLive ? `ĐANG LIVE · ${fmtNum(p.listenersCount)} nghe` : 'Đã kết thúc', p.isLive ? 'emerald' : 'muted'));
+    } else if (p?.kind === 'post' || p?.kind === 'comment') {
+      badges.push(makeBadge(p.deleted ? 'Đã xóa' : 'Đang hiển thị', p.deleted ? 'muted' : 'amber'));
+    } else if (p?.kind === 'user' && p.isBanned) {
+      badges.push(makeBadge('Đã khóa', 'crimson'));
+    }
+
+    const ownerLink =
+      p?.ownerId
+        ? el('button', {
+            type: 'button',
+            className: 'btn-link',
+            text: `${p.ownerDisplayName || p.ownerUsername} (@${p.ownerUsername || p.ownerId})`,
+            onClick: () => openMemberDrawer(p.ownerId),
+          })
+        : null;
+
+    const previewText =
+      p?.kind === 'room'
+        ? `${p.title}${p.topic ? ` · Chủ đề: ${p.topic}` : ''}`
+        : p?.kind === 'post' || p?.kind === 'comment'
+          ? p.excerpt || r.targetLabel || r.targetId
+          : r.targetLabel || r.targetId;
+
+    const mediaLink = p?.mediaUrl ? makeSafeLink(p.mediaUrl, 'Xem media đính kèm') : null;
+
+    return el(
+      'div',
+      { className: 'cell-stack' },
+      el('div', { className: 'badge-row' }, ...badges),
+      el(
+        'div',
+        { className: 'report-preview-box' },
+        r.targetType === 'user' && p?.ownerId
+          ? ownerLink
+          : el('div', { className: 'report-preview-title', text: previewText }),
+        r.targetType !== 'user' && ownerLink
+          ? el('div', { className: 'report-preview-meta' }, el('span', { text: 'Chủ sở hữu:' }), ownerLink)
+          : null,
+        mediaLink,
+      ),
+    );
+  }
+
+  function renderReports(items, pendingCount) {
+    if (pendingCount !== undefined && pendingCount !== null) {
+      syncPendingReportBadges(pendingCount);
+    }
     const tbody = document.getElementById('reports-tbody');
     if (!tbody) return;
     if (items.length === 0) {
@@ -3751,6 +3937,32 @@ if (typeof document !== 'undefined') {
       ...items.map((r) => {
         const screenshotLink = makeSafeLink(r.screenshotUrl, 'Xem ảnh bằng chứng');
         const statusVariant = r.status === 'pending' ? 'amber' : r.status === 'resolved' ? 'emerald' : 'muted';
+
+        let actionCellChild;
+        if (r.status === 'pending') {
+          const rowButtons = [];
+          const quickButtons = getAvailableReportQuickActions(r).map((act) => {
+            const btn = el('button', {
+              type: 'button',
+              className: `btn btn-xs ${act.variantClass}`,
+              text: act.label,
+              onClick: () => void executeQuickReportAction(r, act.action, rowButtons),
+            });
+            rowButtons.push(btn);
+            return btn;
+          });
+          const customBtn = el('button', {
+            type: 'button',
+            className: 'btn btn-gold btn-xs',
+            text: 'Tùy chỉnh…',
+            onClick: () => openResolveReportModal(r),
+          });
+          rowButtons.push(customBtn);
+          actionCellChild = el('div', { className: 'report-quick-actions' }, ...quickButtons, customBtn);
+        } else {
+          actionCellChild = el('span', { className: 'cell-secondary', text: r.resolvedAt ? formatVnDateTime(r.resolvedAt) : 'Đã đóng' });
+        }
+
         return el(
           'tr',
           {},
@@ -3770,30 +3982,14 @@ if (typeof document !== 'undefined') {
               el('span', { className: 'cell-secondary mono', text: `@${r.reporterUsername}` }),
             ),
           ),
-          el(
-            'td',
-            {},
-            el(
-              'div',
-              { className: 'cell-stack' },
-              el('div', { className: 'badge-row' }, makeBadge(r.targetType, 'cyan')),
-              r.targetType === 'user'
-                ? el('button', {
-                    type: 'button',
-                    className: 'btn-link',
-                    text: r.targetLabel || r.targetId,
-                    onClick: () => openMemberDrawer(r.targetId),
-                  })
-                : el('span', { className: 'cell-primary', text: r.targetLabel || r.targetId }),
-            ),
-          ),
+          el('td', {}, renderReportTargetPreview(r)),
           el(
             'td',
             { className: 'cell-wrap' },
             el(
               'div',
               { className: 'cell-stack' },
-              el('span', { className: 'cell-primary', text: r.reason }),
+              el('span', { className: 'cell-primary', text: formatReportReasonLabel(r.reason) }),
               r.description ? el('span', { className: 'cell-secondary', text: r.description }) : null,
               screenshotLink,
             ),
@@ -3809,18 +4005,7 @@ if (typeof document !== 'undefined') {
               r.adminNote ? el('span', { className: 'cell-secondary', text: r.adminNote }) : null,
             ),
           ),
-          el(
-            'td',
-            {},
-            r.status === 'pending'
-              ? el('button', {
-                  type: 'button',
-                  className: 'btn btn-gold btn-xs',
-                  text: 'Xử lý',
-                  onClick: () => openResolveReportModal(r),
-                })
-              : el('span', { className: 'cell-secondary', text: r.resolvedAt ? formatVnDateTime(r.resolvedAt) : 'Đã đóng' }),
-          ),
+          el('td', {}, actionCellChild),
         );
       }),
     );
@@ -3831,7 +4016,7 @@ if (typeof document !== 'undefined') {
     const targetType = document.getElementById('reports-type-filter')?.value || 'all';
     const qs = new URLSearchParams({ status, targetType, limit: '100' });
     const data = await apiFetch(`/api/v1/admin-portal/reports?${qs.toString()}`);
-    renderReports(data.items || []);
+    renderReports(data.items || [], data.pendingCount);
   }
 
   function openFeedbackStatusModal(f) {

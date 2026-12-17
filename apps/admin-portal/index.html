@@ -508,9 +508,12 @@
           <!-- Reports Subpane -->
           <div class="card" id="subpane-reports">
             <div class="card-head">
-              <div>
-                <h3>Hàng Đợi Báo Cáo Vi Phạm</h3>
-                <p class="hint">Ưu tiên hiển thị các báo cáo chờ xử lý lên đầu.</p>
+              <div class="card-head-title-group">
+                <div class="badge-row">
+                  <h3>Hàng Đợi Báo Cáo Vi Phạm</h3>
+                  <span class="badge badge-crimson" id="reports-pending-pill">Chờ xử lý: 0</span>
+                </div>
+                <p class="hint">Ưu tiên hiển thị các báo cáo chờ xử lý lên đầu · Hỗ trợ can thiệp nhanh 1-click (dừng phòng, xóa bài, cảnh cáo, khóa tài khoản).</p>
               </div>
               <div class="toolbar-inputs">
                 <select id="reports-status-filter" aria-label="Trạng thái báo cáo">
