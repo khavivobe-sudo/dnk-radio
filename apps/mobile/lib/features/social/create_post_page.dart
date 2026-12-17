@@ -51,6 +51,23 @@ class CreatePostPage extends StatefulWidget {
 
 class _CreatePostPageState extends State<CreatePostPage> {
   static const int _maxImages = 4;
+  static const int maxVoiceSeconds = 300;
+
+  static String _formatVoiceClock(int seconds) {
+    final s = seconds.clamp(0, maxVoiceSeconds);
+    final mm = (s ~/ 60).toString().padLeft(2, '0');
+    final ss = (s % 60).toString().padLeft(2, '0');
+    return '$mm:$ss';
+  }
+
+  static String _formatVoiceDuration(int durationMs) {
+    final totalSec = (durationMs / 1000).round().clamp(1, maxVoiceSeconds);
+    final mins = totalSec ~/ 60;
+    final secs = totalSec % 60;
+    if (mins <= 0) return '$totalSec giây';
+    if (secs == 0) return '$mins phút';
+    return '$mins phút $secs giây';
+  }
 
   static const List<String> _moods = [
     'neutral',
@@ -189,7 +206,7 @@ class _CreatePostPageState extends State<CreatePostPage> {
             return;
           }
           setState(() => _voiceSeconds++);
-          if (_voiceSeconds >= 60) {
+          if (_voiceSeconds >= maxVoiceSeconds) {
             t.cancel();
             unawaited(_toggleVoiceRecord());
           }
@@ -230,18 +247,20 @@ class _CreatePostPageState extends State<CreatePostPage> {
       final url = await DmApi(context.api).uploadMedia(
         bytes: clip.bytes,
         mimeType: clip.mimeType,
+        purpose: 'post',
       );
       if (!mounted) return;
-      final durationMs = clip.durationMs > 0
-          ? clip.durationMs
-          : (recordedSec.clamp(1, 60)) * 1000;
+      final durationMs = (clip.durationMs > 0
+              ? clip.durationMs
+              : (recordedSec.clamp(1, maxVoiceSeconds)) * 1000)
+          .clamp(400, maxVoiceSeconds * 1000);
       setState(() {
         _voiceUrl = url;
         _voiceDurationMs = durationMs;
       });
       showSnack(
         context,
-        'Đã đính kèm Radio Clip giọng nói (${(durationMs / 1000).round().clamp(1, 60)}s)!',
+        'Đã đính kèm Radio Clip giọng nói (${_formatVoiceDuration(durationMs)})!',
       );
     } catch (e) {
       if (!mounted) return;
@@ -665,11 +684,11 @@ class _CreatePostPageState extends State<CreatePostPage> {
                       Expanded(
                         child: _CreatorToolButton(
                           label: _recordingVoice
-                              ? 'Dừng ghi (${_voiceSeconds}s)'
+                              ? 'Dừng ghi (${_formatVoiceClock(_voiceSeconds)} / 05:00)'
                               : _uploadingVoice
                               ? 'Đang tải âm thanh…'
                               : _voiceUrl != null
-                              ? 'Ghi âm lại (${(_voiceDurationMs / 1000).round()}s)'
+                              ? 'Ghi âm lại (${_formatVoiceClock((_voiceDurationMs / 1000).round().clamp(1, maxVoiceSeconds))})'
                               : 'Đính kèm Giọng nói',
                           icon: _recordingVoice
                               ? Icons.stop_circle_rounded
@@ -737,7 +756,7 @@ class _CreatePostPageState extends State<CreatePostPage> {
                           const SizedBox(width: 8),
                           Expanded(
                             child: Text(
-                              'Đã đính kèm Radio Clip giọng nói (${(_voiceDurationMs / 1000).round()} giây)',
+                              'Đã đính kèm Radio Clip giọng nói (${_formatVoiceDuration(_voiceDurationMs)})',
                               style: const TextStyle(
                                 fontSize: 12,
                                 fontWeight: FontWeight.w700,

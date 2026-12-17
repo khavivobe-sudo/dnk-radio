@@ -3,6 +3,8 @@ import test from 'node:test';
 import { Logger } from '../src/lib/logger.ts';
 import { assertPasswordStrength } from '../src/lib/password.ts';
 import { resetAccountLockoutsForTest } from '../src/services/auth.ts';
+import { getConfig } from '../src/config.ts';
+import { maxUploadBytesFor } from '../src/services/media.ts';
 import { startTestServer, uniqueEmail } from './helpers.ts';
 
 test('7.8 Logger redacts authorization, token, secret, and nested headers.authorization', () => {
@@ -75,4 +77,11 @@ test('3.3 Account lockout & 7.7 /.well-known/security.txt', async (t) => {
     body: { identifier: email, password: 'StrongLockoutPass@2026', deviceId: 'dev-lock-001' },
   });
   assert.equal(locked.status, 429);
+});
+
+test('5-minute post/DM audio uploads use 15MB ceiling while post images stay capped at 6MB', () => {
+  const cfg = getConfig();
+  assert.equal(maxUploadBytesFor(cfg, 'post', 'audio/mp4'), Math.max(cfg.maxUploadMb, cfg.maxMusicUploadMb) * 1024 * 1024);
+  assert.equal(maxUploadBytesFor(cfg, 'dm', 'audio/webm'), Math.max(cfg.maxUploadMb, cfg.maxMusicUploadMb) * 1024 * 1024);
+  assert.equal(maxUploadBytesFor(cfg, 'post', 'image/jpeg'), cfg.maxUploadMb * 1024 * 1024);
 });

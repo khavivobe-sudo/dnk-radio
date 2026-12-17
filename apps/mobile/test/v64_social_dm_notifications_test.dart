@@ -39,6 +39,22 @@ void main() {
       expect(parsed.cleanText, 'Đêm nay trời mưa nhẹ #TamSuDem');
     });
 
+    test('supports full 5-minute (300000 ms) voice clips and clamps above 5 minutes', () {
+      final exact5m = PostVoiceNote.encode(
+        text: 'Radio 5 phút',
+        voiceUrl: 'https://cdn.dnkradio.app/voice/5m.m4a',
+        durationMs: 300000,
+      );
+      expect(PostVoiceNote.parse(exact5m)?.durationMs, 300000);
+
+      final over5m = PostVoiceNote.encode(
+        text: 'Dài hơn 5 phút',
+        voiceUrl: 'https://cdn.dnkradio.app/voice/over.m4a',
+        durationMs: 420000,
+      );
+      expect(PostVoiceNote.parse(over5m)?.durationMs, PostVoiceNote.maxDurationMs);
+    });
+
     test('plain posts return null cleanly', () {
       expect(PostVoiceNote.hasVoice('Chào cả nhà DNK Radio!'), isFalse);
       expect(PostVoiceNote.parse('Chào cả nhà DNK Radio!'), isNull);

@@ -24,6 +24,8 @@ class PostVoiceNote {
   final int durationMs;
   final String cleanText;
 
+  static const int maxDurationMs = 300000;
+
   static final RegExp _pattern = RegExp(r'\[\[voice:([^|\]]+)\|(\d+)\]\]');
 
   static PostVoiceNote? parse(String rawContent) {
@@ -41,7 +43,7 @@ class PostVoiceNote {
     required String voiceUrl,
     required int durationMs,
   }) {
-    final tag = '[[voice:$voiceUrl|${durationMs.clamp(400, 120000)}]]';
+    final tag = '[[voice:$voiceUrl|${durationMs.clamp(400, maxDurationMs)}]]';
     final trimmed = text.trim();
     return trimmed.isEmpty ? tag : '$trimmed\n$tag';
   }

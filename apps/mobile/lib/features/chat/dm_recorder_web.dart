@@ -78,9 +78,22 @@ class _WebVoiceRecorder implements VoiceRecorder {
     final mime = _pickSupportedMime();
     _selectedMime = mime;
 
-    final recorder = mime.isNotEmpty
-        ? web.MediaRecorder(stream, web.MediaRecorderOptions(mimeType: mime))
-        : web.MediaRecorder(stream);
+    late final web.MediaRecorder recorder;
+    try {
+      recorder = mime.isNotEmpty
+          ? web.MediaRecorder(
+              stream,
+              web.MediaRecorderOptions(mimeType: mime, audioBitsPerSecond: 64000),
+            )
+          : web.MediaRecorder(
+              stream,
+              web.MediaRecorderOptions(audioBitsPerSecond: 64000),
+            );
+    } catch (_) {
+      recorder = mime.isNotEmpty
+          ? web.MediaRecorder(stream, web.MediaRecorderOptions(mimeType: mime))
+          : web.MediaRecorder(stream);
+    }
     _recorder = recorder;
 
     recorder.ondataavailable = ((web.BlobEvent event) {

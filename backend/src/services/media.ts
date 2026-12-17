@@ -52,6 +52,7 @@ export const UPLOAD_PURPOSES = new Set([
  * except Ultra-HD `2:3` live/profile covers (`COVER_PURPOSES`, up to 12 MB).
  */
 export const MUSIC_PURPOSES = new Set(['music']);
+export const VOICE_AUDIO_PURPOSES = new Set(['post', 'dm', 'chat', 'comment']);
 export const COVER_PURPOSES = new Set(['cover', 'room', 'live']);
 const IMAGE_ONLY_PURPOSES = new Set(['avatar', 'cover', 'room', 'story', 'report']);
 
@@ -136,33 +137,35 @@ export function isAudioMime(mime: string | null | undefined): boolean {
  * rejected at the small image ceiling even though the client asked for `music`.
  * It cannot be abused beyond the request-body limit enforced in `app.ts`.
  */
-export function maxUploadBytesFor(
+function limitMbFor(
   config: Config,
   purpose: string | null | undefined,
   mime?: string | null,
 ): number {
   const explicit = typeof purpose === 'string' && purpose.length > 0 ? purpose : null;
-  const isMusic = explicit ? MUSIC_PURPOSES.has(explicit) : isAudioMime(mime);
-  const isCover = explicit !== null && COVER_PURPOSES.has(explicit);
-  const limitMb = isMusic
-    ? config.maxMusicUploadMb
-    : isCover
-      ? Math.max(config.maxUploadMb, config.maxCoverUploadMb ?? 12)
-      : config.maxUploadMb;
-  return Math.max(1, limitMb) * 1024 * 1024;
+  if (explicit && MUSIC_PURPOSES.has(explicit)) {
+    return config.maxMusicUploadMb;
+  }
+  if (isAudioMime(mime) && (explicit === null || VOICE_AUDIO_PURPOSES.has(explicit))) {
+    return Math.max(config.maxUploadMb, config.maxMusicUploadMb);
+  }
+  if (explicit !== null && COVER_PURPOSES.has(explicit)) {
+    return Math.max(config.maxUploadMb, config.maxCoverUploadMb ?? 12);
+  }
+  return config.maxUploadMb;
+}
+
+export function maxUploadBytesFor(
+  config: Config,
+  purpose: string | null | undefined,
+  mime?: string | null,
+): number {
+  return Math.max(1, limitMbFor(config, purpose, mime)) * 1024 * 1024;
 }
 
 /** Human-facing ceiling for error messages ("15MB" / "12MB" / "6MB"). */
 function limitLabelFor(config: Config, purpose: string | null | undefined, mime?: string | null): string {
-  const explicit = typeof purpose === 'string' && purpose.length > 0 ? purpose : null;
-  const isMusic = explicit ? MUSIC_PURPOSES.has(explicit) : isAudioMime(mime);
-  const isCover = explicit !== null && COVER_PURPOSES.has(explicit);
-  const limitMb = isMusic
-    ? config.maxMusicUploadMb
-    : isCover
-      ? Math.max(config.maxUploadMb, config.maxCoverUploadMb ?? 12)
-      : config.maxUploadMb;
-  return `${Math.max(1, limitMb)}MB`;
+  return `${Math.max(1, limitMbFor(config, purpose, mime))}MB`;
 }
 
 /** Sniff image mime type from magic bytes. */

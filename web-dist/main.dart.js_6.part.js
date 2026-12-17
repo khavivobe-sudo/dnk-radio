@@ -1,11 +1,11 @@
 ((a,b)=>{a[b]=a[b]||{}})(self,"$__dart_deferred_initializers__")
 $__dart_deferred_initializers__.current=function(a,b,c,$){var J,B,D,G,E,F,A={
-ddP(d){var x,w,v,u,t,s,r,q,p,o,n,m,l,k="displayName",j={},i=A.aO1(d.h(0,"notification")),h=i.gd5(i)?i:d,g=B.h2(A.aO1(h.h(0,"data")),y.N,y.z)
+ddR(d){var x,w,v,u,t,s,r,q,p,o,n,m,l,k="displayName",j={},i=A.aO1(d.h(0,"notification")),h=i.gd5(i)?i:d,g=B.h2(A.aO1(h.h(0,"data")),y.N,y.z)
 for(x=0;x<7;++x){w=C.btp[x]
 v=A.iV(h.h(0,w))
 if(v!=null&&!g.aO(w))g.p(0,w,v)}for(u=C.bzX.ghN(),u=u.gar(u);u.B();){t=u.gV()
 s=A.iV(A.aO1(h.h(0,t.a)).h(0,"id"))
-if(s!=null)g.d1(t.b,new A.coG(s))}r=j.a=A.d91(h,C.boY)
+if(s!=null)g.d1(t.b,new A.coG(s))}r=j.a=A.d93(h,C.boY)
 if(r.gaf(r))j.a=A.aO1(g.h(0,"actor"))
 u=j.a
 if(u.gd5(u)){g.d1("actor",new A.coH(j))
@@ -16,19 +16,19 @@ if(u==null)u=A.iV(h.h(0,"event"))
 if(u==null)u=A.iV(h.h(0,"kind"))
 if(u==null)u=A.iV(h.h(0,"notificationType"))
 if(u==null)u=A.iV(g.h(0,"type"))
-p=A.ddZ(u==null?A.iV(g.h(0,"event")):u)
+p=A.de0(u==null?A.iV(g.h(0,"event")):u)
 u=A.iV(j.a.h(0,k))
 if(u==null)u=A.iV(j.a.h(0,"name"))
 o=u==null?A.iV(j.a.h(0,"username")):u
 if(o==null)o=A.iV(g.h(0,k))
 u=A.iV(h.h(0,"title"))
 n=u==null?A.iV(h.h(0,"heading")):u
-if(n==null)n=A.dbZ(p,o)
+if(n==null)n=A.dc0(p,o)
 u=A.iV(h.h(0,"body"))
 if(u==null)u=A.iV(h.h(0,"message"))
 if(u==null)u=A.iV(h.h(0,"text"))
 m=u==null?A.iV(h.h(0,"content")):u
-if(m==null)m=A.dbY(p,o)
+if(m==null)m=A.dc_(p,o)
 u=A.cvr(h.h(0,"createdAt"))
 if(u==null)u=A.cvr(h.h(0,"created_at"))
 l=u==null?A.cvr(h.h(0,"timestamp")):u
@@ -43,7 +43,7 @@ if(!(t.q(u,!0)||t.q(u,1)||t.q(u,"true")||t.q(u,"1"))){u=h.h(0,"isRead")
 t=J.kU(u)
 u=t.q(u,!0)||t.q(u,1)||t.q(u,"true")||t.q(u,"1")}else u=!0
 return new B.kY(s,p,n,m,g,u,l)},
-ddZ(d){var x,w="like",v="comment",u="room_live",t=D.e.O(d==null?"":d)
+de0(d){var x,w="like",v="comment",u="room_live",t=D.e.O(d==null?"":d)
 t=B.kj(t.toLowerCase(),":","_")
 t=B.kj(t,"-","_")
 x=B.kj(t," ","_")
@@ -58,12 +58,12 @@ case"admin_warning":case"warning":return"warning"
 case"report_resolved":case"report_new":return"report"
 case"banned":case"ban":case"unban":return"admin"
 case"new_notification":return"system"
-default:if(D.e.bT(x,"follow_"))return"follow"
-if(D.e.bT(x,w))return w
-if(D.e.bT(x,v))return v
-if(D.e.bT(x,"room_")||D.e.A(x,"live"))return u
+default:if(D.e.bU(x,"follow_"))return"follow"
+if(D.e.bU(x,w))return w
+if(D.e.bU(x,v))return v
+if(D.e.bU(x,"room_")||D.e.A(x,"live"))return u
 return x}},
-dbZ(d,e){var x=D.e.O(e==null?"":e),w=x.length===0?"Ai \u0111\xf3":x
+dc0(d,e){var x=D.e.O(e==null?"":e),w=x.length===0?"Ai \u0111\xf3":x
 switch(d){case"follow":return w+" \u0111\xe3 theo d\xf5i b\u1ea1n"
 case"like":return w+" \u0111\xe3 th\xedch b\xe0i vi\u1ebft c\u1ee7a b\u1ea1n"
 case"comment":return w+" \u0111\xe3 b\xecnh lu\u1eadn b\xe0i vi\u1ebft c\u1ee7a b\u1ea1n"
@@ -74,7 +74,7 @@ case"report":return"B\xe1o c\xe1o c\u1ee7a b\u1ea1n \u0111\xe3 \u0111\u01b0\u1ee
 case"warning":return"C\u1ea3nh b\xe1o t\u1eeb Ban qu\u1ea3n tr\u1ecb"
 case"admin":return"Th\xf4ng b\xe1o t\u1eeb Ban qu\u1ea3n tr\u1ecb"
 default:return"Th\xf4ng b\xe1o m\u1edbi"}},
-dbY(d,e){var x=D.e.O(e==null?"":e),w=x.length===0?"Ai \u0111\xf3":x
+dc_(d,e){var x=D.e.O(e==null?"":e),w=x.length===0?"Ai \u0111\xf3":x
 switch(d){case"follow":return w+" b\u1eaft \u0111\u1ea7u theo d\xf5i b\u1ea1n."
 case"like":return w+" \u0111\xe3 th\u1ea3 tim b\xe0i vi\u1ebft c\u1ee7a b\u1ea1n."
 case"comment":return w+" v\u1eeba \u0111\u1ec3 l\u1ea1i b\xecnh lu\u1eadn cho b\xe0i vi\u1ebft c\u1ee7a b\u1ea1n."
@@ -88,7 +88,7 @@ default:return"Nh\u1ea5n \u0111\u1ec3 xem chi ti\u1ebft."}},
 aO1(d){if(y.P.b(d))return d
 if(y.f.b(d))return d.cW(0,new A.ckz(),y.N,y.z)
 return B.C(y.N,y.z)},
-d91(d,e){var x,w
+d93(d,e){var x,w
 for(x=0;x<4;++x){w=A.aO1(d.h(0,e[x]))
 if(w.gd5(w))return w}return B.C(y.N,y.z)},
 iV(d){var x
@@ -115,7 +115,7 @@ v=B.a([],y.d)
 x=new A.Yz(d,e,d.e,v,C.CV,$.ap())
 x.bdt()
 return $.YA=x},
-d_G(){var x=$.YA
+d_I(){var x=$.YA
 $.YA=null
 if(x==null||x.as)return
 x.a8B()
@@ -238,7 +238,7 @@ _.a=r},
 aJb:function aJb(d,e){var _=this
 _.f=_.e=_.d=null
 _.aR$=d
-_.b_$=e
+_.b0$=e
 _.c=_.a=null},
 aNA:function aNA(){},
 aqB(d,e){return new E.a0m(new E.r4(d,e,!0,!0,!0,0,E.JU(),null),null)}},C
@@ -253,7 +253,7 @@ C=c[31]
 A.Yz.prototype={
 bdt(){var x,w,v=this
 v.at=!1
-$.NR.F(0,A.cLC())
+$.NR.F(0,A.cLE())
 x=v.d
 w=v.b
 x.push(w.c3("notification:new").rM(v.gbEQ(),new A.beT()))
@@ -266,7 +266,7 @@ w=(w==null?"":w).length===0}if(w)return
 if(d===D.f2)x.j_(!0)},
 bER(d){var x,w,v,u,t,s,r=this
 if(r.as||r.at)return
-try{x=A.ddP(d)
+try{x=A.ddR(d)
 w=B.a([x],y.e)
 t=r.e
 J.ij(w,new B.ar(t,new A.bf3(x),B.aj(t).j("ar<1>")))
@@ -545,7 +545,7 @@ case 2:return B.h(t.at(-1),w)}})
 return B.j($async$a_0,w)},
 a8B(){var x,w,v
 this.at=!0
-$.NR.J(0,A.cLC())
+$.NR.J(0,A.cLE())
 for(x=this.d,w=x.length,v=0;v<x.length;x.length===w||(0,B.S)(x),++v)x[v].U()
 D.d.a0(x)
 $.av.kj(this)},
@@ -567,7 +567,7 @@ v=x}return v},
 a9(){this.ae()
 this.a.toString
 this.geN().kD(!0)},
-bE(){this.cX()
+bE(){this.cY()
 this.ue()},
 aP(d){this.b4(d)
 this.a.toString},
@@ -595,7 +595,7 @@ v=e.gey()*0.5
 $.I()
 s=B.q()
 u=this.d
-s.sN(new B.d3(D.z,0.5,D.l,t,0,B.a([u.i(0.24+0.3*x),u.i(0)],y.O),t,t).aB(B.cy(w,v)))
+s.sN(new B.d4(D.z,0.5,D.l,t,0,B.a([u.i(0.24+0.3*x),u.i(0)],y.O),t,t).aB(B.cy(w,v)))
 d.a5(w,v,s)
 s=B.q()
 s.r=u.gk()
@@ -687,11 +687,11 @@ A.aNA.prototype={
 b6(){this.bg()
 this.be()
 this.hg()},
-l(){var x=this,w=x.b_$
+l(){var x=this,w=x.b0$
 if(w!=null)w.M(x.gh0())
-x.b_$=null
+x.b0$=null
 x.a4()}}
-var z=a.updateTypes(["~()","~(aO<p,@>)"])
+var z=a.updateTypes(["~()","~(aP<p,@>)"])
 A.coG.prototype={
 $0(){return this.a},
 $S:41}
@@ -756,7 +756,7 @@ A.beV.prototype={
 $1(d){return!d.f},
 $S:44};(function aliases(){var x=A.abj.prototype
 x.aSL=x.l})();(function installTearOffs(){var x=a._static_0,w=a._instance_1u,v=a._instance_0u
-x(A,"cLC","d_G",0)
+x(A,"cLE","d_I",0)
 var u
 w(u=A.Yz.prototype,"gbEQ","bER",1)
 v(u,"gef","l",0)})();(function inheritance(){var x=a.mixin,w=a.mixinHard,v=a.inheritMany,u=a.inherit
@@ -777,7 +777,7 @@ w(A.abj,B.c4)
 w(A.aNA,B.fC)})()
 B.jm(b.typeUniverse,JSON.parse('{"Yz":{"am":[],"eI":[]},"tN":{"a2":[],"l":[]},"aF5":{"a1":["tN"]},"aBV":{"am":[]},"a0i":{"a2":[],"l":[]},"aJb":{"a1":["a0i"]}}'))
 var y=(function rtii(){var x=B.N
-return{I:x("kY"),e:x("x<kY>"),O:x("x<b>"),d:x("x<jE<@>>"),s:x("x<p>"),t:x("aW<p,@>"),P:x("aO<p,@>"),f:x("aO<@,@>"),w:x("hH"),N:x("p"),_:x("ar<kY>"),z:x("@"),H:x("~")}})();(function constants(){var x=a.makeConstList
+return{I:x("kY"),e:x("x<kY>"),O:x("x<b>"),d:x("x<jE<@>>"),s:x("x<p>"),t:x("aW<p,@>"),P:x("aP<p,@>"),f:x("aP<@,@>"),w:x("hH"),N:x("p"),_:x("ar<kY>"),z:x("@"),H:x("~")}})();(function constants(){var x=a.makeConstList
 C.a7I=new F.cR(54,54,27,null)
 C.aTt=new B.aT(115e4)
 C.tG=new B.D(14,10,14,0)
@@ -803,4 +803,4 @@ C.qn=new B.bH(4.5,null,null,null)
 C.abw=new A.a8o(0,"small")
 C.cnD=new A.a8o(1,"medium")
 C.cnE=new A.a8o(2,"large")})();(function staticFields(){$.YA=null})()};
-(a=>{a["YFHzEP5c4853xejSEyRor8NBdfY="]=a.current})($__dart_deferred_initializers__);
+(a=>{a["aJzOAEv0Qdza9SsusSYfPmd1bPQ="]=a.current})($__dart_deferred_initializers__);
