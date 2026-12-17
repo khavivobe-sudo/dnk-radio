@@ -19,26 +19,29 @@ class AppConfig {
   const AppConfig._();
 
   static const String appName = 'DNK Radio';
-  static const String version = '8.9.0';
-  static const String buildNumber = '98';
+  static const String version = '8.9.1';
+  static const String buildNumber = '99';
 
   /// True when `--dart-define=BASE_API_URL=...` was explicitly supplied at build time.
   static const bool hasExplicitBaseApiUrl = bool.hasEnvironment('BASE_API_URL');
 
-  /// REST base URL, e.g. `http://localhost:8080`.
-  static const String baseApiUrl =
-      String.fromEnvironment('BASE_API_URL', defaultValue: 'http://localhost:8080');
+  /// REST base URL, defaulting to production `https://app.dunukha.store`.
+  static const String baseApiUrl = String.fromEnvironment(
+    'BASE_API_URL',
+    defaultValue: 'https://app.dunukha.store',
+  );
 
-  /// WebSocket endpoint. `WS_URL` is the full Socket.IO URL, e.g.
-  /// `ws://localhost:8080/rt` — the trailing path (`/rt`) is the *Socket.IO
-  /// mount path*, not a namespace, which matches the server's `path` option.
-  static const String wsUrl =
-      String.fromEnvironment('WS_URL', defaultValue: 'ws://localhost:8080/rt');
+  /// WebSocket endpoint. `WS_URL` is the full Socket.IO URL, defaulting to
+  /// production `wss://app.dunukha.store/rt`.
+  static const String wsUrl = String.fromEnvironment(
+    'WS_URL',
+    defaultValue: 'wss://app.dunukha.store/rt',
+  );
 
   /// Origin only (`http(s)://host:port`) for the Socket.IO handshake.
   static String get socketIoOrigin {
     final uri = Uri.tryParse(wsUrl);
-    if (uri == null) return 'http://localhost:8080';
+    if (uri == null) return 'https://app.dunukha.store';
     final scheme = uri.scheme == 'wss' ? 'https' : 'http';
     final port = uri.hasPort ? ':${uri.port}' : '';
     return '$scheme://${uri.host}$port';

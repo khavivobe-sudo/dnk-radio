@@ -1,4 +1,4 @@
-import 'package:flutter/foundation.dart' show kDebugMode, kIsWeb, visibleForTesting;
+import 'package:flutter/foundation.dart' show kDebugMode, kIsWeb, kReleaseMode, visibleForTesting;
 
 import '../storage/local_store.dart';
 import 'app_config.dart';
@@ -50,7 +50,7 @@ class ServerConfig {
   static String get _pageOrigin {
     final base = Uri.base;
     if (base.scheme == 'http' || base.scheme == 'https') return base.origin;
-    return 'http://localhost:8080';
+    return 'https://app.dunukha.store';
   }
 
   /// REST base URL, e.g. `http://192.168.1.10:8080`.
@@ -84,12 +84,36 @@ class ServerConfig {
     }
     final savedApi = store.serverApiUrl;
     final savedWs = store.serverWsUrl;
+    if (kReleaseMode &&
+        ((savedApi != null && isStaleLocalhostUrl(savedApi)) ||
+            (savedWs != null && isStaleLocalhostUrl(savedWs)))) {
+      _apiBase = _defaultApi;
+      _ws = _defaultWs;
+      await store.saveServerEndpoints(api: _defaultApi, ws: _defaultWs);
+      return;
+    }
     if (savedApi != null && savedApi.isNotEmpty && _validateApi(savedApi) == null) {
       _apiBase = _normaliseApi(savedApi);
     }
     if (savedWs != null && savedWs.isNotEmpty && _validateWs(savedWs) == null) {
       _ws = _normaliseWs(savedWs);
     }
+  }
+
+  /// True if [raw] targets a loopback/localhost host (which release builds must
+  /// never keep persisted as a stale developer override).
+  @visibleForTesting
+  static bool isStaleLocalhostUrl(String raw) {
+    final trimmed = raw.trim().toLowerCase();
+    if (trimmed.isEmpty) return false;
+    final withScheme = trimmed.contains('://') ? trimmed : 'http://$trimmed';
+    final uri = Uri.tryParse(withScheme);
+    final host = (uri?.host ?? '').toLowerCase();
+    return host == 'localhost' ||
+        host == '127.0.0.1' ||
+        host == '0.0.0.0' ||
+        host == '::1' ||
+        host == '[::1]';
   }
 
   /// Applies and persists new endpoints. Returns an error message, or null.

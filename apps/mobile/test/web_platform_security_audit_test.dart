@@ -5,6 +5,7 @@ import 'package:dnk_radio/core/api/api_client.dart';
 import 'package:dnk_radio/core/api/api_exception.dart';
 import 'package:dnk_radio/core/api/clock_sync.dart';
 import 'package:dnk_radio/core/api/socket_client.dart';
+import 'package:dnk_radio/core/config/app_config.dart';
 import 'package:dnk_radio/core/config/server_config.dart';
 import 'package:dnk_radio/core/platform/app_links.dart';
 import 'package:dnk_radio/core/state/app_settings.dart';
@@ -119,6 +120,18 @@ void main() {
       expect(ServerConfig.validateWsForTest('wss://api.dnkradio.app/rt'), isNull);
       expect(ServerConfig.validateWsForTest('ws://user:pass@evil.com/rt'), isNotNull);
       expect(ServerConfig.validateWsForTest('javascript:alert(1)'), isNotNull);
+    });
+
+    test('defaults production builds to https://app.dunukha.store and detects stale localhost overrides', () {
+      expect(AppConfig.baseApiUrl, 'https://app.dunukha.store');
+      expect(AppConfig.wsUrl, 'wss://app.dunukha.store/rt');
+      expect(AppConfig.socketIoOrigin, 'https://app.dunukha.store');
+
+      expect(ServerConfig.isStaleLocalhostUrl('http://localhost:8080'), isTrue);
+      expect(ServerConfig.isStaleLocalhostUrl('ws://127.0.0.1:8080/rt'), isTrue);
+      expect(ServerConfig.isStaleLocalhostUrl('http://[::1]:8080'), isTrue);
+      expect(ServerConfig.isStaleLocalhostUrl('http://0.0.0.0:8080'), isTrue);
+      expect(ServerConfig.isStaleLocalhostUrl('https://app.dunukha.store'), isFalse);
     });
   });
 
@@ -304,6 +317,53 @@ void main() {
       final idB = LocalStore(prefsB).deviceId;
       expect(idB, matches(RegExp(r'^dev-[0-9a-f]{32}$')));
       expect(idA, isNot(idB));
+    });
+
+    test('explicit loginWithPassword resets an open circuit breaker instead of throwing CircuitOpenException', () async {
+      SharedPreferences.setMockInitialValues(<String, Object>{});
+      final prefs = await SharedPreferences.getInstance();
+      final store = LocalStore(prefs);
+      final clock = ClockSync();
+      final client = MockClient((req) async {
+        if (req.url.path == '/api/v1/config') {
+          return http.Response('{"error":{"code":"INTERNAL","message":"down"}}', 503);
+        }
+        if (req.url.path == '/api/v1/auth/login') {
+          return http.Response(
+            jsonEncode({
+              'accessToken': 'acc-tok',
+              'refreshToken': 'ref-tok',
+              'user': {'id': 'u1', 'username': 'testqua', 'displayName': 'Test Qua'},
+            }),
+            200,
+          );
+        }
+        return http.Response('{}', 200);
+      });
+      final api = ApiClient(
+        baseUrl: 'https://dnk.test',
+        store: store,
+        clock: clock,
+        httpClient: client,
+      );
+
+      // Trip the circuit breaker with repeated 503s on boot calls.
+      for (var i = 0; i < 6; i++) {
+        try {
+          await api.appConfig();
+        } catch (_) {}
+      }
+
+      // Subsequent non-auth call should fail fast with SERVICE_UNAVAILABLE (open breaker).
+      await expectLater(
+        () => api.disclaimer(),
+        throwsA(isA<ApiException>().having((e) => e.code, 'code', 'SERVICE_UNAVAILABLE')),
+      );
+
+      // Explicit user login resets the breaker and reaches /api/v1/auth/login.
+      final res = await api.loginWithPassword(identifier: 'testqua', password: 'secret');
+      expect(res.user.username, 'testqua');
+      expect(res.accessToken, 'acc-tok');
     });
   });
 }

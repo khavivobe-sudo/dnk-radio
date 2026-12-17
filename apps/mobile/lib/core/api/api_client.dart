@@ -697,6 +697,7 @@ class ApiClient {
     required String platform,
     String? appVersion,
   }) async {
+    _breaker.reset();
     final r = await _send(
       'POST',
       '/api/v1/auth/google',
@@ -748,6 +749,7 @@ class ApiClient {
   /// Public auth security configuration (e.g. Cloudflare Turnstile enablement
   /// and public site key — zero secrets). Gracefully falls back when absent.
   Future<Json> authSecurityConfig() async {
+    _breaker.reset();
     final r = await _send(
       'GET',
       '/api/v1/auth/security-config',
@@ -763,6 +765,7 @@ class ApiClient {
     required String password,
     String? displayName,
   }) async {
+    _breaker.reset();
     final turnstile = _consumeTurnstileToken();
     final r = await _send(
       'POST',
@@ -788,6 +791,7 @@ class ApiClient {
     required String identifier,
     required String password,
   }) async {
+    _breaker.reset();
     final turnstile = _consumeTurnstileToken();
     final r = await _send(
       'POST',
